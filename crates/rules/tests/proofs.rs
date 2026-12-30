@@ -17,8 +17,9 @@ use isa_spec::{
 };
 use model::{Base, TargetModel};
 use prover::{Answer, NEVER, contradiction, decide, prove};
+use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    RESULT, Rule, RuleSet,
+    Place, RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
     registers::Registers,
     stack_pointer,
@@ -866,6 +867,110 @@ fn the_result_decides_where_another_value_is() {
     // The old value can never be there.
     let never = decision(&replaced("r5", "(add r5 sp)"));
     assert!(!matches!(never, Some(Answer::Proved)), "{never:?}");
+}
+
+/// An operand can read the stack pointer although the pattern does not name it. A result
+/// that replaces another value is a copy of that value first, so it must stay out of the
+/// stack pointer unless the old value is there too.
+#[test]
+fn a_result_stays_out_of_a_stack_pointer_that_an_operand_reads() {
+    // The counterexample had `$u`, `$w` and `$j` in one register and `$dst` in the stack
+    // pointer. Neither proof had both at once, so the rule was proved.
+    let arm = |is_condition: bool| {
+        let (mut machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let effects = &mut instruction(&mut machine, "multiply_ops_mul").effects;
+        // Both effects need the condition of the instruction.
+        let mut kept = effects[0].clone();
+        let [rd, rm, rn, rs] = ["rd_addr", "rm_addr", "rn_addr", "rs_addr"]
+            .map(|field| read_register_field(field, 32));
+        let gap = sub(rm, rn);
+        let same = equal(number_of("rd_addr"), number_of("rn_addr"));
+        let gap = match is_condition {
+            true => select(same, gap, constant(0, 32)),
+            false => gap,
+        };
+        for (effect, new, field) in [
+            (&mut effects[0], add(rs, gap), "rs_addr"),
+            (&mut kept, rd, "rd_addr"),
+        ] {
+            let Effect::WriteRegister {
+                register, value, ..
+            } = effect
+            else {
+                panic!("a multiplication writes its result first");
+            };
+            *register = register_field(field);
+            *value = new;
+        }
+        effects.push(kept);
+        (machine, abi)
+    };
+    let combined = |end: &str| {
+        format!(
+            "select s\n (copy $a)\n MOV_R rd=$u rm=sp\n MOV_R rd=$w rm=sp\n \
+             MLA rd=$u -> $j rm=sp rs=$a -> {end}"
+        )
+    };
+    // The random tester called the other rules wrong, which are right by luck: the value of
+    // the operand in the stack pointer does not matter.
+    let toy = || {
+        let (mut machine, abi) = toymin();
+        let [old, a, b] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+        let same = |x, y| equal(number_of(x), number_of(y));
+        let taken = select(same("ra", "rb"), sub(b.clone(), a.clone()), a.clone());
+        instruction(&mut machine, "xor").effects = vec![Effect::write_register(
+            register_field("rd"),
+            sub(old.clone(), taken),
+        )];
+        let either = select(same("rb", "rd"), a.clone(), sub(a, b));
+        instruction(&mut machine, "or").effects = vec![
+            Effect::write_register(register_field("rd"), either),
+            Effect::write_register(register_field("ra"), old),
+        ];
+        (machine, abi)
+    };
+    let one = |old: &str, other: &str| {
+        format!("select s\n (sub {old} {other})\n XOR rd={old} -> $dst ra={other} rb=sp")
+    };
+    let through = "select s\n (sub r5 r5)\n OR rd=r5 -> $t ra=sp -> $u rb=sp\n \
+                   XOR rd=$u -> $dst ra=r5 rb=sp";
+    let cases = [
+        (arm(true), combined("$dst rn=$w"), "$a"),
+        (arm(false), combined("$dst rn=$w"), "$a"),
+        (toy(), one("$c", "r5"), "$c"),
+        (toy(), one("r5", "r6"), "r5"),
+        (toy(), through.into(), "$u"),
+    ];
+    for ((machine, abi), text, old) in cases {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let sp = model.abi.registers.stack_pointer;
+        let rule = &RuleSet::parse(&model, &text).unwrap().rules[0];
+        let old = match old.strip_prefix('$') {
+            Some(name) => Place::Virtual(name.into()),
+            None => Place::Fixed(model.abi.registers.named(old).unwrap().register),
+        };
+        let registers = Registers::new(&model, rule).unwrap();
+        // The proofs and the tester follow these.
+        let is_kept = registers.conditions().any(|apart| {
+            apart.written == Place::Virtual(RESULT.into())
+                && apart.other == Place::Fixed(sp)
+                && apart.copied.as_ref() == Some(&old)
+        });
+        assert!(is_kept, "{text}");
+        let mut rng = StdRng::seed_from_u64(1);
+        for _ in 0..RUNS {
+            let choice = registers.assign(&mut rng).unwrap();
+            let is_there = |place: &Place| match place {
+                Place::Virtual(name) => choice[name] == sp,
+                Place::Fixed(register) => *register == sp,
+            };
+            assert!(choice[RESULT] != sp || is_there(&old), "{text}: {choice:?}");
+        }
+        // This fails if the tester contradicts the proof.
+        let answer = decide(&model, rule, LIMIT).expect(&text).answer;
+        assert_eq!(answer, Answer::Proved, "{text}");
+    }
+    passes(arm(true), &combined("$t rn=$w\n MOV_R rd=$dst rm=$t"));
 }
 
 /// Whether a result may be in the stack pointer is never a guess.

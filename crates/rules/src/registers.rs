@@ -382,6 +382,11 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
                 continue;
             };
             if let Some(input) = input {
+                // The pattern need not name a register that is always readable, such as
+                // the stack pointer. It holds its value from before the rule too.
+                if let Place::Fixed(_) = input {
+                    live(&mut lives, input, -1);
+                }
                 read(&mut lives, input, index);
             }
             match (input, output) {

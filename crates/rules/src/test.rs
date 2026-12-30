@@ -503,17 +503,22 @@ impl Run<'_> {
                 for (index, (step, registers)) in steps.enumerate() {
                     let names = self.model.syntax.forms[step.form].operands.iter();
                     let names = names.map(|operand| &operand.operand.name);
-                    let mut parts = vec![];
+                    let mut named = vec![];
                     for ((operand, register), name) in
                         step.operands.iter().zip(registers).zip(names)
                     {
                         if let (Some(Place::Virtual(value)), Some(register)) =
                             (operand.register(), register)
                         {
-                            parts.push(format!("${value} in {} (`{name}`)", self.name(*register)));
+                            named.push((value, name, *register));
                         }
                     }
-                    parts.sort();
+                    // The operands of a value stay in their order.
+                    named.sort_by_key(|(value, ..)| *value);
+                    let mut parts: Vec<_> = named
+                        .into_iter()
+                        .map(|(value, name, r)| format!("${value} in {} (`{name}`)", self.name(r)))
+                        .collect();
                     parts.push(code_at(&case.placements[index]));
                     let number = index + 1;
                     inputs.push(format!("instruction {number} with {}", parts.join(", ")));
