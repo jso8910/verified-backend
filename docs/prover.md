@@ -87,6 +87,8 @@ Every `select` rule is proved twice:
 
 Both proofs are needed for a rule with a single instruction, too. Only the second one has two registers for one value, or an operand in a fixed register that the instruction overwrites. Only the first one shows that `Registers::conditions` names every pair of registers that must differ, and the generator gives the same pairs to LLVM.
 
+The table of overlaps in `Rules.cpp` has the same pairs. They must include every register whose value from before the rule an instruction still reads, also one that the pattern does not name, such as `sp` in `rd=$a -> $dst rm=sp`. Until 30 December 2026 that one was missing, so a rule could pass both proofs and still be wrong: the first proof had `$dst` in `sp`, the second had two other operands in one register, and neither had both.
+
 **What is in the registers directly before an instruction.** A proof may take two values as equal if both are in the same register then. So it may count only values that the generated code really has there:
 
 | Operand | Without a pseudo-instruction | Inside a pseudo-instruction |
@@ -154,7 +156,7 @@ We made this list by looking for every use of `RuleSelector` and `BuildMI` in th
 
 ### Undefined results
 
-[How they spread](decisions.md#prover) is defined exactly, and `tree.rs` is the only code for it. If the operand of a division is undefined, the pattern counts as defined whenever some value would make it so, and the replacement only if all values do ([decision](decisions.md#details-of-proofs)).
+[How they spread](decisions.md#prover) is defined in `tree.rs`. If either operand of a division or remainder is undefined, the pattern treats only its result as undefined. This includes `x / 0` when `x` is undefined. The replacement must have defined behavior for every possible value of an undefined operand ([decision](decisions.md#details-of-proofs)). This can refuse a correct rule.
 
 ### Symbols and jumps
 
@@ -277,7 +279,7 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.3 seconds, and the slowest took 8.4, on a computer with other work. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.5 seconds, and the slowest took 9.7, on a computer with much other work. That every rule is proved twice, and each operand has a register of its own, costs about 10% more processor time than before for the rules that are proved. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|

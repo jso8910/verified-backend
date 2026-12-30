@@ -149,7 +149,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 **Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
 
 - *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
-- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
+- *Tested:* the merge of #36 records 21,600 calls of random functions on RV32IM, with a set of 57 rules that gives odd numbers for undefined operations. It records no wrong result. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits. The [progress log](progress.md#6-problems) records the earlier vector-index check and a separate set of calls to functions with other operations.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
@@ -177,13 +177,14 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
+- **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected on main yet. Two of them are shown by compiled programs with wrong results, at `-O0` and `-O2` (29 December 2026), with rules written for this test. None of our hand-written rules is known to do this.
   - a branch rule with `pool(...)`
-  - two branch rules with several comparisons that wrongly count as opposites
+  - two branch rules with several comparisons that wrongly count as opposites (shown on toyshort)
   - a pattern with more than 32 nodes
-  - a `rewrite` of a `select`, if another rule covers an operand that is not chosen together with the operation around it, and this operand is undefined ([decision](decisions.md#one-value-one-calculation))
+  - a `rewrite` of a `select`, if another rule covers an operand that is not chosen together with the operation around it, and this operand is undefined ([decision](decisions.md#one-value-one-calculation)) (shown on toyshort and RV32IM)
   - a `rewrite` whose replacement names a fixed register that can change, or the PC
-- Perhaps also in a sixth case, which a test must show first: after registers are allocated, two registers of a rule that share an operand of a pseudo-instruction are checked as if they were different.
+- **A sixth case** (shown on 29 December 2026 on ARM): after registers are allocated, two registers of a rule that share an operand of a pseudo-instruction are checked as if they were different. For a frame of 40,000 bytes, a proved rule that exists only for this test overwrites the stack pointer before it reads it. Another one gives an instruction with two equal registers that must differ. An object file is refused with an error then, but assembly text is written without one. It is not corrected on main yet.
+- **What the prover assumes about registers has no independent check yet.** Until 30 December 2026, it could prove a wrong rule in five ways: four because it counted a value as in a register where it need not be, and one because a condition for the stack pointer was missing. Reviews and a new test found them, and all are corrected. [A test that tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) is not finished, and the random tester still keeps each value in one register for the whole rule.
 - On a new ISA, two more could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
