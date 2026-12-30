@@ -1449,7 +1449,9 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
                 &[&["-start-before=prolog-epilog"], &own[..]].concat(),
                 &path,
             );
+            // A write that nobody reads, which has a mark, changes a flag too.
             let changes_flags = |text: &str| {
+                let text = text.replace("implicit-def dead ", "implicit-def ");
                 let mut flags = flags.iter();
                 flags.any(|flag| text.contains(&format!("implicit-def {flag}")))
             };

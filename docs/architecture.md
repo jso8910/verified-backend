@@ -32,13 +32,13 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do. Larger patterns are not built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
-| Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
+| Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
 | Tests of whole programs | `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
 
-The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A new ISA goes in `targets()` in `crates/cli/src/lib.rs`.
+The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A public ISA goes in `targets()` in `crates/cli/src/lib.rs`. The CLI keeps its unseen registry in [the output guard](testing.md#unseen-isas).
 
 ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec](https://github.com/jso8910/isa-spec), which has documents of its own.
 

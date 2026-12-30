@@ -626,7 +626,7 @@ impl<'a> Compiler<'a> {
         };
         let passing = rules.rules.iter().filter(is_passing);
         let passed: Vec<_> = passing.flat_map(|rule| rule.changes(model)).collect();
-        let rules = rules.by_priority(model).into_iter();
+        let rules = rules.by_priority(model)?.into_iter();
         let prepared = rules.map(|rule| {
             let prepared = Prepared::new(model, rule, &passed);
             prepared.map_err(|error| format!("{}: {error}", rule.name))

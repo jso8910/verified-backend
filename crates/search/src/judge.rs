@@ -131,7 +131,7 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
         let answer = if is_proved {
             Answer::Proved
         } else {
-            let decision = match decide(model, rule, limit) {
+            let decision = match decide(model, rule, None, limit) {
                 Err(error) if error == NEVER => {
                     judged.wrong += 1;
                     continue;

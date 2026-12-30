@@ -22,7 +22,7 @@ The ISA specification and the ABI, in [isa-spec](https://github.com/jso8910/isa-
 | Clang support | Deterministic | Yes |
 | Calls, returns, jumps and branches | Deterministic | Yes |
 | Stack frames, long branches, constants near the code, delay slots | Deterministic, using the rules | Yes |
-| The code that applies the rules (`Rules.cpp`) | Deterministic | Yes. Choosing by cost is not built. |
+| The code that applies the rules (`Rules.cpp`) | Deterministic | Yes. Comparing the cost of whole expressions is not built. |
 | IR translation, legalizer, register allocation, general combining rules | LLVM | Yes |
 
 ## Writing the rules
