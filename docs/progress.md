@@ -59,7 +59,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part before the first full run with an LLM | Waits for 5 and 6 |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
 | [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **The fact is built and reviewed.** `remu` and `rems` are proved. It waits for deliberate mistakes and for 5. **Whole numbers are being finished** (`whole-numbers`) |
-| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. What gets built is an open question |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A comes now, part B after everything for the first small test |
 | [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -135,7 +135,6 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
-| [Q182](questions.md#waiting-for-an-answer), a faster simulator | Building it. It is needed before B6, and part A would make all tests faster |
 | [Q183](questions.md#waiting-for-an-answer), builds and tests of the unseen ISA. Only a message in the coordinator's chat answers it | The rest of B10, before the specification of the unseen ISA |
 
 ## 3. Instructions
@@ -969,6 +968,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q176 and Q177, passed on by vb-advisor: [averages of ARM's factors](decisions.md#costs-of-instructions)
 - 29 December 2026, Q178 and Q179, passed on by vb-advisor: [calls of `setjmp`](decisions.md#calls-of-setjmp), and [two fixed registers for operands that must differ](decisions.md#rule-files-)
 - 29 December 2026, Q180, Q181 and three more, passed on by vb-advisor: [an instruction that reads the same value twice](decisions.md#an-instruction-that-reads-the-same-value-twice), [the file with stored proofs](decisions.md#stored-proofs), and [lighter tests for phase B, `mc` once for each batch of merges, and what goes first](decisions.md#order-of-the-work-and-long-tests)
+- 29 December 2026, Q182, passed on by vb-advisor: [a faster simulator](decisions.md#order-of-the-work-and-long-tests)
 
 ## 5. Merged pull requests
 
