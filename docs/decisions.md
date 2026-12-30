@@ -780,6 +780,15 @@ Decided on 29 December 2026.
 - **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
 - **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Phase A ends with one joint test** (30 December 2026, passed on by vb-advisor). The parts that are left are joined into one version: #38 with the clear errors, the narrow conditions, the stored proofs, the random mixes with #54, and [registers that never change](#details-of-proofs).
+  - It is tested once on all eight ISAs, and this is also the final test of phase A. Only this time, changes to the prover may be in the same bundle as others.
+  - Each branch still gets its own review, and no test is dropped.
+  - If the joint test fails, the branch that causes it is found, and the others go on without it.
+- **The scripts for the evaluation of a run (B8) may come after the first full run with an LLM** (the same), because the log keeps everything.
+- **More agents until 3 January 2027, 18:00** (the same), because Claude's usage counts half until then. This holds only while there is independent work, and while at least 8 GB of memory are available on the designer's computer.
+  - Until 31 December, 9:00: at most 5 write code, and 3 review. The limit of 70% of the week does not hold.
+  - From then on: at most 4 write and 3 review, up to about 90% of the week.
+  - What holds afterwards is open, and Claude asks before that time.
 
 ## The ISA that nobody used
 
@@ -1341,7 +1350,7 @@ This is about the tool's code. [Changing correct rules automatically](prover.md#
 **When:**
 
 - **Once, all the files,** in [one full run](#one-full-run) in the background. There is no other full run unless the designer asks for it.
-- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`, before the change is merged. This takes 10 to 20 minutes at most. What does not fit runs in the background afterwards, and [the progress log](progress.md) says what is left.
+- **After that, only when code in one of these files changes.** Just the changed lines are checked, with `--in-diff`. Since 30 December 2026, this can run [after the merge](#mistakes-of-authors-and-reviewers). What is not finished runs in the background, and [the progress log](progress.md) says what is left.
 - There is no separate check at the end of a phase.
 - Mistakes that could make a wrong rule count as proved always go first.
 - The mistakes are made fresh from the current code in every run, and are not stored.
@@ -1361,7 +1370,15 @@ Before the first run, Claude lists the mistakes and times a few, without running
 - When an excluded function changes, its exclusions are checked again.
 - At the end of each phase, a list says how many mistakes each pattern skips.
 
+### Mistakes of authors and reviewers
+
 Reviewers still try subtle mistakes by hand, such as a forgotten case. Each one that the tests miss becomes a test.
+
+Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: such mistakes "only catch testing coverage".
+
+- **They can run after the merge.** The missing tests that they show are then added, and merged quickly. The review itself, with its reading and its own tests, and all required tests still come before the merge.
+- **At most five for each review** of code that neither decides whether a rule is accepted nor generates the compiler. For other code, the number stays as the task says.
+- If a mistake shows an error in the code itself, and not only a missing test, the error is corrected at once, like every error on main (chosen by Claude).
 
 ### One full run
 

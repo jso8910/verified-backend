@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *30 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
+- **At most five agents write code, and three review,** until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). Phase A goes first, and [ends with one joint test](decisions.md#order-of-the-work-and-long-tests). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
@@ -94,7 +94,7 @@ Each unit is one subagent and one pull request in each repository that it change
 | 3 | 6. Records and tests of the prover | 2 | verified-backend | Stored proofs, `vb generate` without `--allow-unproved`, automatic changes to correct rules, every input of a toy ISA, splitting into cases, measured times. High effort. |
 | 3 | 7. Finding operations | 3 | verified-backend | Compares every instruction form with every operation, and proves the matches |
 
-- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked before each merge.
+- [Deliberate mistakes in our own code](decisions.md#deliberate-mistakes-in-our-own-code) check the tests: [one full run](decisions.md#one-full-run) in the background once the prover is final, which the phase does not wait for. After that, changed lines are checked for each change, [also after its merge](decisions.md#mistakes-of-authors-and-reviewers).
 - Unit 7 finds only what one instruction does. Sequences belong to the search in step 4.
 - The default timeout is a question for later: the times of unit 6 come first, then a proposal.
 - Two things in existing code must not reach the prover. `Z3EquivalenceManager` ignores some writes to the stack, and the prover must report every write. The random tester skips inputs for which a replacement is undefined, and unit 4 fixes that.
@@ -117,7 +117,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 2 | B5. Runner. **Being built** (branch `runner`) | Starts the agents, counts weighted tokens, pauses at a rate limit, continues, gives an entry to a second agent, and stops at the budget. Small tests with Haiku 5.5 on toymin. | B2 |
 | 2 | B6. `compile` and the benchmark | The tool `compile`, the file that lists the benchmark programs and their kinds, and the hidden half, with a proposal for its two limits | B1, B2, 11 |
 | 3 | B7. Attacks | [The attacks on the harness](decisions.md#attacks-on-the-harness), by an agent that wrote none of it. Also: [what the proof helper added](decisions.md#details-of-the-selection-harness) must not show in earlier attempts | B4, B5, B6 |
-| 3 | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). It counts [refused submissions by reason](decisions.md#refused-submissions-in-the-reports), and accepted rules for each million tokens. | B2, B5 |
+| After the first full run, if it is not ready earlier ([decided](decisions.md#order-of-the-work-and-long-tests)) | B8. Evaluation | Scripts that turn the logs of a run into the breakdown for `docs/runs/`, tested with runs of the scripted client. It also groups [proofs that stayed unknown or needed the helper](decisions.md#facts-and-the-proof-helper), and entries that were given up because of [the limit for frames](decisions.md#legalization). It counts [refused submissions by reason](decisions.md#refused-submissions-in-the-reports), and accepted rules for each million tokens. | B2, B5 |
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 | After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
 | 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
@@ -857,6 +857,19 @@ They hold for new agents. Nobody is interrupted for them.
 
 **Used since 02:05 on 30 December 2026.** vb-advisor compares agents that start after this with earlier ones. Not in git, in `target/agent-tasks`: `rules/all.md` for everybody, `rules/writing.md`, `rules/tests.md` and `rules/review.md` for those who need them, and `section.py`, which prints single sections of a long document.
 
+### The end of phase A, and more agents
+
+Given on 30 December 2026 at 9:49, passed on by vb-advisor. The designer saw all of it explained there, and answered: "yes do all of that." and "also try to find a way to speed up reviews while keeping them thorough".
+
+> 1. Phase A ends with one joint test. The five parts that are left (#38 with the clear errors, narrow conditions, stored proofs, random mixes with #54) and Q210 are joined into one version. It is tested once on all eight ISAs, and this also counts as the final test of phase A. For this one time, changes to the prover may be in the same bundle as the others. Each branch still gets its own review, and no test is dropped. If the joint test fails, the branch that causes it is found, and the others go on without it.
+> 2. More agents, instead of three writers and two reviewers, and instead of the slowdown planned for Thursday at 9:00:
+>    - Until 31 December, 9:00: at most 5 writers and 3 reviewers. The limit of 70 % of this week no longer holds.
+>    - From then until 3 January, 18:00: at most 4 writers and 3 reviewers, up to about 90 % of the new week.
+>    - Only while there is independent work, and while at least 8 GB of memory are available on the laptop.
+>    - What holds after 3 January, 18:00, is not decided. Ask before then.
+> 3. The scripts for the evaluation (B8) may come after the first full run with an LLM, because the log keeps everything.
+> 4. Propose a practice run: Haiku 5.5 on all required entries of toymin, with a small fixed budget. Its results do not count. It shows whether agents understand the instructions, and where they get stuck. Only propose it, with its budget and what must be finished first. The designer starts it in your chat with a message of their own.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1025,6 +1038,9 @@ In the order in which the designer made them, since this work began:
   - Q196: [at most 10 operations with operands that can be swapped](decisions.md#mistakes-found-by-a-review-of-main). Q202: [a limit in dollars for each process](decisions.md#the-runner)
   - Q212: [whole numbers for `select` rules only through steps](decisions.md#proof-timeouts-). Q223: [the form of the steps](harnesses.md#intermediate-steps)
   - Q214: [`wrong` wins over `proved`](decisions.md#stored-proofs). Q218: [giving up because of the limit for frames](decisions.md#legalization). Q220: [the origin of a rule must match the log](decisions.md#a-run-uses-only-its-own-rules)
+- 30 December 2026: [phase A ends with one joint test, more agents until 3 January](decisions.md#order-of-the-work-and-long-tests), B8 may come after the first full run, and Claude proposes a practice run. Passed on by vb-advisor
+- 30 December 2026: [deliberate mistakes can run after a merge](decisions.md#mistakes-of-authors-and-reviewers), and at most five for each review of less critical code. Passed on by vb-advisor
+- 30 December 2026: Q224: [the practice run with Haiku](next-steps.md#stages) may start as soon as both changes that it needs are merged. The designer's own words in the coordinator's chat: "Q224: a. Start the practice run with Haiku 5.5 on toymin with these numbers as soon as both changes are merged."
 
 ## 5. Merged pull requests
 
