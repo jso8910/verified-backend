@@ -41,7 +41,8 @@ pub enum Answer {
     Wrong,
     Unknown,
     Unsupported,
-    /// The rule can never apply, or the prover has a mistake.
+    /// The rule can never apply, or something failed. If random inputs and the solver
+    /// contradict each other, the answer is [`Self::Wrong`].
     Error,
 }
 
@@ -87,8 +88,11 @@ impl Answer {
     /// The file has one word for the method. So it is an error if the two questions about
     /// a rule were proved in different ways, and nothing is stored.
     pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
-        let Ok(decision) = decision else {
-            return Ok(Self::Error);
+        let decision = match decision {
+            Ok(decision) => decision,
+            // One of the two has shown that the rule is wrong, or is wrong itself.
+            Err(error) if prover::is_contradiction(error) => return Ok(Self::Wrong),
+            Err(_) => return Ok(Self::Error),
         };
         Ok(match &decision.answer {
             prover::Answer::Proved => {
@@ -161,14 +165,28 @@ impl Answer {
         }
     }
 
-    /// Which answer the file keeps if a rule was proved again. `_stored` was there before,
-    /// if it was for exactly the same question.
+    /// Which answer the file keeps if a rule was asked again. `stored` was there before, if
+    /// it was for exactly the same question.
     ///
-    /// **Open, not decided (Q214):** what stays if the two contradict each other. Today,
-    /// the new one always replaces the old one, so the next `vb prove` no longer finds the
-    /// contradiction.
-    pub(crate) fn kept(_stored: Option<Self>, new: Self) -> Self {
-        new
+    /// The caller passes no `stored` answer if the rule, the prover, the specification or Z3
+    /// has changed. Until then, `wrong` stays: if somebody overlooks one alarm, the next one
+    /// comes, and no compiler uses the rule. In the same way, `not-sp` stays in a proof. A
+    /// missing answer keeps nothing back.
+    pub(crate) fn kept(stored: Option<Self>, new: Self) -> Self {
+        match (stored, new) {
+            (Some(Self::Wrong), _) => Self::Wrong,
+            (
+                Some(Self::Proved {
+                    stack_pointer: stored @ Some(StackPointer::MustNot),
+                    ..
+                }),
+                Self::Proved { method, .. },
+            ) => Self::Proved {
+                method,
+                stack_pointer: stored,
+            },
+            _ => new,
+        }
     }
 }
 
@@ -401,14 +419,52 @@ mod tests {
         assert!(must_not.contradicts(whole_numbers) && !may.contradicts(whole_numbers));
     }
 
-    /// This is what happens today, and not a decision (Q214).
+    /// The answers after each other, all for the same question.
+    fn kept_after(answers: &[Answer]) -> Answer {
+        let mut answers = answers.iter();
+        let first = Answer::kept(None, *answers.next().unwrap());
+        answers.fold(first, |stored, new| Answer::kept(Some(stored), *new))
+    }
+
     #[test]
-    fn the_new_answer_is_kept() {
-        for new in ALL {
-            assert_eq!(Answer::kept(None, new), new);
-            for stored in ALL {
-                assert_eq!(Answer::kept(Some(stored), new), new);
+    fn wrong_stays() {
+        let [none, may, must_not, no_answer, wrong, ..] = ALL;
+        for other in ALL {
+            assert_eq!(kept_after(&[wrong, other]), wrong, "{other:?}");
+            assert_eq!(kept_after(&[other, wrong]), wrong, "{other:?}");
+            // No answer in between makes anybody forget it.
+            assert_eq!(kept_after(&[wrong, other, none]), wrong, "{other:?}");
+        }
+        for answers in [
+            &[must_not, may][..],
+            &[may, must_not],
+            &[must_not, may, may],
+            &[must_not, no_answer, may],
+        ] {
+            assert_eq!(kept_after(answers), must_not, "{answers:?}");
+        }
+        // The way is that of the last proof.
+        let with = |stack_pointer| Answer::Proved {
+            method: Method::WholeNumbers,
+            stack_pointer,
+        };
+        let kept = kept_after(&[must_not, with(Some(StackPointer::May))]);
+        assert_eq!(kept, with(Some(StackPointer::MustNot)));
+    }
+
+    /// Correct rules must not be refused because an earlier attempt had no answer.
+    #[test]
+    fn a_missing_answer_never_blocks_a_proof() {
+        let [none, may, must_not, no_answer, _, missing @ ..] = ALL;
+        for proof in [none, may, must_not] {
+            for first in missing {
+                assert_eq!(kept_after(&[first, proof]), proof, "{first:?}");
+                assert!(!first.contradicts(proof), "{first:?}");
             }
+        }
+        for proof in [may, must_not] {
+            assert_eq!(kept_after(&[no_answer, proof]), proof);
+            assert!(!no_answer.contradicts(proof));
         }
     }
 }

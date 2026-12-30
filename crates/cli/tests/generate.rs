@@ -110,6 +110,91 @@ fn tests_never_miss_an_answer() {
     .unwrap();
 }
 
+/// One overlooked error must not be enough to use a rule about which two answers
+/// contradict each other. No answer is no contradiction.
+#[test]
+fn a_contradiction_stays_until_something_changes() {
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let directory = write_rules("contradiction", &text);
+    let [rules, proofs] = ["rules", "proofs"].map(|e| directory.join("toymin").with_extension(e));
+    let from = ["--rules", directory.to_str().unwrap()];
+    let prove = |seconds: &str, options: &[&str]| {
+        let file = rules.to_str().unwrap();
+        let output = vb(&[&["prove", "toymin", file, "--seconds", seconds], options].concat());
+        let [text, error] = [output.stdout, output.stderr].map(|o| String::from_utf8(o).unwrap());
+        (output.status.success(), text, error)
+    };
+    let use_them = || generate("contradiction-target", &[&from, &ALLOW[..1]].concat());
+    let read = || fs::read_to_string(&proofs).unwrap();
+    // The file with another answer for `add`.
+    let with = |file: &str, answer: &str| {
+        let is_add = |line: &&str| line.starts_with("add ");
+        let line = file.lines().find(is_add).unwrap();
+        let changed = line.replace("proved bits", answer);
+        assert_ne!(changed, line);
+        file.replace(line, &changed)
+    };
+
+    // A timeout first, for all rules. Then nothing is in the way of the proofs.
+    assert!(!prove("0", &[]).0);
+    assert!(read().contains(" unknown hand-written\n"));
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    let proved = read();
+    for missing in ["unknown", "unsupported", "error"] {
+        fs::write(&proofs, with(&proved, missing)).unwrap();
+        assert!(use_them().is_err());
+        let (is_success, _, error) = prove("60", &[]);
+        assert!(is_success, "{missing}: {error}");
+        assert_eq!(read(), proved);
+        assert!(use_them().is_ok());
+    }
+
+    // It was wrong, and now it is proved. Another rule has no entry yet, and gets one.
+    let wrong = with(&proved, "wrong");
+    let last = wrong.trim_end().rfind('\n').unwrap() + 1;
+    fs::write(&proofs, &wrong[..last]).unwrap();
+    for (seconds, options) in [
+        ("60", &[][..]),
+        ("60", &[]),
+        ("60", &["--again"]),
+        ("60", &["--again"]),
+        // No answer in between does not hide it.
+        ("0", &[]),
+        ("60", &[]),
+    ] {
+        let (is_success, text, error) = prove(seconds, options);
+        assert!(!is_success, "{text}");
+        if seconds == "60" {
+            let add = text.split("\nadd (").nth(1).unwrap();
+            let add: Vec<_> = add.lines().take(2).collect();
+            assert!(add[0].contains(": proved with bits"), "{text}");
+            assert_eq!(add[1], "  this contradicts the stored answer: Wrong");
+            assert!(error.contains("contradict each other: add."), "{error}");
+        }
+        assert_eq!(read(), wrong);
+        let error = use_them().unwrap_err();
+        assert!(
+            error.contains("add: the stored answer is `wrong`"),
+            "{error}"
+        );
+    }
+
+    // A changed prover is asked as if nobody had answered before.
+    let hash = wrong.split(' ').nth(1).unwrap();
+    fs::write(&proofs, wrong.replacen(hash, &"0".repeat(64), 1)).unwrap();
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    assert_eq!(read(), proved);
+    // So is a changed rule.
+    fs::write(&proofs, &wrong).unwrap();
+    let add = "(add $a $b)";
+    fs::write(&rules, text.replacen(add, "(add $b $a)", 1)).unwrap();
+    let (is_success, _, error) = prove("60", &[]);
+    assert!(is_success, "{error}");
+    assert!(use_them().is_ok());
+}
+
 /// From `vb prove` to the generated code. The tests of `crates/proofs` change
 /// everything else that a proof depends on.
 #[test]
@@ -207,7 +292,7 @@ fn needs_a_valid_proof_for_each_rule() {
     let repeated = prove(&["--again"]);
     let error = String::from_utf8(repeated.stderr).unwrap();
     assert!(
-        error.contains("contradict the stored ones: wrong"),
+        error.contains("two answers contradict each other: wrong."),
         "{error}"
     );
     assert_eq!(fs::read_to_string(&proofs).unwrap(), honest);

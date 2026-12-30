@@ -36,7 +36,7 @@ pub struct Proved<'p> {
     pub decision: Option<Result<Decision, String>>,
     pub entry: &'p Entry,
     /// The stored answer, if it was for exactly the same question, and only one of the
-    /// two can be right.
+    /// two can be right. The new one is in `decision`, and `entry` has what the file keeps.
     pub contradicts: Option<Answer>,
 }
 

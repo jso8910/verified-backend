@@ -19,7 +19,11 @@ cd "$(dirname "$0")/.."
 cargo build --quiet --package cli
 vb=$(realpath "${CARGO_TARGET_DIR:-target}/debug/vb")
 logs=target/prove
-rm -rf "$logs" && mkdir -p "$logs"
+mkdir -p "$logs"
+# What this run says. The logs also keep all earlier runs: if an answer contradicts a
+# stored one, the example of a wrong rule is only in the log of the run that found it.
+now=$(mktemp -d "$logs/now.XXXXXX")
+trap 'rm -rf "$now"' EXIT
 shopt -s nullglob
 files=(tests/hand-written-rules/*.rules tests/unproved-rules/*.rules)
 
@@ -27,16 +31,19 @@ prove() {
     local isa
     isa=$(basename "$1" .rules)
     # It also fails for a rule that nobody can prove yet. The tests below know which.
-    "$vb" prove "$isa" "$@" >"$logs/$isa.log" 2>&1 || true
-    echo "$isa: $(grep -E '[0-9]+ proved, ' "$logs/$isa.log" || tail -n 3 "$logs/$isa.log")"
+    "$vb" prove "$isa" "$@" >"$now/$isa.log" 2>&1 || true
+    {
+        echo "== $(date '+%F %T')"
+        cat "$now/$isa.log"
+    } >>"$logs/$isa.log"
+    echo "$isa: $(grep -E '[0-9]+ proved, ' "$now/$isa.log" || tail -n 3 "$now/$isa.log")"
 }
 export -f prove
-export vb logs
+export vb logs now
 printf '%s\n' "${files[@]}" | xargs -P 3 -I {} bash -c 'prove "$@"' _ {} --seconds 60 "$@"
 
-# The files keep only the last answer, so this must not be overlooked (Q214).
-if grep -H 'this contradicts the stored answer' "$logs"/*.log; then
-    echo "The prover has a mistake, or somebody has changed a file by hand." >&2
+if grep -h 'two answers contradict each other' "$now"/*.log; then
+    echo "Both answers are in $logs." >&2
     exit 1
 fi
 cargo test --quiet --package cli --test proofs -- --include-ignored

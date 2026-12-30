@@ -355,6 +355,10 @@ fn only_a_proof_is_stored_as_one() {
         stack_pointer,
     };
     let text = String::new;
+    let contradiction = "a rule that can never apply did, so the random tester or the prover has \
+                         a mistake. Random inputs: 5 passed. Solver: it can never apply";
+    let contradiction = contradiction.to_owned();
+    assert!(prover::is_contradiction(&contradiction));
     for (answer, stored) in [
         (Ok(decision(prover::Answer::Proved, bits)), PROVED),
         (
@@ -379,6 +383,8 @@ fn only_a_proof_is_stored_as_one() {
             Answer::Unsupported,
         ),
         (Err(text()), Answer::Error),
+        (Err(prover::NEVER.into()), Answer::Error),
+        (Err(contradiction), Answer::Wrong),
     ] {
         assert_eq!(Answer::new(&answer), Ok(stored));
     }
@@ -518,6 +524,32 @@ select one_step
             assert_eq!(asked, [true, false, false]);
             assert_eq!(now.unwrap(), file);
         }
+        // "No" was stored, and now "yes" is proved. "No" stays, each time.
+        let mut no = file.clone();
+        no.entries[0].answer = Answer::Proved {
+            method: Method::Bits,
+            stack_pointer: Some(MustNot),
+        };
+        let mut now = no.clone();
+        for _ in 0..2 {
+            let set = parse(model, &rules);
+            let task = Task {
+                set: &set,
+                old: Some(&now),
+                again: true,
+                origin: &Origin::HandWritten,
+                limit: LIMIT,
+            };
+            let mut contradicts = vec![];
+            let next = prove(model, versions.clone(), task, |proved| {
+                contradicts.push(proved.contradicts);
+            });
+            assert_eq!(contradicts, [Some(no.entries[0].answer), None, None]);
+            now = next.unwrap();
+            assert_eq!(now, no);
+        }
+        assert_eq!(marks(&now, HAND_WRITTEN), [MustNot, MustNot, May]);
+
         // Rules without a proof.
         let mut none = file.clone();
         none.entries.clear();

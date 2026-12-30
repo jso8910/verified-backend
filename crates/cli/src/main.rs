@@ -457,6 +457,9 @@ impl Counts {
         println!("{name} ({seconds:.2} s): {answer}{untested}{stack_pointer}");
         if let Some(stored) = contradicts {
             println!("  this contradicts the stored answer: {stored:?}");
+        }
+        let in_itself = matches!(decision, Some(Err(error)) if prover::is_contradiction(error));
+        if in_itself || contradicts.is_some() {
             self.contradictions.push(name.clone());
         }
         self.times.push((time, name.clone()));
@@ -488,7 +491,9 @@ impl Counts {
         if !self.contradictions.is_empty() {
             bail!(
                 "{summary}. The prover has a mistake, or somebody has changed the file with the \
-                 proofs by hand, because these answers contradict the stored ones: {}",
+                 proofs by hand, because two answers contradict each other: {}. The file keeps \
+                 `wrong` or `not-sp` until the rule, the prover, the specification or Z3 \
+                 changes",
                 self.contradictions.join(", ")
             );
         }
