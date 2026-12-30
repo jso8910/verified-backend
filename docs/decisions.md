@@ -129,7 +129,7 @@ Decided on 29 December 2026. Not built. An empty `asm("")` stops the compiler fr
 
 ### C features that are refused
 
-Decided on 29 December 2026. Not built, except for traps, fences and a few others on a branch.
+Decided on 29 December 2026. Built.
 
 - **Mathematics functions become calls to the library function, as `pow` does today:** `modf` and `modff`, which stop every program that calls them today, and those that `-ffast-math` or `-fno-math-errno` turn into operations, such as `sin`, `exp`, `log` and `lround`. The same goes for `__builtin_powi`, `__builtin_frexp`, `fminimum`, `fmaximum` and `canonicalize`, if there is a library function with exactly the same meaning.
 - **A clear error for now:** those without such a function, division and conversion of `_BitInt` with more than 64 bits ([support comes after version 1](next-steps.md#after-version-1), and the error names the reason and the function), `__fp16`, `__builtin_return_address`, `__builtin_frame_address`, `-fstack-protector`, `__clear_cache`, `__builtin_eh_return`, inline assembly with text, and `musttail`.
@@ -490,7 +490,7 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 
 ### Calls with very many arguments
 
-Decided on 29 December 2026. Not built. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
+Decided on 29 December 2026. The clear error is built, and the real solution is not. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
 
 - **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B and before the first full run with an LLM.
 - **Until then, the error is clear:** it names the function, and says that the call has too many arguments on the stack. This belongs to [the internal errors](#internal-errors-of-the-compiler) of phase A, if it is only a small addition there. If it is not, Claude asks.
@@ -626,7 +626,7 @@ LLVM leaves an instruction in a loop, or away from the branch that needs it, if 
 
 ### C features that have no effect
 
-Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Not built.
+Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Built.
 
 - **An error for features that our backend can see, and that have no effect today:** `zero_call_used_regs`, `-mspeculative-load-hardening`, `-fsplit-stack`, `-fsanitize=safe-stack`, `-mregparm`, `-mstack-alignment`, `-mstackrealign`, the attribute `target("...")` and `-fms-hotpatch`. One larger example changed with `-mstackrealign`. The reason is found before the text of its error is written.
 - **A warning for `-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions`,** because some build systems always pass them, also for C.
@@ -642,7 +642,7 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 
 ### Line numbers and debug information
 
-Decided on 29 December 2026. Built, except that errors of later passes name the file. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+Decided on 29 December 2026. Built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
 
 - **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
 - **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
@@ -654,7 +654,7 @@ Decided on 29 December 2026. Built, except that errors of later passes name the 
 
 ### Internal errors of the compiler
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. Built.
 
 - **An internal error is always our mistake,** and never one in the user's program. The text says so, and is the same for all of them. An example:
 
