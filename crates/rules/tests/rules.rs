@@ -1764,6 +1764,10 @@ fn additional_registers_are_those_at_the_same_time() {
         ("SETLR rs=$a\nMOV rd=$dst rs=$a", 1),
         ("SETLR rs=$a\nSETLR rs=$a\nMOVLR rd=$dst", 1),
         ("MOV rd=$t rs=$a\nSETLR rs=$t\nMOV rd=$dst rs=$t", 1),
+        // Without `SETLR`. `$a` is copied to the register of the result before `$t` is
+        // read, so `$t` cannot be there.
+        ("MOV rd=$t rs=$a\nSUB rd=$a -> $dst rs=$t", 1),
+        ("MOV rd=$t rs=$a\nSUB rd=$t -> $dst rs=$a", 0),
         (
             "MOV rd=$t rs=$a\nMOV rd=$u rs=$a\nSETLR rs=$t\nADD rd=$u -> $dst rs=$t",
             2,
