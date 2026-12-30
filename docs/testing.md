@@ -60,7 +60,10 @@ warning, using a comment prefix where the file format requires one. The header
 check reads the first line and reports only filenames for missing warnings. The
 names that a warning may have are in `WARNING_NAMES`, so files can come before the
 specification. It
-checks the fixture directory and checks `docs/unseen-isa` when present.
+checks the fixture directory, and every file that Git has in `docs/unseen-isa`. A
+missing file is a failure. Only if a sparse checkout leaves out the whole folder, as
+on the server, the test prints that these files are not checked. Leaving out some of
+them is a failure.
 
 `.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
 marks their files as binary, so Git prints no content, but still the names of files
