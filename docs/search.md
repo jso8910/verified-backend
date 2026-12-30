@@ -44,7 +44,7 @@ For each pattern, the best candidate is proved first: the one with the smallest 
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
-A candidate that the solver does not decide in time is neither right nor wrong. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
+A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
 ### Saved results
 

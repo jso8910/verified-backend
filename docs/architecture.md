@@ -32,7 +32,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
 | LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | | [Instruction costs](instruction-costs.md) | Approved, not built |
+| Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |

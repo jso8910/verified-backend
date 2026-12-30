@@ -509,6 +509,16 @@ fn is_true(condition: &Number, error: &mut Option<String>) -> bool {
 }
 
 impl<'a> Compiler<'a> {
+    /// The first question to the solver that had no answer, see [`Solver::failure`].
+    pub fn failure(&self) -> Option<String> {
+        self.solver.failure()
+    }
+
+    #[cfg(test)]
+    pub fn set_question_limit(&mut self, limit: std::time::Duration) {
+        self.solver.set_limit(limit);
+    }
+
     pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
         let is_passing = |rule: &&Rule| {
             let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
@@ -524,7 +534,7 @@ impl<'a> Compiler<'a> {
         Ok(Self {
             model,
             rules: prepared.collect::<Result<_, _>>()?,
-            solver: Solver::default(),
+            solver: Solver::new(model),
         })
     }
 
@@ -750,6 +760,7 @@ impl<'a> Compiler<'a> {
             found,
             |constants| rule.applicability(self.model, constants),
             |constants| rule.applies(self.model, constants).unwrap_or(false),
+            &format!("for which constants the rule `{}` applies", rule.name),
         )
     }
 
@@ -762,6 +773,7 @@ impl<'a> Compiler<'a> {
         found: &Match,
         condition: impl FnOnce(&Unknowns) -> Result<Expr, String>,
         holds: impl Fn(&Constants) -> bool,
+        question: &str,
     ) -> Result<[Option<Path>; 2], String> {
         // For known values of the program's constants.
         let holds = |example: &Constants| {
@@ -793,7 +805,7 @@ impl<'a> Compiler<'a> {
             constants.insert(name.clone(), extract(value, 31, 0));
         }
         conditions.push(condition(&constants)?);
-        self.solver.split(path, &all(conditions), holds)
+        self.solver.split(path, &all(conditions), holds, question)
     }
 }
 
@@ -831,7 +843,8 @@ impl Selector<'_> {
             ..Match::default()
         };
         let compiler = self.compiler;
-        compiler.split(path, &found, |_| Ok(bool_const(true)), |_| true)
+        let question = "for which constants the tree meets a condition of the compiler";
+        compiler.split(path, &found, |_| Ok(bool_const(true)), |_| true, question)
     }
 
     fn fail(&mut self, cases: Vec<State>) {
@@ -1226,9 +1239,8 @@ impl Selector<'_> {
                 let Some(input) = out.tied_to.filter(|input| slots[*input] != to) else {
                     continue;
                 };
-                if slots[..prepared.slots.inputs].contains(&to) {
-                    return Err(changes_what_it_reads(prepared));
-                }
+                // `keeps_apart` has refused such registers, because LLVM is told so.
+                assert!(!slots[..prepared.slots.inputs].contains(&to));
                 let value = value_in(slots[input]);
                 outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
                 slots[input] = to;
@@ -1350,18 +1362,27 @@ impl Selector<'_> {
                 .calculated(&unknowns(state.path.example().len()))?
                 .is_valid;
             let holds = |example: &Constants| number.evaluate(example).is_ok();
-            let [_, invalid] = compiler
-                .solver
-                .split(state.path.clone(), &is_valid, holds)?;
+            let question = format!("for which constants the rewrite `{name}` can be calculated");
+            let [_, invalid] =
+                compiler
+                    .solver
+                    .split(state.path.clone(), &is_valid, holds, &question)?;
             if invalid.is_some() {
                 return Err(format!(
                     "`{name}` shifts a number by less than 0 or more than 63"
                 ));
             }
         }
-        let tree = replacement_of(replacement, found)?;
         self.rewrites.push((index, found.constants.clone()));
-        let mut outcome = self.select(&tree, result, state)?;
+        let (shared, failed) = self.share_values(index, replacement, found, state)?;
+        let mut outcome = Outcome {
+            done: vec![],
+            failed,
+        };
+        for (state, found) in shared {
+            let tree = replacement_of(replacement, &found)?;
+            outcome.extend(self.select(&tree, result, state)?);
+        }
         self.rewrites.pop();
         // Another branch or comparison can hide that a rewrite does not work. It is
         // a mistake all the same.
@@ -1370,6 +1391,46 @@ impl Selector<'_> {
             self.fail(std::mem::take(&mut outcome.failed));
         }
         Ok(outcome)
+    }
+
+    /// `RuleSelector::shareValues`: a value that the replacement uses more than once
+    /// is calculated first, in a register of its own. Also returns where this fails.
+    fn share_values(
+        &mut self,
+        index: usize,
+        replacement: &Node,
+        found: &Match,
+        state: State,
+    ) -> Result<(Vec<(State, Match)>, Vec<State>), String> {
+        let slots = &self.compiler.rules[index].slots;
+        let (mut cases, mut failed) = (vec![(state, found.clone())], vec![]);
+        for name in &slots.names[..slots.inputs] {
+            let mut uses = 0;
+            replacement.visit(&mut |node| {
+                uses += usize::from(matches!(node, Node::Register(used) if used == name));
+            });
+            let value = &found.values[name];
+            if uses < 2 || !matches!(**value, Tree::Operation(..)) {
+                continue;
+            }
+            let mut next = vec![];
+            for (mut state, found) in cases {
+                let Some(register) = self.new_register(&mut state) else {
+                    failed.push(state);
+                    continue;
+                };
+                let outcome = self.select(value, Some(register), state)?;
+                failed.extend(outcome.failed);
+                next.extend(outcome.done.into_iter().map(|state| {
+                    let mut found = found.clone();
+                    let register = Rc::new(Tree::Value(register));
+                    found.values.insert(name.clone(), register);
+                    (state, found)
+                }));
+            }
+            cases = next;
+        }
+        Ok((cases, failed))
     }
 }
 

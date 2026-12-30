@@ -36,7 +36,8 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        assert!(errors(&list(model, &all)).is_empty(), "{isa}");
+        let complete = list(model, &all);
+        assert!(errors(&complete).is_empty(), "{complete}");
         for (names, added, expected) in cases {
             let left = format!("{}\n\n{added}\n", without(&all, names));
             assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
@@ -48,55 +49,58 @@ fn check(isa: &str, cases: &[Case]) {
 
 #[test]
 fn core_entries() {
-    let mut cases: Vec<(String, String)> = vec![];
-    for name in ["sub", "and", "or", "shl", "shru", "shrs"] {
-        cases.push((format!("select {name}"), format!("`{name}`")));
-    }
-    let names: Vec<_> = cases.iter().map(|(a, b)| ([&**a], [&**b])).collect();
-    let cases = names.iter().map(|(a, b)| (&a[..], "", &b[..]));
-    let mut cases: Vec<Case> = cases.collect();
-    cases.extend([
-        (
-            &["select symbol"][..],
-            "",
-            &["the address of a symbol", "the address of a far jump"][..],
-        ),
-        (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
-        (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
-        // Rules that need the missing one do not work either.
-        (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
-        // Only one of the rules for a kind of comparison is left out, or all.
-        (&["select branch_eq"], "", &[]),
-        (
-            &["select branch_eq", "select branch_ne"],
-            "",
-            &["a branch on `eq`"],
-        ),
-        (
-            &["select branch_ltu", "select branch_geu"],
-            "",
-            &["a branch on `ltu`"],
-        ),
-        (
-            &["select branch_lts", "select branch_ges"],
-            "",
-            &["a branch on `lts`"],
-        ),
-        // All loads and stores, also those with an offset.
-        (
-            &["select load32", "select load32_offset"],
-            "",
-            &[
-                "`load32`",
-                "loading a register near `r14`",
-                "loading a register near `r13`",
-                "loading the return address near `r14`",
-                "`load32` at any distance from `r14`",
-                "`load32` at any distance from `r13`",
-            ],
-        ),
-    ]);
-    check("toymin", &cases);
+    let select = "`select` on `lts`";
+    check(
+        "toymin",
+        &[
+            // The rewrites `select_by_parts` and `select_shl_by_parts` need these too.
+            (&["select sub"], "", &["`sub`", select]),
+            (&["select and"], "", &["`and`", select]),
+            (&["select shl"], "", &["`shl`", select]),
+            (&["select or"], "", &["`or`"]),
+            (&["select shru"], "", &["`shru`"]),
+            (&["select shrs"], "", &["`shrs`"]),
+            (
+                &["select symbol"],
+                "",
+                &["the address of a symbol", "the address of a far jump"],
+            ),
+            (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
+            (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
+            // Rules that need the missing one do not work either.
+            (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
+            // Only one of the rules for a kind of comparison is left out, or all.
+            (&["select branch_eq"], "", &[]),
+            (
+                &["select branch_eq", "select branch_ne"],
+                "",
+                &["a branch on `eq`"],
+            ),
+            (
+                &["select branch_ltu", "select branch_geu"],
+                "",
+                &["a branch on `ltu`"],
+            ),
+            (
+                &["select branch_lts", "select branch_ges"],
+                "",
+                &["a branch on `lts`"],
+            ),
+            // All loads and stores, also those with an offset.
+            (
+                &["select load32", "select load32_offset"],
+                "",
+                &[
+                    "`load32`",
+                    "loading a register near `r14`",
+                    "loading a register near `r13`",
+                    "loading the return address near `r14`",
+                    "`load32` at any distance from `r14`",
+                    "`load32` at any distance from `r13`",
+                ],
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -522,4 +526,24 @@ fn json() {
                  smallest number by -1";
     let divide = instruction(&print("or1k"), "DIV").unwrap();
     assert_eq!(divide, (true, cases.into()));
+}
+
+/// The limit for one question to the solver is an option of every command. The
+/// error names the instruction.
+#[test]
+fn the_time_for_a_question_can_run_out() {
+    let ask = |seconds: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        let output = command.args(["model", "toymin", "--question-seconds"]);
+        let output = output.args(seconds).output().unwrap();
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let error = ask(&["0"]);
+    assert!(error.contains("ran out after 0 seconds"), "{error}");
+    assert!(error.contains("whether this always holds for `"), "{error}");
+    assert_eq!(ask(&["60"]), "");
+    for wrong in [&[][..], &["soon"]] {
+        let error = ask(wrong);
+        assert!(error.contains("must be whole seconds"), "{error}");
+    }
 }

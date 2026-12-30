@@ -130,8 +130,9 @@ impl<'a> Form<'a> {
         let distinct = distinct.filter(|pair| pair.iter().all(|i| used.contains(i)));
         let distinct = distinct.map(|&[a, b]| negate(equal(self.raw(a), self.raw(b))));
         let allowed: Vec<_> = allowed.chain(distinct).collect();
+        let name = &self.syntax.form.name;
         let context = self.context;
-        context.implies(premises, &allowed, conclusion, &self.samples)
+        context.implies(name, premises, &allowed, conclusion, &self.samples)
     }
 
     pub fn possible(&self, conditions: &[Expr]) -> Result<bool, String> {
@@ -1137,7 +1138,7 @@ mod tests {
         const BITS: usize = 2;
         let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let context = Context::new(&machine, &abi);
+        let context = Context::new(&machine, &abi, model.question_limit);
         let mut forms = model.syntax.forms.iter();
         let add = forms.find(|form| form.form.name == "ADD").unwrap();
         let word = |bits: &[Bit]| {
@@ -1224,7 +1225,7 @@ mod tests {
     fn an_encoding_can_rule_out_an_effect() {
         let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let context = Context::new(&machine, &abi);
+        let context = Context::new(&machine, &abi, model.question_limit);
         let mut forms = model.syntax.forms.iter();
         let mut add = forms.find(|form| form.form.name == "ADD").unwrap().clone();
         let is_odd = equal(extract(register_field("rs1"), 0, 0), constant(1, 1));

@@ -26,6 +26,7 @@
 - [Embench](https://github.com/embench/embench-iot), GPL-3.0-or-later, by Embecosm, the University of Bristol and others. The tests download and run it, and this repository contains none of it. Claude wrote the small C library for it in [tests/embench](../tests/embench).
 - [QEMU](https://www.qemu.org), GPL-2.0, runs test programs if it is installed. It is an independent check of the ISA specifications.
 - [TrueBit's Lanai interpreter](https://github.com/TrueBitProject/lanai), revision af91efbfb38880c0d5a93918ff66ad6a3cefb51b, no license. It ran once, only locally, [to compare single instructions](trust.md#lanai-forms-that-are-not-checked-independently), and was removed again. None of its code is in our repositories. Which description of Lanai its authors used is not known.
+- Gemini Neon (High), through the agy command-line tool, compared [154 instruction forms of Lanai](trust.md#lanai-forms-that-are-not-checked-independently) with Google's manual. No text of it is included.
 
 Background only, nothing copied:
 
