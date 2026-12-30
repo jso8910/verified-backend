@@ -24,6 +24,39 @@ struct Block<'a> {
     open: BTreeMap<&'a str, (&'a str, bool)>,
 }
 
+/// What an instruction does after it has read its operands.
+struct Effects<'a> {
+    line: &'a str,
+    /// The compiler's own jumps and calls are no rules.
+    is_rule: bool,
+    /// A call can change every flag.
+    is_call: bool,
+    /// The flags that it writes, and whether they are marked as dead.
+    writes: Vec<(&'a str, bool)>,
+}
+
+impl<'a> Block<'a> {
+    fn apply(&mut self, effects: Effects<'a>, problems: &mut Vec<String>) {
+        if effects.is_call {
+            self.valued.clear();
+            for (register, (write, is_dead)) in std::mem::take(&mut self.open) {
+                if !is_dead {
+                    problems.push(format!("nobody reads {register}: {}", write.trim()));
+                }
+            }
+        }
+        for (register, is_dead) in effects.writes {
+            self.valued.insert(register);
+            if let Some((write, false)) = self.open.remove(register) {
+                problems.push(format!("nobody reads {register}: {}", write.trim()));
+            }
+            if effects.is_rule {
+                self.open.insert(register, (effects.line, is_dead));
+            }
+        }
+    }
+}
+
 /// The number of the block that a text such as `%bb.2(0x40000000)` begins with.
 fn block_number(text: &str) -> Option<&str> {
     let number = text.trim_start_matches('%').strip_prefix("bb.")?;
@@ -91,6 +124,8 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
     let flags: BTreeSet<&str> = flags.map(|(name, _)| &**name).collect();
     let mut problems = vec![];
     let mut blocks: Vec<Block> = vec![];
+    // A jump or call whose delay slot comes next, in braces.
+    let mut waiting: Option<Effects> = None;
     for line in printed.lines().chain(["# End"]) {
         if line.starts_with("# ") {
             wrong_ends(&blocks, &flags, &mut problems);
@@ -114,6 +149,13 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
         if let Some(others) = line.trim().strip_prefix("successors: ") {
             let others = others.split(", ").filter_map(block_number);
             block.successors.extend(others);
+            continue;
+        }
+        if line.trim() == "}" {
+            // The instruction in the delay slot ran before the jump or call took effect.
+            if let Some(effects) = waiting.take() {
+                block.apply(effects, &mut problems);
+            }
             continue;
         }
         // Without the memory that it accesses.
@@ -161,24 +203,17 @@ pub fn wrong_marks(abi: &Abi, printed: &str) -> Vec<String> {
                 problems.push(format!("{} reads {register} without a value", line.trim()));
             }
         }
-        // A call can change every flag. The mask names the registers that it keeps.
-        if text.contains("<regmask ") {
-            block.valued.clear();
-            for (register, (write, is_dead)) in std::mem::take(&mut block.open) {
-                if !is_dead {
-                    problems.push(format!("nobody reads {register}: {}", write.trim()));
-                }
-            }
-        }
-        for (register, is_dead) in writes {
-            block.valued.insert(register);
-            if let Some((write, false)) = block.open.remove(register) {
-                problems.push(format!("nobody reads {register}: {}", write.trim()));
-            }
-            // The compiler's own jumps and calls are no rules.
-            if is_rule {
-                block.open.insert(register, (line, is_dead));
-            }
+        let effects = Effects {
+            line,
+            is_rule,
+            // The mask names the registers that the call keeps.
+            is_call: text.contains("<regmask "),
+            writes,
+        };
+        if line.ends_with(" {") {
+            waiting = Some(effects);
+        } else {
+            block.apply(effects, &mut problems);
         }
     }
     problems
@@ -288,6 +323,15 @@ fn wrong_marks_are_found() {
     assert_eq!(count(&[all_dead, call.clone()]), 0);
     assert_eq!(count(&[right.clone(), call.clone()]), 1);
     assert_eq!(count(&[right.clone(), call.clone(), branch.clone()]), 2);
+    // But an instruction in the call's delay slot still reads it.
+    let slot = |instruction: &str| format!("{call} {{\n    {instruction}\n  }}");
+    let filled = slot(&branch);
+    assert_eq!(count(&[right.clone(), filled.clone()]), 0);
+    assert_eq!(count(std::slice::from_ref(&filled)), 1);
+    assert_eq!(count(&[right.clone(), slot("NOP")]), 1);
+    // What it writes is gone after the call.
+    assert_eq!(count(&[slot(&right)]), 1);
+    assert_eq!(count(&[slot(&right), branch.clone()]), 2);
     // A live-in neither, and the first block cannot have one.
     let live = "liveins: $r_flag_z".to_string();
     assert_eq!(count(&[live.clone(), branch.clone()]), 1);
