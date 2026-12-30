@@ -638,7 +638,7 @@ Decided on 29 December 2026. Not built.
 
 ### Registers that nobody reads
 
-Decided on 29 December 2026 (Q169, passed on by vb-advisor). Not built. A step of its own, before the new order of the rules.
+Decided on 29 December 2026 (Q169, passed on by vb-advisor). Built. A step of its own, before the new order of the rules.
 
 LLVM leaves an instruction in a loop, or away from the branch that needs it, if it writes a fixed register such as a flag and nothing says that nobody reads this value. So the compiler says it:
 
