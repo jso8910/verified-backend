@@ -249,4 +249,38 @@ If nothing changed that a proof depends on, a rule can't be `wrong` once and `pr
 
 `error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
 
-The next one is Q215.
+### Q215. Who sees which way proved a rule, and how long it took?
+
+**1. In the harness.** This is needed before the next run with a real LLM. [#49](https://github.com/jso8910/verified-backend/pull/49) lets the prover try whole numbers after bits. You decided that [the answer says which way worked, and how long each took](decisions.md#proof-timeouts-). `vb prove` does. The harness doesn't yet: its log has only one time for each proof, and no method. But a comment in the log's code says that an agent must not see the time, because it would show whether an answer was already stored. So both can't hold for agents. The review found this, and the coordinator read the code.
+
+- **a) The method and both times go only into the log. Recommended.** The analysis of a run needs them. An agent can do nothing with them, because it can't choose the method until [intermediate steps](harnesses.md#intermediate-steps) are built.
+- **b) Also the method without times in the agent's answer.**
+- **c) Neither for now.** It stays in the documents as not built.
+
+**2. A higher limit in one test.** `prints_an_answer_for_every_rule` gives 1 second to a rule that bits can't prove, and then 1 second to whole numbers. It failed once on a busy computer, and passed alone. Both proofs that must succeed need less than 0.1 s.
+
+- **a) 5 seconds. Recommended.** The test takes 4 seconds longer. The first way must run out of time in this test, so the time is always used up.
+- **b) Keep 1 second,** and repeat the test when it fails.
+
+### Q216. May a rule use the register with the return address for a value in between?
+
+Nothing waits for this. No hand-written rule does it, but an LLM could submit one.
+
+An example is a rule for toyshort that puts `$a` into `lr`, reads it from there, and goes on. The rule check and `vb generate` accept it, because a call may change this register anyway. But a compiler with such a rule stops at every function where another instruction reads this register: "an instruction reads R_LR, which other instructions can change before". So no program becomes wrong, but some don't compile. The reviewer of [#48](https://github.com/jso8910/verified-backend/pull/48) saw it for `__adddf3`, the addition of two `double`. The coordinator read the code that checks this, but did not repeat the test.
+
+- **a) The rule check refuses such a rule, with the reason. Recommended.** The LLM hears it at once, and one bad rule can't stop programs that don't even use it.
+- **b) The compiler saves the return address in functions that use such a rule,** and checks only these. Then the rule works, but these functions need more stack and time. This is only useful for an ISA with very few registers.
+- **c) Leave it.** It is safe, but the error comes only when somebody compiles a program.
+
+### Q217. Does the random tester also refuse a rule that is right only as one pseudo-instruction?
+
+The merge of `random-tester` needs this, probably in a few hours. The work goes on until then.
+
+The compiler inserts a rule in one of two ways. Usually, its instructions are separate, and LLVM can give each one new registers. If they pass a value in flags or in a fixed register, they stay together as one pseudo-instruction, and each value keeps its register. Some rules are right only in the second way. The prover asks about both ways for every rule, and refuses such a rule. But the generator could change, so the page about register choices says that a rule should be right for both.
+
+[You decided](decisions.md#the-random-tester-and-the-choice-of-registers) that the tester refuses all known kinds of wrong rules. Of the 11 rules in the prover's test for this, two are such rules. No program is wrong because of them today.
+
+- **a) Yes, the tester tries both ways for every `select` rule, like the prover. Recommended.** Then it is a second opinion on everything that the prover claims. Measured by the author: it refuses all 11 then, and none of the 636 hand-written rules, with 1,000 inputs each. The time stays the same.
+- **b) No, it tries only the way that the compiler uses today.** Then a mistake of the prover in the other way is not noticed, and two of the 11 stay a known gap of the tester.
+
+The next one is Q218.
