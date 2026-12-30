@@ -27,6 +27,7 @@ model.workspace = true
 prover.workspace = true
 rules.workspace = true
 runner.workspace = true
+search.workspace = true
 serde_json.workspace = true
 server.workspace = true
 toy-isas.workspace = true

@@ -395,7 +395,8 @@ impl<'m> Rules<'m> {
                 |error| NotAgain::Unproved(format!("line {} of the log: {error}", line.number + 1));
             let mut added = vec![];
             for text in &change.added {
-                let parts = RuleSet::split(model, text).map_err(explain)?;
+                let parts = RuleSet::split(model, text);
+                let parts = parts.map_err(|why| explain(why.into()))?;
                 let parts = parts.into_iter();
                 added.extend(parts.map(|(text, rule)| (rule.name, text, change.call)));
             }

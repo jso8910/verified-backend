@@ -609,9 +609,9 @@ impl<'a> Compiler<'a> {
         self.solver.failure()
     }
 
-    #[cfg(test)]
-    pub fn fail(&self, failure: Failure) {
-        self.solver.fail(failure);
+    /// See [`Solver::fail`].
+    pub fn fail(&self, failure: Failure) -> String {
+        self.solver.fail(failure)
     }
 
     #[cfg(test)]

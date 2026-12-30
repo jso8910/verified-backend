@@ -1,8 +1,10 @@
 //! `vb list` prints the names of the known ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
-//! `vb work-list <isa> <file> [--json]` prints what the rules cover and what they do
-//! not.
+//! `vb find-operations <isa> [--seconds <limit>]` compares every instruction with every
+//! operation, and prints the matches as proved rules. The limit is for one proof.
+//! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
+//! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
 //! correct for all inputs. The limit is for one rule.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
@@ -42,7 +44,8 @@ use run::Options;
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
-    vb work-list <isa> <file> [--json]\n       \
+    vb find-operations <isa> [--seconds <limit>]\n       \
+    vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
@@ -72,12 +75,31 @@ fn main() -> Result<()> {
         ["check-rules", isa, file] => with_model_within(isa, question_limit, |model, _| {
             check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
         }),
-        ["work-list", isa, file] => {
-            print_work_list(isa, file, question_limit, |list| Ok(list.to_string()))
+        ["find-operations", isa, ref options @ ..] => {
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{USAGE}"),
+            };
+            with_model_within(isa, question_limit, |model, _| {
+                let found =
+                    search::find(model, limit).map_err(|error| anyhow!("{isa}: {error}"))?;
+                write!(std::io::stdout(), "{found}")?;
+                Ok(())
+            })
         }
-        ["work-list", isa, file, "--json"] => print_work_list(isa, file, question_limit, |list| {
-            Ok(serde_json::to_string_pretty(list)? + "\n")
-        }),
+        ["work-list", isa, file, ref options @ ..] => {
+            let (options, is_json) = match options {
+                [options @ .., "--json"] => (options, true),
+                _ => (options, false),
+            };
+            let limit = match options {
+                [] => None,
+                ["--seconds", limit] => Some(seconds(limit)?),
+                _ => bail!("{USAGE}"),
+            };
+            print_work_list(isa, file, question_limit, limit, is_json)
+        }
         ["prove", isa, file, "--seconds", limit] => {
             let limit = seconds(limit)?;
             with_model_within(isa, question_limit, |model, _| {
@@ -156,11 +178,13 @@ fn read(file: &str) -> Result<String> {
     fs::read_to_string(file).with_context(|| format!("cannot read {file}"))
 }
 
+/// Searches for single instructions first if there is a limit for each proof.
 fn print_work_list(
     isa: &str,
     file: &str,
     question_limit: Duration,
-    print: impl Fn(&WorkList) -> Result<String>,
+    limit: Option<Duration>,
+    is_json: bool,
 ) -> Result<()> {
     with_model_within(isa, question_limit, |model, _| {
         let text = read(file)?;
@@ -168,8 +192,17 @@ fn print_work_list(
             prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             work_list(model, &rules)
         });
-        let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
-        std::io::stdout().write_all(print(&list)?.as_bytes())?;
+        let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
+        if let Some(limit) = limit {
+            let found = search::find(model, limit);
+            let added = found.and_then(|found| found.add_to(model, &mut list));
+            added.map_err(|error| anyhow!("{isa}: {error}"))?;
+        }
+        let text = match is_json {
+            true => serde_json::to_string_pretty(&list)? + "\n",
+            false => list.to_string(),
+        };
+        std::io::stdout().write_all(text.as_bytes())?;
         Ok(())
     })
 }
