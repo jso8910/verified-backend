@@ -84,4 +84,14 @@ For a rule with a condition such as `c == 16`, the tester first tries inputs nea
 
 **Recommendation:** b. The 1,000 passed inputs near the numbers stay, and the proof decides anyway.
 
-The next one is Q257.
+### Q257: may a rule calculate a number inside the name of an operand?
+
+**Waits for it:** nothing now. It is needed before a run uses the larger patterns of the search on ARM.
+
+On ARM, `add` can shift its second operand first: `add r0, r1, r2, lsl #5`. In our specification, the kind of the shift and its distance are one operand, whose names are texts such as `lsl #5`. A rule can calculate such a name only if all of it is a number ([rules](rules.md)). So `(add $a (shl $b #c))` cannot be one rule, and the search writes one for each distance. About 1,980 of the 2,063 larger patterns that it found on ARM are of this kind, and 2,062 of them were proved (measured by the author with unfinished code). ARM has 98 hand-written rules.
+
+**Options:** (a) Keep it: 31 rules for each operation and kind of shift. No trusted code changes, but the rule file gets large, and nobody has measured what that does to the size and speed of the compiler. An LLM that wants such a rule has to write 31. (b) A name can have a calculated number in it, such as `shift="lsl #{c}"`. That needs about 64 rules instead of 1,980, but changes the notation, the rule check, the prover and the generated C++. (c) The specification splits this operand into kind and distance.
+
+**Recommendation:** a for the search now, and b as a unit of its own before the first run that uses these rules. It changes the prover, so it gets a strict review.
+
+The next one is Q258.
