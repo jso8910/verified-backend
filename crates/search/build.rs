@@ -4,18 +4,23 @@
 mod files;
 
 use std::{
-    env, fs, io,
+    env,
+    error::Error,
+    fs,
     path::{Path, PathBuf},
 };
 
 use files::FILES;
 
-fn main() -> io::Result<()> {
+fn main() -> Result<(), Box<dyn Error>> {
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("Cargo sets it")).join("../..");
     let hash = source_hash::for_build_script(&root, &FILES.map(PathBuf::from))?;
     println!("cargo::rustc-env=VB_TOOL={hash}");
     let lock = fs::read_to_string(root.join("Cargo.lock"))?;
-    let specification = specification(&lock).unwrap_or_default();
+    // What is in a folder can change, so there is no version if one replaces a crate.
+    let is_replaced = source_hash::replaced::for_build_script(&root.canonicalize()?)?;
+    let specification = specification(&lock).filter(|_| !is_replaced);
+    let specification = specification.unwrap_or_default();
     println!("cargo::rustc-env=VB_SPECIFICATION={specification}");
     Ok(())
 }

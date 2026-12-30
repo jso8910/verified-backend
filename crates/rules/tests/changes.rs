@@ -19,9 +19,10 @@ use isa_spec::syntax::ResolvedForm;
 use model::TargetModel;
 use prover::{Answer, NEVER};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, check,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet,
     number::{Number, NumberOperator},
     operation::{OPERATIONS, Operation},
+    refusal,
     test::{Failure, SEED},
 };
 
@@ -283,7 +284,9 @@ impl Outcome {
 }
 
 fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
-    if check(model, changed).is_err() {
+    // An error would be a question without an answer, which is no refusal.
+    let refusal = refusal(model, changed).expect(&changed.name);
+    if refusal.is_some() {
         return Outcome::new(["not run", "refused before"], [Duration::ZERO; 2], None);
     }
     let both = match both(model, changed, RUNS, LIMIT) {
