@@ -283,4 +283,16 @@ The compiler inserts a rule in one of two ways. Usually, its instructions are se
 - **a) Yes, the tester tries both ways for every `select` rule, like the prover. Recommended.** Then it is a second opinion on everything that the prover claims. Measured by the author: it refuses all 11 then, and none of the 636 hand-written rules, with 1,000 inputs each. The time stays the same.
 - **b) No, it tries only the way that the compiler uses today.** Then a mistake of the prover in the other way is not noticed, and two of the 11 stay a known gap of the tester.
 
-The next one is Q218.
+### Q218. How does a run record that an agent gave up because of the limit for frames?
+
+This is needed before the first full run with an LLM.
+
+[You decided](decisions.md#legalization) that rules for stack frames need at most three new values at once, and that the report of a run says if an entry was given up because of this. Today an agent gives up with `report_problem`, the kind `giving_up` and a free text. The instructions ask it to name this limit there. So a script can't count these cases reliably. (Read in the code by the author of `frame-values`, checked by the coordinator.)
+
+- **a) A new kind, `too_many_values`, which is also a way to give up. Recommended.** The agent chooses it. It also counts agents that never submitted such a rule, because they already knew the limit. The description of the tool and the instructions get one more line.
+- **b) The server decides:** when an agent gives up, the log says whether this limit is the entry's problem at that moment. Agents see nothing new, but the server misses agents that never submitted such a rule.
+- **c) Both.** Then the evaluation can compare them.
+
+**What the coordinator took from your decision:** a value that is in the register of the rule's own result for a while counts as a new value too. The compiler could probably handle a load with four then, so this refuses a few rules that would work. If you want to allow them, say so.
+
+The next one is Q219.
