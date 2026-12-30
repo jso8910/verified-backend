@@ -8,7 +8,7 @@ use isa_spec::{
     machine::{Endianness, word_to_bits},
     semantic_matching::BitWord,
 };
-use model::{TargetModel, Write};
+use model::{TargetModel, Write, places::selector};
 use rand::{SeedableRng, rngs::StdRng};
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
     number::Constants,
     registers::{Assignment, Registers},
     select::{operand_value, placeholder},
-    test::{SEED, register, selector},
+    test::{SEED, register},
 };
 
 /// The state before an instruction, as far as the rule alone decides it.

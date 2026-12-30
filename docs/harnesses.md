@@ -104,6 +104,7 @@ A rule is named by its name and a number, which is the line of the call that add
 **What is missing,** besides the other two tools:
 
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
+- A run does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer.
@@ -129,7 +130,7 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **There are no sessions.** Each request stands for itself, so an agent whose process starts again can go on at once.
 - **A long call sends progress at once, and then every 20 seconds.** According to its documentation, Claude Code needs a first response within 60 seconds, and gives up after 5 minutes without progress. Tested on 29 December 2026 with version 2.1.358 and Haiku 5.5: it waited for a call of 6 minutes with progress, and for one that was silent for 70 seconds, with the time limit that the configuration sets.
 - **The descriptions of the tools and their arguments** are in `crates/harness/src/tools.rs`. A test checks that each is shorter than the 4096 characters that Claude Code shows.
-- **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026).
+- **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026). The field `search` adds about 9,000 to `work_list` on toymin (30 December 2026).
 
 `vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends.
 
@@ -145,7 +146,7 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 | `wrong`, `unknown`, `unsupported`, `proof_error` | What [the prover](prover.md) says about a rule. `unknown` usually means that the time was not enough. |
 | `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
 | `rule_set` | `vb generate` refuses the rules together for another reason |
-| `no_answer` | The time was not enough to say what the rules cover together. This says nothing about the rules. If the solver fails for another reason, it is `tool_failed`. |
+| `no_answer` | The time was not enough to say what the rules cover together. This says nothing about the rules. If the solver fails for another reason, or the specification of an instruction does not say what the check needs to know, it is `tool_failed`. |
 | `breaks`, `uncovers` | An entry would break, or rewrites would surely lead back to each other. An entry that was covered would be open or undecided. |
 | `names` | The name of a new rule is taken, or a rule is replaced twice |
 | `not_yours` | The rule is for none of the entries of the agent |

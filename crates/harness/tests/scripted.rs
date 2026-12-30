@@ -1180,7 +1180,8 @@ fn a_run_continues_after_it_was_killed() {
     let run = start_alone(model, &folder);
     let mut before = names(&run);
     drop(run);
-    for more in [1, 700, 5000, 20_000, 33_333] {
+    // The first answer has about 36,000 bytes. Only the last one is after it.
+    for more in [1, 700, 5000, 20_000, 33_333, 45_000] {
         let size = || fs::metadata(log(&folder)).unwrap().len();
         let enough = size() + more;
         let mut child = Command::new(env::current_exe().unwrap())

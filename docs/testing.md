@@ -48,7 +48,7 @@ before the command runs.
 
 Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
 can open a marked target. New commands start in the public dispatcher.
-`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it.
+`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
 `generate` refuses a request that includes a marked target before it writes
 any files. The public end-to-end script builds `vb` and then refuses marked
 targets before it compares models, builds LLVM, or runs tests. Errors of this
