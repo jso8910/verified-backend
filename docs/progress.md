@@ -14,6 +14,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
 - **[The practice run with Haiku](harnesses.md#the-practice-run) is done** (30 December 2026, 13:03, Q224): all 54 required entries of `toymin` are covered, for 5.3 cents, and the compiler with these rules passes `mc`. Its log and rules are in `~/Research/compiler/vb-runs/practice-1` on the designer's computer. Another run needs the designer's own message. [Six small changes](decisions.md#details-of-the-selection-harness) follow from it (Q258).
+- **The coordinator's session is restarted** on 30 December 2026, about 16:00, as the designer asked, so that a smaller limit for summaries takes effect. No agent runs then. Each left a file `next-steps/handover-ID.md` in `target/agent-tasks`, and `after-restart.md` there says in which order the work goes on.
 - **The next goal is [the run with only the search](decisions.md#the-search-inside-a-run),** without an LLM. It needs the search for pairs and larger patterns (`pair-search-join-4`, in review, and joined with main again), and the command `vb run search` (`search-in-run`). Then the coordinator proposes it with measured times, and the designer starts it.
 - **Before the first full run with an LLM,** also: the changes from the practice run ([#70](https://github.com/jso8910/verified-backend/pull/70), in review), `compile`, which needs [the benchmark list](https://github.com/jso8910/verified-backend/pull/74) and the second half of B1 (`trial-build`), agents that get only what the search leaves open, [the hidden half](decisions.md#test-programs), and missing tests for the budget.
 - **Also being built:** unknown values and cases in proofs (`proof-unknown`), a faster work list ([#72](https://github.com/jso8910/verified-backend/pull/72), in review), and a correction for a branch that does not reach its target on ARM, found with an artificially small reach (`branch-reach`).
@@ -140,10 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q272](questions.md#q272-four-details-of-the-changes-from-the-practice-run-and-the-words-nothing-fits) | Points 1 to 4: the merge of #70, so the next run with an LLM. Point 5: the merge of the search, so the run with only the search |
-| [Q273](questions.md#q273-what-counts-as-floating-point-a-correction-of-q271) | The merge of #74, so `compile` and the first full run. Not the run with only the search |
+None is open.
 
 ## 3. Instructions
 
@@ -1091,6 +1089,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
 - 30 December 2026: Q268 to Q270, all as recommended: [the search inside a run](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "yes all good" (Q268, Q269) and "all parts are good" (Q270). vb-advisor told the designer that point 1 of Q270 changes an earlier decision: all found rules stay, not only the cheapest for each entry.
 - 30 December 2026: Q271, a for all five points: [which programs count, and how the hidden half is chosen](decisions.md#test-programs), with two additions by vb-advisor that the designer saw. Also the plan for [a trial of a stochastic search](decisions.md#the-search-inside-a-run), an idea of the designer. About both, passed on by vb-advisor: "sure all sounds good"
+- 30 December 2026: Q272, 1 b and a for the others: [four details after the practice run](decisions.md#details-of-the-selection-harness), and what "nothing fits" means. Q273 a: [what counts as floating point](decisions.md#test-programs), which corrects Q271, because that question left out a fact. Passed on by vb-advisor: "Qs sound good"
 
 ## 5. Merged pull requests
 
