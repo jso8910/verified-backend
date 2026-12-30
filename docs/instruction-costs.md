@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool can calculate the cost of a rule, but [the order of the rules](decisions.md#rules-that-change-less) does not use it yet. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool calculates the cost of a rule, and [the order of the rules](instruction-selection.md#applying-rules) uses it. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 

@@ -984,6 +984,39 @@ mod tests {
         assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
     }
 
+    /// The work list predicts what the compiler chooses, so both need one order.
+    #[test]
+    fn the_table_has_the_order_of_the_work_list() {
+        let mut toys = toy_isas::all().into_iter();
+        let toy = toys.find(|(machine, _)| machine.name == "toyflags");
+        let (machine, abi) = toy.unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = include_str!("../../../tests/unproved-rules/toyflags.rules");
+        // The last one wins, because it needs fewer cycles.
+        let twice = "select twice\n  (add (add $a $a) $b)\n  ADD rd=$t ra=$a rb=$a\n  \
+                     ADD rd=$u ra=$t rb=$b\n  ADD rd=$dst ra=$u rb=$t\n";
+        let once = "select once\n  (add (add $a $a) $b)\n  ADD rd=$t ra=$a rb=$a\n  \
+                    ADD rd=$dst ra=$t rb=$b\n";
+        let rules = format!("{rules}\n\n{twice}\n\n{once}");
+        let rules = RuleSet::parse(&model, &rules).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.inc").unwrap();
+        let table = text
+            .lines()
+            .find(|line| line.starts_with("constexpr Rule "));
+        let table = table.unwrap();
+
+        let compiler = rules::compiler::Compiler::new(&model, &rules).unwrap();
+        let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
+        let place = |name: &str| names.iter().position(|other| *other == name);
+        assert!(place("once") < place("twice"), "{names:?}");
+        let places = names
+            .iter()
+            .map(|name| table.find(&format!("{{\"{name}\", ")));
+        let places = places.collect::<Option<Vec<_>>>().expect("all are there");
+        assert!(places.is_sorted(), "{names:?}\n{table}");
+    }
+
     /// The compiler marks these as dead. The branch reads only one of four flags.
     #[test]
     fn unread_registers_are_in_the_table() {

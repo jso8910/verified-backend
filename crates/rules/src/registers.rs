@@ -262,28 +262,26 @@ impl Registers {
     }
 
     /// How many registers the rule needs at the same time besides its operands, its
-    /// result and flags. A value can take the register of the result, of another
-    /// value or of a fixed register that the rule overwrites, if nothing keeps the
-    /// two apart. It cannot take that of an operand, because nobody knows here
-    /// whether the program needs the operand again.
+    /// result and flags, with one for each fixed register that it overwrites. A
+    /// value can take the place of the one before, in the same register, and be in
+    /// the result's before that is written. It cannot take the register of an
+    /// operand, because the program may need the operand again.
     pub fn additional(&self, model: &TargetModel, rule: &Rule) -> usize {
-        let fixed = |register| Shared {
-            places: vec![Place::Fixed(register)],
-            candidates: vec![register],
-        };
         let in_between = self.values.iter().filter(|value| !value.is_input);
         let (result, values): (Vec<_>, Vec<_>) = in_between.partition(|v| v.name == RESULT);
         let mut shared: Vec<_> = result.into_iter().map(Shared::new).collect();
-        shared.extend(rule.into.map(fixed));
-        let given = shared.len();
-        let changed = rule.changes(model).into_iter();
-        shared.extend(changed.filter(|register| register.width != 1).map(fixed));
+        shared.extend(rule.into.map(|register| Shared {
+            places: vec![Place::Fixed(register)],
+            candidates: vec![register],
+        }));
+        let results = shared.len();
 
         let conditions: Vec<_> = self.conditions().collect();
         // With a register of its own for each value.
-        let mut fewest = shared.len() + values.len();
+        let mut fewest = results + values.len();
         share(&conditions, &values, &mut shared, &mut fewest);
-        fewest - given
+        let changed = rule.changes(model).into_iter();
+        fewest - results + changed.filter(|register| register.width != 1).count()
     }
 
     /// A random choice. Values share a register where that is possible more

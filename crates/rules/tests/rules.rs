@@ -1613,3 +1613,157 @@ fn the_cost_of_a_factor_that_the_rule_calculates() {
         assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
     }
 }
+
+/// The names of the rules in the order in which the compiler tries them.
+fn order(model: &TargetModel, text: &str) -> Vec<String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let order = rules.by_priority(model).unwrap().into_iter();
+    order.map(|rule| rule.name.clone()).collect()
+}
+
+/// For each criterion, the first rule wins only because of it: the next criterion
+/// says the opposite, and so does the order of the file.
+#[test]
+fn each_criterion_goes_before_the_next_one() {
+    let multiply = "MUL rd=$t rm=$a rs=$b\nADD_R rd=$dst rn=$t rm=$b";
+    let long = "UMULL rdlo=$t rdhi=$dst rm=$a rs=$b";
+    for (criterion, first, second) in [
+        (
+            "operations, constants and symbols",
+            "select first\n(add (add $a $b) $c)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$dst rn=$t rm=$c",
+            "select second\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
+        ),
+        (
+            "fixed values and registers",
+            "rewrite first\n(add $a $a)\n(shl $a 1)",
+            "select second\n(add $a $b)\nADD_R rd=$dst rn=$a rm=$b",
+        ),
+        (
+            "no rewrite",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "rewrite second\n(sub $a $b)\n(add $a (sub 0 $b))",
+        ),
+        // 4 cycles and one more register, or 5 cycles.
+        (
+            "cycles",
+            &format!("select first\n(sub $a $b)\n{long}"),
+            &format!(
+                "select second\n(sub $a $b)\n{}\nADD_R rd=$dst rn=$u rm=$b",
+                multiply.replace("$dst", "$u")
+            ),
+        ),
+        // Both need 4 cycles. One has 8 bytes, the other one 4.
+        (
+            "additional registers",
+            &format!("select first\n(sub $a $b)\n{multiply}"),
+            &format!("select second\n(sub $a $b)\n{long}"),
+        ),
+        // Both need 3 cycles and no additional register. One has 8 bytes, the other
+        // one 12.
+        (
+            "bytes",
+            "select first\n(sub $a $b)\nCMP_R rn=$a rm=$b\nLSL_R rd=$dst rm=$a rs=$b",
+            "select second\n(sub $a $b)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$u rn=$t rm=$b\n\
+             ADD_R rd=$dst rn=$u rm=$b",
+        ),
+        (
+            "flags",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "select second\n(sub $a $b)\nSUBS_R rd=$dst rn=$a rm=$b",
+        ),
+    ] {
+        let text = format!("{second}\n\n{first}");
+        assert_eq!(order(arm(), &text), ["first", "second"], "{criterion}");
+    }
+    // Nothing else is different.
+    let [one, other] = ["one", "other"]
+        .map(|name| format!("select {name}\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b"));
+    let both = |a, b| order(arm(), &format!("{a}\n\n{b}"));
+    assert_eq!(both(&one, &other), ["one", "other"]);
+    assert_eq!(both(&other, &one), ["other", "one"]);
+}
+
+/// How many registers the only rule in the text needs besides its operands and its
+/// result.
+fn additional(model: &TargetModel, text: &str) -> usize {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    let registers = Registers::new(model, rule).unwrap();
+    registers.additional(model, rule)
+}
+
+#[test]
+fn additional_registers_are_those_at_the_same_time() {
+    for (instructions, expected) in [
+        ("dst=a+b", 0),
+        // Each value takes the place of the one before, whatever its name is.
+        ("t=a+a; u=t+t; dst=u+b", 0),
+        // Two values, and then three, at the same time.
+        ("t=a+a; u=b+b; dst=t+u", 1),
+        ("t=a+a; u=b+b; v=a+a; w=t+u; dst=w+v", 2),
+        // Never more than two of the five.
+        ("t=a+a; u=b+b; v=t+u; w=a+a; x=w+w; dst=v+x", 1),
+        // The result is there already when `$t` is written.
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 1),
+        // `rd` must not be `rm`, but it can be `rs`.
+        ("t=a+a; MUL rd=$dst rm=$t rs=$b", 1),
+        ("t=a+a; MUL rd=$dst rm=$b rs=$t", 0),
+        // The old value is in the register of the result before `$t` is read.
+        (
+            "t=a+a; u=b+b; CMP_R rn=$a rm=$b; ADD_R_COND rd=$u -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$a -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$t -> $dst rn=$a rm=$b cond=eq",
+            0,
+        ),
+        // Flags do not count.
+        ("SUBS_R rd=$dst rn=$a rm=$b", 0),
+    ] {
+        let mut text = String::from("select rule\n(sub $a $b)");
+        for instruction in instructions.split("; ") {
+            text += "\n";
+            // `t=a+b` is short for an addition of registers.
+            text += &match instruction.split(['=', '+']).collect::<Vec<_>>()[..] {
+                [sum, a, b] if !instruction.contains(' ') => {
+                    format!("ADD_R rd=${sum} rn=${a} rm=${b}")
+                }
+                _ => instruction.into(),
+            };
+        }
+        assert_eq!(additional(arm(), &text), expected, "{text}");
+    }
+    // Without a result, or with one in a fixed register that does not count.
+    let store = "select rule\n(store32 $a $b)\nMOV_R rd=$t rm=$a\nSTR_I rd=$t rn=$b offset=0";
+    assert_eq!(additional(arm(), store), 1);
+    let copy = |into| {
+        format!("select rule\n(copy $a) -> {into}\nMOV_R rd=$t rm=$a\nMOV_R rd={into} rm=$t")
+    };
+    // LLVM gives a value the return address's register, and never the stack pointer.
+    assert_eq!(additional(arm(), &copy("lr")), 0);
+    assert_eq!(additional(arm(), &copy("sp")), 1);
+    // `SETLR` overwrites a register that it does not name. That counts, but only
+    // once, and also if a value needs no additional register.
+    for (instructions, expected) in [
+        ("SETLR rs=$a\nMOV rd=$dst rs=$a", 1),
+        ("SETLR rs=$a\nSETLR rs=$a\nMOVLR rd=$dst", 1),
+        ("MOV rd=$t rs=$a\nSETLR rs=$t\nMOV rd=$dst rs=$t", 1),
+        (
+            "MOV rd=$t rs=$a\nMOV rd=$u rs=$a\nSETLR rs=$t\nADD rd=$u -> $dst rs=$t",
+            2,
+        ),
+    ] {
+        let text = format!("select rule\n(copy $a)\n{instructions}");
+        toyshort().with(|model| assert_eq!(additional(model, &text), expected, "{text}"));
+    }
+    // Nothing is overwritten.
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let zero = "select rule\n(copy $a)\nADD rd=x0 rs1=$a rs2=$a\nADD rd=$dst rs1=$a rs2=x0";
+    riscv.with(|model| assert_eq!(additional(model, zero), 0));
+}
