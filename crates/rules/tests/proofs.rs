@@ -1484,6 +1484,43 @@ fn remainders_from_division_instructions() {
     }
 }
 
+/// Knowing the fact about division does not hide what depends on the choice of
+/// registers.
+#[test]
+fn remainders_in_shared_registers() {
+    let right = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let unless_same = |[x, y]: [&str; 2]| {
+        let (mut machine, abi) = right();
+        let effects = &mut instruction(&mut machine, "remu").effects;
+        let [Effect::WriteRegister { value, .. }] = &mut effects[..] else {
+            panic!("it only writes its result");
+        };
+        let same = equal(number_of(x), number_of(y));
+        *value = select(same, not_expr(value.clone()), value.clone());
+        (machine, abi)
+    };
+    let one_step = "select one_step\n (sub $a (mul (divu $a $b) $b))\n REMU rd=$dst rs1=$a rs2=$b";
+    let two_steps = "select two_steps\n \
+                     (sub (add $a 1) (mul (divu (add $a 1) $b) $b))\n \
+                     ADDI rd=$t rs1=$a imm=1\n REMU rd=$dst rs1=$t rs2=$b";
+    for (fields, places) in [
+        (["rd", "rs1"], ["$a in", "$dst in"]),
+        (["rd", "rs2"], ["$b in", "$dst in"]),
+        (["rs1", "rs2"], ["$a in", "$b in"]),
+    ] {
+        is_wrong(answer(unless_same(fields), one_step), &places);
+        // Here, `$t` and `$b` can only share a register in the second way of choosing,
+        // and the solver does not find equal values for them in time.
+        if fields != ["rs1", "rs2"] {
+            let places = places.map(|place| place.replace("$a", "$t"));
+            let places = places.each_ref().map(String::as_str);
+            is_wrong(answer(unless_same(fields), two_steps), &places);
+        }
+    }
+    passes(right(), one_step);
+    passes(right(), two_steps);
+}
+
 /// Every instruction here does what the rule needs and one thing more. The model
 /// says nothing about it, as if the model had a mistake. Without that, most of
 /// these are refused before the proof.
