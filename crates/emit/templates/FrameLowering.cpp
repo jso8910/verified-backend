@@ -139,6 +139,21 @@ bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
   return Selector.fits(Access, Result);
 }
 
+/// The slots for saving registers late are right above the arguments of calls.
+/// Reports an error if only these arguments move a slot out of reach, and returns
+/// false otherwise.
+bool reportManyArguments(RuleSelector &Selector, const MachineFunction &MF,
+                         RuleOp Op, Register Reg, Register Base,
+                         int64_t Offset) {
+  int64_t Arguments = MF.getFrameInfo().getMaxCallFrameSize();
+  if (Base != Register(StackPointer) ||
+      !fits(Selector, Op, Reg, Base, Offset - Arguments))
+    return false;
+  reportUnsupported(MF.getFunction(),
+                    "a call has too many arguments on the stack");
+  return true;
+}
+
 /// Accesses the frame before MI only with the registers that MI names. Returns
 /// false if no rule can.
 bool accessWithoutRegister(MachineInstr &MI, RuleOp Op, Register Base,
@@ -430,14 +445,10 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
       MI.eraseFromParent();
       return true;
     }
-    // The slots are above the arguments of calls, which can move them out of reach.
-    if (Base != Register(StackPointer) ||
-        !fits(Selector, Access->Op, MI.getOperand(0).getReg(), Base,
-              Offset - int64_t(MFI.getMaxCallFrameSize())))
+    if (!reportManyArguments(Selector, MF, Access->Op,
+                             MI.getOperand(0).getReg(), Base, Offset))
       internalError("no rule can save a register without another one",
                     MF.getName());
-    reportUnsupported(MF.getFunction(),
-                      "a call has too many arguments on the stack");
     // LLVM would stop at another virtual register. Nobody sees this code.
     Selector.useOnly(to_vector_of<Register>(GPRRegClass));
   }
@@ -495,7 +506,7 @@ Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
   return accessedSlot(MI, P_FRAME_STORE32, FrameIndex);
 }
 
-void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
+bool @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
                                    RuleOp Op, Register Reg,
                                    int FrameIndex,
                                    const std::optional<LiveRegUnits> &InUse)
@@ -507,8 +518,11 @@ void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
   Selector.useOnly({});
   Selector.useAfterExpansion(InUse);
   auto [Node, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
-  if (!Selector.select(Node, Result))
+  if (Selector.select(Node, Result))
+    return true;
+  if (!reportManyArguments(Selector, MF, Op, Reg, Base, Offset))
     internalError("a long jump needs a register, but no rule can save one "
                   "without changing others",
                   MF.getName());
+  return false;
 }
