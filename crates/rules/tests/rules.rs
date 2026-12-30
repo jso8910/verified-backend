@@ -1613,8 +1613,9 @@ fn registers_of_one_operand_can_be_named_by_all() {
     let third = allocatable(arm())[2].identifier;
     let others = (0..16).filter(|number| *number != third);
     let others = field_in("rd_addr", others.map(|number| format!("{number:04b}")));
-    let form = &mut instruction(&mut machine, "move_s0_reg_op2").forms[0];
-    form.when = and([form.when.clone(), others]);
+    for form in &mut instruction(&mut machine, "move_s0_reg_op2").forms {
+        form.when = and([form.when.clone(), others.clone()]);
+    }
     assert!(!compiles(&TargetModel::derive(&machine, &abi).unwrap()));
 }
 

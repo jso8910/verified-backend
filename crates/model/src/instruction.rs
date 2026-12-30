@@ -232,7 +232,8 @@ fn check_lists(form: &Form, reached: &[Reached]) -> Result<(), String> {
             let listed = form.listed(index, bit);
             let mut depends = false;
             for (_, path) in used.iter().filter(|(r, _)| is_constant || *r == register) {
-                depends = depends || form.implies(path, &listed)?;
+                // A condition that never holds implies everything.
+                depends = depends || form.implies(path, &listed)? && form.possible(path)?;
             }
             if depends == is_constant {
                 return Err(format!(

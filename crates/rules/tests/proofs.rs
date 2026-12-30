@@ -564,17 +564,18 @@ fn results_that_an_instruction_writes_by_itself() {
         toy("add", add(a.clone(), b.clone())),
         "select sum\n (add $a $b) -> r5\n ADD rd=$t ra=$a rb=$b",
     );
-    // The XOR destroys the sum if its operands are in one register. With one register for
-    // each value, `$t` and `$a` are never in the same one.
+    // The XOR also writes the right value to `r5`, unless its operands are in one register.
+    // Both have the value of `$a`, so that can happen. With one register for each value,
+    // it never does.
     let same = equal(number_of("ra"), number_of("rb"));
-    let r5 = read_fixed_register(Register(5), 4, 32);
-    let rule = "select wrong\n (add $a $b) -> r5\n ADD rd=r5 ra=$a rb=$b\n MOV rd=$t ra=$a\n \
+    let sum = add(a.clone(), b.clone());
+    let rule = "select wrong\n (shl $a 1) -> r5\n ADD rd=r5 ra=$a rb=$a\n MOV rd=$t ra=$a\n \
                 XOR rd=$u ra=$t rb=$a";
     is_wrong(
-        answer(toy("xor", select(same, constant(0, 32), r5.clone())), rule),
+        answer(toy("xor", select(same, constant(0, 32), sum.clone())), rule),
         &["gives 0x0 instead of"],
     );
-    passes(toy("xor", r5), rule);
+    passes(toy("xor", sum), rule);
 }
 
 /// A result can be in the stack pointer although LLVM does not allocate it. This `add`

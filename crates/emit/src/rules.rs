@@ -380,10 +380,10 @@ fn emit_rule_pseudo(
         .steps()
         .iter()
         .any(|s| model.instructions[s.form].memory.iter().any(|m| m.write));
-    let last_transfer = rule
-        .steps()
-        .last()
-        .and_then(|s| model.instructions[s.form].transfer.as_ref());
+    let last = rule.steps().last().map(|s| &model.instructions[s.form]);
+    let last_transfer = last.and_then(|facts| facts.transfer.as_ref());
+    // LLVM measures the distances of branches with the pseudo-instruction.
+    let delay_slots = last.map_or(0, |facts| facts.delay_slots);
     let is_terminator = last_transfer.is_some();
     let is_branch = is_terminator;
     let is_barrier = last_transfer.is_some_and(|t| !t.conditional);
@@ -402,7 +402,12 @@ fn emit_rule_pseudo(
         ("isBarrier", is_barrier),
     ];
     let flags = flags.into_iter().filter(|(_, value)| *value);
-    let properties = let_in(model, &rule.sequence(model), 0, flags.map(|(name, _)| name))?;
+    let properties = let_in(
+        model,
+        &rule.sequence(model),
+        delay_slots,
+        flags.map(|(name, _)| name),
+    )?;
 
     let list = |marker: &str, items: &[String]| {
         format!("({marker} {})", items.join(", ")).replace(" )", ")")
@@ -794,7 +799,7 @@ mod tests {
     fn keeps_a_comparison_and_its_branch_together() {
         let rules = include_str!("../../../tests/unproved-rules/toyflags.rules");
         let expected = "let Defs = [R_FLAG_Z, R_FLAG_N, R_FLAG_C, R_FLAG_V], \
-             isTerminator = true, isBranch = true in\n  \
+             DelaySlots = 1, isTerminator = true, isBranch = true in\n  \
              def P_BRANCH_EQ : VBPseudo<8, (outs), (ins C:$r0, C:$r1, Label:$l0)>;";
         // C is the class of the registers that a rule can be given.
         let text = pseudos("toyflags", rules).replace("Registers1", "C");
@@ -937,7 +942,7 @@ mod tests {
             assert!(result(&[rule, &with_flags]).is_ok());
         }
         // Nothing is copied.
-        let fixed = "select add_to_r5\n  (add r5 $b) -> r5\n  ADD rd=r5 rs=$b\n";
+        let fixed = "select add_to_r5\n  (add r5 $b) -> r5\n  ADD rd=r5 -> r5 rs=$b\n";
         assert!(result(&[fixed]).is_ok());
     }
 
