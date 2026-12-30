@@ -440,7 +440,13 @@ impl<'m> Run<'m> {
 
     /// The rules of a submission, each with its text.
     fn read(&self, text: &str, notes: &mut Notes) -> Result<Vec<(String, Rule)>, (Reason, String)> {
-        let rules = RuleSet::split(self.model, text).map_err(|error| (Reason::Format, error))?;
+        let rules = RuleSet::split(self.model, text).map_err(|error| {
+            let hint = match error.contains("has no instruction form") {
+                true => ". `find_instructions` shows which names there are",
+                false => "",
+            };
+            (Reason::Format, error + hint)
+        })?;
         let most = self.settings.submission_rules;
         match rules.len() > most {
             true => {
@@ -716,7 +722,18 @@ impl<'m> Run<'m> {
             let mut try_with = |new: Vec<Rule>| -> Result<_, String> {
                 let set = match preview(rules.set(), &removed, new.clone()) {
                     Ok(set) => set,
-                    Err(text) => return Ok(Err(vec![(Reason::Names, text)])),
+                    Err(text) => {
+                        let mut names = new.iter().map(|rule| &rule.name);
+                        let taken = names.find_map(|name| {
+                            let number = number_of(name).filter(|_| !removed.contains(name))?;
+                            Some(format!(
+                                "there is already a rule named `{name}`, with the number \
+                                 {number}. If yours is better, name the old one in `replaces`. \
+                                 Otherwise, give yours another name"
+                            ))
+                        });
+                        return Ok(Err(vec![(Reason::Names, taken.unwrap_or(text))]));
+                    }
                 };
                 let mut no_answer = |(reason, error)| {
                     notes.refused.insert(reason);
@@ -743,7 +760,7 @@ impl<'m> Run<'m> {
                 if try_with(without)?.is_ok() {
                     let text = format!(
                         "the rule `{}` is for none of your entries, and the rest of the \
-                         submission does not need it",
+                         submission does not need it. Leave it out",
                         rule.name
                     );
                     reasons.push((Reason::NotYours, text));
@@ -848,7 +865,7 @@ impl<'m> Run<'m> {
     }
 }
 
-const HAS_ENDED: &str = "the run has ended";
+const HAS_ENDED: &str = "the run has ended, and its rules do not change any more. Stop here";
 
 /// A call that has no answer yet.
 struct Running<'r> {
@@ -978,7 +995,14 @@ impl State<'_> {
     fn entry(&self, name: &str) -> Result<&rules::work_list::Entry, String> {
         let mut entries = self.list.entries.iter();
         let entry = entries.find(|entry| entry.name == name);
-        entry.ok_or_else(|| format!("the work list has no entry named {name}"))
+        entry.ok_or_else(|| {
+            let quoted = format!("`{name}`");
+            let hint = match self.list.entries.iter().any(|entry| entry.name == quoted) {
+                true => format!("Its name is {quoted}, with the backticks"),
+                false => "Copy the name from the list, with the backticks that are in it".into(),
+            };
+            format!("the work list has no entry named {name}. {hint}")
+        })
     }
 
     fn text(&self) -> String {
@@ -1038,10 +1062,16 @@ impl History {
 
 impl Submission {
     fn show(&self) -> Attempt {
+        let (answer, error) = match self.answer.clone() {
+            Some(Ok(answer)) => (Some(answer), None),
+            Some(Err(error)) => (None, Some(error)),
+            None => (None, None),
+        };
         Attempt {
             rules: self.rules.clone(),
             replaces: self.replaces.clone(),
-            answer: self.answer.clone(),
+            answer,
+            error,
         }
     }
 }

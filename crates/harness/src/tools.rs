@@ -259,7 +259,7 @@ pub struct Overview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FoundInstructions {
-    /// What the words and signs of the effects mean.
+    /// What the words and signs of the effects mean, or what to do if nothing fits.
     pub notation: &'static str,
     /// The first ones, those that rules can use before the others.
     pub instructions: Vec<InstructionDetails>,
@@ -299,9 +299,11 @@ pub struct CurrentRule {
 pub struct Attempt {
     pub rules: String,
     pub replaces: Vec<RuleId>,
-    /// The answer. Nothing if it is still being checked, or if the tool stopped in the
-    /// middle.
-    pub answer: Option<Result<Value, String>>,
+    /// The answer. Without this and an error, it is still being checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

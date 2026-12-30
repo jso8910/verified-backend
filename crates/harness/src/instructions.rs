@@ -10,6 +10,8 @@ use rules::work_list::Instruction;
 
 use crate::tools::{FindInstructionsArguments, FoundInstructions, InstructionDetails, OperandType};
 
+const NOTHING: &str = "No instruction fits everything that you gave. Try again with fewer filters";
+
 /// All instructions of an ISA.
 pub struct Catalog<'m> {
     model: &'m TargetModel<'m>,
@@ -109,7 +111,10 @@ impl<'m> Catalog<'m> {
         found.sort_by_key(|found| (found.name.to_uppercase() != part, !found.is_usable));
         let others = found.split_off(most.min(found.len()));
         Ok(FoundInstructions {
-            notation: NOTATION,
+            notation: match found.is_empty() {
+                true => NOTHING,
+                false => NOTATION,
+            },
             instructions: found,
             others: others.into_iter().map(|other| other.name).collect(),
         })

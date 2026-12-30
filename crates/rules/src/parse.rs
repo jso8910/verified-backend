@@ -92,7 +92,16 @@ fn read<T>(
     }
     let mut parser = Parser { model, tokens };
     let result = read(&mut parser).and_then(|value| parser.end().map(|()| value));
-    result.map_err(|e| format!("line {line}: {rule}: {e}"))
+    let count = |symbol| {
+        let is_it = |token: &&Token| **token == Token::Symbol(symbol);
+        tokens.iter().filter(is_it).count()
+    };
+    // Then the next lines belong to this one, and the error can be about them.
+    let hint = match count("(") > count(")") {
+        true => "a `(` has no `)`, so the next lines count as a part of this one: ",
+        false => "",
+    };
+    result.map_err(|e| format!("line {line}: {rule}: {hint}{e}"))
 }
 
 fn rule(

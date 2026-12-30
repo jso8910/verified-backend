@@ -12,7 +12,7 @@ use std::{
 use harness::{
     Group, NotProved, Run, Settings, groups,
     log::{Event, Limit, Line, Reason, RunnerEvent},
-    tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
+    tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
 use rules::{
@@ -279,7 +279,8 @@ fn several_agents_complete_a_toy_isa() {
     let run = Run::resume(model, &folder, RUN, settings()).unwrap();
     assert_eq!(run.rules().unwrap(), text);
     let late = submit(&run, &agents[0], &[WRONG]);
-    assert_eq!(late.refused, ["the run has ended"]);
+    let ended = "the run has ended, and its rules do not change any more. Stop here";
+    assert_eq!(late.refused, [ended]);
 }
 
 /// Every entry goes to one agent, and the table decides which ones belong together.
@@ -822,7 +823,8 @@ fn a_run_continues_wherever_it_was_cut_off() {
         // Each call has an answer now, and the run goes on.
         assign_all(&run, "a");
         let attempts = entry(&run, "`add`").attempts;
-        assert!(attempts.iter().all(|attempt| attempt.answer.is_some()));
+        let is_answered = |attempt: &Attempt| attempt.answer.is_some() || attempt.error.is_some();
+        assert!(attempts.iter().all(is_answered));
         add(&run, "a", &[XOR]);
         drop(run);
         let mut expected = expected.to_vec();
@@ -1140,6 +1142,71 @@ fn finds_instructions_with_their_meaning() {
     }
 }
 
+/// An agent reads nothing else about its mistake.
+#[test]
+fn refusals_say_what_to_do_next() {
+    let folder = folder("hints");
+    let run = start_alone(model("toymin"), &folder);
+    let number = add(&run, "a", &[ADD]).number.unwrap();
+    let taken = format!(
+        "there is already a rule named `add`, with the number {number}. If yours is better, name \
+         the old one in `replaces`. Otherwise, give yours another name"
+    );
+    assert_eq!(submit(&run, "a", &[SUB, ADD]).refused, [taken]);
+    run.assign("b", &["`sub`".into()]).unwrap();
+    let other = submit(&run, "b", &[SUB, XOR]);
+    assert_eq!(other.refused.len(), 1);
+    assert!(other.refused[0].ends_with("Leave it out"), "{other:?}");
+
+    let error = |tool: &str, arguments: Value| run.call_json("a", tool, &arguments).unwrap_err();
+    let name = |name: &str| error("work_list", json!({ "entry": name }));
+    assert_eq!(
+        name("add"),
+        "the work list has no entry named add. Its name is `add`, with the backticks"
+    );
+    let unknown = name("adds");
+    assert!(unknown.contains("Copy the name from the list"), "{unknown}");
+    let rules = |rules: &str| error("submit_rule", json!({ "rules": rules }));
+    let open = rules("select or\n  (or $a $b\n  OR rd=$dst ra=$a rb=$b");
+    assert_eq!(
+        open,
+        "line 2: or: a `(` has no `)`, so the next lines count as a part of this one: the ABI has \
+         no register `OR`"
+    );
+    let wrong = rules("select or\n  (or $a $b)\n  OOR rd=$dst ra=$a rb=$b");
+    assert_eq!(
+        wrong,
+        "line 3: or: the target has no instruction form `OOR`. `find_instructions` shows which \
+         names there are"
+    );
+    // Without a missing parenthesis, nobody hears about one.
+    let register = rules("select or\n  (or $a b)\n  OR rd=$dst ra=$a rb=$b");
+    assert_eq!(register, "line 2: or: the ABI has no register `b`");
+
+    let find = |name: &str| {
+        let found = run.call_json("a", "find_instructions", &json!({ "name": name }));
+        serde_json::to_value(found.unwrap()).unwrap()
+    };
+    let nothing = find("nothing");
+    let hint = "No instruction fits everything that you gave. Try again with fewer filters";
+    assert_eq!(nothing["notation"], hint);
+    assert_ne!(find("ADD")["notation"], hint);
+
+    // Earlier attempts look like the answer that the agent got, without Rust's notation.
+    submit(&run, "a", &[WRONG]);
+    let attempts = serde_json::to_value(entry(&run, "`or`").attempts).unwrap();
+    assert_eq!(attempts.as_array().unwrap().len(), 1);
+    assert_eq!(attempts[0]["answer"]["is_done"], false);
+    assert_eq!(attempts[0].get("error"), None);
+    // One without an answer of the solver is an error.
+    let folder = common::folder("hints-late");
+    let run = start_alone(model_within("toymin", Duration::ZERO), &folder);
+    let late = run.call_json("a", "submit_rule", &json!({ "rules": CONSTANT }));
+    let attempts = serde_json::to_value(entry(&run, "a constant").attempts).unwrap();
+    assert_eq!(attempts[0]["error"], late.unwrap_err());
+    assert_eq!(attempts[0].get("answer"), None);
+}
+
 #[test]
 fn shows_what_is_missing_and_what_was_tried() {
     let model = model("toymin");
@@ -1169,7 +1236,7 @@ fn shows_what_is_missing_and_what_was_tried() {
     let tried = entry(&run, "`or`");
     assert_eq!((tried.rules.len(), tried.attempts.len()), (0, 1));
     assert_eq!(tried.attempts[0].rules, WRONG);
-    let answer = tried.attempts[0].answer.clone().unwrap().unwrap();
+    let answer = tried.attempts[0].answer.clone().unwrap();
     assert!(
         answer["rules"][0]["problem"]["wrong"].is_string(),
         "{answer}"

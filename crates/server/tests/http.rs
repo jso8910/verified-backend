@@ -180,7 +180,9 @@ fn a_refusal_says_why() {
 
             run.finish(&path("refusals").join("rules")).unwrap();
             let late = submit(ADD).unwrap();
-            assert_eq!(late["refused"], json!(["the run has ended"]));
+            let reason = late["refused"][0].as_str().unwrap();
+            assert!(reason.starts_with("the run has ended"), "{reason}");
+            assert!(reason.ends_with("Stop here"), "{reason}");
         })
         .unwrap();
     });
