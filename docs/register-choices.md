@@ -30,7 +30,7 @@ A rule may change from one way to the other when the generator changes. So a rul
 
 LLVM sees what each instruction reads and writes, also without an operand. It promises one thing: every operand that is read holds the right value, and no value is lost that is still needed. It promises nothing about which registers these are. So:
 
-1. **Order.** An instruction can move before another one if neither reads or writes what the other writes (the schedulers, MachineSink, MachineLICM, MachineCSE). Two instructions that write the same register can also change places if nobody reads either value, as with flags (`ScheduleDAGInstrs::addPhysRegDeps` adds nothing between two dead results). Then a fixed register can have its last use earlier than in the rule.
+1. **Order.** An instruction can move before another one if neither reads or writes what the other writes (the schedulers, MachineSink, MachineLICM, MachineCSE). Two instructions that write the same register can also change places if nobody reads either value, as with flags (`ScheduleDAGInstrs::addPhysRegDeps` adds nothing between two dead results, and `markDead` in `Rules.cpp` marks them). Then a fixed register can have its last use earlier than in the rule.
 2. **Every instruction has registers of its own.** Between two instructions, LLVM can copy a value, or store and load it (live range splitting, spilling).
 3. **A register that is read** can be any of the operand's class that holds the value at that moment. That is
    - a register that holds nothing else that is still needed, or
