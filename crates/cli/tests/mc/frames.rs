@@ -952,7 +952,7 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
 /// must work for the stack pointer, which is the operand and the result. ARM has
 /// two for the smaller ones that must not be used there.
 fn check_large_frames(tester: &Tester, tools: &Tools) {
-    for words in [6_000, 10_000, 25_001] {
+    for words in [6_001, 10_001, 25_001] {
         let ir = format!(
             "
             define i32 @large(i32 %a, i32 %b) {{
