@@ -1159,6 +1159,12 @@ Decided on 29 December 2026. Not built.
   | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
   | The rest | All other optional operations |
 
+- **`compile`** (30 December 2026, Q266, passed on by vb-advisor). Not built. It is needed before the first full run.
+  - **An agent chooses a program from `tests/c` by its name.** It cannot give C code of its own. None of these programs is part of the benchmark: no program of Embench or TACLeBench is offered, also not later, unless the designer decides it.
+  - **At `-O2`,** and at `-Os` if the agent asks for it. A program is stopped after 20 million instructions.
+  - **An overview first:** the size, the number of executed instructions, the names of all used rules without their authors, and the names of the functions. With the argument `function`, the answer has the assembly of this function. It has at most 100,000 characters.
+  - **If a rule needs a new build of LLVM,** it runs in the background. The answer says explicitly that the build has started and that the result will be ready later, or the agent is told when it is ready. If the build fails, the agent hears that too. With the argument `wait`, a call waits for the build, for at most two minutes (30 December 2026, Q267, passed on by vb-advisor).
+  - **The code that compiles, links and runs a program** gets a crate of its own, which our tests use too.
 - **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Not built. It is needed before the next run with an LLM.
   - The prompt says: "Write rules only for your own entries. `work_list` also shows those of other agents."
   - The prompt says: "Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission." This replaces "for one entry at a time".
