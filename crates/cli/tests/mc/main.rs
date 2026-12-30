@@ -74,6 +74,7 @@ checks! {
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
+    scavenger_slots: |t| frames::check_scavenger_slots(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
     opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);

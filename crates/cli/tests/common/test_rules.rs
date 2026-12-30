@@ -19,6 +19,8 @@ pub const FORWARD: &str = "branch_eq_constant";
 pub const OPPOSITE: &str = "branch_ne_constant";
 /// Like [`OPPOSITE`], but only for 0.
 pub const CONDITIONAL: &str = "test_branch_ne_zero";
+/// Needs a register for the address, where the usual rule needs none.
+pub const THROUGH_REGISTER: &str = "test_store_through_register";
 
 /// The constants of every calculation.
 const NAMES: [&str; 2] = ["c", "d"];
@@ -229,9 +231,16 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     restricted.condition = Some(binary(Equal, constant("c"), Number::Literal(0)));
     // With equal patterns and sizes, the candidate with the condition comes first.
     set.rules.insert(index, restricted);
+    let text = format!(
+        "select {THROUGH_REGISTER}\n  (store32 (add sp #c) $v)\n  MOVSP rd=$t\n  \
+         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n"
+    );
+    set.rules
+        .extend(RuleSet::parse(model, &text).unwrap().rules);
     let ordered = set.by_priority(model).unwrap();
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));
+    assert!(position("store32_sp_offset") < position(THROUGH_REGISTER));
     for (c, applies) in [(0, true), (1, false)] {
         let constants = Constants::from([("c".into(), c)]);
         for (name, expected) in [(FORWARD, true), (OPPOSITE, true), (CONDITIONAL, applies)] {

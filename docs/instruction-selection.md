@@ -142,6 +142,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `rule_constants` | For every rule and many constants, that the C++ and the Rust code agree on whether it applies and which numbers its instructions get |
 | `rule_calculations` | The same for more than 2000 rules with random conditions and numbers, because the hand-written rules use only some of the operators. Only toyshort has them. See [testing](testing.md#rules-in-generated-c). |
 | `opposite_branch_condition` | That a branch is turned around only with a rule whose condition holds for its constant. This needs the extra rules of toyshort too. |
+| `scavenger_slots` | That LLVM's scavenger saves registers without a rule that needs another register, also if that one comes first. This needs the extra rules of toyshort too. |
 | `combining` | Operations that LLVM's combining rules should replace |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `c_programs`, `embench` | Whole programs. See [testing](testing.md). |
