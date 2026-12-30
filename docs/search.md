@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`. Not built: larger patterns, longer sequences, and using the found rules in a run. For ARM, the search for sequences has not run yet, and may need too much time or memory.
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`. Not built: larger patterns, longer sequences, and using the found rules in a run. For ARM, sequences were [not searched for all patterns](#sequences-of-two) yet.
 
 ## What it does
 
@@ -42,7 +42,7 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 
 ### Decisions
 
-For each pattern, the best candidate is proved first: the one with the smallest code, then the one that changes the fewest fixed registers and flags besides its result, then the one that writes the fewest other registers, then the one with the fewest fixed numbers. Costs of instructions will replace this order. There is one place for it, `quality` in `judge.rs`.
+For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
@@ -80,7 +80,7 @@ This is the number of ways to fill the operands of the first instruction, times 
 
 The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.8 trillion pairs. Their results fit into 60 MB, by calculation.
 
-On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes. With one instruction alone, `mul` by a constant needs 33 minutes, because the solver does not decide 30 rules for one constant in 60 seconds each, one after the other. All other patterns need at most 32 seconds each. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB.
+On 30 December 2026, ARM's pairs were searched for all patterns without a constant and with at most two registers, and for branches, stores and values with a constant and no more than one register, except values from one register and one constant. That one did not end in 24 minutes. With one instruction alone, `mul` by a constant needs 33 minutes, because the solver does not decide 30 rules for one constant in 60 seconds each, one after the other. These multiply by 2^k - 1 with `RSB` or `RSBS` and a shift, and are listed as undecided. The constant is not the reason: a number in its place is as slow. ARM's register 15 is read in another way than the others, and Z3 does not see early enough that `$a` cannot be there. All other patterns need at most 32 seconds each. The other patterns have not run. The largest one that ended needed 262 seconds and 1.1 GB. That was with the size as the first criterion. With cycles, more patterns need sequences, and the same one needed 286 seconds.
 
 No solver and no random tester can look at each. So pairs are sorted out by results:
 
@@ -94,9 +94,11 @@ For constants, each of the two instructions can also have a part: the lower or t
 
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
+The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). The time for decisions does not count. If the time is over, nothing that was found for this shape counts, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
+
 This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
 
-- **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none has more bytes than the sequence.
+- **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none costs as many cycles as the sequence. `least_cycles` in `crates/rules` first leaves out pairs whose forms always cost more, whatever their operands are. Then the real cost of each remaining pair decides.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
 - **It applies to none of the constants that are tried.**
 - **An instruction cannot run in the trial.** Then no entry says that nothing fits.
@@ -153,11 +155,13 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too.
   - compares `code.rs` with the evaluator, for random operands of every form
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
+  - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
   - checks for all ISAs that the instructions of every hand-written rule with one or two are among the candidates, if the rule is about one operation and not about certain registers. For ARM, only those with one instruction.
   - finds sequences on OpenRISC, RV32IM, Lanai and toyshort, and OpenRISC's instructions for `and` with 255 and 65535
   - finds that `sltiu` with `c + 1` compares with "less or equal", but not for `c = -1`
+  - checks for every hand-written rule that `least_cycles` is not more than the real cost
   - gives wrong rules, rules without instructions, and no time to the decision
   - checks the four cases in the work list, and saved results
   - searches without any time, and expects that everything that the solver would prove is named as undecided, and also instructions for which it would look for a constant

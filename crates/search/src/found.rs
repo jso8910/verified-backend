@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, Judged, judge},
+    judge::{Group, judge},
     pairs::{Pairs, pairs},
     pattern::{Pattern, patterns},
 };
@@ -27,6 +27,10 @@ use crate::{
 /// How long the solver may take for one candidate, if nobody says otherwise. With it,
 /// everything was decided on all eight ISAs, also on a very busy computer.
 pub const LIMIT: Duration = Duration::from_secs(60);
+
+/// How long the search may look for sequences for all patterns of one shape. If the time
+/// is over, the result names these patterns as not searched.
+pub const SHAPE_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The result of comparing every instruction of an ISA with every operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +48,9 @@ pub struct Found {
     pub left_out: Vec<String>,
     /// Sequences that apply to none of the constants that are tried.
     pub never_applied: usize,
+    /// Patterns that were only compared with single instructions, because the time for
+    /// sequences was over.
+    pub not_searched: Vec<String>,
 }
 
 /// What the result depends on.
@@ -149,19 +156,20 @@ pub fn find_and_measure(
     let groups: Vec<_> = groups.collect();
     let single = judge(model, &groups, limit, threads)?;
 
-    // Two instructions need at least two cycles.
-    let is_needed = |judged: &Judged| -> Result<bool, String> {
+    // Sequences that cost more than rules which cover everything are never better. With
+    // the same cost, they can need fewer registers or bytes.
+    let limits = single.iter().map(|judged| {
         let costs = judged.proved.iter().map(|rule| rule.cost(model));
         let costs = costs.collect::<Result<Vec<_>, _>>()?;
-        Ok(!judged.is_complete || costs.into_iter().any(|cost| cost >= 2))
-    };
-    let wanted = single.iter().map(|judged| match instructions {
-        1 => Ok(false),
-        _ => is_needed(judged),
+        Ok(match costs.into_iter().max() {
+            _ if instructions == 1 => 0,
+            Some(cost) if judged.is_complete => cost,
+            _ => u32::MAX,
+        })
     });
-    let wanted = wanted.collect::<Result<Vec<_>, _>>()?;
+    let limits = limits.collect::<Result<Vec<_>, String>>()?;
     let start = Instant::now();
-    works.pairs = pairs(model, patterns, &wanted)?;
+    works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT)?;
     works.looking[1] = start.elapsed();
     let never_applied = works
         .pairs
@@ -210,6 +218,8 @@ pub fn find_and_measure(
                 .collect(),
         }
     });
+    let not_searched = works.pairs.not_searched.iter();
+    let not_searched = not_searched.map(|index| patterns[*index].node.text(model));
     let found = Found {
         isa: model.machine.name.clone(),
         versions: Versions::current(),
@@ -218,6 +228,7 @@ pub fn find_and_measure(
         cannot_run: works.pairs.left_out.iter().cloned().collect(),
         left_out: left_out.into_iter().collect(),
         never_applied,
+        not_searched: not_searched.collect(),
     };
     Ok((found, works))
 }
@@ -291,7 +302,10 @@ impl Found {
             let special = special.iter().flat_map(|c| &c.undecided);
             let special = instructions(&mut special.map(|u| u.rule.as_str()))?;
 
+            let mut names = general.iter().map(|c| &c.pattern);
+            let is_searched = !names.any(|pattern| self.not_searched.contains(pattern));
             let state = match (&proved[..], &undecided[..]) {
+                ([], []) if !is_searched => SearchState::NotSearched,
                 ([], []) if self.cannot_run.is_empty() => SearchState::NothingFits,
                 ([], _) => SearchState::Undecided,
                 _ => SearchState::Found,
@@ -334,6 +348,12 @@ impl fmt::Display for Found {
                 "; {} sequences were not compared, because they apply to none of the constants that \
                  were tried.",
                 self.never_applied
+            )?;
+        }
+        for pattern in &self.not_searched {
+            writeln!(
+                f,
+                "; Not searched for sequences, because the time was over: {pattern}"
             )?;
         }
         for reason in self.cannot_run.iter().chain(&self.left_out) {

@@ -19,6 +19,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use isa_abi::elf::Formula;
@@ -29,6 +30,7 @@ use isa_spec::{
 use model::{Destination, TargetModel, Write, sequence::Semantics};
 use rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
+    cost::least_cycles,
     number::{Constants, Number},
     refusal,
     select::operand_value,
@@ -645,6 +647,15 @@ const HAS_VALUES: u32 = 2;
 /// First instructions with the same results for all samples.
 type Groups = HashMap<Box<[u32]>, Vec<Member>>;
 
+/// What all first instructions of a tree have in common.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Kept {
+    /// What they use of the pattern.
+    uses: Names,
+    /// The [`least_cycles`] of each.
+    cycles: u32,
+}
+
 /// Groups of first instructions by their results.
 struct Tree {
     /// How many numbers a row has for each sample.
@@ -843,18 +854,29 @@ pub struct Pairs {
     pub effort: Vec<(Shape, Effort)>,
     /// Instructions that could not run, with the reason.
     pub left_out: BTreeSet<String>,
+    /// Patterns for which the time was over. They have no candidates.
+    pub not_searched: BTreeSet<usize>,
 }
 
-/// Compares every sequence of two instructions with the patterns that are `wanted`.
-pub fn pairs(model: &TargetModel, patterns: &[Pattern], wanted: &[bool]) -> Result<Pairs, String> {
+/// Compares every sequence of two instructions with the patterns. `limits` has the
+/// largest cost for each pattern, in cycles. With 0, nothing is compared with it.
+///
+/// `time` is for looking for the pairs of one shape. What a shape has found until then
+/// does not count, because it depends on how busy the computer was.
+pub fn pairs(
+    model: &TargetModel,
+    patterns: &[Pattern],
+    limits: &[u32],
+    time: Duration,
+) -> Result<Pairs, String> {
     let mut result = Pairs {
         candidates: vec![vec![]; patterns.len()],
         ..Pairs::default()
     };
     for (shape, mut patterns) in by_shape(patterns) {
-        patterns.retain(|(index, _)| wanted[*index]);
+        patterns.retain(|(index, _)| limits[*index] > 0);
         for patterns in patterns.chunks(Patterns::BITS as usize) {
-            one_shape(model, shape, patterns, &mut result)?;
+            one_shape(model, shape, patterns, limits, time, &mut result)?;
         }
     }
     Ok(result)
@@ -864,8 +886,12 @@ fn one_shape(
     model: &TargetModel,
     shape: Shape,
     patterns: &[(usize, &Pattern)],
+    limits: &[u32],
+    time: Duration,
     result: &mut Pairs,
 ) -> Result<(), String> {
+    let deadline = Instant::now().checked_add(time);
+    let is_over = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
     let samples = samples(shape);
     let wanted = samples
         .iter()
@@ -917,7 +943,6 @@ fn one_shape(
         }
     }
 
-    let all_patterns = (0..patterns.len()).fold(0, |all, bit| all | (1 as Patterns) << bit);
     let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
     for reads in &all_reads {
         let trees = trees(model, &samples, &firsts, reads, &mut result.left_out);
@@ -927,6 +952,9 @@ fn one_shape(
                 return;
             }
             for choice in 0..second.count() {
+                if is_over() {
+                    return;
+                }
                 let chosen = second.chosen(choice);
                 let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
                 if uses & between != reads.values || !has_result(shape, &chosen) {
@@ -935,7 +963,15 @@ fn one_shape(
                 let uses = uses | loads(model, second.form);
                 let mut applies = None;
                 for (kept, tree) in &trees {
-                    if (kept | uses) & needed(shape) != needed(shape) {
+                    if (kept.uses | uses) & needed(shape) != needed(shape) {
+                        continue;
+                    }
+                    let least = kept.cycles + least_cycles(model, second.form);
+                    let mut left = 0;
+                    for (bit, (index, _)) in patterns.iter().enumerate() {
+                        left |= Patterns::from(limits[*index] >= least) << bit;
+                    }
+                    if left == 0 {
                         continue;
                     }
                     let mut ready = match runner.ready(second, choice, &reads.registers) {
@@ -958,7 +994,7 @@ fn one_shape(
                         never_applied: 0,
                         found: vec![],
                     };
-                    walk.nodes(tree.roots.clone(), 0, all_patterns, 0);
+                    walk.nodes(tree.roots.clone(), 0, left, 0);
                     state.runs += walk.runs;
                     state.never_applied += walk.never_applied;
                     for (group, same) in walk.found {
@@ -983,20 +1019,38 @@ fn one_shape(
             result.left_out.extend(state.left_out);
         }
     }
+    result.effort.push((shape, effort));
+    if is_over() {
+        let patterns = patterns.iter().map(|(index, _)| *index);
+        result.not_searched.extend(patterns);
+        return Ok(());
+    }
     // Threads finish in any order.
     found.sort_unstable();
-    for (pattern, second, first) in found {
+    let decoder = model.machine.isa.decode_index();
+    let write = |rules: &mut Vec<_>, index: usize| {
+        let (pattern, second, first) = found[index];
         let steps = [(&firsts, first), (&seconds, second)];
         let steps = steps.map(|(all, (form, choice))| (&all[form as usize], choice));
-        let (_, node) = patterns
-            .iter()
-            .find(|(index, _)| *index == pattern)
-            .expect("known");
-        if let Some(rule) = rule(model, &node.node, steps)? {
-            result.candidates[pattern].push(rule);
-        }
+        let mut known = patterns.iter();
+        let (_, node) = known.find(|(i, _)| *i == pattern).expect("known");
+        // The least cost of the forms was only a first look.
+        let is_cheap = |rule: &Rule| {
+            let limit = limits[pattern];
+            Ok::<_, String>(limit == u32::MAX || rule.cost_with(model, &decoder)? <= limit)
+        };
+        let rule = rule(model, &node.node, steps).and_then(|rule| match rule {
+            Some(rule) if is_cheap(&rule)? => Ok(Some(rule)),
+            _ => Ok(None),
+        });
+        rules.push((index, pattern, rule));
+    };
+    let written = in_parallel(found.len(), Vec::new, write);
+    let mut written: Vec<_> = written.into_iter().flatten().collect();
+    written.sort_unstable_by_key(|(index, ..)| *index);
+    for (_, pattern, rule) in written {
+        result.candidates[pattern].extend(rule?);
     }
-    result.effort.push((shape, effort));
     Ok(())
 }
 
@@ -1024,20 +1078,19 @@ fn loads(model: &TargetModel, form: usize) -> Names {
     if is_load { Name::Memory.bit() } else { 0 }
 }
 
-/// Runs every first instruction that leaves what `reads` needs. There is one tree for
-/// all that use the same parts of the pattern.
+/// Runs every first instruction that leaves what `reads` needs.
 fn trees(
     model: &TargetModel,
     samples: &[Sample],
     firsts: &[Filled],
     reads: &Reads,
     left_out: &mut BTreeSet<String>,
-) -> BTreeMap<Names, Tree> {
+) -> BTreeMap<Kept, Tree> {
     let names = BETWEEN.iter().enumerate();
     let names = names.filter(|(index, _)| reads.values & Name::Between(*index).bit() != 0);
     let names: Vec<_> = names.map(|(_, name)| *name).collect();
     let width = 1 + names.len() + reads.registers.len();
-    let all: Mutex<HashMap<Names, Groups>> = Mutex::default();
+    let all: Mutex<HashMap<Kept, Groups>> = Mutex::default();
     let run = |(runner, reasons): &mut (Runner, BTreeSet<String>), index: usize| {
         let first = &firsts[index];
         let facts = &model.instructions[first.form];
@@ -1048,7 +1101,7 @@ fn trees(
         if !reads.registers.iter().all(is_written) {
             return;
         }
-        let mut own: HashMap<Names, Groups> = HashMap::new();
+        let mut own: HashMap<Kept, Groups> = HashMap::new();
         for choice in 0..first.count() {
             let chosen = first.chosen(choice);
             let writes = |name: &&str| {
@@ -1093,7 +1146,11 @@ fn trees(
                 }
             }
             let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
-            let groups = own.entry(uses | loads(model, first.form)).or_default();
+            let groups = own.entry(Kept {
+                uses: uses | loads(model, first.form),
+                cycles: least_cycles(model, first.form),
+            });
+            let groups = groups.or_default();
             let member = Member {
                 form: index as u32,
                 choice,
@@ -1101,8 +1158,8 @@ fn trees(
             groups.entry(row.into()).or_default().push(member);
         }
         let mut all = all.lock().expect("no other thread has crashed");
-        for (uses, groups) in own {
-            let known = all.entry(uses).or_default();
+        for (kept, groups) in own {
+            let known = all.entry(kept).or_default();
             for (row, members) in groups {
                 known.entry(row).or_default().extend(members);
             }
@@ -1153,8 +1210,6 @@ fn rule(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use prover::{Answer, prove};
     use rand::{RngExt, SeedableRng, rngs::StdRng};
     use rules::test::{Failure, test};
@@ -1171,7 +1226,7 @@ mod tests {
         let semantics = Semantics::new(&model);
         let mut random = StdRng::seed_from_u64(7);
         let all = patterns();
-        let found = pairs(&model, &all, &vec![true; all.len()]).unwrap();
+        let found = pairs(&model, &all, &vec![u32::MAX; all.len()], Duration::MAX).unwrap();
         let [mut wrong, mut kept] = [0, 0];
         for pattern in 0..all.len() {
             let shape = all[pattern].shape;
@@ -1246,6 +1301,30 @@ mod tests {
         }
         println!("{isa}: {wrong} left out, {kept} kept");
         assert!(wrong > 3000, "{wrong}");
+    }
+
+    #[test]
+    fn says_which_patterns_were_not_searched() {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let patterns = &patterns()[..20];
+        // The first one needs no sequence.
+        let limits: Vec<_> = (0..20).map(|index| 3 * u32::from(index > 0)).collect();
+        let search = |time| pairs(&model, patterns, &limits, time).unwrap();
+        let hasty = search(Duration::ZERO);
+        assert!(hasty.not_searched.iter().copied().eq(1..20));
+        assert!(hasty.candidates.iter().all(Vec::is_empty));
+        let slow = search(Duration::MAX);
+        assert!(slow.not_searched.is_empty());
+        assert!(slow.candidates[0].is_empty());
+        let mut costs = slow
+            .candidates
+            .iter()
+            .flatten()
+            .map(|r| r.cost(&model).unwrap());
+        assert!(costs.all(|cost| cost <= 3));
+        assert!(slow.candidates.iter().any(|all| !all.is_empty()));
     }
 
     #[test]

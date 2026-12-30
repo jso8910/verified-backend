@@ -6,6 +6,7 @@ use cli::{targets, with_model};
 use model::TargetModel;
 use rules::{
     Action, Node, Rule, RuleSet,
+    cost::least_cycles,
     work_list::{SearchState, WorkList},
 };
 use search::{
@@ -273,20 +274,20 @@ fn finds_the_instructions_of_hand_written_rules() {
             let numbered = patterns.iter().enumerate();
             let indexes: BTreeMap<_, _> = numbered.map(|(i, p)| (p.node.text(model), i)).collect();
             // Only those that a hand-written rule with two instructions is for.
-            let mut wanted = vec![false; patterns.len()];
+            let mut limits = vec![0; patterns.len()];
             for rule in hand_written(model).rules {
                 if let ([_, _], Some(index)) = (
                     rule.steps(),
                     indexes.get(&renamed(&rule.pattern).text(model)),
                 ) {
-                    wanted[*index] = true;
+                    limits[*index] = u32::MAX;
                 }
             }
             // ARM has too many pairs for a quick test.
             let pairs = match &*machine.name {
                 "arm7tdmi" => vec![vec![]; patterns.len()],
                 _ => {
-                    let found = pairs(model, &patterns, &wanted).unwrap();
+                    let found = pairs(model, &patterns, &limits, Duration::MAX).unwrap();
                     println!("{}: left out {:?}", machine.name, found.left_out);
                     found.candidates
                 }
@@ -298,6 +299,10 @@ fn finds_the_instructions_of_hand_written_rules() {
                     continue;
                 }
                 let forms: Vec<_> = rule.steps().iter().map(|step| step.form).collect();
+                let least = forms.iter().map(|form| least_cycles(model, *form));
+                let least: Vec<_> = least.collect();
+                assert!(!least.contains(&0), "{}", rule.text(model));
+                assert!(least.iter().sum::<u32>() <= rule.cost(model).unwrap());
                 let all = match forms.len() {
                     1 => &candidates,
                     2 if machine.name != "arm7tdmi" => &pairs,
@@ -487,6 +492,7 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
     });
     Found {
         cannot_run: vec![],
+        not_searched: vec![],
         left_out: vec![],
         never_applied: 0,
         isa: model.machine.name.clone(),
@@ -561,6 +567,23 @@ fn the_work_list_tells_four_cases_apart() {
         assert!(states.contains(&SearchState::Found));
         assert!(states.contains(&SearchState::Undecided));
         assert!(!states.contains(&SearchState::NothingFits));
+
+        // "Nothing fits" needs a search that ended. Rules that were found stay found.
+        let hasty = Found {
+            not_searched: vec!["(mul $a $b)".into(), "(add $a $b)".into()],
+            ..found.clone()
+        };
+        let mut list = WorkList::new(model, &hand_written(model)).unwrap();
+        hasty.add_to(model, &mut list).unwrap();
+        let state = |name: &str| {
+            let entry = list.entries.iter().find(|e| e.name == name).unwrap();
+            entry.search.as_ref().unwrap().state
+        };
+        assert_eq!(state("`mul`"), SearchState::NotSearched);
+        assert_eq!(state("`add`"), SearchState::Found);
+        assert_eq!(state("`shl`"), SearchState::NothingFits);
+        let line = "; Not searched for sequences, because the time was over: (mul $a $b)\n";
+        assert!(hasty.to_string().contains(line));
 
         // Printed as comments, because nothing has proved them.
         let printed = found.to_string();
