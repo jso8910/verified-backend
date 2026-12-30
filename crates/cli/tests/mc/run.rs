@@ -594,6 +594,12 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
                 &["varargs-O0", "varargs-O1", "varargs-O2", "varargs-Os"],
             ),
             mistake(
+                "`va_arg` rounds the address of a 64-bit argument up to a multiple of 8, but the \
+                 caller does not",
+                &["exit status 134"],
+                &["library-O0", "library-O1", "library-O2", "library-Os"],
+            ),
+            mistake(
                 "with more than 32 KiB of variables, the address of one overwrites the value \
                  to store",
                 &[r#", "a605d15b"))"#, r#", "0000026b"))"#],
