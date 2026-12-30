@@ -13,7 +13,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. The questions Q200 to Q206 follow from the tests.
-- **Waiting for a merge:** #39 (operations that one instruction can do) and #35 (the fact about division), with whole numbers after a timeout ([#49](https://github.com/jso8910/verified-backend/pull/49)): joined with main, and being reviewed. #38 with the clear errors: reviewed again, and waits for Q197 and Q199. The protection of the unseen ISA in the tool (#47) waits for its last test.
+- **Waiting for a merge:** #39 (operations that one instruction can do) and #35 (the fact about division), with whole numbers after a timeout ([#49](https://github.com/jso8910/verified-backend/pull/49)): joined with main, and being reviewed. #38 with the clear errors: reviewed again, and waits for Q197 and Q199.
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### How the work goes on
@@ -116,7 +116,7 @@ The phase is done when the three "Done when" paragraphs in [next steps](next-ste
 | 3 | B9. Intermediate steps | [Five kinds of steps](harnesses.md#intermediate-steps) that an agent can use, each proved separately, and `prompts/proofs.md`. High effort. Must be finished before the first full run with an LLM (decided). | B2, and the translation to whole numbers |
 | After B9 | B11. Proof helper | [A second agent for slow proofs](decisions.md#facts-and-the-proof-helper), tested with the scripted client and an attack. The first full run does not wait for it. | B5, B9 |
 | 3 | B12. The rest of `check` | [Comparing instructions with instructions, and running them on given values](decisions.md#details-of-the-selection-harness). Must be finished before the first full run, and before the small tests that compare how well agents work. | B2, 5 |
-| Before the specification of MicroBlaze | B10. Protection of the unseen ISA. **The first part is written** (`unseen-protection`) by a Codex agent, and waits for its review. The rest is [decided](decisions.md#the-warning), and not built | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
+| Before the specification of MicroBlaze | B10. Protection of the unseen ISA. **The first part is merged,** [#47](https://github.com/jso8910/verified-backend/pull/47). The rest is [decided](decisions.md#the-warning), and not built | [What the tool prints about it, its folders, and the test for the warning](decisions.md#the-warning), tested with a toy ISA that is marked as unseen | – |
 
 The numbers without a B are the pieces in [the list for phase A](#before-phase-b).
 
@@ -1070,7 +1070,10 @@ Committed directly to main:
 - 30 December 2026: [#48](https://github.com/jso8910/verified-backend/pull/48), `b5f72fd`. The compiler marks [registers that nobody reads](decisions.md#registers-that-nobody-reads) as dead, so LLVM can move and join more instructions.
   - **Tests:** `cargo test` together with #35 (478), and `mc` on OpenRISC, ARM and toyshort. The generated files of these three are the same after the join with main. cargo-mutants: 7 of 7 deliberate mistakes noticed. The review found nothing to correct.
   - **Measured:** Embench needs 1.9% fewer cycles on toyflags and 0.16% fewer on OpenRISC. The worst single case is `interp` with `-Os` on OpenRISC, with 2.47% more.
-  - **Left:** `mc` on the other five ISAs runs together with the next merges.
+  - **Left:** `mc` on Lanai, RV32IM, toymin and toymixed runs together with the next merges. On toyflags it passed after the join.
+- 30 December 2026: [#47](https://github.com/jso8910/verified-backend/pull/47), `8385a81`. Commands and tests don't show anything about an ISA that is marked as unseen, unless they get an option for it. A Codex agent wrote it, and Claude agents reviewed it twice.
+  - **Tests:** the complete `cargo test` and `mc` for toymin before the last corrections, which changed only documents and one text. Then its own tests together with the newest main.
+  - **Left:** [two known gaps](testing.md), files in a folder with the name of the ISA such as `rules/ISA/RUN`, and the commands of the harness. Until then, the rule for searches in `AGENTS.md` stays as it is.
 
 ## 6. Problems
 
