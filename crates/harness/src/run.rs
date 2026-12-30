@@ -75,13 +75,13 @@ pub struct Run<'m> {
     catalog: Catalog<'m>,
     /// How many calls of each agent have no answer yet.
     calls: Mutex<BTreeMap<String, usize>>,
-    /// Where a test lets the program crash.
+    /// What a test does when a call reaches this place, once.
     #[cfg(test)]
-    crash: Mutex<Option<Step>>,
+    hook: Mutex<Option<(Step, tests::Hook<'m>)>>,
     state: Mutex<State<'m>>,
 }
 
-/// A place in a call.
+/// A place in a call, or in [`Run::finish`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Called,
@@ -90,6 +90,8 @@ enum Step {
     Proved,
     /// The state is locked, and the change comes next.
     Locked,
+    /// The run ends, and all of its rules are proved again.
+    ProvedAgain,
 }
 
 /// Everything here follows from the lines of the log.
@@ -226,7 +228,7 @@ impl<'m> Run<'m> {
             catalog: Catalog::new(model),
             calls: Mutex::default(),
             #[cfg(test)]
-            crash: Mutex::default(),
+            hook: Mutex::default(),
             state: Mutex::new(State {
                 log,
                 rules,
@@ -437,11 +439,14 @@ impl<'m> Run<'m> {
         }
     }
 
-    /// Crashes in tests that want it. Otherwise, this does nothing.
+    /// Only does something in tests that want it.
     fn reach(&self, step: Step) {
         #[cfg(test)]
-        if *self.crash.lock().unwrap() == Some(step) {
-            panic!("a crash for a test: {step:?}");
+        {
+            let hook = self.hook.lock().unwrap().take_if(|(at, _)| *at == step);
+            if let Some((_, act)) = hook {
+                act(self);
+            }
         }
         #[cfg(not(test))]
         let _ = step;
@@ -466,6 +471,7 @@ impl<'m> Run<'m> {
         let isa = &self.model.machine.name;
         let rules = self.state()?.rules.clone();
         let text = rules.prove_again(self.settings.proof_limit);
+        self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
         let text = match text {
             Ok(text) => text,
@@ -606,8 +612,8 @@ impl<'m> Run<'m> {
         loop {
             let (rules, before, own) = {
                 let state = self.state()?;
-                if let Some(End::Finished) = state.history.end {
-                    return refuse(notes, vec![(Reason::Ended, "the run has ended".into())]);
+                if state.has_ended() {
+                    return refuse(notes, vec![(Reason::Ended, HAS_ENDED.into())]);
                 }
                 let own = state.history.agents.get(agent).cloned();
                 (state.rules.clone(), Arc::clone(&state.list), own)
@@ -738,6 +744,10 @@ impl<'m> Run<'m> {
             let after = Arc::new(after);
             self.reach(Step::Proved);
             let mut state = self.state()?;
+            // It can end during the proofs, and then its rules are written already.
+            if state.has_ended() {
+                return refuse(notes, vec![(Reason::Ended, HAS_ENDED.into())]);
+            }
             self.reach(Step::Locked);
             let State {
                 log,
@@ -776,6 +786,8 @@ impl<'m> Run<'m> {
         Ok(Answer::Report(Reported { number }))
     }
 }
+
+const HAS_ENDED: &str = "the run has ended";
 
 /// A call that has no answer yet.
 struct Running<'r> {
@@ -895,6 +907,11 @@ impl State<'_> {
         Ok(number)
     }
 
+    /// Whether the rules are fixed.
+    fn has_ended(&self) -> bool {
+        matches!(self.history.end, Some(End::Finished))
+    }
+
     fn entry(&self, name: &str) -> Result<&rules::work_list::Entry, String> {
         let mut entries = self.list.entries.iter();
         let entry = entries.find(|entry| entry.name == name);
@@ -999,6 +1016,17 @@ mod tests {
 
     const RUN: &str = "run";
 
+    pub type Hook<'m> = Box<dyn FnOnce(&Run<'m>) + Send + 'm>;
+
+    /// Does something as soon as a call, or the end of the run, reaches this place.
+    fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
+        *run.hook.lock().unwrap() = Some((step, Box::new(act)));
+    }
+
+    fn crash_at(run: &Run, step: Step) {
+        at(run, step, move |_| panic!("a crash for a test: {step:?}"));
+    }
+
     fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
         let rule = format!("select {name}\n  ({name} $a $b)\n  {form} rd=$dst ra=$a rb=$b");
         run.call_json("a", "submit_rule", &json!({ "rules": rule }))
@@ -1050,9 +1078,8 @@ mod tests {
                 .unwrap();
             submit(&run, "add", "ADD").unwrap();
 
-            *run.crash.lock().unwrap() = Some(step);
+            crash_at(&run, step);
             let error = submit(&run, "sub", "SUB").unwrap_err();
-            *run.crash.lock().unwrap() = None;
             let is_locked = step == Step::Locked;
             let expected = match is_locked {
                 true => "the run must be continued again",
@@ -1096,6 +1123,60 @@ mod tests {
         }
     }
 
+    /// Its rules are in the folder of finished runs then, and do not change any more.
+    #[test]
+    fn a_run_that_ends_during_a_proof_gets_no_rule() {
+        let model = model("toymin");
+        for step in [Step::Called, Step::Checked, Step::Proved] {
+            let folder = folder(&format!("ends-{step:?}"));
+            let rules = folder.join("rules");
+            let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            run.assign("a", &["`add`", "`sub`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            let end_in = rules.clone();
+            at(&run, step, move |run| _ = run.finish(&end_in).unwrap());
+            let Ok(Answer::Change(late)) = submit(&run, "sub", "SUB") else {
+                panic!("a refusal is no error");
+            };
+            assert!(!late.is_done && late.number.is_none(), "{step:?}: {late:?}");
+            assert_eq!(late.refused, [HAS_ENDED]);
+            assert_eq!(names(&run), ["add"]);
+            let text = run.rules().unwrap();
+            drop(run);
+
+            assert_eq!(reasons(&folder), [vec![], vec![Reason::Ended]]);
+            let run = Run::resume(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            assert_eq!(names(&run), ["add"]);
+            run.finish(&rules).unwrap();
+            let file = rules.join("toymin").join(RUN).join("toymin.rules");
+            assert_eq!(fs::read_to_string(file).unwrap(), text);
+        }
+    }
+
+    /// What is written must be the rules that the run has at the end.
+    #[test]
+    fn a_change_while_the_run_ends_is_not_lost() {
+        let folder = folder("changes-while-ending");
+        let rules = folder.join("rules");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
+        run.assign("a", &["`add`", "`sub`"].map(String::from))
+            .unwrap();
+        submit(&run, "add", "ADD").unwrap();
+        at(&run, Step::ProvedAgain, |run| {
+            let late = submit(run, "sub", "SUB");
+            assert!(matches!(late, Ok(Answer::Change(changed)) if changed.is_done));
+        });
+        let error = run.finish(&rules).unwrap_err();
+        assert!(error.contains("the rules changed"), "{error}");
+        assert!(!rules.exists());
+        run.finish(&rules).unwrap();
+        let file = rules.join("toymin").join(RUN).join("toymin.rules");
+        let written = fs::read_to_string(file).unwrap();
+        assert_eq!(written, run.rules().unwrap());
+        assert!(written.contains("select sub"), "{written}");
+    }
+
     /// The proof helper does not exist yet, so nothing else makes such a proof.
     #[test]
     fn says_only_that_there_are_hidden_steps() {
@@ -1135,7 +1216,7 @@ mod tests {
         let model = model("toymin");
         let folder = folder("crash-list");
         let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
-        *run.crash.lock().unwrap() = Some(Step::Called);
+        crash_at(&run, Step::Called);
         let error = run.call_json("a", "work_list", &json!({})).unwrap_err();
         assert!(error.contains("the tool crashed"), "{error}");
         drop(run);

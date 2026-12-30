@@ -551,6 +551,24 @@ fn a_covered_entry_stays_decided() {
     assert_eq!(state(), State::Covered);
 }
 
+/// It counts what was covered before, not only what was open.
+#[test]
+fn a_covered_entry_does_not_break() {
+    const NE: &str = "select ne\n  (ne $a $b)\n  XOR rd=$t ra=$a rb=$b\n  \
+                      SLTIU rd=$u ra=$t imm=1\n  XORI rd=$dst ra=$u imm=1";
+    let folder = folder("covered-to-broken");
+    let run = start_alone(model("toymin"), &folder);
+    let both = add(&run, "a", &[EQ, NE]);
+    assert_eq!(entry(&run, "`ne`").entry.state, State::Covered);
+    // Without it, the compiler makes `ne` from `eq` and `xor`, and nothing covers `xor`.
+    let refused = change(&run, "a", "remove_rule", json!({ "rule": id("ne", &both) }));
+    assert_eq!(refused.refused.len(), 1, "{refused:?}");
+    let reason = &refused.refused[0];
+    assert!(reason.starts_with("`ne` would break: "), "{reason}");
+    assert_eq!(reasons(&folder), [Reason::Breaks]);
+    assert_eq!(names(&run), ["eq", "ne"]);
+}
+
 /// The solver also answers questions about all rules together. Without an answer, nobody
 /// may hear that the rules are bad, or see them accepted.
 #[test]
