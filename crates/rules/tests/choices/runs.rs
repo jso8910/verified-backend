@@ -156,7 +156,16 @@ fn count(choices: &Cell<usize>) {
     choices.set(choices.get() + 1);
 }
 
-impl Runs<'_> {
+impl<'a> Runs<'a> {
+    pub fn new(cpu: &'a Cpu<'a>, rule: &'a Rule) -> Self {
+        Self {
+            cpu,
+            rule,
+            compiler: Compiler::new(cpu.model, rule),
+            choices: Default::default(),
+        }
+    }
+
     /// Whether every operand can name the fixed register that the rule wants there.
     /// The rule check does not ask this.
     pub fn can_name_fixed(&self) -> bool {

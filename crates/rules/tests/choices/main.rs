@@ -16,10 +16,7 @@ use std::{
 
 use model::TargetModel;
 use prover::Answer;
-use rules::{
-    Place, RuleSet,
-    choices::{Compiler, SameName},
-};
+use rules::{Place, RuleSet, choices::SameName};
 use toy_isas::toytiny;
 
 use programs::{Domain, Program, Size, Term};
@@ -177,15 +174,8 @@ fn compare(
         }
     };
     let rule = &set.rules[0];
-    let compiler = Compiler::new(cpu.model, rule);
     let start = Instant::now();
-    let choices = Default::default();
-    let runs = Runs {
-        cpu,
-        rule,
-        compiler,
-        choices,
-    };
+    let runs = Runs::new(cpu, rule);
     let truth = truth(&runs, program, term, domain);
     // Whether it is wrong with other registers for a value that is read twice.
     let is_wrong_with = |mut runs: Runs, same_name| {
@@ -316,15 +306,52 @@ fn number(name: &str, otherwise: usize) -> usize {
 
 /// Rules that show each kind of mistake that the prover has had. Fewer than in
 /// [`all_short_rules`], because each proof takes time.
+fn short_list() -> Size {
+    Size {
+        first: vec!["mov", "sub"],
+        second: vec!["acc_ab"],
+        ..Size::all()
+    }
+}
+
 #[test]
 fn some_short_rules() {
-    let size = Size {
-        first: vec!["sub"],
-        second: vec!["sub_ab", "acc_da"],
-        ..Size::all()
-    };
-    let report = run(&size, Domains::One, 1, 10);
-    report.check();
+    run(&short_list(), Domains::One, 1, 10).check();
+}
+
+/// The prover once called each of these proved. The list and the choices of registers
+/// must still show that they are wrong, or the test above shows nothing.
+#[test]
+fn former_mistakes_are_wrong() {
+    let mut wanted = vec![
+        // It counted the old value of r2 as needed until the end, also where the
+        // second instruction replaces it.
+        "MOV rd=$t ra=r2\n  ACC_AB rd=sp -> r2 ra=$a rb=$t",
+        // It counted a fixed register as in use after its last use.
+        "ACC_A1 rd=r1 -> $dst ra=$a rb=$b",
+        // One value in two registers (Q180).
+        "NAR_AB rd=$dst ra=$a rb=$a",
+        // It did not ask about new registers for one instruction.
+        "IGN_DB rd=sp -> r1 ra=$a rb=$b",
+    ];
+    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    let cpu = Cpu::new(&model);
+    short_list().programs(|program| {
+        cases(&program, Domains::One, |term, domain| {
+            let text = program.rule(term, domain);
+            let Some(index) = wanted.iter().position(|lines| text.ends_with(lines)) else {
+                return;
+            };
+            let set = RuleSet::parse(&model, &text).expect("the rule check accepts it");
+            let runs = Runs::new(&cpu, &set.rules[0]);
+            // The usual thing is right for most registers, and the first pattern.
+            let truth = truth(&runs, &program, term, domain);
+            assert!(matches!(truth, Truth::Wrong(_)), "{text}");
+            wanted.remove(index);
+        });
+    });
+    assert!(wanted.is_empty(), "not in the list: {wanted:?}");
 }
 
 #[test]

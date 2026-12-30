@@ -80,7 +80,13 @@ That this page is right about LLVM. It comes from reading, and no test compares 
 
 ### Every choice of registers
 
-`cargo test -p rules --test choices` compares the prover with this page. It uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
+`cargo test -p rules --test choices` compares the prover with this page, for about 2,000 rules that it does not refuse at once. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that these are in the list and are called wrong. The complete list has 331,911 rules, and takes about 3 hours with three threads and 170 MB:
+
+`DOMAINS=0 VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test choices all_short_rules -- --ignored --nocapture`
+
+With `DOMAINS=1`, it also asks about each pattern only for equal and only for different inputs. That is 2,218,125 rules, or about a day. `STEP=199` takes all rules of one instruction, but only every 199th program of two. `RIGHT=10` asks the prover only about every tenth rule that is right, and `EXAMPLES=100` prints more examples of each kind.
+
+The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
 
 1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
 2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. It calculates with the evaluator of `isa-spec`, and not with the prover.
