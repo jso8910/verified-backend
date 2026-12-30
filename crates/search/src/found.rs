@@ -35,8 +35,11 @@ pub struct Found {
     /// For the solver and one candidate.
     pub limit_seconds: u64,
     pub compared: Vec<Compared>,
-    /// What was not compared to the end, with the reason. So these can still do more
-    /// than the result says.
+    /// Instructions that no sequence was tried with, because they cannot run here,
+    /// with the reason.
+    pub cannot_run: Vec<String>,
+    /// Instructions for which there can be more constants than the search has looked
+    /// at.
     pub left_out: Vec<String>,
     /// Sequences that apply to none of the constants that are tried.
     pub never_applied: usize,
@@ -135,7 +138,7 @@ pub fn find_and_measure(
         all.extend(more);
     }
     works.constants = constants.questions;
-    let mut left_out = constants.left_out;
+    let left_out = constants.left_out;
     works.looking[0] = start.elapsed();
     let groups = candidates.into_iter().map(Group::new);
     let groups: Vec<_> = groups.collect();
@@ -151,7 +154,6 @@ pub fn find_and_measure(
     let start = Instant::now();
     works.pairs = pairs(model, patterns, &limits)?;
     works.looking[1] = start.elapsed();
-    left_out.append(&mut works.pairs.left_out);
     let never_applied = works
         .pairs
         .effort
@@ -202,6 +204,7 @@ pub fn find_and_measure(
         versions: Versions::current(),
         limit_seconds: limit.as_secs(),
         compared: compared.collect(),
+        cannot_run: works.pairs.left_out.iter().cloned().collect(),
         left_out: left_out.into_iter().collect(),
         never_applied,
     };
@@ -230,17 +233,18 @@ impl Found {
         compared.flat_map(|compared| compared.proved.iter().map(String::as_str))
     }
 
-    /// Says at each entry of a work list what one instruction can do for it.
+    /// Says at each entry of a work list what one or two instructions can do for it. A
+    /// sequence has the names of both with a `+`.
     pub fn add_to(&self, model: &TargetModel, list: &mut WorkList) -> Result<(), String> {
         let instructions = |rules: &mut dyn Iterator<Item = &str>| {
             let mut names: Vec<String> = vec![];
             for text in rules {
                 for rule in RuleSet::parse(model, text)?.rules {
-                    for step in rule.steps() {
-                        let name = &model.syntax.forms[step.form].form.name;
-                        if !names.contains(name) {
-                            names.push(name.clone());
-                        }
+                    let steps = rule.steps().iter();
+                    let steps = steps.map(|step| &*model.syntax.forms[step.form].form.name);
+                    let name = steps.collect::<Vec<_>>().join(" + ");
+                    if !names.contains(&name) {
+                        names.push(name);
                     }
                 }
             }
@@ -277,7 +281,7 @@ impl Found {
             let special = instructions(&mut special.map(|u| u.rule.as_str()))?;
 
             let state = match (&proved[..], &undecided[..]) {
-                ([], []) => SearchState::NothingFits,
+                ([], []) if self.cannot_run.is_empty() => SearchState::NothingFits,
                 ([], _) => SearchState::Undecided,
                 _ => SearchState::Found,
             };
@@ -321,7 +325,7 @@ impl fmt::Display for Found {
                 self.never_applied
             )?;
         }
-        for reason in &self.left_out {
+        for reason in self.cannot_run.iter().chain(&self.left_out) {
             writeln!(
                 f,
                 "; Not compared to the end: {}",

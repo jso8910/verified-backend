@@ -134,7 +134,7 @@ fn read(file: &str) -> Result<String> {
     fs::read_to_string(file).with_context(|| format!("cannot read {file}"))
 }
 
-/// Searches for single instructions first if there is a limit for each proof.
+/// Searches for instructions first if there is a limit for each proof.
 fn print_work_list(
     isa: &str,
     file: &str,

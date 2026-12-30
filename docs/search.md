@@ -1,10 +1,10 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one instruction is built,** in `crates/search`. Not built: sequences, larger patterns, and using the found rules in a run.
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`. Not built: larger patterns, longer sequences, and using the found rules in a run. For ARM, the search for sequences has not run yet, and may need too much time or memory.
 
 ## What it does
 
-`vb find-operations ISA [--seconds LIMIT]` compares every instruction of an ISA with every operation of [the catalogue](work-list.md#the-catalogue). It proves the matches, and prints them as a [rule file](rules.md). `LIMIT` is the time that the solver has for one proof. The default is 60 seconds (decided on 29 December 2026): with it, everything was decided on all eight ISAs.
+`vb find-operations ISA [--seconds LIMIT]` compares every instruction of an ISA, and every sequence of two, with every operation of [the catalogue](work-list.md#the-catalogue). It proves the matches, and prints them as a [rule file](rules.md). `LIMIT` is the time that the solver has for one proof. The default is 60 seconds (decided on 29 December 2026): with it, everything about single instructions was decided on all eight ISAs. For sequences this is not so: on a busy computer, one for OpenRISC's `mul` by a constant stayed undecided.
 
 `vb work-list ISA FILE --seconds LIMIT` does the same search first. Then each entry of the [work list](work-list.md#what-one-instruction-can-do) says which instruction can do it.
 
@@ -18,8 +18,10 @@ It needs no LLM, and has no list or special case for any ISA. The ISA specificat
 | 2. Candidates | `instructions.rs`, `numbers.rs` | For each instruction form, every choice of its operands that the pattern allows |
 | 3. Trials | `trial.rs` | Runs each candidate on a few fixed inputs, and leaves out those that are wrong |
 | 4. Decision | `judge.rs` | [Random inputs and then the solver](prover.md) decide about the rest |
+| Single constants | `constant.rs` | Looks for constants for which an instruction without them [does the same](#instructions-for-one-constant) |
+| Sequences | `pairs.rs`, `code.rs` | Makes and tries [sequences of two](#sequences-of-two), after step 4 for single instructions |
 
-Steps 1 to 3 are one source of candidates. Step 4 takes rules from any source, and does not know how they were made. So other sources can be added later without writing it again.
+All but step 4 are sources of candidates. Step 4 takes rules from any source, and does not know how they were made. So other sources can be added later without writing it again.
 
 ### Candidates
 
@@ -40,15 +42,26 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 
 ### Decisions
 
-For each pattern, the best candidate is proved first: the one with the smallest code, then the one that changes the fewest registers and flags besides its result, then the one with the fewest fixed numbers. Costs of instructions will replace this order. There is one place for it, `quality` in `judge.rs`.
+For each pattern, the best candidate is proved first: the one with the smallest code, then the one that changes the fewest fixed registers and flags besides its result, then the one that writes the fewest other registers, then the one with the fewest fixed numbers. Costs of instructions will replace this order. There is one place for it, `quality` in `judge.rs`.
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
 A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
+### Instructions for one constant
+
+OpenRISC's `l.extbz` has no number, but does the same as `and` with 255. The rule then has a condition, such as `if c == 255`. There is no list of such constants for any ISA:
+
+- Every instruction is compared with the pattern for each of about 200 constants, the same ones as [below](#decisions).
+- For instructions without any number, the solver looks for other constants that agree for all inputs of the trials. It stops after four, and then the result says so. For a rotation, it does not look for others, because 32 more does the same.
+
+**Known problem:** this is too slow now. Many wrong rules for one constant pass the trials, because no input has a register close to that constant. The prover then has to sort them out.
+
+An instruction with a fixed number, such as ARM's `bic` with 5, is only compared for the first kind of constants. Sequences are not compared with single constants at all.
+
 ### Sequences of two
 
-**State: planned, not built.** The numbers were calculated on 29 December 2026 from the forms and operands of each ISA.
+The numbers were calculated on 29 December 2026 from the forms and operands of each ISA.
 
 | ISA | Forms | Pairs with operands |
 |---|---|---|
@@ -67,14 +80,18 @@ No solver and no random tester can look at each. So pairs are sorted out by resu
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
 3. **For each group that agrees with a pattern for every input,** every pair in it becomes a candidate.
 
+`code.rs` runs one instruction for 32 inputs at once. The evaluator of `isa-spec` would be too slow. A test compares both for every form of every ISA.
+
+For constants, each of the two instructions can also have a part: the lower or the upper bits, the upper bits plus 1 for an instruction that extends the lower ones with their sign, or what is left after the largest number that fits. Two constants of one pattern can be added or subtracted.
+
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
-This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts each of them:
+This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
 
-- **It cannot be better.** A proved rule covers the same constants with an order of `quality` that no pair of these two instructions can reach.
-- **It applies to none of the constants that are tried.** These are the same ones that decide whether a rule is [needed](#decisions).
+- **It cannot be better.** Proved rules with one instruction cover all constants that are tried, and none has more bytes than the sequence.
 - **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
-- **An instruction cannot run in the trial.** The result names it.
+- **It applies to none of the constants that are tried.**
+- **An instruction cannot run in the trial.** Then no entry says that nothing fits.
 
 ### Saved results
 
@@ -84,7 +101,7 @@ A run of the harness will use this, so that it does not search again when it con
 
 ## What it finds
 
-On 29 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
+This is about single instructions. On 29 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
 
 | ISA | Proved rules | Optional operations |
 |---|---|---|
@@ -95,15 +112,14 @@ On 29 December 2026, with 60 seconds for each proof, everything was decided. The
 | Lanai | 50 | `ctpop`, `ctlz`, `cttz` and the versions of the last two that are not defined for 0 |
 | ARM | 44 | `mul`, `mulhu`, `mulhs`, `rotr`. `rotl` only by a constant. |
 
-Claude compared the instructions that no rule uses with the ISA specifications, by their names and operands. They need flags or a condition, write back an address, use the program counter or certain registers, do several operations, do the same as an instruction that was found, or are listed below. OpenRISC's `l.ff1` and `l.fl1` count from 1, so counting zeros needs a second instruction.
+Claude compared the instructions that no rule uses with the ISA specifications, by their names and operands. They need flags or a condition, write back an address, use the program counter or certain registers, do several operations, do the same as an instruction that was found, or are listed below. OpenRISC's `l.ff1` and `l.fl1` count from 1, so counting zeros needs a second instruction, which the search finds for `cttznz`.
 
 ## What it does not find
 
-- **An instruction that reads flags or other registers which no operand names,** such as a conditional move after a comparison. A rule with one instruction does not know what is in them.
+- **A single instruction that reads flags or other registers which no operand names.** Nobody knows what is in them. As the second of two, it can read what the first one always writes, as in a conditional move after a comparison.
 - **Operations on certain registers,** such as adding to the stack pointer with an instruction only for that.
 - **Numbers that need another calculation** than those above.
-- **An instruction for one single constant,** except 0, 1 and -1 in comparisons and stores. For example, OpenRISC's `l.extbz` is `and` with 255. The prover accepts such a rule, but the search does not make it.
-- **An instruction that the manual defines only for some values in registers.** Lanai's `sh` is not defined for distances above 31, so it cannot shift by any register alone. This is right: the rule needs a second instruction.
+- **A shift by any register on Lanai.** Its `sh` is not defined for distances above 31, so the rule needs a mask first, and more than two instructions.
 - **An operand that is a list of registers.** Rules cannot use these.
 - **Instructions that no rule can use.** The [work list](work-list.md#instructions-that-need-attention) names them with the reason.
 
@@ -111,16 +127,21 @@ Claude compared the instructions that no rule uses with the ISA specifications, 
 
 Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong rule count as proved. That is up to [the prover](prover.md#what-is-trusted).
 
-"Nothing fits" in the work list is therefore not proved. It says that the search compared every instruction in the ways listed above.
+"Nothing fits" in the work list is therefore not proved. It says that the search compared every instruction and every sequence of two in the ways listed above.
 
 ## How to test
 
 - `cargo test -p source-hash` changes files in several ways and expects another hash.
-- `cargo test -p search` compares the trials with the random tester: for two toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+- `cargo test -p search`
+  - compares the trials with the random tester: for three toy ISAs, the tester must find an example against every candidate that the trials leave out. The only exception is a rule that shifts only by 0.
+  - does the same for about 14,000 random sequences on each of four toy ISAs. If the tester finds nothing, the prover must find the mistake. Rules for constants that are not tried are an exception too.
+  - compares `code.rs` with the evaluator, for random operands of every form
 - `cargo test -p cli --test search`
   - finds the rotation of OpenRISC, and that Lanai counts ones and zeros, and compares everything else that these two can do for any registers with a list from their manuals
-  - checks for all ISAs that the instruction of every hand-written rule with one instruction is among the candidates, if the rule is about one operation and not about certain registers
+  - checks for all ISAs that the instructions of every hand-written rule with one or two are among the candidates, if the rule is about one operation and not about certain registers. For ARM, only those with one instruction.
+  - finds sequences on OpenRISC, RV32IM, Lanai and toyshort, and OpenRISC's instructions for `and` with 255 and 65535
   - gives wrong rules, rules without instructions, and no time to the decision
   - checks the four cases in the work list, and saved results
   - searches without any time, and expects that everything that the solver would prove is named as undecided
 - The found rules for these operations of OpenRISC and Lanai are the same as the hand-written ones. The check `special_operations` of `scripts/e2e.sh ISA mc` shows that compiled C programs use their instructions.
+- `VB_ISA=or1k cargo test --release -p cli --test search measure -- --ignored --nocapture` prints how long each pattern takes, with the number of candidates and questions.

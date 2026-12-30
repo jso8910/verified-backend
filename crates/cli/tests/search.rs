@@ -119,6 +119,94 @@ fn lanai() {
     );
 }
 
+/// The instructions of each rule that the search proves for some patterns.
+fn proves(isa: &str, instructions: usize, expected: &[(&str, &[&str])]) {
+    with_model(isa, |model, _| {
+        let mut wanted = patterns();
+        wanted.retain(|p| expected.iter().any(|(text, _)| *text == p.node.text(model)));
+        assert_eq!(wanted.len(), expected.len(), "a pattern is unknown");
+        let (found, _) = find_and_measure(model, &wanted, instructions, LIMIT).unwrap();
+        for (text, expected) in expected {
+            let mut compared = found.compared.iter();
+            let compared = compared.find(|c| c.pattern == *text).unwrap();
+            assert!(compared.undecided.is_empty(), "{:?}", compared.undecided);
+            let rules = compared.proved.iter().map(|rule| {
+                // Without the name and the pattern.
+                let lines = rule.lines().skip(2).map(str::trim);
+                lines.collect::<Vec<_>>().join("; ")
+            });
+            let rules: Vec<_> = rules.collect();
+            for rule in *expected {
+                assert!(
+                    rules.iter().any(|known| known == rule),
+                    "{text}: {rules:#?}"
+                );
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// OpenRISC's instructions for smaller unsigned numbers are `and` with one constant.
+#[test]
+fn instructions_for_one_constant() {
+    proves(
+        "or1k",
+        1,
+        &[(
+            "(and $a #c)",
+            &[
+                "if c == 255; EXTBZ rd=$dst ra=$a",
+                "if c == 65535; EXTHZ rd=$dst ra=$a",
+            ],
+        )],
+    );
+}
+
+/// Pairs on ISAs with different instructions: a value, flags, and parts of a constant.
+#[test]
+fn sequences_of_two() {
+    proves(
+        "or1k",
+        2,
+        &[
+            (
+                "(cttznz $a)",
+                &["FF1 rd=$t1 ra=$a; ADDI rd=$dst ra=$t1 imm=-1"],
+            ),
+            (
+                "(minu $a $b)",
+                &["SFGTU ra=$a rb=$b; CMOV rd=$dst ra=$b rb=$a"],
+            ),
+        ],
+    );
+    proves(
+        "rv32im",
+        2,
+        &[(
+            "(value #c)",
+            &["LUI rd=$t1 imm=zext(c + 2048 >> 12, 20); ADDI rd=$dst rs1=$t1 imm=sext(c, 12)"],
+        )],
+    );
+    proves(
+        "lanai",
+        2,
+        &[(
+            "(eq $a $b)",
+            &["SUBS_R rs1=$b rs2=$a rd=r0; SCC rd=$dst cond=\"eq\""],
+        )],
+    );
+    proves(
+        "toyshort",
+        2,
+        &[(
+            "(branch (eq $a $b) @l)",
+            &["CMP rs=$b rb=$a; BEQ target=@l"],
+        )],
+    );
+}
+
 /// Every hand-written rule with one or two instructions and one operation, that is not
 /// about certain registers, is among the candidates.
 #[test]
@@ -335,6 +423,7 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
         }
     });
     Found {
+        cannot_run: vec![],
         left_out: vec![],
         never_applied: 0,
         isa: model.machine.name.clone(),
@@ -353,7 +442,7 @@ fn the_work_list_tells_four_cases_apart() {
             let is_frame = entry.name.starts_with("a copy") || entry.name.contains(" `r1");
             assert_eq!(state, (!is_frame && !entry.name.contains("far jump")).then_some(SearchState::NotSearched));
         }
-        assert!(list.to_string().contains("Not searched for a single instruction"));
+        assert!(list.to_string().contains("Not searched for instructions"));
 
         let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
         let shift = "select shift\n  (shl $a #c)\n  SLLI rd=$dst ra=$a shamt=c\n";
@@ -386,7 +475,7 @@ fn the_work_list_tells_four_cases_apart() {
 
         let text = list.to_string();
         for part in [
-            "One instruction can do these, but constants only if they fit into it: `add` (ADD), a branch on `lts` (BLT).",
+            "One or two instructions can do these, but constants only if they fit into it: `add` (ADD), a branch on `lts` (BLT).",
             "Undecided: the prover did not decide whether these instructions can do these: `add` (SUB), `sub` (SUB), `and` (with a number: ANDI).",
             "sequences were not tried: a constant, the address of a symbol, `copy`, `and`, `or`, `xor`, `shl` (with a number: SLLI)",
         ] {
@@ -397,6 +486,18 @@ fn the_work_list_tells_four_cases_apart() {
         assert_eq!(json["entries"][3]["search"]["state"], "found");
         assert_eq!(json["entries"][4]["search"]["state"], "undecided");
         assert_eq!(json["entries"][4]["search"]["undecided"][0], "SUB");
+
+        // An instruction that cannot run can do anything. So nothing says "no".
+        let unknown = Found {
+            cannot_run: vec!["DIV: a reason".into()],
+            ..found.clone()
+        };
+        let mut list = WorkList::new(model, &hand_written(model)).unwrap();
+        unknown.add_to(model, &mut list).unwrap();
+        let states: Vec<_> = list.entries.iter().filter_map(|e| Some(e.search.as_ref()?.state)).collect();
+        assert!(states.contains(&SearchState::Found));
+        assert!(states.contains(&SearchState::Undecided));
+        assert!(!states.contains(&SearchState::NothingFits));
 
         // Printed as comments, because nothing has proved them.
         let printed = found.to_string();
@@ -515,8 +616,9 @@ fn saved_results() {
 #[ignore = "a measurement"]
 fn measure() {
     let isa = std::env::var("VB_ISA").expect("VB_ISA names an ISA");
+    let instructions = std::env::var("VB_INSTRUCTIONS").map_or(2, |count| count.parse().unwrap());
     with_model(&isa, |model, _| {
-        let (found, works) = find_and_measure(model, &patterns(), 2, LIMIT).unwrap();
+        let (found, works) = find_and_measure(model, &patterns(), instructions, LIMIT).unwrap();
         println!("looking: {:?}", works.looking);
         for (shape, effort) in &works.pairs.effort {
             println!("{shape:?} {effort:?}");

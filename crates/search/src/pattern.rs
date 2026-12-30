@@ -42,6 +42,9 @@ pub struct Pattern {
     /// Whether its only constant is a distance: there is no result if it is 32 or
     /// more.
     pub has_distance: bool,
+    /// Whether its only constant is the distance of a rotation, which does the same
+    /// for 32 more.
+    pub has_rotation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,11 +75,13 @@ fn of(operation: Operation) -> Vec<Pattern> {
                     node: node(Node::Constant(CONSTANTS[0].into())),
                     shape: shape(1, false),
                     has_distance: false,
+                    has_rotation: false,
                 },
                 Pattern {
                     node: node(Node::Symbol(SYMBOL.into())),
                     shape: shape(0, true),
                     has_distance: false,
+                    has_rotation: false,
                 },
             ]
         }
@@ -160,6 +165,17 @@ fn is_shift(operation: Operation) -> bool {
             .any(has_result)
 }
 
+/// Whether an operation does the same if its second operand is 32 more, but not for
+/// all others. Only tried for some numbers, like [`is_shift`].
+fn is_rotation(operation: Operation) -> bool {
+    let result = |distance| operation.calculate(&[0x8234_5678, distance]);
+    let repeats = |distance: u32| {
+        let more = [32, 64, 1 << 16, 1 << 31].map(|more| result(distance + more));
+        more.iter().all(|more| *more == result(distance))
+    };
+    matches!(operation, Operation::Binary(_)) && result(1) != result(2) && (0..32).all(repeats)
+}
+
 /// Whether a comparison with this second operand has the same result for every
 /// number. LLVM leaves out such a comparison.
 fn is_known(comparison: Comparison, leaf: &Leaf) -> bool {
@@ -204,9 +220,10 @@ impl Names {
             _ => Kind::Value,
         };
         let is_shift = is_shift(operation);
-        let has_distance = is_shift && matches!(operands[1], Node::Constant(_));
+        let has_constant = matches!(operands.get(1), Some(Node::Constant(_)));
         Pattern {
-            has_distance,
+            has_distance: is_shift && has_constant,
+            has_rotation: is_rotation(operation) && has_constant,
             node: Node::Operation(operation, operands),
             shape: Shape {
                 kind,

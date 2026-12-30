@@ -49,7 +49,7 @@ pub struct Entry {
     pub comment: String,
     /// Why it is not covered, if rules for it exist, or an example.
     pub problem: Option<String>,
-    /// What the search for single instructions says. `None` if it is not about this
+    /// What the search for instructions says. `None` if it is not about this
     /// entry, because only certain registers count.
     pub search: Option<Search>,
     /// Every pattern for any registers or constants for which one rule helps here.
@@ -57,8 +57,8 @@ pub struct Entry {
     pub served_by: Vec<String>,
 }
 
-/// Whether one instruction does the same as an operation. This says nothing about
-/// sequences.
+/// Whether one or two instructions do the same as an operation. This says nothing
+/// about longer sequences.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Search {
     pub state: SearchState,
@@ -79,7 +79,8 @@ pub enum SearchState {
     #[default]
     NotSearched,
     Found,
-    /// Every single instruction was compared, and none does the same.
+    /// Every instruction and every sequence of two was compared, and none does the
+    /// same.
     NothingFits,
     /// The prover did not decide about some instructions, and no other one fits. This
     /// is only about the search: an entry that rules cover stays covered.
@@ -1043,7 +1044,7 @@ impl WorkList {
 }
 
 impl WorkList {
-    /// What single instructions can do for the entries that are not covered.
+    /// What one or two instructions can do for the entries that are not covered.
     fn show_search(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let open = self.entries.iter().filter(|e| e.state != State::Covered);
         let open = open.filter_map(|entry| Some((entry, entry.search.as_ref()?)));
@@ -1051,16 +1052,16 @@ impl WorkList {
         for (state, title) in [
             (
                 SearchState::Found,
-                "One instruction can do these, but constants only if they fit into it",
+                "One or two instructions can do these, but constants only if they fit into it",
             ),
             (
                 SearchState::NothingFits,
-                "No single instruction does the same as these for any registers, but sequences were not \
-                 tried",
+                "Neither one instruction nor two do the same as these for any registers, but longer \
+                 sequences were not tried",
             ),
             (
                 SearchState::NotSearched,
-                "Not searched for a single instruction, which needs `--seconds LIMIT`",
+                "Not searched for instructions, which needs `--seconds LIMIT`",
             ),
         ] {
             let entries = open.iter().filter(|(_, search)| search.state == state);

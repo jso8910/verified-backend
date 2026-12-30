@@ -131,6 +131,10 @@ pub fn single_constants(
                 }
                 let mut excluded = known.clone();
                 excluded.extend(NUMBERS.map(|number| number as u32));
+                if pattern.has_rotation {
+                    // All that matter are among those that are tried.
+                    continue;
+                }
                 for count in 0..=OTHERS {
                     result.questions += 1;
                     let answer = other(
@@ -251,8 +255,8 @@ fn agrees(outcome: Option<&Outcome>, wanted: &Expected) -> bool {
     }
 }
 
-/// Whether another pattern has this number instead of the constant, or LLVM leaves out
-/// the operation.
+/// Whether another pattern has this number instead of the constant, LLVM leaves out
+/// the operation, or a smaller constant does the same.
 fn is_other_pattern(pattern: &Pattern, value: u32) -> bool {
     let Node::Operation(operation, _) = &pattern.node else {
         unreachable!("every pattern is an operation");
@@ -262,7 +266,9 @@ fn is_other_pattern(pattern: &Pattern, value: u32) -> bool {
         Operation::Compare(_) | Operation::Select | Operation::Branch | Operation::Store(_)
     );
     let is_number = NUMBERS.iter().any(|number| *number as u32 == value);
-    has_numbers && is_number || pattern.has_distance && value == 0
+    let is_far = pattern.has_rotation && value >= 32;
+    let does_nothing = (pattern.has_distance || pattern.has_rotation) && value == 0;
+    has_numbers && is_number || is_far || does_nothing
 }
 
 /// The leaves of a pattern with an unknown constant.
@@ -300,6 +306,9 @@ impl Source for Unknown<'_> {
 /// A constant for which the pattern does the same as an instruction in all samples,
 /// besides those that are known. `Ok(None)` if there is none, and `Err` with the reason
 /// if the solver does not know.
+///
+/// Many samples at once are hard for the solver, above all with divisions. So it gets
+/// only one at first, and then each for which its answer is wrong.
 fn other(
     semantics: &Semantics,
     model: &TargetModel,
@@ -309,17 +318,54 @@ fn other(
     known: &[u32],
     limit: Duration,
 ) -> Result<Result<Option<u32>, String>, String> {
+    let mut asked = vec![0];
+    loop {
+        let value = match for_some(
+            semantics, model, pattern, samples, outcomes, &asked, known, limit,
+        )? {
+            Ok(Some(value)) => value,
+            answer => return Ok(answer),
+        };
+        let wrong = samples.iter().zip(outcomes).position(|(sample, outcome)| {
+            !agrees(outcome.as_ref(), &wanted(model, pattern, sample, value))
+        });
+        match wrong {
+            None => return Ok(Ok(Some(value))),
+            Some(index) if asked.contains(&index) => {
+                return Err("the solver and the evaluator do not agree".into());
+            }
+            Some(index) => asked.push(index),
+        }
+    }
+}
+
+/// The same for the samples that are asked.
+#[allow(clippy::too_many_arguments)]
+fn for_some(
+    semantics: &Semantics,
+    model: &TargetModel,
+    pattern: &Pattern,
+    samples: &[Sample],
+    outcomes: &[Option<Outcome>],
+    asked: &[usize],
+    known: &[u32],
+    limit: Duration,
+) -> Result<Result<Option<u32>, String>, String> {
     let unknown = semantics.unknown(0, 32);
     let endianness = model.machine.data_endianness;
     let mut parts = vec![];
     let mut has_result = vec![];
-    for (sample, outcome) in samples.iter().zip(outcomes) {
+    for (index, (sample, outcome)) in samples.iter().zip(outcomes).enumerate() {
         let mut source = Unknown {
             registers: &sample.registers,
             constant: &unknown,
         };
         let strict = model.machine.strict_alignment;
         let tree = describe(&pattern.node, Side::Pattern, strict, &mut source)?;
+        has_result.push(both(tree.has_behavior.clone(), tree.has_result.clone()));
+        if !asked.contains(&index) {
+            continue;
+        }
         let Some(outcome) = outcome else {
             parts.push(negate(tree.has_behavior));
             continue;
@@ -357,7 +403,6 @@ fn other(
             }
             _ => return Ok(Ok(None)),
         };
-        has_result.push(both(tree.has_behavior.clone(), tree.has_result.clone()));
         let is_free = either(negate(tree.has_behavior), negate(tree.has_result));
         parts.push(either(is_free, same));
     }

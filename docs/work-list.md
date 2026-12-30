@@ -1,6 +1,6 @@
 # Work list
 
-**State: the list, [the catalogue](#the-catalogue) of operations and [the search for single instructions](#what-one-instruction-can-do) are built.** The list is in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. The search is in [`crates/search`](search.md). The design is [decided](decisions.md#legalization), except for phase 3.
+**State: the list, [the catalogue](#the-catalogue) of operations and [the search for instructions](#what-one-instruction-can-do) are built.** The list is in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. The search is in [`crates/search`](search.md). The design is [decided](decisions.md#legalization), except for phase 3.
 
 ## What it does
 
@@ -117,12 +117,12 @@ If a rule changes an operand in the middle of a pseudo-instruction, the operand 
 
 ### What one instruction can do
 
-`vb work-list ISA FILE --seconds LIMIT` first [searches](search.md) for an instruction that does the same as each entry. `LIMIT` is for each proof. Without it, nothing is searched. The list tells four cases apart:
+`vb work-list ISA FILE --seconds LIMIT` first [searches](search.md) for one or two instructions that do the same as each entry. `LIMIT` is for each proof. Without it, nothing is searched. The list tells four cases apart:
 
 | Case | Meaning |
 |---|---|
-| Found | At least one instruction does the same, and this is proved. The list names all that the search kept. For `a constant`, it is enough that the instruction can hold some constants. |
-| Nothing fits | The search compared every instruction, and found none that does the same for any registers. **This is only about single instructions:** a sequence can still do it. |
+| Found | At least one instruction or sequence of two does the same, and this is proved. The list names all that the search kept, a sequence as `FF1 + ADDI`. For `a constant`, it is enough that the instructions can hold some constants. |
+| Nothing fits | The search compared every instruction and every sequence of two, and found none that does the same for any registers. **A longer sequence can still do it.** |
 | Undecided | The prover did not decide in time about some instructions, and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
 | Not searched | There was no limit |
 
