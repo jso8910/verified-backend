@@ -109,10 +109,11 @@ fn shows_rules_that_were_hardly_tested() {
     let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("hardly-tested.rules");
     let file = file.to_str().unwrap();
     let few = "it could hardly be tested, because nearly all random inputs were skipped: ";
+    // Random inputs try the numbers in a rule, so 50 and 1777 are not among them.
     for (condition, hidden) in [
-        ("c == 50", few),
+        ("c * 2 == 100", few),
         (
-            "c == 1234",
+            "c - 1000 == 777",
             "it could not be tested, because it applied to none of the random inputs: 0 passed, ",
         ),
     ] {
@@ -153,7 +154,7 @@ fn stand_in_rules_are_complete() {
                 assert!(output.status.success(), "{output:?}");
                 let text = String::from_utf8(output.stdout).unwrap();
                 assert!(text.contains("\nMost inputs skipped: "), "{text}");
-                let most = "skipped: add_inverted, 1000 passed, ";
+                let most = "skipped: add_too_high_first, 2000 passed, ";
                 assert_eq!(text.contains(most), isa == "arm7tdmi", "{text}");
             });
         }
