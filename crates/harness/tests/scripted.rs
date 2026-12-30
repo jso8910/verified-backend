@@ -404,6 +404,8 @@ fn a_timeout_is_not_a_proof() {
     );
     assert_eq!((changed.is_done, run.rules().unwrap().trim()), (false, ""));
     assert_eq!(reasons(&folder), [Reason::Unknown]);
+    submit(&run, "a", &[ADD, WRONG]);
+    assert_eq!(reasons(&folder), [Reason::Wrong, Reason::Unknown]);
     drop(run);
 
     // A run whose proofs take too long the next time does not continue, and loses nothing.
