@@ -43,6 +43,17 @@ An agent can write `use NAME VALUE ...` for a fact of its own. The prover has on
 
 **Recommendation:** a, because `$t` already gives a name to the loaded value. The report of a run shows how often an agent wanted it.
 
+### Q264: may a step name `sp` and registers that never change?
+
+**Waits for it:** the merge of helper facts in proofs ([#65](https://github.com/jso8910/verified-backend/pull/65)), perhaps today.
+
+[Decided](harnesses.md#intermediate-steps): a step can name the operands of the pattern, values between two instructions, and the result. The code also accepts the stack pointer before the rule, and registers that never change, such as RISC-V's `x0`. The review of the code found this. Nobody had asked.
+
+- **a) Yes, both.** Rules for stack frames calculate with `sp`, and other rules can name these registers too.
+- b) No. The code refuses them, as it does with memory.
+
+**Recommendation:** a. It cannot make a wrong rule count as proved: the tool proves each fact for all values, and what is put in is only a value.
+
 ### Q262: does the list of an entry's rules get a limit too?
 
 **Waits for it:** the first full run.
@@ -73,4 +84,4 @@ Since [Q255](decisions.md#attacks-on-the-harness), long answers about outdated r
    - b) Only what the plan has.
    - **Recommendation:** a.
 
-The next one is Q264.
+The next one is Q265.
