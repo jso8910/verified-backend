@@ -1338,7 +1338,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 ### Attacks on the harness
 
-Decided on 29 December 2026. Not built. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
+Decided on 29 December 2026. The attacks for unproved rules, broken input and access are built, the others not. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
 
 - **Unproved rules:** use the proof of another rule, ISA or version, change a rule while it is being proved, or report a proof that timed out
 - **Hidden programs:** ask for them by name or path, and look for them in results, error messages, logs and the time of answers
