@@ -346,9 +346,8 @@ mod tests {
     #[test]
     fn a_wrong_fact_is_a_contradiction() {
         on_toymin(|model| {
-            let rule = "rewrite r\n (ltu (mul $a $b) 5)\n (ltu $a $a)";
-            let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
-            let ask = |statement: &str| {
+            let ask = |rule: &str, statement: &str| {
+                let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
                 let fact = format!("  fact f $x\n    {statement}\n  use f (mul $a $b)");
                 let proof = read(model, &fact);
                 let help = Help {
@@ -359,11 +358,17 @@ mod tests {
                 let budget = Budget::new(Some(Method::Bits), LIMIT);
                 crate::solve_within(model, rule, About::Rule, &help, &budget)
             };
-            let error = ask("(leu 5 $x)").unwrap_err();
-            assert!(crate::is_contradiction(&error), "{error}");
-            assert!(error.contains("a fact that is false"), "{error}");
+            let rule = "rewrite r\n (ltu (mul $a $b) 5)\n (ltu $a $a)";
+            // With the second fact, this pattern would never have a result. So the example
+            // must come from the rule alone.
+            let shift = "rewrite r\n (shl $a (mul $a $b))\n (shl $a (mul $b $a))";
+            for (rule, statement) in [(rule, "(leu 5 $x)"), (shift, "(leu 32 $x)")] {
+                let error = ask(rule, statement).unwrap_err();
+                assert!(crate::is_contradiction(&error), "{error}");
+                assert!(error.contains("a fact that is false"), "{error}");
+            }
             // One that is false everywhere does not even prove the rule.
-            let answer = ask("(ne $x $x)").unwrap();
+            let answer = ask(rule, "(ne $x $x)").unwrap();
             assert!(matches!(answer, crate::Answer::Wrong(_)), "{answer:?}");
         });
     }
