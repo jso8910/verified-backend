@@ -4,6 +4,9 @@
 // A structure that is not passed by pointer becomes an array of i32, or of i64
 // if it is aligned to 8 bytes. Clang copies its bytes in memory order. The
 // backend places the words, and knows from the array that they belong together.
+// A large one stays in memory, as a `byval` argument, and the backend copies
+// its words to the same places. As an array it would take too long, because
+// LLVM's optimizer copies the whole array for each of its words.
 //
 // This file also refuses vectors of `_Bool`.
 
@@ -40,6 +43,9 @@ struct ABIRules {
 };
 
 constexpr unsigned WordBytes = 4;
+/// The largest structure in bytes that becomes an array, as in LLVM's own
+/// target for ARM.
+constexpr unsigned MaxArrayBytes = 64;
 
 constexpr ABIRules Rules = {
     @REGISTERS@,
@@ -132,6 +138,16 @@ private:
                                    /*ByVal=*/false, /*Realign=*/false, Padding);
   }
 
+  /// Leaves a large structure in memory. The backend copies it for the callee.
+  ABIArgInfo getInMemory(uint64_t AlignBytes) const {
+    uint64_t MaxAlign = std::max(Rules.MaxStackArgAlign, WordBytes);
+    uint64_t ArgAlign = std::clamp<uint64_t>(AlignBytes, WordBytes, MaxAlign);
+    return ABIArgInfo::getIndirect(CharUnits::fromQuantity(ArgAlign),
+                                   getDataLayout().getAllocaAddrSpace(),
+                                   /*ByVal=*/true,
+                                   /*Realign=*/AlignBytes > ArgAlign);
+  }
+
   ABIArgInfo classifyDirectScalar(QualType Ty) const {
     if (const auto *ED = Ty->getAsEnumDecl())
       Ty = ED->getIntegerType();
@@ -201,6 +217,8 @@ private:
     takeRegisters(NextReg, SizeBytes, AlignBytes);
 
     if (isAggregateTypeForABI(Ty)) {
+      if (SizeBytes > MaxArrayBytes)
+        return getInMemory(AlignBytes);
       return coerceAggregate(SizeBytes, /*AlignTo8=*/AlignBytes >= 8);
     }
 

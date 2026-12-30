@@ -32,10 +32,39 @@ public:
   bool enableBigEndian() const override { return true; }
 
 private:
-  /// Places each argument and splits it into Parts. Returns false if one has a
-  /// type that is not supported.
+  /// A structure that the caller passes in memory (`byval`). Its first words
+  /// can be in registers, and the rest is on the stack.
+  struct Structure {
+    /// Its address in the caller, or of the copy in the callee.
+    Register Address;
+    /// Where the caller has the address from, if that is known.
+    const Value *Source;
+    uint64_t Size;
+    Align Alignment;
+    /// The offset in the stack arguments of what is not in registers.
+    int64_t Offset;
+    /// The values of the words in registers.
+    SmallVector<Register, 8> Words;
+
+    uint64_t bytesInRegisters() const { return 4 * Words.size(); }
+    bool isOnStack() const { return Size > bytesInRegisters(); }
+  };
+
+  /// Places each argument and splits it into Parts. A structure in memory adds
+  /// only its words in registers to Parts, and an entry to Structures. Returns
+  /// false if an argument has a type that is not supported.
   bool assignArguments(ArrayRef<ArgInfo> Arguments,
-                       SmallVectorImpl<ArgInfo> &Parts, CCState &State) const;
+                       SmallVectorImpl<ArgInfo> &Parts,
+                       SmallVectorImpl<Structure> &Structures,
+                       CCState &State) const;
+
+  /// Gives the callee the address of its own copy.
+  void takeStructure(MachineIRBuilder &Builder, const Structure &S) const;
+
+  /// Puts the words of structures where the callee expects them, except that
+  /// those in registers only become values.
+  void passStructures(MachineIRBuilder &Builder,
+                      ArrayRef<Structure> Structures) const;
 };
 
 } // namespace llvm

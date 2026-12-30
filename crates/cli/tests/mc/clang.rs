@@ -15,6 +15,8 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use crate::tools::Tools;
 
 const CALLS: usize = 2000;
+/// The largest structure in bytes that Clang passes as an array of its words.
+const MAX_ARRAY: u32 = 64;
 
 struct CType {
     name: String,
@@ -134,7 +136,9 @@ fn types(abi: &Abi) -> (Vec<CType>, String) {
         data.max_align,
     );
     for align in [1, 2, 4, 8, 16] {
-        for size in (0..=40).step_by(align as usize) {
+        // Small ones, those around the limit for arrays, and a large one.
+        let sizes = (0..=40).chain(56..=80).chain([4096]);
+        for size in sizes.filter(|size| size % align == 0) {
             let name = format!("struct s{size}_{align}");
             writeln!(source, "{name} {{ _Alignas({align}) char c[{size}]; }};").unwrap();
             types.push(CType {
@@ -186,8 +190,24 @@ fn split_arguments(text: &str) -> Vec<&str> {
     arguments
 }
 
+/// Whether an argument is a structure that the backend copies from memory.
+fn is_in_memory(text: &str) -> bool {
+    text.contains(" byval(")
+}
+
 /// What the backend sees of an argument.
 pub fn ir_value(text: &str) -> Value {
+    if let Some((_, structure)) = text.split_once(" byval(") {
+        let (ty, attributes) = structure.split_once(')').unwrap();
+        // The names of the structures in C have their size and alignment.
+        let size = match ty.strip_prefix("%struct.s") {
+            Some(name) => name.split('_').next().unwrap().parse().unwrap(),
+            None => ir_value(ty).layout.size,
+        };
+        let align = attributes.split_once("align ").unwrap().1;
+        let align = align.split(' ').next().unwrap().parse().unwrap();
+        return Value::aggregate(Layout { size, align });
+    }
     let array = text.strip_prefix('[').and_then(|text| text.split_once(']'));
     let (count, element) = match array {
         Some((array, _)) => {
@@ -263,13 +283,23 @@ fn check_call(
 
     let same = |what: &str, text: &str, ty: &CType, expected: &Passing, actual: &[Location]| {
         let (is_right, expected) = match expected {
-            Passing::Indirect(place) => (text.starts_with("ptr"), std::slice::from_ref(place)),
+            Passing::Indirect(place) => (
+                text.starts_with("ptr") && !is_in_memory(text),
+                std::slice::from_ref(place),
+            ),
             Passing::Direct(words) => {
-                let is_array = text.starts_with('[');
-                (is_array == (ty.value.kind == Kind::Aggregate), &words[..])
+                let is_structure = ty.value.kind == Kind::Aggregate;
+                let is_right = if is_structure && ty.value.layout.size > MAX_ARRAY {
+                    let highest = abi.call.max_stack_argument_alignment.max(4);
+                    let align = ty.value.layout.align.clamp(4, highest);
+                    is_in_memory(text) && ir_value(text).layout.align == align
+                } else {
+                    text.starts_with('[') == is_structure && !is_in_memory(text)
+                };
+                (is_right, &words[..])
             }
         };
-        if !is_right || text.contains(" byval(") {
+        if !is_right {
             return Err(format!("{what} has the wrong type: {text}"));
         }
         if actual != expected {

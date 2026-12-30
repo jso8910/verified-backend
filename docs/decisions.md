@@ -537,7 +537,7 @@ Chosen by Claude, and open to change.
 - While printing, every delay slot that is still free gets an instruction that does nothing. Filling slots with something useful is only an optimization.
 - The size of an instruction includes its free delay slots, because LLVM places branches before the slots are filled. The assembly printer asserts that it writes exactly that many bytes.
 - A function with variadic arguments stores the free argument registers right below the arguments on the stack, so that `va_arg` can walk through all of them. The generator refuses ABIs where they cannot be in a row: the call pushes the return address in between, or 8-byte alignment can leave a gap.
-- `byval` arguments and `musttail` calls are errors. Other tail calls become normal calls.
+- `musttail` calls are errors. Other tail calls become normal calls. Until 29 December 2026, `byval` arguments were errors too. Now they pass [large structures](#large-structures-passed-by-value).
 - Frames, spills and copies use the rules, like all other code. A copy between two registers must not need a third one. If no rule fits, that is an error.
 - The frame pointer is equal to the stack pointer after the prologue, not before it. Offsets from both are then the same and positive, which short instructions need. A function has a frame pointer if it has variable-size objects or if LLVM's options ask for it. Only the former use it to address the frame.
 - The return address register is saved like a callee-saved register, but only if the function changes it.

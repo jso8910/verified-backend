@@ -56,6 +56,18 @@ struct ArgumentAssigner : CallLowering::ValueAssigner {
 
   /// Finds places for all words of an argument.
   void place(unsigned Count, Align Alignment, bool IsVariadic, CCState &State) {
+    auto [InRegisters, Offset] =
+        placeRegisters(Count, Alignment, IsVariadic, State);
+    for (unsigned I = 0; I < Count - InRegisters; ++I)
+      Places.push_back({MCRegister(), Offset + 4 * I});
+  }
+
+  /// Does the same, but gives assignArg only the places in registers. Returns
+  /// how many they are, and the offset of the other words on the stack.
+  std::pair<unsigned, int64_t> placeRegisters(unsigned Count, Align Alignment,
+                                              bool IsVariadic,
+                                              CCState &State) {
+    size_t First = Places.size();
     Alignment = std::clamp(Alignment, Align(4), Align(MaxStackArgAlignment));
     if (!IsVariadic || !VariadicOnStack) {
       unsigned Next = State.getFirstUnallocated(ArgRegs);
@@ -75,11 +87,8 @@ struct ArgumentAssigner : CallLowering::ValueAssigner {
         }
       }
     }
-    if (Count == 0)
-      return;
-    int64_t Offset = State.AllocateStack(4 * Count, Alignment);
-    for (unsigned I = 0; I < Count; ++I)
-      Places.push_back({MCRegister(), Offset + 4 * I});
+    int64_t Offset = Count ? State.AllocateStack(4 * Count, Alignment) : 0;
+    return {Places.size() - First, Offset};
   }
 
   /// Called for each word in the same order.
@@ -110,6 +119,14 @@ bool assignResult(unsigned ValNo, MVT ValVT, MVT LocVT,
   return false;
 }
 
+Register addOffset(MachineIRBuilder &Builder, Register Address,
+                   int64_t Offset) {
+  if (Offset == 0)
+    return Address;
+  auto Distance = Builder.buildConstant(Word, Offset);
+  return Builder.buildPtrAdd(Pointer, Address, Distance).getReg(0);
+}
+
 /// Puts arguments or results where User, a call or return, expects them.
 struct OutgoingHandler : CallLowering::OutgoingValueHandler {
   OutgoingHandler(MachineIRBuilder &Builder, MachineInstrBuilder User)
@@ -121,10 +138,7 @@ struct OutgoingHandler : CallLowering::OutgoingValueHandler {
     if (!SP)
       SP = MIRBuilder.buildCopy(Pointer, Register(StackPointer)).getReg(0);
     Info = MachinePointerInfo::getStack(MIRBuilder.getMF(), Offset);
-    if (Offset == 0)
-      return SP;
-    auto Distance = MIRBuilder.buildConstant(Word, Offset);
-    return MIRBuilder.buildPtrAdd(Pointer, SP, Distance).getReg(0);
+    return addOffset(MIRBuilder, SP, Offset);
   }
 
   void assignValueToAddress(Register Value, Register Address, LLT Ty,
@@ -209,6 +223,29 @@ void saveVariadicRegisters(MachineIRBuilder &Builder, CCState &State) {
   }
 }
 
+/// Copies a part of a structure with single loads and stores.
+void copyMemory(MachineIRBuilder &Builder, Register To,
+                MachinePointerInfo ToInfo, Align ToAlign, Register From,
+                MachinePointerInfo FromInfo, Align FromAlign, uint64_t Size) {
+  MachineFunction &MF = Builder.getMF();
+  const Function &F = MF.getFunction();
+  const TargetLowering &TLI = *MF.getSubtarget().getTargetLowering();
+  if (divideCeil(Size, 4) > TLI.getMaxStoresPerMemcpy(F.hasOptSize()))
+    reportFatalUsageError("passing a large structure on the stack is not "
+                          "supported yet, in function " +
+                          F.getName());
+  auto *Store = MF.getMachineMemOperand(ToInfo, MachineMemOperand::MOStore,
+                                        Size, ToAlign);
+  auto *Load = MF.getMachineMemOperand(FromInfo, MachineMemOperand::MOLoad,
+                                       Size, FromAlign);
+  Builder.buildInstr(TargetOpcode::G_MEMCPY_INLINE)
+      .addUse(To)
+      .addUse(From)
+      .addUse(Builder.buildConstant(Word, Size).getReg(0))
+      .addMemOperand(Store)
+      .addMemOperand(Load);
+}
+
 } // namespace
 
 @ID@CallLowering::@ID@CallLowering(const @ID@TargetLowering &TLI)
@@ -257,14 +294,31 @@ bool @ID@CallLowering::lowerReturn(MachineIRBuilder &MIRBuilder,
 
 bool @ID@CallLowering::assignArguments(ArrayRef<ArgInfo> Arguments,
                                        SmallVectorImpl<ArgInfo> &Parts,
+                                       SmallVectorImpl<Structure> &Structures,
                                        CCState &State) const {
   checkConvention(State.getCallingConv());
-  const DataLayout &DL = State.getMachineFunction().getDataLayout();
+  MachineFunction &MF = State.getMachineFunction();
+  const DataLayout &DL = MF.getDataLayout();
   ArgumentAssigner Assigner;
   for (const ArgInfo &Argument : Arguments) {
-    if (Argument.Flags[0].isByVal())
-      reportFatalUsageError("byval arguments are not supported");
-    if (!isSupported(Argument.Ty, State.getMachineFunction().getFunction()))
+    ISD::ArgFlagsTy Flags = Argument.Flags[0];
+    if (Flags.isByVal()) {
+      Structure &S = Structures.emplace_back();
+      S.Address = Argument.Regs[0];
+      S.Source = Argument.OrigValue;
+      S.Size = Flags.getByValSize();
+      S.Alignment = Flags.getNonZeroByValAlign();
+      auto [InRegisters, Offset] = Assigner.placeRegisters(
+          divideCeil(S.Size, 4), S.Alignment, Flags.isVarArg(), State);
+      S.Offset = Offset;
+      Type *WordType = Type::getInt32Ty(MF.getFunction().getContext());
+      for (unsigned I = 0; I < InRegisters; ++I) {
+        S.Words.push_back(MF.getRegInfo().createGenericVirtualRegister(Word));
+        Parts.emplace_back(S.Words.back(), WordType, Argument.OrigArgIndex);
+      }
+      continue;
+    }
+    if (!isSupported(Argument.Ty, MF.getFunction()))
       return false;
     size_t First = Parts.size();
     splitToValueTypes(Argument, Parts, DL, State.getCallingConv());
@@ -272,9 +326,76 @@ bool @ID@CallLowering::assignArguments(ArrayRef<ArgInfo> Arguments,
     for (const ArgInfo &Part : drop_begin(Parts, First))
       Words += divideCeil(DL.getTypeSizeInBits(Part.Ty), 32);
     Assigner.place(Words, DL.getABITypeAlign(Argument.Ty),
-                   Argument.Flags[0].isVarArg(), State);
+                   Flags.isVarArg(), State);
   }
   return determineAssignments(Assigner, Parts, State);
+}
+
+void @ID@CallLowering::takeStructure(MachineIRBuilder &Builder,
+                                     const Structure &S) const {
+  MachineFunction &MF = Builder.getMF();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  int64_t InRegisters = S.bytesInRegisters();
+  // The callee may change its copy, also through other pointers.
+  auto CreateFixed = [&](uint64_t Size, int64_t Offset) {
+    return MFI.CreateFixedObject(Size, Offset, /*IsImmutable=*/false,
+                                 /*isAliased=*/true);
+  };
+  // If the words in registers are not all, the others are the first arguments on
+  // the stack. The registers are then stored right below them, like those of
+  // variadic arguments, unless the call pushes something in between or the
+  // address would not be aligned.
+  assert((!InRegisters || !S.isOnStack() || S.Offset == 0) &&
+         "other arguments are between the two parts of a structure");
+  int64_t Start = S.Offset - InRegisters;
+  bool IsInARow = S.isOnStack() && (!InRegisters || !PushedBytes) &&
+                  S.Alignment <= StackAlignment &&
+                  Start % int64_t(S.Alignment.value()) == 0;
+  int Index = IsInARow
+                  ? CreateFixed(S.Size, Start)
+                  : MFI.CreateStackObject(alignTo(S.Size, 4), S.Alignment,
+                                          /*isSpillSlot=*/false);
+  Builder.buildFrameIndex(S.Address, Index);
+  for (auto [I, Part] : enumerate(S.Words))
+    Builder.buildStore(Part, addOffset(Builder, S.Address, 4 * I),
+                       MachinePointerInfo::getFixedStack(MF, Index, 4 * I),
+                       commonAlignment(S.Alignment, 4 * I));
+  if (IsInARow || !S.isOnStack())
+    return;
+  uint64_t Rest = S.Size - InRegisters;
+  int Source = CreateFixed(Rest, S.Offset);
+  auto Info = MachinePointerInfo::getFixedStack(MF, Source);
+  copyMemory(Builder, addOffset(Builder, S.Address, InRegisters),
+             MachinePointerInfo::getFixedStack(MF, Index, InRegisters),
+             commonAlignment(S.Alignment, InRegisters),
+             Builder.buildFrameIndex(Pointer, Source).getReg(0), Info,
+             inferAlignFromPtrInfo(MF, Info), Rest);
+}
+
+void @ID@CallLowering::passStructures(MachineIRBuilder &Builder,
+                                      ArrayRef<Structure> Structures) const {
+  MachineFunction &MF = Builder.getMF();
+  for (const Structure &S : Structures) {
+    if (!S.isOnStack())
+      continue;
+    uint64_t InRegisters = S.bytesInRegisters();
+    Register SP = Builder.buildCopy(Pointer, Register(StackPointer)).getReg(0);
+    copyMemory(Builder, addOffset(Builder, SP, S.Offset),
+               MachinePointerInfo::getStack(MF, S.Offset),
+               commonAlignment(Align(StackAlignment), S.Offset),
+               addOffset(Builder, S.Address, InRegisters),
+               MachinePointerInfo(S.Source, InRegisters),
+               commonAlignment(S.Alignment, InRegisters),
+               S.Size - InRegisters);
+  }
+  // The last word can have up to 3 bytes that are not part of the structure.
+  // Clang aligns the address to 4 bytes, so they can be loaded, and nothing
+  // uses them.
+  for (const Structure &S : Structures)
+    for (auto [I, Part] : enumerate(S.Words))
+      Builder.buildLoad(Part, addOffset(Builder, S.Address, 4 * I),
+                        MachinePointerInfo(S.Source, 4 * I),
+                        commonAlignment(S.Alignment, 4 * I));
 }
 
 bool @ID@CallLowering::lowerFormalArguments(MachineIRBuilder &MIRBuilder,
@@ -299,13 +420,16 @@ bool @ID@CallLowering::lowerFormalArguments(MachineIRBuilder &MIRBuilder,
   }
 
   SmallVector<ArgInfo, 16> Parts;
+  SmallVector<Structure, 2> Structures;
   SmallVector<CCValAssign, 16> Locations;
   CCState State(F.getCallingConv(), F.isVarArg(), MF, Locations,
                 F.getContext());
   IncomingHandler Handler(MIRBuilder);
-  if (!assignArguments(Arguments, Parts, State) ||
+  if (!assignArguments(Arguments, Parts, Structures, State) ||
       !handleAssignments(Handler, Parts, State, Locations, MIRBuilder))
     return false;
+  for (const Structure &S : Structures)
+    takeStructure(MIRBuilder, S);
   if (F.isVarArg())
     saveVariadicRegisters(MIRBuilder, State);
   return true;
@@ -339,12 +463,15 @@ bool @ID@CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   Call.addRegMask(TRI.getCallPreservedMask(MF, Info.CallConv));
 
   SmallVector<ArgInfo, 16> Parts;
+  SmallVector<Structure, 2> Structures;
   SmallVector<CCValAssign, 16> Locations;
   CCState State(Info.CallConv, Info.IsVarArg, MF, Locations,
                 MF.getFunction().getContext());
   OutgoingHandler Arguments(MIRBuilder, Call);
-  if (!assignArguments(Info.OrigArgs, Parts, State) ||
-      !handleAssignments(Arguments, Parts, State, Locations, MIRBuilder))
+  if (!assignArguments(Info.OrigArgs, Parts, Structures, State))
+    return false;
+  passStructures(MIRBuilder, Structures);
+  if (!handleAssignments(Arguments, Parts, State, Locations, MIRBuilder))
     return false;
   MIRBuilder.insertInstr(Call);
   if (Info.Callee.isReg())

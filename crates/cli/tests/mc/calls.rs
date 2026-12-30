@@ -27,7 +27,7 @@ const OUTPUT: u32 = 0x4000;
 const JUNK: u64 = 0xdead_beef_dead_beef;
 
 /// What Clang passes directly.
-const TYPES: [&str; 12] = [
+const TYPES: [&str; 18] = [
     "i32",
     "i64",
     "ptr",
@@ -40,7 +40,20 @@ const TYPES: [&str; 12] = [
     "[1 x i64]",
     "[2 x i64]",
     "[4 x i64]",
+    "[16 x i32]",
+    "ptr byval([1 x i32]) align 4",
+    "ptr byval([5 x i32]) align 4",
+    "ptr byval([17 x i32]) align 4",
+    "ptr byval([18 x i32]) align 8",
+    "ptr byval([40 x i32]) align 8",
 ];
+/// Lets the compiler copy all of these structures with single instructions.
+const COPY_ALL: &str = "-max-store-memcpy=40";
+/// Bytes between two arguments in memory, more than the largest one has.
+const DISTANCE: u32 = 256;
+/// Where the caller has its structures, and the callee its own stack objects.
+const STRUCTURES: u32 = 0x10_0000;
+const OBJECTS: u32 = 0x9000_0000;
 
 /// Runs generic machine instructions of one function, block after block.
 struct Interpreter<'a> {
@@ -158,10 +171,13 @@ impl<'a> Interpreter<'a> {
             "G_TRUNC" | "G_ASSERT_SEXT" | "G_ASSERT_ZEXT" => value(operands[0]),
             "G_IMPLICIT_DEF" => JUNK,
             "G_PTR_ADD" => value(operands[0]).wrapping_add(value(operands[1])),
-            "G_FRAME_INDEX" => {
-                let id = operands[0].strip_prefix("%fixed-stack.").unwrap();
-                self.fixed_stack[id].into()
-            }
+            "G_FRAME_INDEX" => match operands[0].strip_prefix("%fixed-stack.") {
+                Some(id) => self.fixed_stack[id].into(),
+                None => {
+                    let id = operands[0].strip_prefix("%stack.").unwrap();
+                    (OBJECTS + DISTANCE * id.parse::<u32>().unwrap()).into()
+                }
+            },
             "G_MERGE_VALUES" => {
                 let parts = operands.iter().rev();
                 parts.fold(0, |high, part| high << typed(part).1 | value(part))
@@ -177,6 +193,15 @@ impl<'a> Interpreter<'a> {
                 let (stored, address) = (value(operands[0]), value(operands[1]) as u32);
                 let words = words(stored, typed(operands[0]).1, self.order);
                 self.memory.extend((address..).step_by(4).zip(words));
+                return;
+            }
+            "G_MEMCPY_INLINE" => {
+                let [to, from, size] = [0, 1, 2].map(|index| value(operands[index]) as u32);
+                assert_eq!(size % 4, 0, "{line}");
+                for offset in (0..size).step_by(4) {
+                    let word = self.memory[&(from + offset)];
+                    self.memory.insert(to + offset, word);
+                }
                 return;
             }
             // The address of the function to call.
@@ -250,10 +275,16 @@ fn constant(ty: &str, order: Endianness, next: &mut u32) -> (String, Vec<u32>) {
     }
 }
 
-/// The type without the attribute after it.
+/// The type without the attributes after it.
 fn bare(ty: &str) -> &str {
-    let attribute = ty.find(" signext").or_else(|| ty.find(" zeroext"));
-    &ty[..attribute.unwrap_or(ty.len())]
+    let attributes = [" signext", " zeroext", " byval("];
+    let start = attributes.iter().find_map(|text| ty.find(text));
+    &ty[..start.unwrap_or(ty.len())]
+}
+
+/// The type of a structure that is passed in memory.
+fn in_memory(ty: &str) -> Option<&str> {
+    Some(ty.split_once(" byval(")?.1.split_once(')')?.0)
 }
 
 /// The bits of a register that storing a value of this type puts in memory.
@@ -266,6 +297,10 @@ fn stored_bits(ty: &str, register: u32) -> u32 {
 }
 
 fn store(ty: &str, value: &str, address: u32) -> String {
+    if let Some(ty) = in_memory(ty) {
+        let load = format!("  {value}.copy = load {ty}, ptr {value}, align 4\n");
+        return load + store(ty, &format!("{value}.copy"), address).as_str();
+    }
     let ty = bare(ty);
     format!("  store {ty} {value}, ptr inttoptr (i32 {address} to ptr)\n")
 }
@@ -298,9 +333,17 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let variadic: Vec<_> = types[named..].iter().copied().filter(is_promoted).collect();
         let dots = if variadic.is_empty() { "" } else { ", ..." };
         let types = [&types[..named], &variadic].concat();
-        let (texts, words): (Vec<_>, Vec<_>) = types
-            .iter()
-            .map(|ty| constant(ty, order, &mut next))
+        let mut memory = HashMap::new();
+        let arguments = types.iter().zip((STRUCTURES..).step_by(DISTANCE as usize));
+        let (texts, words): (Vec<_>, Vec<_>) = arguments
+            .map(|(ty, address)| match in_memory(ty) {
+                Some(ty) => {
+                    let (_, words) = constant(ty, order, &mut next);
+                    memory.extend((address..).step_by(4).zip(words.iter().copied()));
+                    (format!("inttoptr (i32 {address} to ptr)"), words)
+                }
+                None => constant(ty, order, &mut next),
+            })
             .unzip();
         let arguments = types.iter().zip(&texts).map(|(ty, v)| format!("{ty} {v}"));
         let arguments: Vec<_> = arguments.collect();
@@ -308,7 +351,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let parameters: Vec<_> = parameters.map(|(i, ty)| format!("{ty} %a{i}")).collect();
         let mut stores = String::new();
         for (index, ty) in types[..named].iter().enumerate() {
-            stores += &store(ty, &format!("%a{index}"), OUTPUT + 64 * index as u32);
+            stores += &store(ty, &format!("%a{index}"), OUTPUT + DISTANCE * index as u32);
         }
         let function_type: Vec<_> = types[..named].iter().map(|ty| bare(ty)).collect();
         writeln!(
@@ -330,25 +373,28 @@ pub fn check(model: &TargetModel, tools: &Tools) {
                 true => ir_value(ty),
                 false => ir_value(ty).variadic(),
             });
-        calls.push((values.collect::<Vec<_>>(), types[..named].to_vec(), words));
+        let values: Vec<_> = values.collect();
+        calls.push((values, types[..named].to_vec(), words, memory));
     }
     let path = tools.write("random-calls.ll", &ir);
     let run = tools.llc(
         &[
             "-stop-after=irtranslator",
             "-verify-machineinstrs",
+            COPY_ALL,
             "-o",
             "-",
         ],
         &path,
     );
     run.succeeded();
-    for (index, (values, types, words)) in calls.iter().enumerate() {
-        let caller = Interpreter::new(model, &run.output, &format!("caller{index}"), &initial);
-        check_caller(model, &abi, caller, values, words)
+    for (index, (values, types, words, memory)) in calls.into_iter().enumerate() {
+        let mut caller = Interpreter::new(model, &run.output, &format!("caller{index}"), &initial);
+        caller.memory = memory;
+        check_caller(model, &abi, caller, &values, &words)
             .unwrap_or_else(|error| panic!("caller{index}: {error}"));
         let callee = Interpreter::new(model, &run.output, &format!("callee{index}"), &initial);
-        check_callee(model, &abi, callee, values, types)
+        check_callee(model, &abi, callee, &values, &types)
             .unwrap_or_else(|error| panic!("callee{index}: {error}"));
     }
     check_results(model, &abi, tools, &initial);
@@ -447,7 +493,7 @@ fn check_callee(
 
     code.run_to(&["RETURN"]);
     for (index, words) in expected.iter().enumerate() {
-        let start = OUTPUT + 64 * index as u32;
+        let start = OUTPUT + DISTANCE * index as u32;
         let stored = (start..).step_by(4).map(|address| code.at(address));
         let stored: Vec<_> = stored.take(words.len()).collect();
         if stored != *words {
@@ -546,8 +592,10 @@ fn check_errors(model: &TargetModel, tools: &Tools) {
     };
     let tail = "declare void @g()\ndefine void @f() {\n  musttail call void @g()\n  ret void\n}\n";
     refuse("musttail.ll", tail, "musttail");
-    let copy = "define void @f(ptr byval(i32) %p) {\n  ret void\n}\n";
-    refuse("byval.ll", copy, "byval");
+    let copy = "declare void @g(ptr byval([400 x i32]) align 4)\n\
+                define void @f(ptr %p) {\n  \
+                call void @g(ptr byval([400 x i32]) align 4 %p)\n  ret void\n}\n";
+    refuse("byval.ll", copy, "large structure");
     if model.idioms.call_register.is_none() {
         let call = "define void @f(ptr %g) {\n  call void %g()\n  ret void\n}\n";
         refuse("indirect.ll", call, "address in a register");
