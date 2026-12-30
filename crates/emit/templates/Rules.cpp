@@ -366,13 +366,21 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
 /// the result is undefined, as for a shift by 40. Such a value matters although
 /// LLVM's `select` does not choose it, because the replacement may calculate
 /// with it. A constant can stay one: every rule sees the same number.
+///
+/// `select` is the only operation with a defined result for an undefined operand.
+/// So if the pattern has one, a value matters also with a single use: a rule that
+/// takes it into its instructions, together with the operation around it, may give
+/// any number, where the replacement relies on `x & 0`, for example.
 bool RuleSelector::shareValues(const Rule &R, Match &M) {
+  bool HasSelect = any_of(R.Pattern, [](const PatternNode &P) {
+    return P.Kind == PatternNode::Operation && P.Op == RuleOp::Select;
+  });
   for (unsigned Index = 0; Index < M.Values.size(); ++Index) {
     Node &Value = M.Values[Index];
     auto Uses = count_if(R.Replacement, [&](const PatternNode &P) {
       return P.Kind == PatternNode::Register && P.Index == Index;
     });
-    if (Uses < 2 || Value->Kind == SelectNode::Constant)
+    if (Uses < (HasSelect ? 1 : 2) || Value->Kind == SelectNode::Constant)
       continue;
     // Operations from another replacement have no register yet.
     Register Reg = Value->Reg;

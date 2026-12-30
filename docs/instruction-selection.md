@@ -95,6 +95,8 @@ The tests do not rely on this list. They look for undefined values in the machin
 
 If the replacement of a `rewrite` uses a value more than once, `RuleSelector::shareValues` puts it into a register first, and all uses read this register ([decision](decisions.md#one-value-one-calculation)). Otherwise each use could be calculated by another rule. Two proved rules can give different numbers where the result is undefined, as for a shift by 32 or more. This matters also in ordinary code: LLVM writes a 64-bit shift with a `select`, and the side that is not chosen contains such a shift.
 
+If the pattern has a `select`, one use is enough. A `select` can have a defined result although the value that it does not choose is undefined, and the replacement then relies on something like `x & 0`. Another rule that takes `x` into its instructions together with the `&` may give any number there. With `x` in a register, it cannot. No other operation has this property: in `crates/rules/src/tree.rs`, the result of all others is undefined if an operand is.
+
 A constant is not put into a register, because all uses see the same number anyway, and can have it in their instruction.
 
 A `select` rule needs nothing here: each of its operands has one register for the whole rule.

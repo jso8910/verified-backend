@@ -1395,7 +1395,8 @@ impl Selector<'_> {
     }
 
     /// `RuleSelector::shareValues`: a value that the replacement uses more than once
-    /// is calculated first, in a register of its own. Also returns where this fails.
+    /// is calculated first, in a register of its own. If the pattern has a `select`,
+    /// one use is enough. Also returns where this fails.
     fn share_values(
         &mut self,
         index: usize,
@@ -1403,7 +1404,12 @@ impl Selector<'_> {
         found: &Match,
         state: State,
     ) -> Result<(Vec<(State, Match)>, Vec<State>), String> {
-        let slots = &self.compiler.rules[index].slots;
+        let Prepared { rule, slots, .. } = &self.compiler.rules[index];
+        let mut has_select = false;
+        rule.pattern.visit(&mut |node| {
+            has_select |= matches!(node, Node::Operation(Operation::Select, _));
+        });
+        let least = if has_select { 1 } else { 2 };
         let (mut cases, mut failed) = (vec![(state, found.clone())], vec![]);
         for name in &slots.names[..slots.inputs] {
             let mut uses = 0;
@@ -1411,7 +1417,7 @@ impl Selector<'_> {
                 uses += usize::from(matches!(node, Node::Register(used) if used == name));
             });
             let value = &found.values[name];
-            if uses < 2 || !matches!(**value, Tree::Operation(..)) {
+            if uses < least || !matches!(**value, Tree::Operation(..)) {
                 continue;
             }
             let mut next = vec![];
