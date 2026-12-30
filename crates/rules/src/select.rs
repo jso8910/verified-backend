@@ -7,7 +7,10 @@ use isa_spec::{
 };
 use model::TargetModel;
 
-use crate::{Action, Node, Operand, Rule, RuleSet, Step, number::Constants, operation::Operation};
+use crate::{
+    Action, Node, Operand, Rule, RuleSet, Step, number::Constants, operation::Operation,
+    registers::Registers,
+};
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
 /// shift goes too far, as in `Rules.cpp`. The number's upper bits do not matter,
@@ -109,13 +112,12 @@ pub fn holds_numbers(
 
 impl Rule {
     /// The compiler tries the rule with the least value first, and of equal ones
-    /// the first in the file.
-    ///
-    /// What counts is how many operations of the program the rule replaces, with
-    /// constants and symbols that are operands, then how special its operands
-    /// are, then that it is no rewrite, and then its size.
-    fn priority(&self, model: &TargetModel) -> impl Ord + use<> {
+    /// the first in the file. docs/instruction-selection.md explains the order.
+    fn priority(&self, model: &TargetModel) -> Result<impl Ord + use<>, String> {
+        // How many operations of the program it replaces, with constants and symbols
+        // that are operands.
         let mut replaced = self.pattern.size();
+        // How many of its operands and results are fixed.
         let mut special = usize::from(self.into.is_some());
         let mut registers = HashSet::new();
         // The only operand of `value` is what the operation is about.
@@ -133,12 +135,17 @@ impl Rule {
             Node::Register(name) => special += usize::from(!registers.insert(name.clone())),
             Node::Operation(..) | Node::Label(_) => {}
         });
-        (
+        let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
+        Ok((
             Reverse(replaced),
             Reverse(special),
+            // The cost of a rewrite is not known.
             matches!(self.action, Action::Rewrite(_)),
+            self.cost(model)?,
+            Registers::new(model, self)?.additional(model, self),
             self.bytes(model),
-        )
+            flags.count(),
+        ))
     }
 
     /// Whether the condition holds and the instructions can hold the numbers.
@@ -181,9 +188,14 @@ impl Rule {
 
 impl RuleSet {
     /// The rules in the order in which the compiler tries them.
-    pub fn by_priority(&self, model: &TargetModel) -> Vec<&Rule> {
-        let mut rules: Vec<_> = self.rules.iter().collect();
-        rules.sort_by_cached_key(|rule| rule.priority(model));
-        rules
+    pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
+        let rules = self.rules.iter().map(|rule| {
+            let priority = rule.priority(model);
+            let priority = priority.map_err(|error| format!("rule `{}`: {error}", rule.name))?;
+            Ok((priority, rule))
+        });
+        let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
+        rules.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(rules.into_iter().map(|(_, rule)| rule).collect())
     }
 }

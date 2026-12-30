@@ -1,7 +1,7 @@
 //! What the instructions of a rule cost.
 //!
-//! The numbers will decide which of several correct rules the compiler takes. Nothing
-//! uses them yet.
+//! The numbers decide which of several correct rules the compiler takes, see
+//! `RuleSet::by_priority`.
 use isa_spec::{
     evaluator::{Fault, PreparedInstruction, ReadState},
     isa_specification::ArchitecturalRegister,

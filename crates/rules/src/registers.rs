@@ -261,6 +261,31 @@ impl Registers {
         values.map(|value| (&*value.name, &*value.candidates))
     }
 
+    /// How many registers the rule needs at the same time besides its operands, its
+    /// result and flags. A value can take the register of the result, of another
+    /// value or of a fixed register that the rule overwrites, if nothing keeps the
+    /// two apart. It cannot take that of an operand, because nobody knows here
+    /// whether the program needs the operand again.
+    pub fn additional(&self, model: &TargetModel, rule: &Rule) -> usize {
+        let fixed = |register| Shared {
+            places: vec![Place::Fixed(register)],
+            candidates: vec![register],
+        };
+        let in_between = self.values.iter().filter(|value| !value.is_input);
+        let (result, values): (Vec<_>, Vec<_>) = in_between.partition(|v| v.name == RESULT);
+        let mut shared: Vec<_> = result.into_iter().map(Shared::new).collect();
+        shared.extend(rule.into.map(fixed));
+        let given = shared.len();
+        let changed = rule.changes(model).into_iter();
+        shared.extend(changed.filter(|register| register.width != 1).map(fixed));
+
+        let conditions: Vec<_> = self.conditions().collect();
+        // With a register of its own for each value.
+        let mut fewest = shared.len() + values.len();
+        share(&conditions, &values, &mut shared, &mut fewest);
+        fewest - given
+    }
+
     /// A random choice. Values share a register where that is possible more
     /// often than chance would have it.
     pub fn assign(&self, rng: &mut StdRng) -> Result<Assignment, String> {
@@ -307,6 +332,62 @@ impl Registers {
         }
         Err("there are too few registers for its values".into())
     }
+}
+
+/// Values that are in the same register, one after the other.
+struct Shared {
+    places: Vec<Place>,
+    /// The registers that can hold all of them.
+    candidates: Vec<ArchitecturalRegister>,
+}
+
+impl Shared {
+    fn new(value: &Value) -> Self {
+        Self {
+            places: vec![Place::Virtual(value.name.clone())],
+            candidates: value.candidates.clone(),
+        }
+    }
+
+    /// With one more value, if that is possible.
+    fn with(&self, value: &Value, conditions: &[Apart]) -> Option<Self> {
+        let new = Self::new(value);
+        // `Apart::copied` changes nothing. Its value and `other` are read by the same
+        // instruction, so they are in different registers, and `written` can never be
+        // in both.
+        let are_apart = conditions.iter().any(|apart| {
+            let pair = [&apart.written, &apart.other];
+            pair.contains(&&new.places[0]) && pair.iter().any(|place| self.places.contains(place))
+        });
+        let mut candidates = self.candidates.clone();
+        candidates.retain(|register| new.candidates.contains(register));
+        (!are_apart && !candidates.is_empty()).then(|| Self {
+            places: [&self.places[..], &new.places].concat(),
+            candidates,
+        })
+    }
+}
+
+/// Tries every way to put the values into the registers that are there already, or
+/// into new ones, and lowers `fewest` to the least number of registers.
+fn share(conditions: &[Apart], values: &[&Value], shared: &mut Vec<Shared>, fewest: &mut usize) {
+    if shared.len() >= *fewest {
+        return;
+    }
+    let [value, rest @ ..] = values else {
+        *fewest = shared.len();
+        return;
+    };
+    for index in 0..shared.len() {
+        if let Some(larger) = shared[index].with(value, conditions) {
+            let smaller = std::mem::replace(&mut shared[index], larger);
+            share(conditions, rest, shared, fewest);
+            shared[index] = smaller;
+        }
+    }
+    shared.push(Shared::new(value));
+    share(conditions, rest, shared, fewest);
+    shared.pop();
 }
 
 /// See [`Registers::overlaps`].

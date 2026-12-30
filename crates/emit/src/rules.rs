@@ -376,7 +376,7 @@ fn emit_rule_pseudo(
 
 fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
     let mut arrays = Arrays::default();
-    let rules = rule_set.map_or(vec![], |set| set.by_priority(model));
+    let rules = rule_set.map_or(Ok(vec![]), |set| set.by_priority(model))?;
     let mut rows = vec![];
     for rule in &rules {
         let row = emit_rule(model, rule, &mut arrays);
