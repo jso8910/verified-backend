@@ -414,23 +414,25 @@ fn branches_with_a_symbol() {
     let rule = |symbol: &str, label: &str, target: &str| {
         format!(
             "select branch\n (branch (eq $a (value @{symbol})) @{label})\n \
-             LDPC rd=$t target=pool(@{symbol})\n CMP rs=$a rb=$t\n BEQ target=@{target}"
+             LUI rd=$high imm=reloc(\"%hi\", @{symbol})\n \
+             ADDI rd=$t rs1=$high imm=reloc(\"%lo\", @{symbol})\n \
+             BEQ rs1=$a rs2=$t target=@{target}"
         )
     };
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
     for (symbol, label) in [("s", "l"), ("a", "b"), ("b", "a")] {
-        passes(toyshort(), &rule(symbol, label, label));
+        passes(riscv(), &rule(symbol, label, label));
         fails(
-            toyshort(),
+            riscv(),
             &rule(symbol, label, symbol),
             "the label of the pattern",
         );
     }
     // One name for both would say that both are the same address. Then this rule
     // could rely on an aligned symbol.
-    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
     let rule = "select wrong\n (branch (eq (and (value @l) 1) 1) @l)\n \
                 XORI rd=$t rs1=zero imm=1\n BEQ rs1=$t rs2=zero target=@l";
-    fails(riscv, rule, "the pattern has `l` twice");
+    fails(riscv(), rule, "the pattern has `l` twice");
 }
 
 /// Adds a constant to the stack pointer in two steps.

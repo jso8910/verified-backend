@@ -286,6 +286,17 @@ fn check_steps(
                 }
                 _ => {}
             }
+            // `WordPlacement` runs before `ExpandBranches`, so nothing would replace
+            // the value by the place of its word.
+            if operation == Operation::Branch && matches!(operand, Operand::Pool(_)) {
+                return error(format!(
+                    "operand `{}` cannot be `pool(...)` in a rule for `branch`, because branches \
+                     become instructions after the words near the code have got their places. Use \
+                     a register in the pattern, as in `(branch (eq $a $b) @l)`, and load the \
+                     constant or address in a rule of its own, for `(value #c)` or `(value @s)`",
+                    form.operands[index].operand.name
+                ));
+            }
         }
         for (register, access) in &facts.implicit {
             if access.write == Write::Never {

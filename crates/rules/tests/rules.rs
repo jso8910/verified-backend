@@ -387,6 +387,50 @@ fn refused_before_any_test() {
     }
 }
 
+/// Branches become instructions only after the words near the code have got their
+/// places.
+#[test]
+fn branches_have_no_words_near_the_code() {
+    for (pattern, word) in [
+        ("(eq $a #c)", "c"),
+        ("(eq $a (value @s))", "@s"),
+        ("(eq $a 5)", "5"),
+    ] {
+        let rule = |load: &str, branch: &str| {
+            format!(
+                "select wrong\n (branch {pattern} @l)\n {load}=pool({word})\n {branch} target=@l"
+            )
+        };
+        let reason = "cannot be `pool(...)` in a rule for `branch`";
+        let short = rule("LDPC rd=$t target", "CMP rs=$a rb=$t\n BEQ");
+        fails(
+            toyshort(),
+            &short,
+            &format!("`LDPC`: operand `target` {reason}"),
+        );
+        let arm_rule = rule("LDR_I_PCREL rd=$t offset", "CMP_R rn=$a rm=$t\n BEQ");
+        fails(
+            arm(),
+            &arm_rule,
+            &format!("`LDR_I_PCREL`: operand `offset` {reason}"),
+        );
+    }
+    // What the error says to do instead.
+    passes(
+        toyshort(),
+        "
+        select branch
+          (branch (eq $a $b) @l)
+          CMP rs=$a rb=$b
+          BEQ target=@l
+
+        select constant
+          (value #c)
+          LDPC rd=$dst target=pool(c)
+        ",
+    );
+}
+
 #[test]
 fn mistakes_in_the_text_name_their_line() {
     let good = "select a\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
