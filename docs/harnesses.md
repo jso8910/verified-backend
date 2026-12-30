@@ -342,7 +342,6 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Cases | Conditions, such as constants below 0 and the others | Proves the rule for each, and that the cases cover everything |
 | Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
-| Induction | A fact, one variable and its largest value | Proves the fact for 0, and from n to n + 1 below the largest value, with all other variables fixed. No rule is known that needs it, so it is built last and stays small. |
 
 **The form** (30 December 2026, Q223, passed on by vb-advisor). Not built.
 
@@ -358,7 +357,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 ```
 
 - **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
-- **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, `up-to` for an induction, and `with` for bits or whole numbers.
+- **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
 - **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
 - **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
 - **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
@@ -372,7 +371,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
 - **Tests without an LLM:**
   - The scripted client proves `remu` and `rems` with the built-in fact about division switched off, and the upper half of a 32-bit multiplication from four 16-bit ones.
-  - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, an induction with a wrong start or step, steps that prove another rule, and an unknown value that hides a real mistake.
+  - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, steps that prove another rule, and an unknown value that hides a real mistake.
 - **Which facts an agent sees,** and [a helper for slow proofs](decisions.md#facts-and-the-proof-helper): an agent sees the built-in facts and its own.
 - **Afterwards,** Claude proposes a small run with a cheap model and a fixed budget: does an agent find the proof of `remu` without the built-in fact, and without the tool trying whole numbers?
 

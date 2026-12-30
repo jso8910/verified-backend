@@ -76,7 +76,7 @@ The list of what is missing (28 December 2026): [the work list's page](work-list
 - `vb generate` refuses rules that leave a required entry open. Missing optional entries are only shown.
 - **A required entry that the list could not decide is open** (29 December 2026). The list gives up after a fixed number of rewrites. The reason then shows the chain of rules where it gave up, so that an agent sees which rule it has to add or change. This also refuses rules that are right but need more rewrites. An optional entry that the list could not decide has a state of its own, `undecided`, with the same reason, and the rules are accepted.
 - `vb work-list ISA FILE` prints the list, and `--json` prints it for programs, with `serde` and `serde_json`.
-- **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more.
+- **Rules for frames may need at most three new values at once** (29 December 2026). The compiler has three slots on the stack for the moments when no register is free, and stops with an error if a rule needs more. For a store, the values in use from before the last read of the stored register until after it count too, plus one for this register (30 December 2026, Q228, passed on by vb-advisor), because the compiler may need a place on the stack for it.
   - The list counts exactly how many new values are needed at the same time. If it is more than three, the entry is open, and the reason names the rule and the number.
   - The number 3 is in one place in the code, and [the instructions for agents](harnesses.md) name this limit.
   - If a run gives up on an entry because of this limit, the report says so. The designer then decides again whether the compiler gets as many slots as the rules need.
@@ -527,7 +527,7 @@ Decided on 29 December 2026. Not built. It comes after the prover is merged.
 
 Decided on 29 December 2026. Not built. Valid C stops the generated compilers if a call puts very many arguments on the stack, such as 257 of type `int` on toyshort. The slots that the compiler needs when no register is free lie above the arguments, and no load or store reaches them there. This gives no wrong program.
 
-- **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B and before the first full run with an LLM.
+- **It is fixed together with [large structures](#large-structures-passed-by-value),** beside phase B. Both [may be finished after the first full run](#order-of-the-work-and-long-tests).
 - **Until then, the error is clear:** it names the function, and says that the call has too many arguments on the stack. This belongs to [the internal errors](#internal-errors-of-the-compiler) of phase A, if it is only a small addition there. If it is not, Claude asks.
 
 ## Supported ISAs †
@@ -587,11 +587,11 @@ Decided on 29 December 2026. Not built.
 - **The argument** is in [what a proof depends on](trust.md#why-proved-rules-also-work-together). For each cause that can still break it, the page says what prevents it, what is only trusted, and whether the check would notice.
 - **The check** is a safety net that does not depend on the list of places that insert code, because people made that list. It is a pass of our backend at the very end of each compilation, as a fixed template, without a change to LLVM. It is always switched on. [Its design](#the-check-at-the-end-of-each-compilation) is decided.
 - **A test fails if a template inserts instructions in a place that is not on [the list](prover.md).**
-- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The number of seeds is proposed after measuring. The mixes also have rewrites that use an operand twice, with operands that can be undefined.
+- **Then random mixes and hard conditions.** A hidden option of the compiler picks at random among all rules that fit, and others leave few registers, make frames larger or let jumps reach less far. The seed is saved with each failure, so that it can be repeated. The rules that no seed used are listed. The short version uses 5 seeds for each ISA, and the long one 100 (30 December 2026, Q229, passed on by vb-advisor). The mixes also have rewrites that use an operand twice, with operands that can be undefined.
 
 ### The check at the end of each compilation
 
-Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
+Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and [may be finished after the first full run](#order-of-the-work-and-long-tests).
 
 **When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
 
@@ -737,7 +737,7 @@ Decided on 29 December 2026. Not built.
 Decided on 29 December 2026.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
-  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later. Both must be finished before the first full run with an LLM.
+  - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
   - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
 - **New work goes beside phase B or later,** unless it could make a wrong rule count as proved, or phase B needs it. If something new seems to belong before phase B, Claude asks first, and says how much it delays the start.
 - **Long tests do not hold up phase B:**
@@ -777,9 +777,10 @@ Decided on 29 December 2026.
   - Code in memory that a program can write to is read again at every step.
   - isa-spec gets about 10 lines that make the prepared effects, undefined cases and costs readable. `crates/sim` has no copy of them.
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
-- **Before the first full run:** [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation).
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
-- **Before the first full run with an LLM:** [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Before the first full run with an LLM:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved.
+- **Perhaps only after the first full run with an LLM** (30 December 2026, passed on by vb-advisor): [large structures](#large-structures-passed-by-value), [Csmith](#test-programs), and [the check at the end of each compilation](#the-check-at-the-end-of-each-compilation). What is being built already can go on. If a mistake in the compiler is found after the run, it is corrected, and the programs are compiled again with the same rules. The run is only repeated if that is really needed.
+- **The run with only the search,** without an LLM, can happen as soon as the search is ready for it (the same). It does not wait for the attacks, `compile`, steps in proofs, Csmith, or the other parts that a full run with an LLM needs. The designer starts it, after a proposal.
 - **Phase A ends with one joint test** (30 December 2026, passed on by vb-advisor). The parts that are left are joined into one version: #38 with the clear errors, the narrow conditions, the stored proofs, the random mixes with #54, and [registers that never change](#details-of-proofs).
   - It is tested once on all eight ISAs, and this is also the final test of phase A. Only this time, changes to the prover may be in the same bundle as others.
   - Each branch still gets its own review, and no test is dropped.
@@ -1072,7 +1073,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 - **Claude Code runs the agents**, also for measurements. Another harness can be considered later, but is not required.
 - **An LLM can submit [intermediate steps](harnesses.md#intermediate-steps),** each proved separately, from its first submission on and not only after a timeout (changed on 29 December 2026).
   - **The form of the steps is decided** (30 December 2026, Q223, passed on by vb-advisor): blocks with `proof RULE` in a second argument of `submit_rule`. [Intermediate steps](harnesses.md#intermediate-steps) has the details.
-  - There are five kinds: a step in between, cases, helper facts, unknown values, and induction. For each step, the agent can choose bits or whole numbers.
+  - There are four kinds: a step in between, cases, helper facts and unknown values. Induction is not built, because no rule is known that needs it (30 December 2026, passed on by vb-advisor). The instructions for agents do not mention it. Whoever analyses a run looks for agents that say that they needed it, and tells the designer. For each step, the agent can choose bits or whole numbers.
   - The agent never writes a question for the solver, and never the final claim. The tool builds the claim from the rule, and checks that the steps together prove exactly this.
   - The rule counts as proved only if every step is. The stored proof has the steps and facts, so that it can be repeated.
   - Facts belong to the run that proved them. [Which facts agents see](#facts-and-the-proof-helper) was decided later that day. [The fact about division](#a-fact-about-division) is part of the prover, so every run may use it.
@@ -1103,6 +1104,7 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
+- **The thorough tests of B1 run beside the next tasks** (30 December 2026, passed on by vb-advisor). It is built, reviewed and merged, and small mistakes are corrected afterwards. Which tests run before the merge is not decided differently yet, so the normal rule holds: three ISAs before, five after.
 - **A fixed table in the tool says which entries go to one agent together,** the same for all ISAs: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together. The highest number of entries in a group is a setting, and larger groups, such as arithmetic, are split. Claude proposes the number after measuring.
 - **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered, or after which the list can no longer decide it (`undecided`, only possible for optional entries; Q172, 29 December 2026). The answer then shows the chain of rewrites. The rules of one submission are judged together: what counts is the state after all of them. An entry that was undecided, open or broken before may be undecided afterwards. An agent that thinks that another one's rule is bad can report it.
   - **A rewrite that surely leads back to itself is refused at once** (Q187, 30 December 2026), also while its entry is open, and the answer names the chain. An example is `(rotl $a #c)` to `(rotl $a #c)`. If several rules form the chain, the newly submitted one is refused, and the answer names the others, so that the agent can remove one of them instead. If it is not certain that a chain never ends, the rule is not refused for this reason. Before, such a rule was added while its entry was open, and later blocked a correct one.
@@ -1177,10 +1179,12 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
 - **An agent counts as stuck** after 5 minutes without a message or a running tool (30 December 2026, Q200, passed on by vb-advisor). Waiting for a rate limit does not count. An agent that is asked to stop gets 60 seconds. If an agent crashes or gets stuck, a new one tries its entries once more, and then they count as unsolved. The log has the longest silence of each agent. These numbers are settings.
 - **The estimate for the answer that is being written counts for the budget too** (30 December 2026, Q201, passed on by vb-advisor). The runner stops the agent when it reaches the budget, and what it was writing is lost.
 - **A run whose budget is used up can go on with a larger one,** but only if the designer says so (Q201). The report then names both budgets.
+- **A run whose budget is used up still writes its proved rules** to `rules/ISA/RUN`, with the list of what is missing (30 December 2026, Q225, passed on by vb-advisor). If the run goes on, the files are replaced.
+- **A run goes on only with the same effort level** (30 December 2026, Q226, passed on by vb-advisor), like the same model and version, so that results can be compared.
 - **The effort level is a required setting of a run, and the log gets all settings at each start** (30 December 2026, Q203, passed on by vb-advisor). The name `vb run selection` and its required options stay.
 - **The runner asks `/usage` before it starts a run** (30 December 2026, Q204, passed on by vb-advisor). It does not start if paid credits are on, or if it cannot read the answer.
 - **Each process of an agent gets the budget of the whole run in dollars** as `--max-budget-usd` (30 December 2026, Q202, passed on by vb-advisor). So a mistake in our own count has a limit too. Agents are not told their budget, because in the first small tests some tried to save.
-- **Ctrl-C asks the agents to stop,** like the end of the budget does. A second Ctrl-C kills them (30 December 2026, Q205, passed on by vb-advisor).
+- **Ctrl-C asks the agents to stop,** like the end of the budget does. A second Ctrl-C kills them (30 December 2026, Q205, passed on by vb-advisor). Then the runner itself also ends at once, after the tokens are in the log, even if a proof is running (30 December 2026, Q227, passed on by vb-advisor). That proof is lost, and the run can go on later.
 - **A run also stops if the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example** (30 December 2026, Q206, passed on by vb-advisor). That is a mistake in our tool. The report names the rule and the example.
 - Only the 5 minutes, the 60 seconds and one attempt exist already. The rest of these seven points is not built.
 
