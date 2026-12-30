@@ -7,7 +7,7 @@ The deterministic parts are built and tested. What is missing is the part that g
 | Step | Result | Design | Needs |
 |---|---|---|---|
 | [1. Operands that must differ](#1-operands-that-must-differ) | ARM can multiply. Built | Below | |
-| [2. Prover](#2-prover) | Rules can be proved (built), and proved rules need no `--allow-unproved` (not built) | [Prover](prover.md) | 1 |
+| [2. Prover](#2-prover) | Rules can be proved, and proved rules need no `--allow-unproved`. Built | [Prover](prover.md) | 1 |
 | [3. Work list](#3-work-list) | The tool says exactly what the LLM still has to write | [Work list](work-list.md) | |
 | [4. Selection harness](#4-selection-harness) | LLMs can submit selection rules, and nothing else | [Harnesses](harnesses.md#selection-harness) | 2, 3 |
 | [5. First experiments](#5-first-experiments) | A backend whose rules all come from an LLM, with measurements | Below | 4 |

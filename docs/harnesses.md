@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. No LLM has used it yet. The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -43,7 +43,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
-| `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
+| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [Details](decisions.md#details-of-the-selection-harness). |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
 [All eight](decisions.md#harnesses-for-the-llm) are built with this harness.
@@ -62,7 +62,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For both questions about a rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. `continued` also has [the proofs](#times-and-methods-are-only-in-the-log) that were repeated. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For a `rewrite` rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. `continued` also has [the proofs](#times-and-methods-are-only-in-the-log) that were repeated. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
@@ -94,7 +94,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
-**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+
+For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others.
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
@@ -120,7 +122,7 @@ If a rule was proved again with more time, only the last attempt is there.
 - A run does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
-- A limit for the size of an answer.
+- A limit for the size of an answer, except for the earlier submissions in `work_list`.
 
 #### The question about the stack pointer
 
@@ -146,7 +148,7 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **The descriptions of the tools and their arguments** are in `crates/harness/src/tools.rs`. A test checks that each is shorter than the 4096 characters that Claude Code shows.
 - **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026). The field `search` adds about 9,000 to `work_list` on toymin (30 December 2026).
 
-`vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends. `--seconds` is the limit for bits, and whole numbers get the same again. So a rule can take twice as long.
+`vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends. `--seconds` is the limit for bits. For a `rewrite` rule, whole numbers get the same again, so it can take twice as long.
 
 #### Reasons for refusals
 
@@ -380,14 +382,15 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 - **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
 - **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
-- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
+- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, the result `$dst`, and also `sp` before the rule and registers that never change, such as RISC-V's `x0` (30 December 2026, Q264, passed on by vb-advisor). Flags, memory, and numbers without 32 bits are not possible at first. That includes memory from before the rule (Q261). The answer then names what is missing.
+- **The built-in facts about division** have the fixed names `divide-unsigned` and `divide-signed`, so that `use` can name them for other values (30 December 2026, Q260, passed on by vb-advisor). An agent's own fact cannot have such a name. The prompt lists them with their text.
 - **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
 - **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
 - **Cases** must cover everything, and the tool proves that. `case else` stands for all others.
 - **A stored proof** of such a rule has a third word, `steps`, and each step below it has its own.
-- **Whole numbers** also learn "exclusive or" for one bit, and NOT for any width.
+- **Whole numbers** also learn "exclusive or" for one bit, and NOT for any width. [Built](prover.md#whole-numbers).
 
-- **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
+- **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. [This translation is built](prover.md#whole-numbers), the steps are not. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
 - **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
 - **The answer names the step that failed, and why.**
 - **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
@@ -425,7 +428,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 
 **`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
-Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but many have the same description: all eight ISAs together have 180 with 34 different ones, ARM 46 with 10, and RV32IM 8 with 2 (counted on 30 December 2026 in the generated files). So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
+Rules with the same description [share one pseudo-instruction](instruction-selection.md#applying-rules), and each instruction has the number of its rule. This is built. All eight ISAs together have 180 rules with a pseudo-instruction, and 34 descriptions: ARM 46 and 10, RV32IM 8 and 2 (counted on 30 December 2026 in the generated files). For a trial, a rule with a description that LLVM was built with needs no new build. Otherwise the tool adds one and builds LLVM again (not built yet).
 
 A rule with several instructions needs no pseudo-instruction, unless they pass a value in flags or a fixed register. The code makes a new virtual register for each value in between.
 
@@ -528,6 +531,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
@@ -562,7 +566,7 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 
 | | |
 |---|---|
-| Entries | 54 of 54 required ones, and 10 optional comparisons |
+| Entries | 54 of 54 required ones, and 10 optional comparisons. The runner gave these out because they do not work before there are rules for branches. [Only optional entries for which the search finds an instruction](decisions.md#details-of-the-selection-harness) should be given out. This is being corrected |
 | Rules | 72, and 48 of them would be enough. The hand-written file has 51 |
 | Weighted tokens | 526,098 of 5,000,000 |
 | Cost at API prices | 5.3 cents |
