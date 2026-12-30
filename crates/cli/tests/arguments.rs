@@ -162,7 +162,7 @@ fn prints_an_answer_for_every_rule() {
 
     // Bits are not enough for the second. Each answer says what was, and the times.
     let quotient = "rewrite quotient\n (divu $a $b)\n (divu (sub $a (remu $a $b)) $b)";
-    let (is_success, text, _) = prove(format!("{sum}\n{quotient}"), "1");
+    let (is_success, text, _) = prove(format!("{sum}\n{quotient}"), "5");
     assert!(is_success, "{text}");
     let lines: Vec<_> = text.lines().collect();
     assert!(lines[0].contains(": proved with bits in "), "{text}");
