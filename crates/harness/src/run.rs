@@ -19,6 +19,7 @@ use rules::{
     },
     work_list::{NoList, Section, State as EntryState, WorkList},
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
@@ -33,7 +34,7 @@ use crate::{
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
-        Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
+        self, Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, GivenNumber, Overview, ProblemKind, Ran,
         ReportProblemArguments, Reported, RuleId, RuleResult, RunArguments, SubmitRuleArguments,
         WorkListArguments,
@@ -59,6 +60,11 @@ pub struct Settings {
     pub stack_pointer_limit: Duration,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
+    /// How long all arguments of one call can be together, as JSON, with the name of the tool.
+    pub call_bytes: usize,
+    /// How long the earlier submissions can be that `work_list` shows for an entry, and
+    /// the new versions of rules that a refusal shows.
+    pub shown_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
@@ -76,6 +82,8 @@ impl Settings {
             proof_limit,
             stack_pointer_limit: STACK_POINTER_LIMIT,
             full_matches: 20,
+            call_bytes: 128 << 10,
+            shown_characters: 100_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
             run_instructions: 50,
@@ -318,10 +326,21 @@ impl<'m> Run<'m> {
 
     /// Answers a call in JSON. The error is for the agent, too.
     pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
+        let length = tool.len() + arguments.to_string().len();
+        let most = self.settings.call_bytes;
+        if length > most {
+            let error = format!(
+                "the arguments of this call have {length} bytes with the name of the tool, and at most {most} are allowed. \
+                 Nothing was read"
+            );
+            // Nobody knows whether this is the name of a tool, so it can be long, too.
+            let tool = tool.chars().take(100).collect::<String>();
+            return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
+        }
         match Call::read(tool, arguments) {
             Ok(call) => self.call(agent, call),
             Err(error) => {
-                let is_change = matches!(tool, "submit_rule" | "remove_rule");
+                let is_change = tools::is_change(tool);
                 self.state()?.log.append(Event::Malformed {
                     agent: agent.into(),
                     tool: tool.into(),
@@ -343,15 +362,7 @@ impl<'m> Run<'m> {
         let _running = match allowed {
             Ok(running) => running,
             Err((limit, error)) => {
-                let refused = call.is_change().then_some(Reason::Limit);
-                self.state()?.log.append(Event::Refused {
-                    agent: agent.into(),
-                    tool: call.tool().into(),
-                    error: error.clone(),
-                    refused: refused.into_iter().collect(),
-                    limit,
-                })?;
-                return Err(error);
+                return Err(self.refuse(agent, call.tool(), limit, error)?);
             }
         };
         let event = Event::Called {
@@ -432,8 +443,41 @@ impl<'m> Run<'m> {
         answer
     }
 
-    /// Refuses a text that is too long. The log does not get it either.
+    /// Writes that a call is over a limit, without its text. Returns the error for the
+    /// agent.
+    fn refuse(
+        &self,
+        agent: &str,
+        tool: &str,
+        limit: Limit,
+        error: String,
+    ) -> Result<String, String> {
+        let refused = tools::is_change(tool).then_some(Reason::Limit);
+        self.state()?.log.append(Event::Refused {
+            agent: agent.into(),
+            tool: tool.into(),
+            error: error.clone(),
+            refused: refused.into_iter().collect(),
+            limit,
+        })?;
+        Ok(error)
+    }
+
+    /// Refuses a text that is too long. The log does not get it either. The rules that a
+    /// submission replaces are a part of it: other agents see them, too.
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let submission = |length| {
+            let most = self.settings.submission_bytes;
+            let advice = "Submit it in parts";
+            (
+                Limit::SubmissionBytes,
+                "submission",
+                "bytes",
+                length,
+                most,
+                advice,
+            )
+        };
         let (limit, what, unit, length, most, advice) = match call {
             Call::Check(CheckArguments { run: Some(run), .. }) => {
                 let text = serde_json::to_string(run).expect("it was read from such a text");
@@ -448,17 +492,10 @@ impl<'m> Run<'m> {
             }
             Call::Check(CheckArguments {
                 rules: Some(rules), ..
-            })
-            | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
-                let most = self.settings.submission_bytes;
-                (
-                    Limit::SubmissionBytes,
-                    "submission",
-                    "bytes",
-                    rules.len(),
-                    most,
-                    "Submit it in parts",
-                )
+            }) => submission(rules.len()),
+            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
+                let replaced = replaces.iter().map(|id| id.name.len());
+                submission(rules.len() + replaced.sum::<usize>())
             }
             Call::ReportProblem(arguments) => {
                 let most = self.settings.report_characters;
@@ -619,10 +656,15 @@ impl<'m> Run<'m> {
             let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
             let submissions = state.history.submissions.values();
             let attempts = submissions.filter(|submission| submission.entries.contains(&name));
+            let all: Vec<_> = attempts.map(Submission::show).collect();
+            let count = all.len();
+            let mut attempts = fitting(all.into_iter().rev(), self.settings.shown_characters);
+            attempts.reverse();
             return Ok(Answer::Entry(Box::new(EntryDetails {
                 entry: entry.clone(),
                 rules: rules.map(current).collect(),
-                attempts: attempts.map(Submission::show).collect(),
+                attempts_left_out: count - attempts.len(),
+                attempts,
             })));
         }
         let entries = entries.filter(|entry| arguments.section.is_none_or(|s| s == entry.section));
@@ -689,6 +731,14 @@ impl<'m> Run<'m> {
             values.add_memory(address, bytes)?;
         }
         let steps = given::run(self.model, &steps, &values)?;
+        let length: usize = steps.iter().map(|line| line.chars().count()).sum();
+        let most = self.settings.shown_characters;
+        if length > most {
+            return Err(format!(
+                "the answer would have {length} characters, and at most {most} are allowed. Give \
+                 shorter names"
+            ));
+        }
         Ok(Answer::Ran(Ran { steps }))
     }
 
@@ -848,22 +898,39 @@ impl<'m> Run<'m> {
                 let mut entries = before.entries.iter().filter(|entry| entry.is_for(rule));
                 entries.any(|entry| own.contains(&entry.name))
             };
+            let mut named = BTreeSet::new();
+            let changed = rules.views().filter(|view| {
+                let is_old = |id: &RuleId| id.name == view.rule.name && id.number != view.number;
+                replaced.iter().any(is_old)
+            });
+            let shown = fitting(
+                changed.map(|view| view.text),
+                self.settings.shown_characters,
+            );
             let reasons = replaced.iter().filter_map(|id| {
                 let Some(view) = rules.views().find(|view| view.rule.name == id.name) else {
                     let text = format!("there is no rule named `{}`", id.name);
-                    return Some((Reason::NoSuchRule, text));
+                    return Some((Reason::NoSuchRule, &id.name, text));
                 };
                 if view.number != id.number {
+                    let now = match shown.contains(&view.text) {
+                        true => format!(":\n{}", view.text),
+                        false => ". Its text would make this answer too long. `work_list` shows \
+                                  it for its entry"
+                            .into(),
+                    };
                     let text = format!(
-                        "the rule `{}` has changed. It has the number {} now:\n{}",
-                        id.name, view.number, view.text
+                        "the rule `{}` has changed. It has the number {} now{now}",
+                        id.name, view.number
                     );
-                    return Some((Reason::Outdated, text));
+                    return Some((Reason::Outdated, &id.name, text));
                 }
                 let text = || format!("the rule `{}` is for none of your entries", id.name);
-                (!is_own(view.rule)).then(|| (Reason::NotYours, text()))
+                (!is_own(view.rule)).then(|| (Reason::NotYours, &id.name, text()))
             });
-            let reasons: Vec<_> = reasons.collect();
+            // Each name once. Otherwise, a short call could get a very long answer.
+            let reasons = reasons.filter(|(_, name, _)| named.insert(*name));
+            let reasons: Vec<_> = reasons.map(|(reason, _, text)| (reason, text)).collect();
             if !reasons.is_empty() {
                 return refuse(notes, reasons);
             }
@@ -1299,6 +1366,23 @@ impl History {
             _ => {}
         }
     }
+}
+
+/// The first of these that have at most this many characters together, as JSON. One that
+/// is too long alone is left out, so that it does not hide the others.
+fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
+    let mut left = most;
+    let all = all.map(|one| {
+        let text = serde_json::to_string(&one).expect("the log could write it");
+        (one, text.chars().count())
+    });
+    let possible = all.filter(|(_, length)| *length <= most);
+    let fits = possible.take_while(|(_, length)| {
+        let rest = left.checked_sub(*length);
+        left = rest.unwrap_or(0);
+        rest.is_some()
+    });
+    fits.map(|(one, _)| one).collect()
 }
 
 impl Submission {

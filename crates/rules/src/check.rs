@@ -389,7 +389,11 @@ pub(crate) fn check_given(model: &TargetModel, steps: &[Step]) -> Result<(), Str
                 form.form.name
             ))
         };
-        model::refuse_undescribed_effect(&form.form).or_else(error)?;
+        if let Some(effect) = model::undescribed_effect(form.form) {
+            return error(format!(
+                "it has {effect}. So nobody can show all that it does"
+            ));
+        }
         let writes_pc = step.operands.iter().any(|operand| {
             matches!(operand, Operand::Register { output: Some(Place::Fixed(register)), .. }
                 if *register == model.machine.isa.pc)
@@ -409,12 +413,46 @@ pub(crate) fn check_given(model: &TargetModel, steps: &[Step]) -> Result<(), Str
             return error(NUMBERS.into());
         }
         check_replaced(model, step).or_else(error)?;
+        check_one_value(model, step).or_else(error)?;
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
         }
-        if let Some(reason) = lost_access(model, step)? {
-            return error(reason);
+        if lost_access(model, step)?.is_some() {
+            let reason = "with a register that never changes in this place, a processor may still \
+                          access memory, but the ISA specification leaves the access out. So \
+                          nobody can show all that it does";
+            return error(reason.into());
         }
+    }
+    Ok(())
+}
+
+/// Refuses to put two values into the register of one name: an operand that reads and
+/// writes has the register of its new name, and another operand can read the old value of
+/// that name. A rule has no such names, because each gets a value only once.
+fn check_one_value(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let operands = &model.syntax.forms[step.form].operands;
+    let mut old: Vec<(&Place, &Place, &str)> = vec![];
+    for (operand, syntax) in step.operands.iter().zip(operands) {
+        let (
+            Some(place),
+            Operand::Register {
+                input: Some(input), ..
+            },
+        ) = (operand.register(), operand)
+        else {
+            continue;
+        };
+        let ours = &*syntax.operand.name;
+        let mut others = old.iter().filter(|(other, ..)| *other == place);
+        if let Some((_, _, theirs)) = others.find(|(_, value, _)| *value != input) {
+            return Err(format!(
+                "`{theirs}` and `{ours}` need different values in one register, because the new \
+                 value of one has the name that the other one reads. Give the new value another \
+                 name"
+            ));
+        }
+        old.push((place, input, ours));
     }
     Ok(())
 }

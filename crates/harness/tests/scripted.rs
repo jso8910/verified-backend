@@ -21,6 +21,7 @@ use rules::{
 };
 use serde_json::{Value, json};
 
+mod attacks;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
@@ -1472,7 +1473,10 @@ fn runs_instructions_on_given_values() {
             with("registers", json!({ "$a": "r1" })),
             "unknown field `registers`",
         ),
-        (with("values", json!({ "$a": 1.5 })), "did not match"),
+        (
+            with("values", json!({ "$a": 1.5 })),
+            "must be a whole number, or a text such as",
+        ),
         (
             with("values", json!({ "$a": "five" })),
             "`$a`: `five` is no number",
@@ -1515,6 +1519,19 @@ fn runs_instructions_on_given_values() {
     let error = call(with("memory", json!({ "0": "00 ".repeat(30_000) }))).unwrap_err();
     assert!(error.contains("bytes, and at most 65536"), "{error}");
     assert_eq!(limit(&folder), Some(Limit::SubmissionBytes));
+    let huge = json!({ "0": "00 ".repeat(50_000) });
+    let error = call(with("memory", huge)).unwrap_err();
+    assert!(error.contains("at most 131072"), "{error}");
+    assert_eq!(limit(&folder), Some(Limit::CallBytes));
+    // With the usual limits, a call is too long before its answer is.
+    let short = Settings {
+        shown_characters: 100,
+        ..settings()
+    };
+    let short = Run::start(model("toymin"), &folder.join("short"), RUN, short).unwrap();
+    let error = short.call_json("a", "check", &json!({ "run": given }));
+    let error = error.unwrap_err();
+    assert!(error.contains("characters, and at most 100 are"), "{error}");
     assert!(names(&run).is_empty());
 }
 
@@ -1526,6 +1543,8 @@ fn refuses_what_is_over_a_limit() {
     assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.call_bytes, 131_072);
+    assert_eq!(known.shown_characters, 100_000);
 
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");

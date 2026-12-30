@@ -53,12 +53,7 @@ impl Values {
             _ => {}
         }
         if name == PC {
-            let alignment = model.machine.instruction_alignment;
-            if !value.is_multiple_of(alignment) {
-                return Err(format!("`{PC}` must be a multiple of {alignment}"));
-            }
-            self.pc = Some(value);
-            return Ok(());
+            return self.add_pc(model, value);
         }
         let abi = &model.abi.registers;
         let role = abi.named(name).ok_or_else(|| {
@@ -68,14 +63,34 @@ impl Values {
             )
         })?;
         let register = role.register;
+        if register == model.machine.isa.pc {
+            return self.add_pc(model, value);
+        }
         if let Some(constant) = abi.constant(register).filter(|constant| *constant != value) {
             return Err(format!("`{name}` is always {constant:#x}"));
         }
         if register.width < 32 && value >> register.width != 0 {
             return Err(format!("`{name}` has only {} bits", register.width));
         }
-        self.places.push((Place::Fixed(register), value));
+        let place = Place::Fixed(register);
+        if held(&self.places, &place).is_some() {
+            return Err(format!(
+                "the register `{name}` is given twice, with two names"
+            ));
+        }
+        self.places.push((place, value));
         Ok(())
+    }
+
+    fn add_pc(&mut self, model: &TargetModel, value: u32) -> Result<(), String> {
+        let alignment = model.machine.instruction_alignment;
+        if !value.is_multiple_of(alignment) {
+            return Err(format!("`{PC}` must be a multiple of {alignment}"));
+        }
+        match self.pc.replace(value) {
+            Some(_) => Err(format!("`{PC}` is given twice, with two names")),
+            None => Ok(()),
+        }
     }
 
     /// Adds bytes in the order of their addresses, such as `78 56 34 12`.
@@ -108,7 +123,8 @@ pub fn read(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
 /// Leaves out memory, because the instructions calculate its addresses.
 fn missing(model: &TargetModel, steps: &[Step], values: &Values) -> BTreeSet<String> {
     let known = values.places.iter().map(|(place, _)| place.clone());
-    let mut known: Vec<_> = known.collect();
+    let pc = Place::Fixed(model.machine.isa.pc);
+    let mut known: Vec<_> = known.chain([pc.clone()]).collect();
     let mut missing = BTreeSet::new();
     for step in steps {
         let facts = &model.instructions[step.form];
@@ -136,7 +152,8 @@ fn missing(model: &TargetModel, steps: &[Step], values: &Values) -> BTreeSet<Str
             missing.extend(symbol.map(|name| format!("@{name}")));
         }
         let has_pool = step.operands.iter().any(|o| matches!(o, Operand::Pool(_)));
-        if values.pc.is_none() && (facts.reads_pc || has_pool) {
+        if values.pc.is_none() && (facts.reads_pc || has_pool || inputs(model, step).contains(&pc))
+        {
             missing.insert(PC.into());
         }
         known.extend(outputs(model, step));
@@ -186,6 +203,19 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
         stack_pointer: vec![],
         rng: StdRng::seed_from_u64(SEED),
     };
+    for (index, placement) in run.case.placements.iter().enumerate() {
+        let bytes = (0..4).filter_map(|offset| Some(placement.pool?.wrapping_add(offset)));
+        if let Some(byte) = bytes
+            .into_iter()
+            .find(|byte| values.memory.contains_key(byte))
+        {
+            return Err(format!(
+                "the word that instruction {} loads from near the code would be at {byte:#x}, \
+                 where `memory` has a byte. Give another `{PC}`, or other addresses",
+                index + 1
+            ));
+        }
+    }
     let mut pools = vec![];
     let numbers = (0..steps.len()).map(|index| {
         let numbers = run.numbers(index, &mut pools);
@@ -203,13 +233,17 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
     let mut lines = vec![];
     for (index, (step, numbers)) in steps.iter().zip(&numbers).enumerate() {
         let name = &model.syntax.forms[step.form].form.name;
+        // An operand can name the PC. Its value is the address of the instruction, also if
+        // the ISA adds something when it is read.
+        let address = run.case.placements[index].address;
+        places.push((Place::Fixed(model.machine.isa.pc), address));
         let mut parts = vec![];
         for place in inputs(model, step) {
             let value = held(&places, &place).expect("no value is missing");
             parts.push(format!("{}={value:#x}", show(model, &place)));
         }
         if model.instructions[step.form].reads_pc {
-            parts.push(format!("{PC}={:#x}", run.case.placements[index].address));
+            parts.push(format!("{PC}={address:#x}"));
         }
         if let Some(first) = parts.first_mut() {
             first.insert_str(0, "reads ");
@@ -221,6 +255,11 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
             Ok(ran) => ran,
             Err(NotRun::Stopped(stop)) => return Err(cannot_encode(index, stop)),
             Err(error) => {
+                // Otherwise, the instruction has a result, and only nobody knows it.
+                let result = match error {
+                    NotRun::Undefined(_) => "undefined",
+                    _ => UNKNOWN,
+                };
                 let why = match error {
                     NotRun::NoInstruction(_) => "it is no instruction with these operands".into(),
                     NotRun::Undefined(reason) => {
@@ -233,9 +272,9 @@ pub fn run(model: &TargetModel, steps: &[Step], values: &Values) -> Result<Vec<S
                     NotRun::Failed(error) => error.to_string(),
                     NotRun::Stopped(_) => unreachable!("handled before"),
                 };
-                let undefined = outputs(model, step).into_iter();
-                let undefined = undefined.map(|place| show(model, &place) + ": undefined");
-                parts.extend(undefined);
+                let results = outputs(model, step).into_iter();
+                let results = results.map(|place| format!("{}: {result}", show(model, &place)));
+                parts.extend(results);
                 parts.push(format!("STOPPED: {why}"));
                 lines.push(line(index, name, &parts));
                 break;
@@ -426,6 +465,7 @@ fn each_once(places: impl Iterator<Item = Place>) -> Vec<Place> {
 fn show(model: &TargetModel, place: &Place) -> String {
     match place {
         Place::Virtual(name) => format!("${name}"),
+        Place::Fixed(register) if *register == model.machine.isa.pc => PC.into(),
         Place::Fixed(register) => {
             let role = model.abi.registers.get(*register);
             role.map_or(PC.into(), |role| role.name.clone())

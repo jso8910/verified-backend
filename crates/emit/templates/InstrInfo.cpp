@@ -32,7 +32,7 @@ unsigned @ID@InstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
                   get(@ID@::nop().getOpcode()).getSize();
   MachineBasicBlock::const_instr_iterator I = MI.getIterator();
   do {
-    Size += I->getDesc().getSize();
+    Size += I->getDesc().getSize() + @ID@::RuleSelector::bytes(*I);
   } while (I++->isBundledWithSucc());
   return Size;
 }

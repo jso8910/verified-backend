@@ -51,8 +51,13 @@ impl Call {
 
     /// Whether it asks for a change of the rules.
     pub fn is_change(&self) -> bool {
-        matches!(self, Self::SubmitRule(_) | Self::RemoveRule(_))
+        is_change(self.tool())
     }
+}
+
+/// The same for the name of a tool, also if nobody can read its arguments.
+pub fn is_change(tool: &str) -> bool {
+    matches!(tool, "submit_rule" | "remove_rule")
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -217,7 +222,10 @@ pub struct RunArguments {
 
 /// A number, or a text such as `0xff`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(
+    untagged,
+    expecting = "a value must be a whole number, or a text such as \"0xff\""
+)]
 pub enum GivenNumber {
     Number(i64),
     Text(String),
@@ -372,8 +380,10 @@ pub struct EntryDetails {
     pub entry: Entry,
     /// The current rules for it.
     pub rules: Vec<CurrentRule>,
-    /// The earlier submissions for it, of all agents.
+    /// The newest submissions for it, of all agents. One that is very long is left out.
     pub attempts: Vec<Attempt>,
+    /// How many are not shown, because the answer would be too long.
+    pub attempts_left_out: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

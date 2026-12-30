@@ -97,7 +97,7 @@ fn shows_memory() {
                 "2 SW: reads $t=0x12345678, $a=0x100, memory at 0x104: ?? ?? ?? ?? -> 78 56 34 12",
                 "3 SB: reads $a=0x100, memory at 0x101: 56 -> 00",
                 "4 LW: reads $a=0x100, $u: unknown -> 0x12345678, loads 78 56 34 12 at 0x104",
-                "5 LW: reads $a=0x100, $v: undefined, STOPPED: the byte of memory at 0x10b is missing",
+                "5 LW: reads $a=0x100, $v: unknown, STOPPED: the byte of memory at 0x10b is missing",
             ][..]),
         ),
     ];
@@ -191,6 +191,65 @@ fn chooses_registers_that_the_instruction_can_have() {
                  0x104",
             ]),
         ),
+        // The word would replace a byte of the agent.
+        (
+            (
+                "LDR_I_PCREL rd=$dst offset=pool(c)",
+                &[("#c", 1), ("pc", 0x100)],
+                &[(0x106, "00")],
+            ),
+            Err(
+                "the word that instruction 1 loads from near the code would be at 0x106, where \
+                 `memory` has a byte. Give another `pc`, or other addresses",
+            ),
+        ),
+        // On ARM, an instruction reads its own address plus 8.
+        (
+            (
+                "MOV_R rd=$d rm=pc\nADD_I rd=$e rn=pc imm=0",
+                &[("pc", 0x100)],
+                &[],
+            ),
+            Ok(&[
+                "1 MOV_R: reads pc=0x100, $d: unknown -> 0x108",
+                "2 ADD_I: reads pc=0x104, $e: unknown -> 0x10c",
+            ]),
+        ),
+        (
+            ("MOV_R rd=$d rm=pc", &[], &[]),
+            Err("these values are missing: pc"),
+        ),
+        // The old value of `rd` and `rm` would be in one register.
+        (
+            (
+                "MOV_R_COND rd=$d -> $c rm=$c cond=eq",
+                &[("$d", 1), ("$c", 2)],
+                &[],
+            ),
+            Err(
+                "instruction 1, `MOV_R_COND`: `rd` and `rm` need different values in one \
+                 register, because the new value of one has the name that the other one reads. \
+                 Give the new value another name",
+            ),
+        ),
+        // The same value is no problem.
+        (
+            (
+                "MOV_R_COND rd=$c -> $c rm=$c cond=eq",
+                &[
+                    ("$c", 2),
+                    ("cpsr_z", 0),
+                    ("cpsr_n", 0),
+                    ("cpsr_c", 0),
+                    ("cpsr_v", 0),
+                ],
+                &[],
+            ),
+            Ok(&[
+                "1 MOV_R_COND: reads $c=0x2, cpsr_n=0x0, cpsr_z=0x0, cpsr_c=0x0, cpsr_v=0x0, $c: \
+                 0x2 -> 0x2",
+            ]),
+        ),
         // A register that may keep its value needs one. The model reads all flags for any
         // condition.
         (
@@ -236,6 +295,10 @@ fn refuses_wrong_input() {
             Err("`pc` must be a multiple of 4"),
         ),
         (
+            (text, &[("sp", 256), ("r14", 5)], &[]),
+            Err("the register `r14` is given twice, with two names"),
+        ),
+        (
             (text, &[("$a", 1)], &[(0, "1 2")]),
             Err("`1` is no byte. Write each byte with two digits, as in `78 56 34 12`"),
         ),
@@ -271,6 +334,14 @@ fn knows_registers_that_never_change() {
             ][..]),
         ),
         ((text, &[("zero", 1)], &[]), Err("`zero` is always 0x0")),
+        (
+            ("LW rd=zero rs1=$a offset=0", &[("$a", 0)], &[]),
+            Err(
+                "instruction 1, `LW`: with a register that never changes in this place, a \
+                 processor may still access memory, but the ISA specification leaves the access \
+                 out. So nobody can show all that it does",
+            ),
+        ),
     ];
     compare(riscv(), cases);
 }

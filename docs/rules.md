@@ -6,6 +6,8 @@
 
 A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [tests/unproved-rules](../tests/unproved-rules) are hand-written stand-ins for tests and are **not proved**.
 
+A rule file must not have control characters, except tabs and the line breaks LF and CRLF, or invisible Unicode characters, also not in comments.
+
 `crates/rules` reads rule files, refuses rules that cannot become code, tests rules on random inputs, and lists [what is missing](work-list.md).
 
 ## How it works
