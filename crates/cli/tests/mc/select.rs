@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
 };
 
-use ::rules::Rule;
+use ::rules::{Rule, number::Constants};
 use emit::names;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
@@ -634,7 +634,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_products(isa, model, tools, &library);
     // Copies between the instructions of a rule must keep its flags.
     for (rule, option) in rules::prefer_flags(isa, model) {
-        let uses = count_preferred(model, tools, &library, &rule, &option);
+        let uses = count_preferred(model, tools, &library, (&rule, &BTreeMap::new()), &option);
         assert!(uses[1] > uses[0], "{option}: {uses:?}");
         for level in ["-O2", "-O0"] {
             for body in [(Body::Mixed(30), 100), (Body::Products(20), 20)] {
@@ -644,21 +644,27 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
     // LLVM asks for its copies after it has chosen the registers. This rule needs one more,
-    // so the compiler must not give up, but take the next rule.
-    for (rule, option) in rules::prefer(isa, model, "copy_through") {
-        count_preferred(model, tools, &library, &rule, &option);
+    // so the compiler must take the next one for a copy. If it gave up on copies there, it
+    // would add 0 instead.
+    for (_, option) in rules::prefer(isa, model, "copy_through") {
+        let rules = rules::read(isa, model).rules;
+        let add = rules.iter().find(|rule| rule.name == "add_constant");
+        let zero = BTreeMap::from([("c".to_owned(), 0)]);
+        let add = (add.expect("it can add 0"), &zero);
+        let uses = count_preferred(model, tools, &library, add, &option);
+        assert_eq!(uses[1], uses[0], "{option} adds 0 for a copy");
     }
 }
 
-/// How often the compiler uses a rule in a small program without and with the option that
-/// prefers it. Without this, a test that prefers it could pass without testing anything.
+/// How often the compiler uses a rule with these constants in a small program, without and
+/// with an option. A test that prefers a rule could otherwise pass without testing it.
 /// The function needs a frame pointer, because only code before the expansion of
 /// pseudo-instructions may use a rule that is one itself.
 fn count_preferred(
     model: &TargetModel,
     tools: &Tools,
     library: &[PathBuf],
-    rule: &Rule,
+    (rule, constants): (&Rule, &Constants),
     option: &str,
 ) -> [usize; 2] {
     let source = fs::read_to_string(fixture("preferred.ll")).unwrap();
@@ -669,14 +675,14 @@ fn count_preferred(
         let found = run::call(&program, &mut program.caller(), "sum", &[24]);
         assert_eq!(found[0], 24 + 1000, "{arguments:?}");
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
-        rules::count_uses(model, rule, &BTreeMap::new(), &object.text)
+        rules::count_uses(model, rule, constants, &object.text)
     };
     compile("-O2", &[option]);
     // At -O2, LLVM deletes a comparison that nothing reads.
     let uses = [&[][..], &[option]].map(|options| compile("-O0", options));
     println!(
-        "{option}: used {} times, and {} without it",
-        uses[1], uses[0]
+        "{option}: used `{}` {} times, and {} without it",
+        rule.name, uses[1], uses[0]
     );
     uses
 }
