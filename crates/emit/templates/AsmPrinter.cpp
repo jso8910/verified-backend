@@ -150,7 +150,9 @@ bool @ID@AsmPrinter::doInitialization(Module &M) {
          "position-independent code");
   Refuse(TM.Options.Hotpatch, "-fms-hotpatch");
   Refuse(M.getOverrideStackAlignment() != 0, "-mstack-alignment");
-  if (any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
+  // Clang warns itself, because -Werror would make an error of this warning.
+  if (!M.getNamedMetadata("vb.clang.warns") &&
+      any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
         return Unit->getEmissionKind() != DICompileUnit::NoDebug;
       }))
     M.getContext().diagnose(DiagnosticInfoGeneric(

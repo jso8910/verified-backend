@@ -199,6 +199,11 @@ std::string problemOf(const Instruction &I) {
       if (std::string Problem = problemOf(Call->getAttributes());
           !Problem.empty())
         return Problem;
+      // LLVM IR can have an attribute only where the function is declared.
+      if (const Function *Callee = Call->getCalledFunction())
+        if (std::string Problem = problemOf(Callee->getAttributes());
+            !Problem.empty())
+          return Problem;
     }
   }
   auto *Intrinsic = dyn_cast<IntrinsicInst>(&I);

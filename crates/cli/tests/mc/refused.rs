@@ -317,6 +317,12 @@ const REFUSED: &[Refused] = &[
         CALL,
     ),
     refused(
+        "`-fmemory-profile`",
+        "-fmemory-profile is not supported",
+        &["-fmemory-profile"],
+        CALL,
+    ),
+    refused(
         "`-mstack-alignment`",
         "-mstack-alignment is not supported",
         &["-mstack-alignment=16"],
@@ -527,9 +533,12 @@ fn check_warnings(tools: &Tools) {
 fn check_ignored(tools: &Tools) {
     let code = "void g(char *);\nextern int w[64];\nextern volatile float v;\n\
                 float f(float x, int n) {\n  char a[9999];\n  g(a);\n\
-                #ifdef HINT\n#define P(x) _Pragma(#x)\n#define Q(x) P(x)\nQ(HINT)\n#endif\n\
-                for (int i = 0; i < 64; i++)\n    w[i] *= n + a[i];\n\
-                v = x * 0x1p-140f;\n  return 1 / x;\n}\n";
+                #ifdef HINT\n#define P(x) _Pragma(#x)\n#define Q(x) P(x)\n\
+                #define LOOP Q(HINT)\n#else\n#define LOOP\n#endif\n\
+                LOOP\n  for (int i = 0; i < 64; i++)\n    w[i] *= n + a[i];\n\
+                v = x * 0x1p-140f;\n  return 1 / x;\n}\n\
+                float sum(const float *x, int n) {\n  float s = 0;\n\
+                LOOP\n  for (int i = 0; i < n; i++)\n    s += x[i];\n  return s;\n}\n";
     let file = tools.write("ignored.c", code);
     let unused = "argument unused during compilation";
     for level in ["-O0", "-O2"] {
@@ -578,6 +587,23 @@ fn check_ignored(tools: &Tools) {
             let says_so = run.errors.contains("warning: loop not vectorized");
             let is_expected = level == "-O2" && hint != "clang loop interleave_count(2)";
             assert_eq!(says_so, is_expected, "{hint}: {}", run.errors);
+        }
+        // Another hint at the same loop keeps its effect.
+        let assembly = |hint: &str| {
+            let define = format!("-DHINT=clang loop {hint}");
+            let run = tools.clang(&[&fixed[..], &[&define]].concat(), &file);
+            assert!(run.success, "{hint}: {}", run.errors);
+            run.output
+        };
+        let unrolled = assembly("unroll_count(4)");
+        assert_eq!(unrolled != plain.output, level == "-O2");
+        for hint in [
+            "vectorize_width(4)",
+            "vectorize(enable)",
+            "interleave_count(2)",
+        ] {
+            let both = assembly(&format!("{hint} unroll_count(4)"));
+            assert_eq!(both, unrolled, "{hint}");
         }
     }
     // LLVM counts the instructions by their names for this.

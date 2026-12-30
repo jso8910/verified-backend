@@ -4,9 +4,9 @@
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
 #include "Unsupported.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
 #include "llvm/Analysis/ValueTracking.h"
-#include "llvm/CodeGen/BasicTTIImpl.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/IRTranslator.h"
 #include "llvm/CodeGen/GlobalISel/InstructionSelect.h"
@@ -22,8 +22,10 @@
 #include "llvm/InitializePasses.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
+#include "llvm/Passes/PassBuilder.h"
 #include "llvm/Support/Compiler.h"
 #include "llvm/Target/TargetOptions.h"
+#include "llvm/Transforms/Utils/LoopUtils.h"
 
 using namespace llvm;
 
@@ -53,17 +55,30 @@ using namespace llvm;
 
 namespace {
 
-/// What LLVM's optimizer knows about this target.
-class @ID@TTIImpl final : public BasicTTIImpl {
-public:
-  using BasicTTIImpl::BasicTTIImpl;
-
-  /// Without vector registers, LLVM makes no vectors out of loops or other
-  /// scalar code, also if the user asks for it. No rule calculates with vectors.
-  /// Such a loop could also round a sum differently.
-  unsigned getNumberOfRegisters(unsigned ClassID) const override {
-    bool IsVector = ClassID == getRegisterClassForType(/*Vector=*/true);
-    return IsVector ? 0 : BasicTTIImpl::getNumberOfRegisters(ClassID);
+/// Marks every loop as one that LLVM must not turn into vectors or interleave, also
+/// if the user asks for it. No rule calculates with vectors, and such a loop could
+/// also round a sum differently. It runs before LLVM's optimizer, so that a hint has
+/// no other effect either.
+struct @ID@KeepLoopsScalarPass : PassInfoMixin<@ID@KeepLoopsScalarPass> {
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
+    OptimizationRemarkEmitter ORE(&F);
+    for (Loop *L : FAM.getResult<LoopAnalysis>(F).getLoopsInPreorder()) {
+      // LLVM says this only about hints that are still there at the end.
+      if (hasVectorizeTransformation(L) == TM_ForcedByUser)
+        ORE.emit(DiagnosticInfoOptimizationFailure(
+                     "transform-warning", "FailedRequestedVectorization",
+                     L->getStartLoc(), L->getHeader())
+                 << "loop not vectorized: vectors are not supported");
+      // With such a hint, Clang puts the other hints of the loop in a list for the
+      // loop with vectors.
+      if (std::optional<MDNode *> Others = makeFollowupLoopID(
+              L->getLoopID(), {"llvm.loop.vectorize.followup_all"}))
+        L->setLoopID(*Others);
+      L->addIntLoopAttribute("llvm.loop.vectorize.enable", 0,
+                             {"llvm.loop.vectorize.", "llvm.loop.interleave.",
+                              "llvm.loop.isvectorized"});
+    }
+    return PreservedAnalyses::all();
   }
 };
 
@@ -136,8 +151,8 @@ public:
     // is then. So a value that it still needs must have a place of its own, which
     // LLVM's passes respect only with this mark. LLVM 23.1.7 sets it for its other
     // instruction selectors, and its main branch also here (pull request 240861).
-    // `StackColoring` ignores the mark (issue 235647). Remove both corrections
-    // when LLVM has them.
+    // `StackColoring` reads the mark, but still shares places between objects in
+    // separate branches (issue 235647). Remove both corrections when LLVM has them.
     bool ReturnsTwice = F.callsFunctionThatReturnsTwice();
     MF.setExposesReturnsTwice(ReturnsTwice);
     bool Changed = IRTranslator::runOnMachineFunction(MF);
@@ -211,9 +226,14 @@ public:
 
 } // namespace
 
-TargetTransformInfo
-@ID@TargetMachine::getTargetTransformInfo(const Function &F) const {
-  return TargetTransformInfo(std::make_unique<@ID@TTIImpl>(this, F));
+void @ID@TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
+  PB.registerPipelineStartEPCallback(
+      [](ModulePassManager &MPM, OptimizationLevel Level) {
+        // Without optimization, LLVM makes no vectors.
+        if (Level != OptimizationLevel::O0)
+          MPM.addPass(createModuleToFunctionPassAdaptor(
+              @ID@KeepLoopsScalarPass()));
+      });
 }
 
 TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {

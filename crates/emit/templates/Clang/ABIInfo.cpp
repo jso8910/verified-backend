@@ -5,7 +5,8 @@
 // if it is aligned to 8 bytes. Clang copies its bytes in memory order. The
 // backend places the words, and knows from the array that they belong together.
 //
-// This file also refuses vectors of `_Bool`, and warns about unwind tables.
+// This file also refuses vectors of `_Bool`, and warns about unwind tables and
+// debug information.
 
 #include "ABIInfoImpl.h"
 #include "CodeGenModule.h"
@@ -14,6 +15,7 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendAction.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
+#include "llvm/IR/Module.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/TargetParser/VBTargetConstants.h"
 #include <algorithm>
@@ -208,8 +210,9 @@ private:
   }
 };
 
-/// Refuses -mregparm. Warns if the user wants unwind tables, which are never made.
-/// LLVM IR does not say so for every option, and this comes once for each file.
+/// Refuses -mregparm and -fmemory-profile. Warns if the user wants unwind tables or
+/// debug information, which are never made. LLVM IR does not say so for every
+/// option, and this comes once for each file.
 ///
 /// Also refuses vectors of `_Bool`, even if nothing uses the type. Eight elements
 /// share a byte in memory, and Clang and LLVM disagree about the size of some.
@@ -226,6 +229,20 @@ public:
     if (CI.getCodeGenOpts().NumRegisterParameters != 0)
       Diags.Report(Diags.getCustomDiagID(DiagnosticsEngine::Error,
                                          "-mregparm is not supported"));
+    // LLVM's pass for it only knows addresses with 64 bits, and would crash.
+    if (!CI.getCodeGenOpts().MemoryProfileOutput.empty())
+      Diags.Report(Diags.getCustomDiagID(DiagnosticsEngine::Error,
+                                         "-fmemory-profile is not supported"));
+    if (CI.getCodeGenOpts().getDebugInfo() >
+            llvm::codegenoptions::LocTrackingOnly &&
+        !Diags.getIgnoreAllWarnings()) {
+      // Many build systems pass -g, and the program is the same without it. So it
+      // is good that -Werror never applies to such a warning of our own. -w does
+      // not either, so this looks at it.
+      Diags.Report(Diags.getCustomDiagID(
+          DiagnosticsEngine::Warning,
+          "debug information is not supported, and left out"));
+    }
     if (!CI.getLangOpts().Exceptions && !CI.getCodeGenOpts().UnwindTables)
       return;
     Diags.Report(Diags.getCustomDiagID(
@@ -272,6 +289,9 @@ FrontendPluginRegistry::Add<@ID@SourceCheckAction>
 namespace clang::CodeGen {
 std::unique_ptr<TargetCodeGenInfo>
 create@ID@TargetCodeGenInfo(CodeGenModule &CGM) {
+  // The check above warns about debug information. AsmPrinter.cpp looks for this
+  // name, and does not warn again.
+  CGM.getModule().getOrInsertNamedMetadata("vb.clang.warns");
   return std::make_unique<TargetCodeGenInfo>(
       std::make_unique<@ID@ABIInfo>(CGM.getTypes()));
 }

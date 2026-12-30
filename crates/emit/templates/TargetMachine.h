@@ -2,7 +2,6 @@
 #define LLVM_LIB_TARGET_@ID@_TARGETMACHINE_H
 
 #include "Subtarget.h"
-#include "llvm/Analysis/TargetTransformInfo.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/Support/Allocator.h"
 #include <memory>
@@ -46,7 +45,7 @@ public:
   /// passes see static code.
   bool wantsPositionIndependent() const { return WantsPositionIndependent; }
 
-  TargetTransformInfo getTargetTransformInfo(const Function &F) const override;
+  void registerPassBuilderCallbacks(PassBuilder &PB) override;
 
   TargetPassConfig *createPassConfig(PassManagerBase &PM) override;
 

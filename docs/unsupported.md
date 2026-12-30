@@ -36,6 +36,8 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | `-fsplit-stack` | An error |
 | `-fsanitize=safe-stack` | An error |
 | `-mregparm` | An error |
+| `-fmemory-profile` | An error. LLVM's pass for it needs addresses with 64 bits. |
+| `-fprofile-instr-generate` | An error, but it only says "no relocation for this expression". |
 | `-mstack-alignment` | An error |
 | `-mstackrealign` | An error |
 | The attribute `target("...")` | An error |
@@ -48,7 +50,7 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 
 [Known failures](../tests/gcc-torture/known-failures.txt) of GCC's tests need some of these.
 
-Three more errors are only for LLVM IR from other front ends, because our Clang never writes it: arguments and results with an attribute that can change their place, such as `byval` or `inreg`, calling conventions other than `ccc` and `fastcc`, and thread-local variables. An attribute that a new version of LLVM adds is an error too.
+Three more errors are only for LLVM IR from other front ends, because our Clang never writes it: arguments and results with an attribute that can change their place, such as `byval` or `inreg`, at the function, at the call or only where the function is declared, calling conventions other than `ccc` and `fastcc`, and thread-local variables. An attribute that a new version of LLVM adds is an error too.
 
 ### `setjmp` of a C library
 
@@ -111,7 +113,7 @@ Clang accepts GCC's vector extension, `__attribute__((vector_size(16)))`, for ev
 
 - Vectors can be copied, and their elements read and written.
 - Calculations with vectors are errors, which name the operation and the function.
-- Clang makes no vectors by itself, also if a hint at a loop asks for it. LLVM then has to know that there are no registers for vectors, which `getNumberOfRegisters` in `TargetMachine.cpp` says. Otherwise, a hint could lead to an error, or let LLVM add the elements of a `float` array in another order, which rounds differently.
+- Clang makes no vectors by itself, also if a hint at a loop asks for it. A small pass of ours, `KeepLoopsScalarPass` in `TargetMachine.cpp`, marks every loop for this before LLVM's optimizer starts. Otherwise, a hint could lead to an error, or let LLVM add the elements of a `float` array in another order, which rounds differently.
 - Functions cannot get or return vectors in registers yet. The error names the function. Large vectors, which go through memory, work.
 - Vectors of `_Bool`, which only Clang has, are an error, also if a program only names the type. Eight elements share a byte in memory, and Clang and LLVM disagree about the size if their number is no multiple of 8.
 - [A vector is aligned like its elements](decisions.md#applying-rules-), also where the ABI says something else:
@@ -129,7 +131,7 @@ This does not affect C without the extension.
 
 ### Debug information
 
-`-g` and its variants give the warning "debug information is not supported, and left out", which `-Werror` makes an error. The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
+`-g` and its variants give the warning "debug information is not supported, and left out". It [never becomes an error](decisions.md#line-numbers-and-debug-information), also not with `-Werror`, because many build systems pass `-g`. The object file is the same as without them: it has no information about lines, variables or types. So a debugger shows only the machine code and the names of functions. [This is a decision](decisions.md#version-1) for version 1.
 
 The compiler removes it [before instruction selection](decisions.md#line-numbers-and-debug-information), also the lines of the instructions. Only the description of each function stays, for `-fstack-usage`. Otherwise, LLVM can make other code with `-g`: `generateCopiesIfRequired` in `llvm/lib/CodeGen/GlobalISel/CSEMIRBuilder.cpp` puts an equal instruction that has a line into its table again. Support for debug information needs another solution, probably a correction there.
 

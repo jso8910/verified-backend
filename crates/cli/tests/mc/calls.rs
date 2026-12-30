@@ -558,6 +558,12 @@ fn check_errors(model: &TargetModel, tools: &Tools) {
              call void @g(i32 1, ptr {attribute} %p)\n  ret void\n}}\n"
         );
         refuse("attribute-call.ll", &call, &text);
+        // Only where the other function is declared.
+        let declared = format!(
+            "declare void @g(ptr {attribute}, i32)\ndefine void @f(ptr %p) {{\n  \
+             call void @g(ptr %p, i32 1)\n  ret void\n}}\n"
+        );
+        refuse("attribute-declared.ll", &declared, &text);
     };
     refuse_place("byval(i32)", "byval(i32)");
     refuse_place("byref(i32)", "byref(i32)");

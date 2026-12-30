@@ -329,8 +329,33 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         let message = "position-independent code is not supported";
         assert_clear_error(&compile(&[option], &plain), message);
     }
-    let run = compile(&["-g"], &plain);
+    // Build systems that pass both must still work, and other warnings are errors.
     let message = "warning: debug information is not supported, and left out";
+    for options in [&["-g"][..], &["-g", "-Werror"], &["-Werror", "-ggdb3"]] {
+        let run = compile(options, &plain);
+        let count = run
+            .errors
+            .matches("debug information is not supported")
+            .count();
+        let is_warning = run.success && run.errors.contains(message) && count == 1;
+        assert!(is_warning, "{options:?}: {}", run.errors);
+    }
+    let run = compile(&["-g", "-w"], &plain);
+    assert!(run.success && run.errors.is_empty(), "{}", run.errors);
+    let unused = tools.write("unused.c", "int f(void) { int x; return 1; }");
+    let run = compile(&["-g", "-Werror", "-Wall"], &unused);
+    assert_clear_error(&run, "unused variable 'x'");
+    // Clang does not warn for LLVM IR, so the backend does.
+    let ir = tools.path("plain.ll");
+    let made = tools.clang(
+        &["-g", "-S", "-emit-llvm", "-o", ir.to_str().unwrap()],
+        &plain,
+    );
+    assert!(made.success, "{}", made.errors);
+    let text = fs::read_to_string(&ir)
+        .unwrap()
+        .replace("!vb.clang.warns = !{}\n", "");
+    let run = tools.llc(&["-o", "-"], &tools.write("other-front-end.ll", &text));
     assert!(
         run.success && run.errors.contains(message),
         "{}",
