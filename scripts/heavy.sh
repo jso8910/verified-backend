@@ -18,8 +18,11 @@
 #
 # With VB_SMALL=1, for a command that builds no part of LLVM and needs little
 # memory, such as `cargo test`: it has a place of its own beside the others, and
-# also takes one of theirs if nobody waits for it. It starts only if VB_FREE stays available even when it uses all of its memory. If it
-# needs more, it fails and says so. Then run it again without VB_SMALL.
+# also takes one of theirs if nobody waits for it. It starts only if VB_FREE stays
+# available even when it uses all of its memory. If it needs more, it fails and
+# says so. Then run it again without VB_SMALL.
+#
+# Prints the time when it begins to wait and when the command starts.
 #
 # A command that is already inside such a command starts at once. The long
 # stages of e2e.sh and build-llvm.sh use this script themselves.
@@ -51,16 +54,15 @@ fi
 }
 [[ -z ${VB_HEAVY-} ]] || exec "$@"
 export VB_HEAVY=1
+SECONDS=0
+echo "heavy.sh: $(date '+%F %T') waits for a place" >&2
 
 # A lock ends with the last process that has the file open, also if it is killed.
 # So nothing has to be cleaned up. Only the first in the queue looks for a free
 # slot, and Linux gives the queue to those who wait for it in their order.
 mkdir -p "$VB_ROOT/build"
 exec 7>"$VB_ROOT/build/$queue"
-flock --nonblock 7 || {
-    echo "waiting for other heavy commands" >&2
-    flock 7
-}
+flock 7
 while true; do
     # Whoever goes first keeps this lock while waiting, so the others take no slot.
     if [[ $queue == queue ]]; then
@@ -99,6 +101,7 @@ if [[ $place == small ]]; then
     until (($(available) >= limit + VB_FREE)); do sleep 5; done
 fi
 exec 6>&- 7>&- 9>&-
+echo "heavy.sh: $(date '+%F %T') starts after $SECONDS s" >&2
 
 ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.

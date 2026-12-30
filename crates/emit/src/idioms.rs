@@ -5,6 +5,7 @@ use std::slice::from_ref;
 use isa_abi::registers::ReturnAddress;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Idiom, IdiomOperand, TargetModel};
+use rules::sequence::Sequence;
 
 use crate::{
     Files,
@@ -12,7 +13,6 @@ use crate::{
     description::{Classes, let_in, members},
     names,
     operands::layout,
-    sequence::Sequence,
     template::template,
 };
 

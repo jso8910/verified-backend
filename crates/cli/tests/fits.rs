@@ -19,7 +19,7 @@ use model::{
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{
-    Operand,
+    Node, Operand, Rule, RuleSet,
     fits::fitted,
     number::{Constants, Number, NumberOperator, Unknowns},
     select::operand_value,
@@ -300,4 +300,71 @@ fn the_solver_knows_the_limits_of_operands() {
     let other = Operand::Number(Number::Constant("other".into()));
     let error = fits("rv32im", "ADDI", "imm", &other).unwrap_err();
     assert_eq!(error, "no value for the constant `other`");
+}
+
+/// Whether a rule applies must be the same for known and unknown constants, for
+/// every rule that somebody wrote for an ISA.
+#[test]
+fn rules_apply_to_the_same_constants() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    std::thread::scope(|scope| {
+        for (machine, _) in targets() {
+            scope.spawn(move || {
+                let isa = &*machine.name;
+                let path = format!("{directory}/{isa}.rules");
+                let text = std::fs::read_to_string(path).unwrap();
+                with_model(isa, |model, _| {
+                    let rules = RuleSet::parse(model, &text).unwrap();
+                    let mut counts = [0; 2];
+                    for rule in &rules.rules {
+                        check_rule(model, rule, &mut counts);
+                    }
+                    assert!(counts.iter().all(|c| *c > 300), "{isa}: {counts:?}");
+                    Ok(())
+                })
+                .unwrap();
+            });
+        }
+    });
+}
+
+/// Counts how often the rule does not apply and does.
+fn check_rule(model: &TargetModel, rule: &Rule, counts: &mut [usize; 2]) {
+    let mut rng = StdRng::seed_from_u64(2);
+    let mut names = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Constant(name) = node {
+            names.push(name.clone());
+        }
+    });
+    let read = |index| read_register(constant(index, 8), 32);
+    let unknown = names.iter().cloned().zip((0..).map(read)).collect();
+    let applicability = rule.applicability(model, &unknown).unwrap();
+    for _ in 0..if names.is_empty() { 1 } else { 100 } {
+        let mut state = MachineState::default();
+        let mut constants = Constants::new();
+        for (index, name) in (0..).zip(&names) {
+            let power = 1i32 << rng.random_range(0..32);
+            let value: i32 = match rng.random_range(0..5) {
+                0 => rng.random(),
+                1 => rng.random_range(-40..40),
+                2 => power.wrapping_add(rng.random_range(-2..3)),
+                3 => power.wrapping_neg().wrapping_add(rng.random_range(-2..3)),
+                _ => rng.random_range(0..256) << rng.random_range(0..32),
+            };
+            let word = BitWord::new((value as u32).into(), 32);
+            state.registers.insert(index, word);
+            constants.insert(name.clone(), value.into());
+        }
+        // The compiler does not use a rule if a calculation fails.
+        let applies = rule.applies(model, &constants).unwrap_or(false);
+        let unknown = evaluate(&applicability, &state);
+        assert_eq!(
+            unknown,
+            Ok(BitWord::bool(applies)),
+            "{} {constants:?}",
+            rule.name
+        );
+        counts[usize::from(applies)] += 1;
+    }
 }

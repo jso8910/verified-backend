@@ -13,6 +13,7 @@ It checks that a generated target makes correct programs. Tests are the only evi
 | `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
 | `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA | A long LLVM build the first time |
+| `scripts/e2e.sh ISA required` | The same with only the rules for [required entries](work-list.md#entries) of the work list | Another LLVM build. Not at the same time as `mc` for one ISA. |
 | `vb check-rules ISA FILE` | Runs each [rule](rules.md) on random inputs | |
 | `scripts/check-llvm-patch.sh NAME` | Tests [the LLVM patch](../llvm/README.md) alone | An LLVM build |
 | `scripts/check-c-tests.sh` | Checks the C test programs themselves, on the host with Clang's sanitizers | Clang |
@@ -25,6 +26,7 @@ A compiler with a mistake can need all memory of the computer, and then Linux ma
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait. It does not stop one that already runs.
+- **`heavy.sh` prints the time twice:** when a command begins to wait, and when it starts.
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
 - **With `VB_BACKGROUND=1`,** `heavy.sh` runs a command of many hours beside the two others, one at a time. It gets at most 4 processors with the lowest priority, and 6 GB.
 - **With `VB_SMALL=1`,** a command has a third place of its own, one at a time. It also takes one of the two others if nobody waits for it. It is only for commands that build no part of LLVM and need at most 4 GB for all their processes, such as `cargo test`. It starts only if 4 GB stay available even when it uses all of its memory. If it needs more, it fails and says so, and then has to run in a normal place.

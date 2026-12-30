@@ -325,6 +325,14 @@ impl Operation {
         !matches!(self, Self::Store(_) | Self::Branch)
     }
 
+    /// The operation that is the same with its operands in the other order.
+    pub fn swapped(self) -> Self {
+        match self {
+            Self::Compare(comparison) => Self::Compare(comparison.swapped()),
+            _ => self,
+        }
+    }
+
     /// Whether the operands can change places.
     pub fn commutes(self) -> bool {
         match self {

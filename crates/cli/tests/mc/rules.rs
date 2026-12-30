@@ -1,6 +1,6 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use std::{collections::BTreeSet, fmt::Write, fs, path::Path, time::Duration};
 
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
@@ -17,7 +17,18 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
         .join(format!("../../tests/unproved-rules/{isa}.rules"));
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    RuleSet::parse(model, &text).expect("valid rule file")
+    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
+    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    match only_required() {
+        true => set.only_required(model).expect("complete rules"),
+        false => set,
+    }
+}
+
+/// Whether the compiler has only the rules for required entries of the work list.
+/// `scripts/e2e.sh ISA required` says so.
+pub fn only_required() -> bool {
+    std::env::var_os("VB_ONLY_REQUIRED").is_some()
 }
 
 /// The rules that change flags and have a better one for the same pattern, each
@@ -165,7 +176,7 @@ fn pattern_constants(rule: &Rule) -> Vec<String> {
 
 /// Sign-extended 32-bit border constants (powers of two, mask edges, signed
 /// limits, alignment edges).
-fn border_constants() -> Vec<i64> {
+pub fn border_constants() -> Vec<i64> {
     let mut set = BTreeSet::new();
     let fixed: &[i64] = &[
         0, 1, -1, 2, -2, 3, -3, 4, -4, 7, -7, 8, -8, 15, 16, -16, 31, 32, 33, -32, 127, 128, -128,
@@ -193,7 +204,7 @@ fn border_constants() -> Vec<i64> {
     set.into_iter().collect()
 }
 
-fn random_const(rng: &mut StdRng) -> i64 {
+pub fn random_constant(rng: &mut StdRng) -> i64 {
     let w: u32 = rng.random();
     let word = match rng.random_range(0..6) {
         0 => (w as i32 >> rng.random_range(0..32)) as u32,
@@ -210,7 +221,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
         1 => borders
             .iter()
             .copied()
-            .chain((0..RANDOM_PER_RULE).map(|_| random_const(rng)))
+            .chain((0..RANDOM_PER_RULE).map(|_| random_constant(rng)))
             .map(|v| vec![v])
             .collect(),
         n => (0..RANDOM_PER_RULE)
@@ -220,7 +231,7 @@ fn constant_tuples(arity: usize, borders: &[i64], rng: &mut StdRng) -> Vec<Vec<i
                         if i < 32 {
                             borders[(i + j * 7) % borders.len()]
                         } else {
-                            random_const(rng)
+                            random_constant(rng)
                         }
                     })
                     .collect()
