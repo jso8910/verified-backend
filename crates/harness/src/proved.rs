@@ -267,6 +267,17 @@ pub fn mark_longer<'m>(
     })
 }
 
+/// The same as [`prove_found`] for the question about the stack pointer.
+pub fn mark_found<'m>(
+    limit: Duration,
+    mark: impl Fn(Duration) -> Result<Marked<'m>, NotProved>,
+) -> Result<Marked<'m>, NotProved> {
+    with_more_time(limit, mark, |marked| match marked {
+        Ok(marked) => marked.is_late(),
+        Err(why) => matches!(why, NotProved::Error(_)),
+    })
+}
+
 /// Whether nobody may try again.
 fn is_wrong(why: &NotAgain) -> bool {
     matches!(why, NotAgain::Wrong(_))

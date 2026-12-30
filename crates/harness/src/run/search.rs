@@ -35,7 +35,7 @@ use crate::{
         milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_longer, prove, prove_found,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_found, prove, prove_found,
         unproved,
     },
     review::{objections, review},
@@ -309,8 +309,8 @@ impl<'m> Run<'m> {
     }
 
     /// The inner error is why the rule is left out. The outer one ends the search. Both
-    /// questions get more time if the first answer is late (Q274), and the proof also gets
-    /// more tries after an error of the tool (Q279).
+    /// questions get more time if the first answer is late (Q274), and after an error of
+    /// the tool (Q279).
     fn prove_one(
         &self,
         text: &str,
@@ -325,7 +325,7 @@ impl<'m> Run<'m> {
             Ok(rules) => return Ok(Err(format!("expected one rule, not {}", rules.len()))),
             Err(why) => return Ok(Err(format!("{why:?}"))),
         };
-        let mark = |text: &str, limit| mark_longer(limit, |limit| mark(text, limit));
+        let mark = |text: &str, limit| mark_found(limit, |limit| mark(text, limit));
         let marked = match self.mark_with(&rule, &mut questions.stack_pointer, mark)? {
             Ok(marked) => marked,
             Err(why) => return Ok(Err(why.to_string())),
@@ -570,31 +570,44 @@ mod tests {
     /// Q279: a rare crash must not change which rules a run gets, and one that always comes
     /// back must not stop the run.
     #[test]
-    fn a_proof_that_crashes_is_tried_again() {
+    fn a_question_that_crashes_is_asked_again() {
         const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
         let model = model("toymin");
         let settings = Settings::new(LIMIT);
         let run = Run::start(model, &folder("search-crash"), "run", settings).unwrap();
         type Why = fn(String) -> NotProved;
-        for (why, failures, expected, left_out) in [
+        let cases = [
             (NotProved::Error as Why, 1, 2, None),
             (NotProved::Error, 2, 3, None),
             (NotProved::Error, 3, 3, Some("error: text")),
             // Another try cannot change this.
             (NotProved::Unsupported, 1, 1, Some("unsupported: text")),
-        ] {
+        ];
+        for (about, (why, failures, expected, left_out)) in [About::Rule, About::StackPointer]
+            .into_iter()
+            .flat_map(|about| cases.map(|case| (about, case)))
+        {
             let tries = Mutex::new(0);
+            // The answer of the tool to one of the two questions about `add`.
+            let fails = |asked: About, text: &str| {
+                if asked != about || text != ADD {
+                    return None;
+                }
+                let mut tries = tries.lock().unwrap();
+                *tries += 1;
+                (*tries <= failures).then(|| why("text".into()))
+            };
             let proofs = Proofs {
-                mark: |text: &str, limit| Marked::new(model, text, limit),
-                prove: |marked: &Marked<'static>, limit: Duration| {
-                    if marked.rule().name == "add" {
-                        let mut tries = tries.lock().unwrap();
-                        *tries += 1;
-                        if *tries <= failures {
-                            return (Err(why("text".into())), Proof::default());
-                        }
-                    }
-                    prove(marked, limit)
+                mark: |text: &str, limit| match fails(About::StackPointer, text) {
+                    Some(why) => Err(why),
+                    None => Marked::new(model, text, limit),
+                },
+                prove: |marked: &Marked<'static>, limit: Duration| match fails(
+                    About::Rule,
+                    marked.text(),
+                ) {
+                    Some(why) => (Err(why), Proof::default()),
+                    None => prove(marked, limit),
                 },
             };
             let outcome = run.prove_found(&[ADD, SUB], &proofs).unwrap();
