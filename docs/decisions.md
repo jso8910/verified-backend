@@ -827,7 +827,7 @@ Decided on 29 December 2026. Not built. Until then, only proved rules were to wa
 
 ### Costs of instructions
 
-Decided on 29 December 2026. Not built. The search of phase B needs it.
+Decided on 29 December 2026. The tables and the simulator's cycles are built. The rest is not. The search of phase B needs it.
 
 - **[The tables](instruction-costs.md) are approved,** with these processors: Ibex for RV32IM, ARM7TDMI for ARM, OR1200 for OpenRISC, and LLVM's own timings for Lanai.
 - **The size of the factors of ARM's multiplications is not guessed:**
