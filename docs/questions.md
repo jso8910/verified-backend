@@ -8,6 +8,18 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
+### Q197. How are the hints for vectors switched off, so that a program's own vectors still work?
+
+The final tests and the merge of [#38](https://github.com/jso8910/verified-backend/pull/38) with the clear errors wait for this, from now on. The first small test with a real LLM does not.
+
+[Decided in Q193](decisions.md#c-features-that-are-refused): Clang makes no vectors out of loops for our targets, but vectors that a program writes itself still work. An agent built this by telling LLVM that our targets have no vector registers. That has a side effect: LLVM also switches off another optimization, `VectorCombine`. The coordinator checked this in LLVM's source (`VectorCombine::run`).
+
+Because of it, two of GCC's test programs that calculate with vectors are refused now, with a clear error: `scal-to-vec1` at `-O1`, `-O2` and `-O3`, and `scal-to-vec2` at `-O2` and `-O3`. They worked there before. At `-O0` and `-Os`, both were refused before too. The agent compared all 1,514 programs at `-O1`, `-O2` and `-Os` on RV32IM, OpenRISC and ARM, and no other one is newly refused. The coordinator did not repeat this comparison.
+
+- **a) Keep it, and list the two programs as refused.** The least work. But it changes Q193: some programs with their own vectors are refused until [calculations with vectors](decisions.md#calculations-with-vectors) are built.
+- **b) Delete the hints from the loops instead, before LLVM's optimizer starts. Recommended.** This needs a small pass of our own in the generated compiler. LLVM's other optimizations stay as they were, so both programs should work as before. This is not tried yet, and the tests run again.
+- **c) Undo it, and only correct the documentation.** Q193 allows this if the change becomes a lot of work. A hint can then still change how a sum of `float` values is rounded.
+
 ### Q196. How many operations with swappable operands may a pattern have?
 
 Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
@@ -27,4 +39,4 @@ The coordinator counted them in all our hand-written rules: none has more than 2
 - **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
 - **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
 
-The next one is Q197.
+The next one is Q198.
