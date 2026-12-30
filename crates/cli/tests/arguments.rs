@@ -84,6 +84,18 @@ fn rejects_wrong_arguments() {
     }
 }
 
+#[test]
+fn finds_operations_without_a_given_limit() {
+    let output = vb(&["find-operations", "toyshort"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    assert!(
+        text.contains("0 candidates were not decided, with 60 seconds for each."),
+        "{text}"
+    );
+    assert!(text.contains("\n  (add $a $b)\n  ADD "), "{text}");
+}
+
 /// Only a file whose rules are all proved is a success, however many others are.
 #[test]
 fn prints_an_answer_for_every_rule() {

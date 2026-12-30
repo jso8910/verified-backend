@@ -183,6 +183,12 @@ fn related(comparison: Comparison) -> [Comparison; 4] {
     ]
 }
 
+/// The same as operations, each once.
+fn related_operations(comparison: Comparison) -> impl Iterator<Item = Operation> {
+    let all: BTreeSet<_> = related(comparison).into();
+    all.into_iter().map(Operation::Compare)
+}
+
 /// Whether the legalizer replaces this operation if there is no rule for it.
 fn is_replaced(operation: Operation) -> bool {
     match operation {
@@ -241,9 +247,8 @@ impl Need {
     /// What the pattern of a rule that helps can look like.
     fn patterns(&self) -> Vec<String> {
         let related = |wanted: &Comparison, before: &str, after: &str| {
-            let all = related(*wanted).into_iter().collect::<BTreeSet<_>>();
-            let all = all.into_iter().map(Operation::Compare);
-            all.map(|comparison| format!("({before} {} {after})", general(comparison)))
+            related_operations(*wanted)
+                .map(|comparison| format!("({before} {} {after})", general(comparison)))
                 .collect()
         };
         match self {
@@ -261,9 +266,8 @@ impl Need {
         let register = |index| Tree::Value(Register::Virtual(index));
         let registers = |count: usize| (0..count as u32).map(register);
         let compared = |wanted: &Comparison| {
-            let all = related(*wanted).into_iter().collect::<BTreeSet<_>>();
-            let all = all.into_iter().map(Operation::Compare);
-            all.map(|comparison| Tree::operation(comparison, [register(8), register(9)]))
+            related_operations(*wanted)
+                .map(|comparison| Tree::operation(comparison, [register(8), register(9)]))
         };
         match self {
             Self::Constant => vec![Tree::unknown(0)],

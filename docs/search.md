@@ -52,6 +52,21 @@ A candidate that the solver does not decide in time is neither right nor wrong. 
 
 A run of the harness will use this, so that it does not search again when it continues. Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
 
+## What it finds
+
+On 29 December 2026, with 60 seconds for each proof, everything was decided. The optional operations that one instruction can do for any registers, besides comparisons:
+
+| ISA | Proved rules | Optional operations |
+|---|---|---|
+| toymin, toyflags, toyshort | 51, 30, 27 | None |
+| toymixed | 86 | None. `select` only if one side of the comparison is 0. |
+| RV32IM | 85 | `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu`, `rems` |
+| OpenRISC | 40 | `mul`, `divu`, `divs`, `rotr`. `rotl` only by a constant. |
+| Lanai | 50 | `ctpop`, `ctlz`, `cttz` and the versions of the last two that are not defined for 0 |
+| ARM | 44 | `mul`, `mulhu`, `mulhs`, `rotr`. `rotl` only by a constant. |
+
+Claude compared the instructions that no rule uses with the ISA specifications, by their names and operands. They need flags or a condition, write back an address, use the program counter or certain registers, do several operations, do the same as an instruction that was found, or are listed below. OpenRISC's `l.ff1` and `l.fl1` count from 1, so counting zeros needs a second instruction.
+
 ## What it does not find
 
 - **An instruction that reads flags or other registers which no operand names,** such as a conditional move after a comparison. A rule with one instruction does not know what is in them.
