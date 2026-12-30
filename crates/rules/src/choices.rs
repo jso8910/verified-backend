@@ -11,7 +11,7 @@ use isa_abi::registers::ReturnAddress;
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 
-use crate::{Node, Operand, Place, RESULT, Rule};
+use crate::{Node, Operand, Place, RESULT, Rule, stack_pointer::StackPointer};
 
 /// Decides whenever there is more than one possibility: at random, or one after the
 /// other to go through all.
@@ -221,7 +221,8 @@ impl<'r> Compiler<'r> {
         }
         // The generated compiler leaves the stack pointer out if the answer is no.
         let mut special_for_result = special.clone();
-        special_for_result.retain(|r| rule.moves_sp != Some(false) || *r != abi.stack_pointer);
+        let may_be_sp = matches!(rule.moves_sp, None | Some(StackPointer::May));
+        special_for_result.retain(|r| may_be_sp || *r != abi.stack_pointer);
         let all = abi.roles.iter().map(|role| role.register);
         let allocated = all.filter(|register| model.is_allocatable(*register));
 
