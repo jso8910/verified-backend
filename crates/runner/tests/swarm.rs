@@ -5,7 +5,7 @@ use std::{
     env, fs,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -603,6 +603,35 @@ fn all_unfinished_answers_count_together() {
     assert!(test.failures().is_empty());
     assert_eq!(test.agents().len(), 2);
     assert_eq!(test.resume().unwrap(), outcome);
+}
+
+/// Otherwise, a run would go on by itself each time that an estimate was too high.
+#[test]
+fn a_lower_final_count_does_not_continue_a_stopped_run() {
+    let mut test = Test::new("corrected_estimate", 1);
+    test.settings.budget = 100.0;
+    let last = ended("interrupted", 0, 7);
+    test.step(FIRST, 0, &format!("last='{last}'\n{}", writing(20)));
+    let stopped = test.start().unwrap();
+    assert!(stopped.is_budget_used);
+    assert_eq!(stopped.spent, 35.0);
+    for _ in 0..2 {
+        assert_eq!(test.resume().unwrap(), stopped);
+    }
+    assert!(test.seen(FIRST, 1, "id").is_none());
+    assert_eq!(test.agents(), [FIRST]);
+}
+
+/// Nobody works any more then, but the report still has to say it.
+#[test]
+fn the_last_answer_of_the_last_group_can_reach_the_budget() {
+    let mut test = Test::new("last_answer", 1);
+    test.settings.budget = 150.0;
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    let outcome = test.start().unwrap();
+    assert_eq!(outcome.spent, 150.0);
+    assert!(outcome.is_budget_used);
+    assert_eq!(test.agents(), [FIRST]);
 }
 
 #[test]
@@ -1430,6 +1459,25 @@ fn optional_entries_get_what_is_left() {
     assert!(!test.agents().contains(&"round1-group3-agent1".into()));
 }
 
+/// Nobody has to repeat `--entries` to continue a run.
+#[test]
+fn a_continued_run_still_gives_out_the_named_optional_entries() {
+    let mut test = Test::new("still_named", 0);
+    let list = work_list();
+    let errors: Vec<_> = list.errors().map(|entry| &entry.name).collect();
+    let is_free = |name: &&String| !errors.contains(name);
+    let optional = list.entries.iter().filter(|entry| !entry.is_required);
+    let optional = optional.map(|entry| &entry.name).find(is_free).unwrap();
+    test.entries = vec![optional.clone()];
+    // This error stops the run.
+    test.step(FIRST, 0, &print(&[begun("session"), refused(401)]));
+    drop(test.start());
+    assert!(test.seen(FIRST, 1, "id").is_none());
+    test.entries.clear();
+    test.resume().unwrap();
+    assert!(test.seen(FIRST, 1, "id").is_some());
+}
+
 /// The general loads and stores, one of a stack frame, and something else, with one group
 /// for each and two agents.
 fn with_frames(name: &str) -> Test {
@@ -1738,6 +1786,42 @@ fn paid_usage_prevents_continuation() {
     assert!(test.seen(FIRST, 0, "id").is_none());
 }
 
+fn interrupt(runner: &Child) {
+    let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+}
+
+/// How the runner ends, which must happen soon after Ctrl-C.
+fn status_of_stopped(runner: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = runner.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            runner.kill().unwrap();
+            runner.wait().unwrap();
+            panic!("the runner did not stop after Ctrl-C");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// No agent works then, and only the pause keeps the runner.
+#[test]
+fn ctrl_c_ends_a_pause_for_a_limit() {
+    let test = Test::new("interrupt_pause", 1);
+    test.step(FIRST, 0, &refused_for(30).replace("hang", "exit 1"));
+    let mut runner = in_another_process("interrupt_pause").spawn().unwrap();
+    let is_paused = |event: &RunnerEvent| matches!(event, RunnerEvent::Paused { .. });
+    wait_until(|| test.events().iter().any(is_paused) && !is_running_as(&test, FIRST, 0));
+    // Time to begin to wait after the agent has ended.
+    thread::sleep(Duration::from_millis(500));
+    interrupt(&runner);
+    assert!(!status_of_stopped(&mut runner).success());
+    assert!(test.log().contains("stopped by Ctrl-C"));
+}
+
 #[test]
 fn ctrl_c_asks_agents_to_stop_and_a_second_kills_them() {
     for (name, force) in [("interrupt", false), ("interrupt_twice", true)] {
@@ -1752,14 +1836,12 @@ wait_for heard release
         );
         test.step(FIRST, 0, &script);
         let mut runner = in_another_process(name).spawn().unwrap();
-        let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
         wait_until(|| {
             test.events()
                 .iter()
                 .any(|event| matches!(event, RunnerEvent::Session { .. }))
         });
-        let send = || nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
-        send();
+        interrupt(&runner);
         let heard = test.steps().join("heard");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !heard.exists() && Instant::now() < deadline {
@@ -1773,22 +1855,11 @@ wait_for heard release
         let agent = test.seen(FIRST, 0, "id").unwrap();
         assert!(is_running(&agent));
         if force {
-            send();
+            interrupt(&runner);
         } else {
             fs::write(test.steps().join("release"), "").unwrap();
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = runner.try_wait().unwrap() {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                runner.kill().unwrap();
-                runner.wait().unwrap();
-                panic!("the runner did not stop after Ctrl-C");
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
+        let status = status_of_stopped(&mut runner);
         assert!(!status.success());
         assert!(!is_running(&agent));
         assert!(test.log().contains("stopped by Ctrl-C"));
@@ -1828,9 +1899,7 @@ fn a_second_ctrl_c_ends_the_runner_during_a_proof() {
         };
         wait_until(|| is_called() && outputs(&test).last() == Some(&10));
         let agent = test.seen(FIRST, 0, "id").unwrap();
-        let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
-        let interrupt = || nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
-        interrupt();
+        interrupt(&runner);
         if agent_has_ended {
             wait_until(|| !is_running(&agent) && test.log().contains("stopped by Ctrl-C"));
         }
@@ -1840,7 +1909,7 @@ fn a_second_ctrl_c_ends_the_runner_during_a_proof() {
         assert!(waits, "it waits for the agent or the proof");
         assert_eq!(is_running(&agent), !agent_has_ended);
         let start = Instant::now();
-        interrupt();
+        interrupt(&runner);
         let output = runner.wait_with_output().unwrap();
         assert!(start.elapsed() < Duration::from_secs(20));
         assert_eq!(output.status.code(), Some(130), "{output:?}");
@@ -1868,9 +1937,8 @@ fn ctrl_c_ends_the_wait_for_the_usage() {
     let runner = runner.spawn().unwrap();
     let id = || fs::read_to_string(test.folder.join("claude.sh.id")).unwrap_or_default();
     wait_until(|| id().ends_with('\n'));
-    let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
     let start = Instant::now();
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+    interrupt(&runner);
     let output = runner.wait_with_output().unwrap();
     // Much less than the time limit of the answer.
     assert!(start.elapsed() < Duration::from_secs(20));
