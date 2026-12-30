@@ -161,7 +161,7 @@ pub fn find_larger(
     let mut texts = Texts::new(model);
     let mut larger = vec![];
     let mut wrong = vec![];
-    // What each instruction with these operands is used for already.
+    // Instructions with their operands, for patterns with a proved rule.
     let mut used: Vec<Action> = vec![];
     for mut patterns in [patterns, with_cases] {
         for rules in &mut patterns {
@@ -171,7 +171,11 @@ pub fn find_larger(
         let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
         let judged = judge(model, &groups, limit, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
-            used.extend(judged.proved.iter().map(|rule| rule.action.clone()));
+            // Another instruction can already be proved for the same pattern. Then this
+            // one was not tried, but its complete pattern is not needed either.
+            if !judged.proved.is_empty() {
+                used.extend(group.candidates.iter().map(|rule| rule.action.clone()));
+            }
             let compared = texts.compared(&group.candidates[0].pattern, judged);
             if compared.proved.is_empty() && compared.undecided.is_empty() {
                 wrong.extend(group.candidates);

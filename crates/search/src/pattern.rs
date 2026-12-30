@@ -182,7 +182,7 @@ pub fn is_shift(operation: Operation) -> bool {
 
 /// Whether an operation does the same if its second operand is 32 more, but not for
 /// all others. Only tried for some numbers, like [`is_shift`].
-fn is_rotation(operation: Operation) -> bool {
+pub fn is_rotation(operation: Operation) -> bool {
     let result = |distance| operation.calculate(&[0x8234_5678, distance]);
     let repeats = |distance: u32| {
         let more = [32, 64, 1 << 16, 1 << 31].map(|more| result(distance + more));

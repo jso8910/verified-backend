@@ -30,7 +30,7 @@ use crate::{
         Position, choices, combine, has_result, implicit_reads, is_repeated, kind, label, pool,
     },
     numbers::{all_of, literals, named_numbers, templates},
-    pattern::{CONSTANTS, Kind, LABEL, Pattern, REGISTERS, Shape, is_known, is_shift},
+    pattern::{CONSTANTS, Kind, LABEL, Pattern, REGISTERS, Shape, is_known, is_rotation, is_shift},
     trial::{FIELDS, assign},
 };
 
@@ -666,13 +666,18 @@ fn without_cases(node: &Node) -> Vec<Node> {
     }
     let mut found = vec![];
     for operands in all {
-        if is_shift(*operation)
+        // A rotation does the same for 32 more, so its mask never matters.
+        let is_rotation = is_rotation(*operation);
+        if (is_shift(*operation) || is_rotation)
             && let Node::Operation(Operation::Binary(Binary::And), parts) = &operands[1]
             && let Node::Number(Number::Literal(mask)) = parts[1]
             && mask & 31 == 31
         {
             let operands = vec![operands[0].clone(), parts[0].clone()];
             found.push(Node::Operation(*operation, operands));
+            if is_rotation {
+                continue;
+            }
         }
         found.push(Node::Operation(*operation, operands));
     }

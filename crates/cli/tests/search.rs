@@ -935,6 +935,7 @@ fn reads_shifted_operands() {
             ("(sub (shrs $a 31) $b)", "RSB_RSI"),
             // The specification has a case for each kind of distance.
             ("(xor $a (shl $b $c))", "EOR_RSR"),
+            ("(or $a (rotr $b $c))", "ORR_RSR"),
             ("(and $a (xor $b -1))", "BIC_R"),
             ("(add $a (mul $b $c))", "MLA"),
             ("(load8s (sub $a $b))", "LDRSB_R"),
