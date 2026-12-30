@@ -562,7 +562,8 @@ fn a_stuck_agent_is_stopped_even_if_it_does_not_listen() {
 /// stop.
 #[test]
 fn an_agent_that_goes_on_after_the_stop_is_killed() {
-    let mut test = Test::new("goes_on", 1);
+    let mut test = Test::new("goes_on", 2);
+    assert_eq!(test.entries, ["`add`", "`sub`"]);
     test.settings.budget = 100.0;
     let first = answer("a", 100, 10);
     let script = [
