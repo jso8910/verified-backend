@@ -125,8 +125,8 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
         let [zero, not_zero] = ["branch_sp_is_0", "branch_sp_is_not_0"].map(names::pseudo);
         let mir = format!(
             "---\nname: f\nbody: |\n  bb.0:\n    successors: %bb.1, %bb.2\n    \
-             {zero} %bb.1\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
-             $a0 = COPY $a1\n  bb.2:\n    KILL $a0\n...\n"
+             {zero} %bb.1, implicit $r_sp\n    JUMP %bb.2\n  bb.1:\n    successors: %bb.2\n    \
+             $r_a0 = COPY $r_a1\n  bb.2:\n    KILL $r_a0\n...\n"
         );
         let input = tools.write("opposite.mir", &mir);
         let run = tools.llc(&["-run-pass=branch-folder", "-o", "-"], &input);

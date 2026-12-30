@@ -479,7 +479,7 @@ select index_of_4
   LSL_I rd=$outside rm=$far amount=2
   ADD_R rd=$dst rn=$index rm=$outside
 
-; `$t` and `$dst` share an operand of the pseudo-instruction. So no large frame
+; `$t`, `$sum` and `$dst` share an operand of the pseudo-instruction. So no large frame
 ; may use these for the stack pointer: the first one would overwrite it before
 ; reading it, and in the second one, MUL would have one register twice.
 select add_sp_overwritten
@@ -488,7 +488,8 @@ select add_sp_overwritten
   LDR_I_PCREL rd=$number offset=pool(c)
   MOV_I rd=$t imm=0
   CMP_I rn=$t imm=0
-  ADD_R_COND rd=$t -> $dst rn=sp rm=$number cond=eq
+  ADD_R_COND rd=$t -> $sum rn=sp rm=$number cond=eq
+  ADD_I_COND rd=$sum -> $dst rn=$sum imm=0 cond=eq
 
 select add_sp_multiplied
   (add sp #c)
