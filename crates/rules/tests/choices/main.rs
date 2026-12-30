@@ -498,11 +498,17 @@ fn an_operand_can_be_in_a_register_that_never_changes() {
     let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
     let runs = Runs::new(&cpu, &set.rules[0]);
     assert!(runs.whole(&values, 2).is_some());
-    // Not if it is wrong anyway.
-    let text = "select it\n  (and (sub $a $b) 3)\n  ADD rd=$dst ra=$a rb=$b";
+    assert_eq!(*runs.unexpected.borrow(), None);
+    // This is also wrong if `$a` is in two registers, so `r1` is not the only reason. The
+    // first proof can only find `r1`.
+    let text = "select it\n  (and (add $a (and $a 3)) 3)\n  SUB_AB rd=$t ra=$a rb=$a\n  \
+                ADD rd=$dst ra=$a rb=$t";
     let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
     match prover::prove(&model, &set.rules[0], LIMIT) {
-        Ok(Answer::Wrong(example)) => assert!(!example.contains("only because"), "{example}"),
+        Ok(Answer::Wrong(example)) => {
+            assert!(example.contains("$a in r1"), "{example}");
+            assert!(!example.contains("only because"), "{example}");
+        }
         other => panic!("the prover says {other:?}"),
     }
 }
