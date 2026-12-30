@@ -603,6 +603,8 @@ Decided on 29 December 2026. Not built.
 6. fewer changed flags
 7. the order of the file
 
+- **Rules that become one pseudo-instruction** count the registers that LLVM really reserves for it (Q174, 29 December 2026). There, almost every value has a register of its own, because the instructions are written out only after LLVM has chosen the registers. The number comes from `crates/rules/src/pseudo.rs` itself, and not from a second calculation, so that it stays right if that code changes.
+  - A later unit beside phase B, not before the first run with a real LLM: values inside a pseudo-instruction share registers. First, it is measured how often programs use such rules, and how much slower they get because of the reserved registers. If that is almost nothing, the unit is not built, and the designer hears the numbers.
 - **Why flags come so late:** no flag passes a value from one rule to another in our compiler. A comparison and its branch are one rule and stay together. So a rule that only overwrites flags takes nothing away from other rules. But on ISAs with instructions of 2 and 4 bytes, the short ones often write flags. Three passes of LLVM do profit from free flags, and [the marks below](#registers-that-nobody-reads) solve this for them. If a later part lets rules share flags, the question comes again.
 - **After pseudo-instructions are expanded,** the code keeps its own check that a rule changes no flag in use (`keepsOthers`), whatever the order is.
 - **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.

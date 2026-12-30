@@ -17,7 +17,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 The most important rules in short. Each link has the designer's own words.
 
-- **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary and stop. No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
+- **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary, and go straight on with phase B (changed on 29 December 2026, before: stop). No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
 - **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
 - **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
@@ -133,9 +133,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q174](questions.md#waiting-for-an-answer), registers inside a pseudo-instruction in the order of rules | The last tests of the new order, from about 23:00 on 29 December |
+None at the moment.
 
 ## 3. Instructions
 
@@ -796,6 +794,12 @@ A wish of the designer from the same evening, word for word:
 
 How vb-advisor understands it, as advice: the plan for the night is no upper limit. When its work is done or cannot go on, the next approved units of phase B start. The coordinator looks regularly for ways to finish sooner, such as work on top of a branch instead of after its merge, tests that run together, and waiting that nobody needs, and records what helped. Open questions, required tests and reviews, the number of agents, and the rule about runs with a real LLM stay as they are. Whether the coordinator still stops after the summary of phase A, the designer will be asked. Until then, it stops.
 
+After the summary of phase A, the coordinator no longer stops, but goes straight on with phase B. Passed on by vb-advisor on 29 December 2026, with the words of the designer:
+
+> and tell it to continue after phase A. again not urgent. just hand me the summary and anything important in it which I don't know
+
+The summary still goes into the chat and into this file. No run with a real LLM starts without the designer's own message in the coordinator's chat.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -938,6 +942,7 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, passed on by vb-advisor: [finished branches are tested together, and `mc` runs only as far as a change can affect it](decisions.md#order-of-the-work-and-long-tests). [That chat may correct the coordinator on resources](decisions.md#the-chat-that-may-pass-on-decisions). The unit with the [mistakes from the review of main](decisions.md#mistakes-found-by-a-review-of-main) starts before the merge of the stack pointer check.
 - 29 December 2026, Q170, passed on by vb-advisor: [an instruction that overwrites a fixed register and reads it](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it) is refused
 - 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
+- 29 December 2026, Q174, passed on by vb-advisor: [registers inside a pseudo-instruction](decisions.md#rules-that-change-less)
 
 ## 5. Merged pull requests
 
