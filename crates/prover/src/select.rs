@@ -71,7 +71,13 @@ pub fn prove(
     let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
     let mut choices = vec![Choice::OneForEachValue];
-    if steps.len() > 1 {
+    // For one instruction, both are the same if the pattern names no fixed register.
+    // Otherwise the second one also has operands in that register that LLVM put
+    // there after the last use of its old value.
+    let mut has_fixed = false;
+    let mut look = |node: &Node| has_fixed |= matches!(node, Node::Fixed(_));
+    rule.pattern.visit(&mut look);
+    if steps.len() > 1 || has_fixed {
         choices.push(Choice::NewForEachInstruction);
     }
     for choice in choices {
@@ -546,12 +552,14 @@ impl Run<'_> {
             placed.push((destination, value));
         }
         if is_split {
-            for (place, value) in &self.held {
-                if let Place::Fixed(register) = place
-                    && self.is_needed(*register, index)
-                {
-                    placed.push((number(*register), value.clone()));
-                }
+            // Nothing is known about a register that only other instructions read.
+            // LLVM can move those, or copy the value earlier, and then use the
+            // register for something else.
+            let implicit = facts.implicit.iter();
+            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                let place = Place::Fixed(*register);
+                let held = self.held.iter().find(|(known, _)| *known == place);
+                placed.extend(held.map(|(_, value)| (number(*register), value.clone())));
             }
         }
         // Of these, only the copies that it changes move the stack pointer. If it
@@ -612,40 +620,6 @@ impl Run<'_> {
     fn last_sp(&self, moved: &[Expr]) -> Expr {
         let last = moved.last().or(self.stack_pointer.last());
         last.expect("it starts with a value").clone()
-    }
-
-    /// Whether the compiler must keep the value that a register has before this
-    /// instruction: this or a later one reads it before one replaces it, or it is
-    /// the result.
-    ///
-    /// Without the last use as the end, [`Sequence::place`] would rule out inputs:
-    /// it takes two values in one register as equal, but LLVM can already use the
-    /// register for something else, such as the old value of the operand that
-    /// replaces it. In the other direction, a value that is missing here rules out
-    /// nothing, and matters only if this instruction reads it. So reads come first.
-    /// An instruction that may leave the register as it is counts as a read, or
-    /// names another old value, which is copied there even if it then writes
-    /// nothing.
-    fn is_needed(&self, register: ArchitecturalRegister, index: usize) -> bool {
-        let place = Place::Fixed(register);
-        for step in &self.steps[index..] {
-            let (mut reads, mut writes) = (false, false);
-            for operand in &step.operands {
-                if let Operand::Register { input, output } = operand {
-                    reads |= input.as_ref() == Some(&place);
-                    writes |= output.as_ref() == Some(&place);
-                }
-            }
-            let implicit = &self.question.model.instructions[step.form].implicit;
-            for (_, access) in implicit.iter().filter(|(known, _)| *known == register) {
-                reads |= access.needs_old_value();
-                writes |= access.write != Write::Never;
-            }
-            if reads || writes {
-                return reads;
-            }
-        }
-        self.question.rule.into == Some(register)
     }
 
     /// The raw bits that name a register.

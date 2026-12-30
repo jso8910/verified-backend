@@ -166,9 +166,9 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
 - **One value in a fixed register.** A rule is refused if an instruction replaces the value of a fixed register and also needs the old one, as in `ADD rd=$a -> r5 ra=r5 rb=$b`, because `r5` would need two values at the same time ([decision](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it)). The error names the way out:
-  - If an operand reads `r5`, copy the old value in an instruction before, and read the copy.
+  - If an operand reads `r5`, copy the old value in an instruction before, and read the copy. This includes `ra=r5 -> $x`, which reads `r5` and leaves another value elsewhere.
   - If the instruction reads `r5` by itself, or may leave it as it is, write a new value, and copy that to `r5` in an instruction after it.
-  - If two operands put different values in `r5`, write one of the results to a new value.
+  - If two operands put different values in `r5`, as in `rd=$a -> r5 ra=$b -> r5`, write one of the results to a new value.
 
   `rd=r5 -> r5 ra=r5` is allowed, because all of them are the same value.
 - **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.

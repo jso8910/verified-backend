@@ -31,7 +31,7 @@ use crate::{
     check::pool_address,
     number::{Constants, Number},
     operation::Meaning,
-    registers::{Assignment, Registers},
+    registers::{Assignment, Registers, given},
     select::{allows, operand_value},
     stack_pointer::{can_be_end, is_safe},
     tree::{Access, Side, Source, describe},
@@ -575,6 +575,9 @@ impl Run<'_> {
         for (name, value) in &self.case.values {
             places.push((Place::Virtual(name.clone()), *value));
         }
+        for register in given(self.model) {
+            places.push((Place::Fixed(register), get(&state, register)));
+        }
         let held = |places: &[(Place, u32)], place: &Place| {
             let known = places.iter().rev().find(|(known, _)| known == place);
             known.map(|(_, value)| *value)
@@ -613,12 +616,18 @@ impl Run<'_> {
                     }
                 }
             }
+            let implicit = facts.implicit.iter();
+            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                let value = held(&places, &Place::Fixed(*register));
+                copies.extend(value.filter(|_| self.case.is_split).map(|v| (*register, v)));
+            }
             for (register, value) in copies {
                 set(&mut state, register, value);
             }
             let written = facts.implicit.iter();
             let written = written.filter(|(_, access)| access.write != Write::Never);
-            may_change.extend(written.map(|(register, _)| *register));
+            let written: Vec<_> = written.map(|(register, _)| *register).collect();
+            may_change.extend(&written);
 
             // A linker can turn the instruction into one of another form.
             let bits = word_to_bits(word.into(), form.pattern.len());
@@ -693,6 +702,9 @@ impl Run<'_> {
                 {
                     places.push((output.clone(), get(&state, register(registers, output))));
                 }
+            }
+            for register in written {
+                places.push((Place::Fixed(register), get(&state, register)));
             }
 
             let next = own.wrapping_add(facts.size.into());
