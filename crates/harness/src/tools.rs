@@ -28,7 +28,13 @@ impl Call {
     /// Reads a call from the name of the tool and its arguments.
     pub fn read(tool: &str, arguments: &Value) -> Result<Self, String> {
         let call = json!({ "tool": tool, "arguments": arguments });
-        serde_json::from_value(call).map_err(|error| error.to_string())
+        let call = serde_json::from_value(call).map_err(|error| error.to_string())?;
+        match &call {
+            Self::Check(arguments) if arguments.rules.is_some() == arguments.run.is_some() => {
+                Err(CheckArguments::NOT_ONE.into())
+            }
+            _ => Ok(call),
+        }
     }
 
     /// The name of the tool, as in [`descriptions`].
@@ -186,6 +192,11 @@ pub struct CheckArguments {
     /// Instructions to run on given values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunArguments>,
+}
+
+impl CheckArguments {
+    /// The error for a call with both arguments, or with none.
+    pub(crate) const NOT_ONE: &str = "give either `rules` or `run`";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

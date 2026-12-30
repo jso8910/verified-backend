@@ -375,7 +375,7 @@ impl<'m> Run<'m> {
                         rules: None,
                         run: Some(arguments),
                     } => self.run_given(&arguments, &mut notes),
-                    _ => Err("give either `rules` or `run`".into()),
+                    _ => Err(CheckArguments::NOT_ONE.into()),
                 },
                 Call::SubmitRule(arguments) => {
                     let rules = self.read(&arguments.rules, &mut notes).and_then(|rules| {
