@@ -654,6 +654,17 @@ Decided on 29 December 2026. Built, except that errors of later passes name the 
 - **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
 - Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
 
+### Calls of setjmp
+
+Decided on 29 December 2026 (Q178, passed on by vb-advisor). Not built.
+
+A function that calls `setjmp` of a C library can be translated silently wrong: a value that is still needed after `longjmp` loses its place on the stack. LLVM's passes leave such functions alone only if a mark is set, and GlobalISel does not set it in our version. LLVM's main branch does ([#240861](https://github.com/llvm/llvm-project/pull/240861)).
+
+- **Our class around LLVM's `IRTranslator` sets the mark,** as LLVM's main branch does. This holds for every call of a function that is marked `returns_twice`, not only for the name `setjmp`. `llvm/fixed.patch` does not change.
+- **A second mistake is still open in LLVM** ([#235647](https://github.com/llvm/llvm-project/issues/235647)): `StackColoring` can merge two places on the stack from separate branches after `setjmp`. The same class removes the lifetime markers (`LIFETIME_START` and `LIFETIME_END`) after the translation, only in functions with such a call. Without them, this pass has nothing to merge. The only cost is some more stack in these few functions.
+- **Tests:** the program of the review at every level, where all 24 values must be right, and the program from the report, which must give 7. Both must fail without the correction. If one does not, the reason is explained.
+- When LLVM is updated to a version that has the corrections, ours are removed.
+
 ### Internal errors of the compiler
 
 Decided on 29 December 2026. Not built.
@@ -796,7 +807,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
   - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
   - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
   - Two branches count as opposites only if the same pairs must differ in both.
-  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own.
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own. With two different fixed registers, the rule is accepted, because these are always different. The work list then says "only with two fixed registers". The fixed registers of a rule never get LLVM's mark `renamable`, because `MachineCopyPropagation` may replace operands that have it (Q179, 29 December 2026; the work list and a test are not built).
 
 ## Combining †
 
