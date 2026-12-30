@@ -26,7 +26,7 @@ use model::TargetModel;
 
 use crate::template::template;
 
-pub use crate::rules::{Refusal, check as check_rules};
+pub use crate::rules::{Refusal, RulePseudo, RulePseudos, check as check_rules, pseudos};
 
 /// File contents by path, relative to the target's directory.
 pub type Files = BTreeMap<String, String>;
@@ -47,8 +47,8 @@ pub fn emit(
     let mut files = Files::new();
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;
-    description::emit(model, rule_set, &mut files)?;
-    rules::emit(model, rule_set, note, &mut files)?;
+    let pseudos = description::emit(model, rule_set, &mut files)?;
+    rules::emit(model, rule_set, &pseudos, note, &mut files)?;
     clang::emit(model, &mut files)?;
     codegen::emit(model, &mut files)?;
     idioms::emit(model, &mut files)?;

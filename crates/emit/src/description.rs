@@ -8,17 +8,18 @@ use model::{Destination, InstructionModel, TargetModel};
 use rules::{RuleSet, sequence::Sequence};
 
 use crate::{
-    Files, idioms, names,
+    Files, RulePseudos, idioms, names,
     operands::{Layout, layout},
     rules as emit_rules,
     template::template,
 };
 
+/// Writes `Target.td` and `Rules.td`, and returns which pseudo-instruction each rule has.
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
     files: &mut Files,
-) -> Result<(), String> {
+) -> Result<RulePseudos, String> {
     let constants: HashSet<_> = model
         .abi
         .registers
@@ -50,7 +51,8 @@ pub fn emit(
         instructions += &instruction.map_err(|error| format!("{name}: {error}"))?;
     }
     let idioms = idioms::definitions(model, &mut classes)?;
-    emit_rules::emit_td(model, rule_set, &mut classes, files)?;
+    let (rules, pseudos) = emit_rules::describe(model, rule_set, &mut classes)?;
+    files.insert("Rules.td".into(), rules);
     let flags = members(model, |register| register.width == 1);
     let flags = match &*flags {
         [] => String::new(),
@@ -94,7 +96,7 @@ pub fn emit(
             ("INSTRUCTIONS", &instructions),
         ],
     );
-    Ok(())
+    Ok(pseudos)
 }
 
 /// Registers that satisfy a condition, in the ABI's order.
