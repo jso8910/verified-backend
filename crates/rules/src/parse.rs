@@ -25,27 +25,18 @@ const SYMBOLS: [&str; 23] = [
     "~", "(", ")", ",", "=", "#",
 ];
 
+/// Instructions without a rule around them, written as in a rule.
+pub fn steps(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
+    let lines = lines(text)?;
+    let steps = lines
+        .iter()
+        .map(|line| read(model, "instructions", line, |parser| parser.step()));
+    steps.collect()
+}
+
 /// Rules with the line where each starts.
 pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, String> {
-    // A line that leaves a parenthesis open continues on the next one.
-    let mut lines: Vec<Line> = vec![];
-    let mut depth = 0;
-    for (number, line) in (1..).zip(text.lines()) {
-        let tokens = tokens(line).map_err(|e| format!("line {number}: {e}"))?;
-        let change = tokens.iter().map(|token| match token {
-            Token::Symbol("(") => 1,
-            Token::Symbol(")") => -1,
-            _ => 0,
-        });
-        let change: i32 = change.sum();
-        match lines.last_mut() {
-            Some((_, last)) if depth > 0 => last.extend(tokens),
-            _ if tokens.is_empty() => {}
-            _ => lines.push((number, tokens)),
-        }
-        depth += change;
-    }
-
+    let lines = lines(text)?;
     let is_header = |line: &[Token]| matches!(line, [Token::Name(kind), Token::Name(_)] if kind == "select" || kind == "rewrite");
     let mut rules = vec![];
     let mut rest = &lines[..];
@@ -70,6 +61,29 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
 }
 
 type Line = (usize, Vec<Token>);
+
+/// All lines that have something besides a comment, with their numbers.
+fn lines(text: &str) -> Result<Vec<Line>, String> {
+    // A line that leaves a parenthesis open continues on the next one.
+    let mut lines: Vec<Line> = vec![];
+    let mut depth = 0;
+    for (number, line) in (1..).zip(text.lines()) {
+        let tokens = tokens(line).map_err(|e| format!("line {number}: {e}"))?;
+        let change = tokens.iter().map(|token| match token {
+            Token::Symbol("(") => 1,
+            Token::Symbol(")") => -1,
+            _ => 0,
+        });
+        let change: i32 = change.sum();
+        match lines.last_mut() {
+            Some((_, last)) if depth > 0 => last.extend(tokens),
+            _ if tokens.is_empty() => {}
+            _ => lines.push((number, tokens)),
+        }
+        depth += change;
+    }
+    Ok(lines)
+}
 
 /// The most words and symbols in a line. Expressions are trees that recursive
 /// functions go through, and each level needs at least one word or symbol. So

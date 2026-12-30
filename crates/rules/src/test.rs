@@ -2,6 +2,8 @@
 //!
 //! This finds mistakes in rules. It proves nothing, so a rule that passes is
 //! still unproved.
+pub mod given;
+
 use std::{
     cell::RefCell,
     cmp::Reverse,
