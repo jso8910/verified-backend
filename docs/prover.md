@@ -253,18 +253,18 @@ The evaluator also confirms each counterexample of the solver. So if the evaluat
 
 ### Results
 
-On 29 December 2026, 578 of the 581 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.4 seconds, and the slowest took 4.3, on a computer with other work. With a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
+On 29 December 2026, 619 of the 622 hand-written rules were proved, none was wrong or unsupported, and 3 stayed unknown after 60 seconds each: `remu`, `rems` and `clmul` on OpenRISC. The first two replace a remainder by a division, a product and a subtraction. They stay unknown until [a fact about division](decisions.md#a-fact-about-division) is proved. The third is long. The median time of a proof was 0.3 seconds, and the slowest took 8.4, on a computer with other work. In an earlier version with 581 rules and a limit of 5 seconds, two more stayed unknown, both on ARM. Which ones depends on how busy the computer is: `add_inverted` and `branch_ne_constant` in one run, and `add_inverted` and `branch_les_constant` in another.
 
 | ISA | Proved | Unknown |
 |---|---|---|
-| ARM7TDMI | 90 | 0 |
-| Lanai | 89 | 0 |
-| OpenRISC | 110 | 3 |
-| RV32IM | 65 | 0 |
-| toyflags | 50 | 0 |
-| toymin | 46 | 0 |
-| toymixed | 71 | 0 |
-| toyshort | 57 | 0 |
+| ARM7TDMI | 96 | 0 |
+| Lanai | 94 | 0 |
+| OpenRISC | 115 | 3 |
+| RV32IM | 70 | 0 |
+| toyflags | 55 | 0 |
+| toymin | 51 | 0 |
+| toymixed | 76 | 0 |
+| toyshort | 62 | 0 |
 
 The same day, all 14402 changed rules of the eight ISAs were tried on the final code, with 5 seconds for the solver and each rule. The random inputs and the solver never disagreed:
 
