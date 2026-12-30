@@ -106,7 +106,7 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **Without the key and a registered name, the answer is an empty 401.** `rmcp` refuses a foreign `Host` or `Origin` header with 403, and messages above 4 MiB with 413.
 - **Each call runs in a thread of its own.** If the connection closes, the call still ends, and its answer is in the log. When the server stops, it waits for the calls that run, because nobody can end a call of the solver early.
 - **There are no sessions.** Each request stands for itself, so an agent whose process starts again can go on at once.
-- **A long call sends progress at once, and then every 20 seconds.** According to its documentation, Claude Code needs a first response within 60 seconds, and gives up after 5 minutes without progress.
+- **A long call sends progress at once, and then every 20 seconds.** According to its documentation, Claude Code needs a first response within 60 seconds, and gives up after 5 minutes without progress. Tested on 29 December 2026 with version 2.1.358 and Haiku 5.5: it waited for a call of 6 minutes with progress, and for one that was silent for 70 seconds, with the time limit that the configuration sets.
 - **The descriptions of the tools and their arguments** are in `crates/harness/src/tools.rs`. A test checks that each is shorter than the 4096 characters that Claude Code shows.
 - **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026).
 

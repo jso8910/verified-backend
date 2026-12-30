@@ -176,7 +176,7 @@ mod tests {
             "| `(branch $c @l)` |",
             "| `pool(c)`",
             "#(c + 1)",
-            "zext(c, 16)",
+            "zext(n, 16)",
         ] {
             assert!(system.contains(part), "{part}");
         }

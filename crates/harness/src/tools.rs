@@ -124,7 +124,8 @@ pub struct FindInstructionsArguments {
     /// `load8`, `store32` or `jump`. Calculations of addresses do not count.
     #[serde(default)]
     pub operation: Option<String>,
-    /// The kinds of all its operands, in any order.
+    /// The kinds of all its operands, in any order. For two registers, give `register`
+    /// twice.
     #[serde(default)]
     pub operands: Option<Vec<OperandType>>,
     /// Registers or flags that it changes and that are not operands, by name.
@@ -150,15 +151,14 @@ pub enum OperandType {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckArguments {
-    /// One or more rules, as in a rule file.
+    /// One or more rules.
     pub rules: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRuleArguments {
-    /// One or more rules that belong together, as in a rule file. All of them are
-    /// added, or none.
+    /// One or more rules that belong together. All of them are added, or none.
     pub rules: String,
     /// Every rule that they replace.
     #[serde(default)]

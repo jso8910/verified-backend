@@ -158,9 +158,12 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |
 
-Numbers are 64 bits wide while they are calculated. Constants start sign-extended. An operand receives the result modulo 2^32.
+Numbers are signed and 64 bits wide while they are calculated. Constants start sign-extended, so the constant `0xffffffff` is -1. An operand receives the result modulo 2^32.
 
-Calculations and conditions can use `+`, `-`, `*`, `&`, `|`, `^`, `~`, `<<`, `>>`, which keeps the sign, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||` and parentheses. Numbers can be decimal or hexadecimal, such as `-0x8000`. Comparisons are signed, and give 1 or 0. `&`, `|` and `^` bind more tightly than comparisons. `zext(c, 16)` and `sext(c, 16)` extend the lowest 16 bits of `c` with zeros or with copies of the highest one.
+- Only patterns write `#c`. Conditions and operands write `c`.
+- Operators, from the loosest: `||`, `&&`, comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, which give 1 or 0), `|` and `^`, `&`, `<<` and `>>`, `+` and `-`, `*`, and then `-` and `~` before a number. Unlike in C, `&`, `|` and `^` bind more tightly than comparisons.
+- `>>` keeps the sign, so `c >> 16` can be negative. `zext(n, 16)` and `sext(n, 16)` keep the lowest 16 bits of `n`, and extend them with zeros or with copies of the highest one.
+- Another operand can follow a calculation with spaces, as in `imm=c & 0xffff ra=$a`.
 
 ### What the tool works out itself
 

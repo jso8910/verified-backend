@@ -303,6 +303,37 @@ fn a_long_call_shows_that_it_is_alive() {
     .unwrap();
 }
 
+/// Claude Code 2.1.358 uses this version, which has no `initialize`.
+#[test]
+fn speaks_the_newest_version() {
+    let version = "2026-07-28";
+    serve_tools(wait_tool(), wait, |server| {
+        let a = client(server, "a").with("MCP-Protocol-Version", Some(version));
+        let meta = json!({
+            "progressToken": 1,
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let send = |method: &str, name: Option<&str>, mut parameters: Value| {
+            parameters["_meta"] = meta.clone();
+            let client = a.with("Mcp-Method", Some(method)).with("Mcp-Name", name);
+            client.open(request(method, parameters).as_bytes())
+        };
+        let mut found = send("server/discover", None, json!({}));
+        let found = std::io::read_to_string(&mut found).unwrap();
+        assert!(found.contains(version), "{found}");
+        let start = Instant::now();
+        let parameters = json!({ "name": "wait", "arguments": { "seconds": 2 } });
+        let mut answer = send("tools/call", Some("wait"), parameters);
+        let first = next_message(&mut answer).unwrap();
+        assert_eq!(first["method"], "notifications/progress", "{first}");
+        assert!(start.elapsed() < Duration::from_secs(2), "started too late");
+        assert_eq!(result(&next_message(&mut answer).unwrap()).unwrap(), "done");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_call_ends_without_its_client() {
     let (ended, end) = mpsc::channel();
