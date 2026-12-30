@@ -148,7 +148,7 @@ impl Registers {
         }
         for value in &registers.values {
             if value.candidates.is_empty() {
-                return Err(format!("no register can hold `${}`", value.name));
+                return Err(no_register(&value.name));
             }
         }
         Ok(registers)
@@ -331,6 +331,10 @@ impl Registers {
         }
         Err("there are too few registers for its values".into())
     }
+}
+
+pub(crate) fn no_register(name: &str) -> String {
+    format!("no register can hold `${name}`")
 }
 
 /// This place, and those whose values the instructions replace with its value one

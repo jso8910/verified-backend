@@ -372,7 +372,7 @@ impl<'a> Prepared<'a> {
         let commuting = open.into_iter().filter(commutes);
         let slots = rule.slots();
         let registers = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &registers);
+        let pseudo = Pseudo::new(model, rule, &slots, &registers)?;
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
         let is_reserved = |register: &ArchitecturalRegister| {

@@ -8,7 +8,7 @@ use model::TargetModel;
 
 use crate::{
     Node, Operand, Place, Rule, Slots,
-    registers::{Overlap, Registers},
+    registers::{Overlap, Registers, no_register},
 };
 
 pub struct Pseudo {
@@ -34,17 +34,44 @@ pub struct PseudoOut {
 }
 
 impl Pseudo {
-    /// None if the instructions of the rule need not stay together.
-    pub fn new(model: &TargetModel, rule: &Rule, slots: &Slots, regs: &Registers) -> Option<Self> {
+    /// None if the instructions of the rule need not stay together. Fails if no
+    /// register can hold some value.
+    pub fn new(
+        model: &TargetModel,
+        rule: &Rule,
+        slots: &Slots,
+        regs: &Registers,
+    ) -> Result<Option<Self>, String> {
         rule.is_pseudo(model)
             .then(|| Self::analyze(model, rule, slots, regs))
+            .transpose()
     }
 
-    fn analyze(model: &TargetModel, rule: &Rule, slots: &Slots, regs: &Registers) -> Self {
-        let class_map: BTreeMap<&str, Vec<ArchitecturalRegister>> = regs
+    fn analyze(
+        model: &TargetModel,
+        rule: &Rule,
+        slots: &Slots,
+        regs: &Registers,
+    ) -> Result<Self, String> {
+        let mut class_map: BTreeMap<&str, Vec<ArchitecturalRegister>> = regs
             .classes()
             .map(|(name, cands)| (name, cands.to_vec()))
             .collect();
+        // LLVM only knows that the whole pseudo-instruction changes a fixed register, and
+        // that this may happen after all operands are read. But if an instruction replaces
+        // a value there, that value is copied to it before the instruction reads the others.
+        for overlap in regs.overlaps() {
+            if let (Place::Fixed(register), Place::Virtual(name)) =
+                (&overlap.written, &overlap.other)
+            {
+                let class = class_map.get_mut(name.as_str());
+                let class = class.expect("every value has a class");
+                class.retain(|other| other != register);
+                if class.is_empty() {
+                    return Err(no_register(name));
+                }
+            }
+        }
 
         let mut overlaps = vec![];
         let mut outs = vec![];
@@ -267,13 +294,13 @@ impl Pseudo {
             out.unwrap_or(outs.len() + slot)
         };
         let inputs = slots.names[..slots.inputs].iter();
-        Self {
+        Ok(Self {
             operands: (0..slots.names.len()).map(operand_of).collect(),
             classes: inputs
                 .map(|name| class_map[name.as_str()].clone())
                 .collect(),
             outs,
             overlaps,
-        }
+        })
     }
 }

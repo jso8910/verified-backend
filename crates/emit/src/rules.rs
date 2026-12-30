@@ -129,7 +129,7 @@ impl RuleLayout {
         }
         let moves_sp = rule.may_move_sp()?;
         let registers = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &registers);
+        let pseudo = Pseudo::new(model, rule, &slots, &registers)?;
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let overlaps = registers.overlaps().iter().chain(told).cloned().collect();
 
@@ -958,6 +958,41 @@ mod tests {
         );
         let constraints = "\"@earlyclobber $t0,$r0 = $t0,@earlyclobber $t1\"";
         assert!(text.contains(constraints), "{text}");
+    }
+
+    /// The old value is copied to the fixed register before the addition reads `$a` and
+    /// `$b`. LLVM only knows that the pseudo-instruction changes this register at its end,
+    /// so without a class of their own, it could choose it for them.
+    #[test]
+    fn keeps_operands_out_of_a_fixed_result() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let mut model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = "select copy\n (copy $a)\n MOV_R rd=$dst rm=$a\n\
+                     select add_fixed\n (add $a $b) -> r5\n MOV_I rd=$t imm=0\n \
+                     CMP_R rn=$t rm=$t\n ADD_R_COND rd=$t -> r5 rn=$a rm=$b cond=eq\n";
+        let rules = marked(&model, rules);
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let pseudos = files.remove("Rules.td").unwrap();
+        let operands = pseudos.split("(ins ").nth(1).unwrap();
+        let (class, rest) = operands.split_once(":$r0, ").unwrap();
+        assert!(rest.starts_with(&format!("{class}:$r1)")), "{pseudos}");
+        let target = files.remove("Target.td").unwrap();
+        let class = target.split(&format!("def {class} ")).nth(1).unwrap();
+        let class = class.split(';').next().unwrap();
+        assert!(!class.contains("R_R5,"), "{class}");
+        assert!(class.contains("R_R4, R_R6,"), "{class}");
+
+        // If an operand can be nowhere else, the rule can never work.
+        let forms = &model.syntax.forms;
+        let add = forms.iter().position(|form| form.form.name == "ADD_R_COND");
+        let operands = &forms[add.unwrap()].operands;
+        let rm = operands.iter().position(|o| o.operand.name == "rm");
+        let registers = &mut model.instructions[add.unwrap()].operands[rm.unwrap()].registers;
+        registers.retain(|(number, _)| *number == 5);
+        let error = crate::emit(&model, abi.elf.machine, Some(&rules))
+            .err()
+            .unwrap();
+        assert!(error.contains("no register can hold `$b`"), "{error}");
     }
 
     /// LLVM must keep results out of the registers of the operands that they must
