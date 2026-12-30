@@ -1209,6 +1209,9 @@ Committed directly to main:
   - Every new worktree compiled the same libraries again. A finished copy brings the first build of `cli` from 156 to 35 seconds.
   - Deliberate mistakes that need only the tests of one crate no longer use the queue.
   - Units start on top of a finished branch instead of after its merge. This holds for the stored proofs, the search for rules, the new order of rules, whole numbers, and the join of the server.
+- 30 December 2026: after #44, `installed_clang` failed on Lanai, on main. The other 23 tests passed. #44 runs all C programs with [simulated interrupts](simulator.md#interrupts), also those that Google's compiler made. At the end of a function, Google's code reads below the stack pointer, where an interrupt can overwrite the value. These programs run without interrupts again. #44 had not run on Lanai before its merge, because Lanai is one of the five ISAs that run after a merge.
+- 30 December 2026: the checkouts on the server contained `docs/unseen-isa/exceptions.md`, although nothing about the unseen ISA belongs there. No test used it. New checkouts leave out this folder, and it is removed from the old ones. The server's copy of the public repository still has the file in its history, and the designer was asked about that.
+- 30 December 2026: seven tests of the runner failed on the server only. A program that a script starts in the background ignores SIGINT, and passes this on to every program that it starts. So the agents never got the request to stop. The runner is being corrected.
 
 ## 7. Summaries
 
