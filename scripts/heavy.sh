@@ -44,7 +44,8 @@ elif [[ -n ${VB_SMALL-} && -z ${VB_FIRST-} ]]; then
     export VB_SMALL
 else
     unset VB_SMALL
-    queue=queue place=slot priority=10 share=()
+    # Four times as much of the processors as everything that runs beside it.
+    queue=queue place=slot priority=10 share=(-p CPUWeight=400)
     [[ -z ${VB_FIRST-} ]] || queue=first-queue
     : "${VB_SLOTS:=2}" "${VB_MEMORY:=8G}"
 fi

@@ -20,7 +20,7 @@ use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
     operation::Operation,
-    test::Case,
+    test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
 };
 
@@ -157,8 +157,9 @@ impl<'q> Question<'q> {
         let constants =
             constants.map(|(name, value)| Ok((name.clone(), i64::from(calculate(value)? as i32))));
         Ok(Case {
+            about: About::Rule,
             placements: vec![],
-            is_split: false,
+            registers: Chosen::ForEachValue(Default::default()),
             values: named(&self.values)?,
             constants: constants.collect::<Result<_, String>>()?,
             addresses: named(&self.addresses)?,

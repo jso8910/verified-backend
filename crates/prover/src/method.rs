@@ -45,7 +45,10 @@ impl fmt::Display for Times {
     }
 }
 
-/// The time for one rule.
+/// Answers a question that bits left open, within a time limit.
+type Second = fn(&Claim, Duration) -> Result<Answer, Refusal>;
+
+/// The time for one question about a rule, and what answers it.
 pub struct Budget {
     /// For each method.
     pub limit: Duration,
@@ -54,6 +57,7 @@ pub struct Budget {
     times: RefCell<Times>,
     /// An operation that whole numbers do not know.
     refused: RefCell<Option<String>>,
+    second: Second,
 }
 
 impl Budget {
@@ -63,6 +67,16 @@ impl Budget {
             method,
             times: RefCell::default(),
             refused: RefCell::default(),
+            second: whole::check,
+        }
+    }
+
+    /// Another solver gets every question, in place of both methods.
+    #[cfg(test)]
+    pub fn only(second: Second, limit: Duration) -> Self {
+        Self {
+            second,
+            ..Self::new(Some(Method::WholeNumbers), limit)
         }
     }
 
@@ -107,7 +121,7 @@ impl Budget {
         }
         let used = self.times.borrow().whole_numbers.unwrap_or_default();
         let start = Instant::now();
-        let answer = match whole::check(claim, self.limit.saturating_sub(used)) {
+        let answer = match (self.second)(claim, self.limit.saturating_sub(used)) {
             Ok(answer) => answer,
             Err(Refusal::Operation(operation)) => {
                 self.refused.borrow_mut().get_or_insert(operation);

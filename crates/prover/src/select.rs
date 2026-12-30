@@ -8,13 +8,15 @@
 //!   says which choices there are.
 //! - **Each instruction has registers of its own.** Otherwise LLVM knows what each
 //!   instruction reads and writes. It can move values between the instructions,
-//!   calculate them elsewhere, or use an equal value that exists already. So only
-//!   one thing is known about two operands of an instruction: if they are in the
-//!   same register, they have the same value.
+//!   calculate them elsewhere, or use an equal value that exists already. It does
+//!   this for each operand by itself, so an instruction that reads a value twice
+//!   can find it in two registers. So only one thing is known about two operands of
+//!   an instruction: if they are in the same register, they have the same value.
 //!
 //! The second way includes registers that the first one rules out, such as one
-//! for two equal values, and the first one mistakes that the second one hides,
-//! such as a value that is overwritten too early.
+//! for two equal values, or two for the same one. The first one finds mistakes that
+//! the second one hides, such as a value that is overwritten too early. This is so
+//! for rules with one instruction, too.
 use std::collections::{BTreeMap, HashMap};
 
 use isa_abi::elf::Formula;
@@ -36,7 +38,8 @@ use rules::{
     operation::{Meaning, Operation},
     pool_address,
     registers::{Registers, can_be_given, given},
-    test::Placement,
+    stack_pointer::{is_open, is_safe},
+    test::{About, Chosen, Placement},
     tree::{Access, Side},
 };
 
@@ -57,28 +60,66 @@ pub fn prove(
     model: &TargetModel,
     rule: &Rule,
     steps: &[Step],
+    about: About,
     budget: &Budget,
 ) -> Result<(), Failure> {
+    check_values(model, steps)?;
     check_implicit_writes(model, rule, steps)?;
-    check_stack_pointer(model, steps)?;
-    let registers = Registers::new(model, rule)?;
+    let registers = about.registers(model, rule)?;
+    let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
+    let is_about_sp = about == About::StackPointer || names_sp && is_open(model, rule)?;
     let semantics = Semantics::new(model);
-    let mut choices = vec![Choice::OneForEachValue];
-    if steps.len() > 1 {
-        choices.push(Choice::NewForEachInstruction);
-    }
-    for choice in choices {
+    for choice in [Choice::OneForEachValue, Choice::NewForEachInstruction] {
         let question = Question::new(model, &semantics, rule)?;
         let run = Run {
             question,
             registers: &registers,
             steps,
+            about,
+            is_about_sp,
+            stack_pointer: vec![],
             choice,
             numbers: BTreeMap::new(),
             held: vec![],
             instructions: vec![],
         };
         run.prove(budget)?;
+    }
+    Ok(())
+}
+
+/// Each place needs only one value at the start of an instruction. Otherwise
+/// [`Sequence::place`] would take the two values as equal, and a proof would leave
+/// out all other inputs. The rule check refuses such rules too, with the way out.
+/// This does not rely on it.
+fn check_values(model: &TargetModel, steps: &[Step]) -> Result<(), Failure> {
+    for step in steps {
+        // A place, and the one whose value must be there.
+        let mut needed: Vec<(Place, Place)> = vec![];
+        for operand in &step.operands {
+            if let Operand::Register {
+                input: Some(input),
+                output,
+            } = operand
+            {
+                let destination = output.as_ref().unwrap_or(input);
+                needed.push((destination.clone(), input.clone()));
+                // The compiler copies it from here.
+                needed.push((input.clone(), input.clone()));
+            }
+        }
+        let implicit = model.instructions[step.form].implicit.iter();
+        let implicit = implicit.filter(|(_, access)| access.needs_old_value());
+        needed.extend(implicit.map(|(r, _)| (Place::Fixed(*r), Place::Fixed(*r))));
+        for (index, (place, value)) in needed.iter().enumerate() {
+            let others = &mut needed[index + 1..].iter();
+            if others.any(|(known, other)| known == place && other != value) {
+                return Err(Failure::Unsupported(format!(
+                    "`{}` needs two values in one register",
+                    model.syntax.forms[step.form].form.name,
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -106,33 +147,11 @@ fn check_implicit_writes(model: &TargetModel, rule: &Rule, steps: &[Step]) -> Re
     Ok(())
 }
 
-/// Between two instructions that write the stack pointer, it could be above data
-/// that is still in use. An interrupt there could overwrite this data.
-fn check_stack_pointer(model: &TargetModel, steps: &[Step]) -> Result<(), Failure> {
-    let sp = model.abi.registers.stack_pointer;
-    let writes = steps.iter().filter(|step| {
-        let mut implicit = model.instructions[step.form].implicit.iter();
-        let is_output = |operand: &Operand| {
-            matches!(operand, Operand::Register { output: Some(Place::Fixed(r)), .. } if *r == sp)
-        };
-        step.operands.iter().any(is_output)
-            || implicit.any(|(r, access)| *r == sp && access.write != Write::Never)
-    });
-    if writes.count() > 1 {
-        return Err(Failure::Unsupported(
-            "more than one instruction writes the stack pointer. In between, it can be above data \
-             that is still in use, and an interrupt could overwrite this data"
-                .into(),
-        ));
-    }
-    Ok(())
-}
-
 /// An instruction of the rule and what it may do.
 struct Instruction {
     address: Expr,
-    /// The number of the register of each value that it uses.
-    registers: BTreeMap<String, Expr>,
+    /// The number of the register of each operand, `None` for all others.
+    registers: Vec<Option<Expr>>,
     /// The raw bits of the operands that are not registers.
     operands: HashMap<usize, Expr>,
     /// The word near the code that it loads.
@@ -143,6 +162,11 @@ struct Run<'r> {
     question: Question<'r>,
     registers: &'r Registers,
     steps: &'r [Step],
+    about: About,
+    /// Whether the steps of the stack pointer are part of the claim.
+    is_about_sp: bool,
+    /// Its values, from the one before the rule on.
+    stack_pointer: Vec<Expr>,
     choice: Choice,
     /// The register of each value, if it has only one.
     numbers: BTreeMap<String, Expr>,
@@ -164,12 +188,21 @@ impl Run<'_> {
         // The program never does what is undefined.
         self.question.assume(pattern.has_behavior.clone());
 
+        let sp = number(self.question.model.abi.registers.stack_pointer);
+        self.stack_pointer = vec![self.question.before.register(&sp, 32)?];
         let mut after = self.question.semantics.sequence();
         for index in 0..self.steps.len() {
             self.run(&mut after, index)?;
         }
 
+        if self.about == About::StackPointer {
+            let is_safe = is_safe(self.question.model, &self.stack_pointer);
+            return self.show(after, vec![is_safe], &pattern.has_result, budget);
+        }
         let mut parts = self.writes(&mut after);
+        if self.is_about_sp {
+            parts.push(is_safe(self.question.model, &self.stack_pointer));
+        }
         if self.choice == Choice::OneForEachValue {
             parts.extend(self.keeps_registers(&mut after)?);
         }
@@ -189,14 +222,30 @@ impl Run<'_> {
             Meaning::Branch(condition) => self.jumps(&mut after, condition)?,
         });
         parts.push(self.keeps_memory(&mut after, &stores)?);
-        let has_result = pattern.has_result;
+        self.show(after, parts, &pattern.has_result, budget)
+    }
+
+    fn show(
+        &self,
+        after: Sequence,
+        parts: Vec<Expr>,
+        has_result: &Expr,
+        budget: &Budget,
+    ) -> Result<(), Failure> {
         self.question
-            .show(Some(after), parts, &has_result, budget, |calculate| {
+            .show(Some(after), parts, has_result, budget, |calculate| {
                 let mut case = self.question.case(calculate)?;
-                case.is_split = self.choice == Choice::NewForEachInstruction;
+                case.about = self.about;
+                case.registers = self.chosen(calculate)?;
                 let placements = self.instructions.iter();
-                let placements = placements.map(|one| self.placement(one, calculate));
-                case.placements = placements.collect::<Result<_, _>>()?;
+                let placements = placements.map(|one| {
+                    let pool = one.pool.as_ref().map(calculate);
+                    Ok(Placement {
+                        address: calculate(&one.address)?,
+                        pool: pool.transpose()?,
+                    })
+                });
+                case.placements = placements.collect::<Result<_, String>>()?;
                 Ok(case)
             })
     }
@@ -277,15 +326,19 @@ impl Run<'_> {
         // about their distance.
         let address = self.question.unknown(32);
         self.question.assume_instruction(&address);
+        let registers = match self.choice {
+            Choice::OneForEachValue => {
+                let places = step.operands.iter().map(Operand::register);
+                places.map(|place| Some(self.number_of(place?))).collect()
+            }
+            Choice::NewForEachInstruction => self.registers_of(step)?,
+        };
         let mut instruction = Instruction {
             address,
-            registers: self.numbers.clone(),
+            registers,
             operands: HashMap::new(),
             pool: None,
         };
-        if self.choice == Choice::NewForEachInstruction {
-            instruction.registers = self.registers_of(step)?;
-        }
         let mut known = vec![None; step.operands.len()];
         for (position, operand) in step.operands.iter().enumerate() {
             let Some(bits) = self.operand(step, position, operand, &mut instruction)? else {
@@ -303,64 +356,73 @@ impl Run<'_> {
         Ok(instruction)
     }
 
-    /// New registers for what an instruction uses.
-    fn registers_of(&mut self, step: &Step) -> Result<BTreeMap<String, Expr>, Failure> {
+    /// A new register for each operand of an instruction. LLVM looks at each one by
+    /// itself, also if two of them read the same value. One that is read and written
+    /// has a single register. One that names a fixed register stays there.
+    fn registers_of(&mut self, step: &Step) -> Result<Vec<Option<Expr>>, Failure> {
         let model = self.question.model;
-        let facts = &model.instructions[step.form].operands;
-        let mut candidates: BTreeMap<&String, Vec<ArchitecturalRegister>> = BTreeMap::new();
-        for (operand, facts) in step.operands.iter().zip(facts) {
-            let Operand::Register { input, output } = operand else {
-                continue;
-            };
-            let Some(Place::Virtual(name)) = operand.register() else {
-                continue;
-            };
-            let class = self.registers.classes().find(|(known, _)| known == name);
-            let (_, class) = class.expect("every value has a class");
-            // LLVM can read the stack pointer in place of a copy of it. A result
-            // is there only if the class of the whole rule says so.
-            let is_input = output.is_none() && input.is_some();
-            let can_be = |r: &ArchitecturalRegister| {
-                model.is_allocatable(*r) || class.contains(r) || is_input && can_be_given(model, *r)
-            };
-            let named = facts.registers.iter().map(|(_, register)| *register);
-            let named: Vec<_> = named.filter(can_be).collect();
-            candidates
-                .entry(name)
-                .and_modify(|all| all.retain(|register| named.contains(register)))
-                .or_insert(named);
-        }
-        let mut registers = BTreeMap::new();
-        for (name, candidates) in candidates {
-            registers.insert(name.clone(), self.new_register(&candidates)?);
-        }
-        // The compiler gives two operands that must differ, or that are both
-        // written, different registers.
-        let number = |operand: &Operand| match operand.register() {
-            Some(Place::Virtual(name)) => Some(registers[name].clone()),
-            Some(Place::Fixed(register)) => Some(number(*register)),
-            None => None,
-        };
-        let is_written = |operand: &&Operand| {
-            matches!(
+        let facts = &model.instructions[step.form];
+        let sp = model.abi.registers.stack_pointer;
+        let mut registers = vec![];
+        let mut written = vec![];
+        // Of the values among them.
+        let mut results = vec![];
+        for (operand, facts) in step.operands.iter().zip(&facts.operands) {
+            let is_written = matches!(
                 operand,
                 Operand::Register {
                     output: Some(_),
                     ..
                 }
-            )
-        };
-        let written: Vec<_> = step.operands.iter().filter(is_written).collect();
+            );
+            let register = match operand.register() {
+                None => None,
+                Some(Place::Fixed(register)) => Some(number(*register)),
+                Some(Place::Virtual(name)) => {
+                    let mut classes = self.registers.classes();
+                    let class = classes.find(|(known, _)| known == name);
+                    let (_, class) = class.expect("every value has a class");
+                    let named = facts.registers.iter().map(|(_, register)| *register);
+                    let candidates = named.filter(|r| match is_written {
+                        // The other question is only about results in the stack
+                        // pointer.
+                        true if self.about == About::StackPointer && name == RESULT => *r == sp,
+                        // A result is in a register that LLVM does not allocate only
+                        // if the class of the whole rule says so.
+                        true => model.is_allocatable(*r) || class.contains(r),
+                        // LLVM can read the stack pointer in place of a copy of it.
+                        false => can_be_given(model, *r),
+                    });
+                    let candidates: Vec<_> = candidates.collect();
+                    Some(self.new_register(&candidates)?)
+                }
+            };
+            if is_written {
+                written.extend(register.clone());
+                if let Some(Place::Virtual(_)) = operand.register() {
+                    results.extend(register.clone());
+                }
+            }
+            registers.push(register);
+        }
+        // The compiler gives two operands that must differ, or that are both
+        // written, different registers.
         let mut apart = vec![];
         for (index, a) in written.iter().enumerate() {
-            apart.extend(written[index + 1..].iter().map(|b| [*a, *b]));
+            apart.extend(written[index + 1..].iter().map(|b| [a.clone(), b.clone()]));
         }
         let distinct = &model.syntax.forms[step.form].distinct;
-        apart.extend(distinct.iter().map(|pair| pair.map(|i| &step.operands[i])));
+        let distinct = distinct
+            .iter()
+            .map(|pair| pair.map(|i| registers[i].clone()));
+        apart.extend(distinct.filter_map(|[a, b]| Some([a?, b?])));
+        // The same holds for a register that the instruction writes by itself.
+        let implicit = facts.implicit.iter();
+        for (register, _) in implicit.filter(|(_, access)| access.write != Write::Never) {
+            apart.extend(results.iter().map(|a| [a.clone(), number(*register)]));
+        }
         for [a, b] in apart {
-            if let (Some(a), Some(b)) = (number(a), number(b)) {
-                self.question.assume(negate(same_number(&a, &b)));
-            }
+            self.question.assume(negate(same_number(&a, &b)));
         }
         Ok(registers)
     }
@@ -457,54 +519,67 @@ impl Run<'_> {
         let step = &self.steps[index];
         let instruction = &self.instructions[index];
         let facts = &model.instructions[step.form];
-        let selector = |place: &Place| match place {
-            Place::Virtual(name) => instruction.registers[name].clone(),
-            Place::Fixed(register) => number(*register),
-        };
         let is_split = self.choice == Choice::NewForEachInstruction;
 
         // What the compiler puts where before the instruction.
         let mut placed = vec![];
-        for operand in &step.operands {
-            let Operand::Register {
-                input: Some(input),
-                output,
-            } = operand
+        let mut changed = vec![];
+        for (operand, register) in step.operands.iter().zip(&instruction.registers) {
+            let (
+                Operand::Register {
+                    input: Some(input),
+                    output,
+                },
+                Some(destination),
+            ) = (operand, register)
             else {
                 continue;
             };
-            let destination = selector(output.as_ref().unwrap_or(input));
             let is_copied = output.as_ref().is_some_and(|output| output != input);
             let held = self.held.iter().find(|(place, _)| place == input);
-            match (input, held) {
+            let value = match (input, held) {
                 // This includes registers that never change, such as a zero.
-                _ if !is_split && is_copied => {
-                    placed.push((destination, after.register(&selector(input), 32)?));
+                _ if !is_split && is_copied => after.register(&self.number_of(input), 32)?,
+                (_, Some((_, value))) => value.clone(),
+                (Place::Fixed(register), None) if is_copied => {
+                    self.question.before.register(&number(*register), 32)?
                 }
-                (_, Some((_, value))) => placed.push((destination, value.clone())),
-                (Place::Fixed(_), None) if is_copied => {
-                    let value = self.question.before.register(&selector(input), 32)?;
-                    placed.push((destination, value));
-                }
-                _ => {}
+                _ => continue,
+            };
+            if output.is_some() {
+                changed.push((destination.clone(), value.clone()));
             }
+            placed.push((destination.clone(), value));
         }
         if is_split {
-            for (place, value) in &self.held {
-                if let Place::Fixed(register) = place
-                    && self.is_needed(*register, index)
-                {
-                    placed.push((number(*register), value.clone()));
-                }
+            // Nothing is known about a register that only other instructions read.
+            // LLVM can move those, or copy the value earlier, and then use the
+            // register for something else.
+            let implicit = facts.implicit.iter();
+            for (register, _) in implicit.filter(|(_, access)| access.needs_old_value()) {
+                let place = Place::Fixed(*register);
+                let held = self.held.iter().find(|(known, _)| *known == place);
+                placed.extend(held.map(|(_, value)| (number(*register), value.clone())));
             }
+        }
+        // Of these, only the copies that it changes move the stack pointer. If it
+        // only reads the stack pointer, the value is there already.
+        let sp = number(model.abi.registers.stack_pointer);
+        let mut moved = vec![];
+        for (destination, value) in changed.iter().filter(|_| self.is_about_sp) {
+            moved.push(choose(
+                same_number(destination, &sp),
+                value.clone(),
+                self.last_sp(&moved),
+            ));
         }
         after.place(&instruction.address, &placed)?;
 
         let mut operands = vec![];
-        for (position, operand) in step.operands.iter().enumerate() {
-            operands.push(match operand.register() {
+        for (position, register) in instruction.registers.iter().enumerate() {
+            operands.push(match register {
                 None => instruction.operands[&position].clone(),
-                Some(place) => self.register_bits(step, position, selector(place))?,
+                Some(register) => self.register_bits(step, position, register)?,
             });
         }
         let linked = step.operands.iter().enumerate();
@@ -513,18 +588,27 @@ impl Run<'_> {
         let pushed = after.push_linked(step.form, &operands, &linked);
         pushed.map_err(Failure::Unsupported)?;
 
+        if self.is_about_sp {
+            let may_change = self.may_change(index).into_iter();
+            let is_written = any(may_change.map(|register| same_number(&register, &sp)));
+            let value = after.register(&sp, 32)?;
+            moved.push(choose(is_written, value, self.last_sp(&moved)));
+            self.stack_pointer.extend(moved);
+        }
+
         if is_split {
-            let outputs = step.operands.iter().filter_map(|operand| match operand {
-                Operand::Register { output, .. } => output.clone(),
+            let outputs = step.operands.iter().zip(&instruction.registers);
+            let outputs = outputs.filter_map(|(operand, register)| match operand {
+                Operand::Register { output, .. } => Some((output.clone()?, register.clone()?)),
                 _ => None,
             });
             let implicit = facts.implicit.iter();
             let implicit = implicit
                 .filter(|(_, access)| access.write != Write::Never)
                 .filter(|(r, _)| can_be_given(model, *r) || self.question.rule.into == Some(*r));
-            let implicit = implicit.map(|(register, _)| Place::Fixed(*register));
-            for place in outputs.chain(implicit) {
-                let value = after.register(&selector(&place), 32)?;
+            let implicit = implicit.map(|(r, _)| (Place::Fixed(*r), number(*r)));
+            for (place, register) in outputs.chain(implicit) {
+                let value = after.register(&register, 32)?;
                 self.held.retain(|(known, _)| *known != place);
                 self.held.push((place, value));
             }
@@ -532,23 +616,20 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Whether the compiler must keep a register's value before this instruction,
-    /// because it or a later one reads it, or because it is the result.
-    fn is_needed(&self, register: ArchitecturalRegister, index: usize) -> bool {
-        let place = Place::Fixed(register);
-        self.question.rule.into == Some(register)
-            || self.steps[index..].iter().any(|step| {
-                let implicit = &self.question.model.instructions[step.form].implicit;
-                step.operands.iter().any(|operand| {
-                    matches!(operand, Operand::Register { input: Some(input), .. } if *input == place)
-                }) || implicit
-                    .iter()
-                    .any(|(r, access)| *r == register && access.needs_old_value())
-            })
+    /// The stack pointer after the values in `moved`, which are not in
+    /// `stack_pointer` yet.
+    fn last_sp(&self, moved: &[Expr]) -> Expr {
+        let last = moved.last().or(self.stack_pointer.last());
+        last.expect("it starts with a value").clone()
     }
 
     /// The raw bits that name a register.
-    fn register_bits(&self, step: &Step, position: usize, selector: Expr) -> Result<Expr, Failure> {
+    fn register_bits(
+        &self,
+        step: &Step,
+        position: usize,
+        register: &Expr,
+    ) -> Result<Expr, Failure> {
         let model = self.question.model;
         let operand = &model.syntax.forms[step.form].operands[position];
         let named = model.instructions[step.form].operands[position]
@@ -556,11 +637,7 @@ impl Run<'_> {
             .iter();
         let named = named.map(|(value, register)| Ok((operand.encode(*value)?, *register)));
         let named: Vec<_> = named.collect::<Result<_, String>>()?;
-        Ok(chosen_register(
-            &selector,
-            &named,
-            operand.bits.len() as u16,
-        ))
+        Ok(chosen_register(register, &named, operand.bits.len() as u16))
     }
 
     /// The numbers of all registers that LLVM knows an instruction to change: those
@@ -569,14 +646,14 @@ impl Run<'_> {
     fn may_change(&self, index: usize) -> Vec<Expr> {
         let model = self.question.model;
         let step = &self.steps[index];
-        let outputs = step.operands.iter().filter_map(|operand| match operand {
+        let outputs = step
+            .operands
+            .iter()
+            .zip(&self.instructions[index].registers);
+        let outputs = outputs.filter_map(|(operand, register)| match operand {
             Operand::Register {
-                output: Some(output),
-                ..
-            } => Some(match output {
-                Place::Virtual(name) => self.instructions[index].registers[name].clone(),
-                Place::Fixed(register) => number(*register),
-            }),
+                output: Some(_), ..
+            } => register.clone(),
             _ => None,
         });
         let implicit = model.instructions[step.form].implicit.iter();
@@ -675,10 +752,7 @@ impl Run<'_> {
 
     /// The value of the pattern.
     fn result(&self, after: &mut Sequence) -> Result<Expr, Failure> {
-        let place = match self.question.rule.into {
-            Some(register) => Place::Fixed(register),
-            None => Place::Virtual(RESULT.into()),
-        };
+        let place = self.question.rule.result();
         if self.choice == Choice::NewForEachInstruction {
             let held = self.held.iter().find(|(known, _)| *known == place);
             let held = held.map(|(_, value)| value.clone());
@@ -709,25 +783,137 @@ impl Run<'_> {
         Ok(equal(target, choose(condition, label.clone(), next)))
     }
 
-    /// The registers and addresses of an instruction in a counterexample.
-    fn placement(
-        &self,
-        instruction: &Instruction,
-        calculate: Calculate,
-    ) -> Result<Placement, String> {
-        let mut registers = given(self.question.model);
-        let named = instruction.registers.iter().map(|(name, selector)| {
-            let chosen = calculate(selector)?;
-            let register = registers.find(|r| u32::from(r.identifier) == chosen);
-            registers = given(self.question.model);
-            let register = register.ok_or("a counterexample has a wrong register")?;
-            Ok((name.clone(), register))
+    /// The registers in a counterexample.
+    fn chosen(&self, calculate: Calculate) -> Result<Chosen, String> {
+        let find = |register: &Expr| {
+            let number = calculate(register)?;
+            let mut registers = given(self.question.model);
+            let register = registers.find(|r| u32::from(r.identifier) == number);
+            register.ok_or("a counterexample has a wrong register".to_owned())
+        };
+        if self.choice == Choice::OneForEachValue {
+            let numbers = self.numbers.iter();
+            let assignment = numbers.map(|(name, number)| Ok((name.clone(), find(number)?)));
+            return Ok(Chosen::ForEachValue(
+                assignment.collect::<Result<_, String>>()?,
+            ));
+        }
+        let steps = self.steps.iter().zip(&self.instructions);
+        let registers = steps.map(|(step, instruction)| {
+            let operands = step.operands.iter().zip(&instruction.registers);
+            let registers = operands.map(|(operand, number)| match (operand.register(), number) {
+                (Some(Place::Fixed(register)), _) => Ok(Some(*register)),
+                (_, number) => number.as_ref().map(find).transpose(),
+            });
+            registers.collect()
         });
-        let pool = instruction.pool.as_ref().map(calculate);
-        Ok(Placement {
-            address: calculate(&instruction.address)?,
-            registers: named.collect::<Result<_, String>>()?,
-            pool: pool.transpose()?,
-        })
+        let registers = registers.collect::<Result<_, String>>()?;
+        Ok(Chosen::ForEachOperand(registers))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use isa_spec::instruction_semantics::{
+        Effect, Register, constant, fixed_register, read_register, read_register_field,
+        register_field,
+    };
+    use rules::{Action, RuleSet};
+
+    use super::*;
+
+    /// The prover refuses them by itself, even if the rule check misses them.
+    #[test]
+    fn two_values_in_one_register() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let [rd, ra, rb] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+        let r5 = || fixed_register(Register(5), 4);
+        let write = |field, value| Effect::write_register(register_field(field), value);
+        let sum = isa_spec::instruction_semantics::add;
+        let in_place = write("rd", sum(sum(rd.clone(), ra.clone()), rb.clone()));
+        let is_0 = equal(rb.clone(), constant(0, 32));
+
+        // What `add` does, and its operands.
+        let [a, b, c, new] = ["a", "b", "c", "t"].map(|name| Place::Virtual(name.into()));
+        let fixed = Place::Fixed({
+            let mut roles = abi.registers.roles.iter();
+            roles.find(|role| role.name == "r5").unwrap().register
+        });
+        let read = |place: &Place| Operand::Register {
+            input: Some(place.clone()),
+            output: None,
+        };
+        let replace = |old: &Place, new: &Place| Operand::Register {
+            input: Some(old.clone()),
+            output: Some(new.clone()),
+        };
+        let cases = [
+            // Another operand reads it.
+            (
+                vec![in_place.clone()],
+                [replace(&a, &fixed), read(&fixed), read(&b)],
+                "which `ra` reads",
+            ),
+            // The instruction reads it by itself, or only sometimes writes it.
+            (
+                vec![write(
+                    "rd",
+                    sum(
+                        sum(rd.clone(), ra.clone()),
+                        sum(rb.clone(), read_register(r5(), 32)),
+                    ),
+                )],
+                [replace(&a, &fixed), read(&b), read(&c)],
+                "without an operand for it",
+            ),
+            (
+                vec![
+                    in_place.clone(),
+                    Effect::write_register_if(is_0, r5(), constant(0, 32)),
+                ],
+                [replace(&a, &fixed), read(&b), read(&c)],
+                "without an operand for it",
+            ),
+            // An operand reads it and leaves another value in another register.
+            (
+                vec![in_place.clone(), write("ra", sum(ra.clone(), rb.clone()))],
+                [replace(&a, &fixed), replace(&fixed, &new), read(&c)],
+                "which `ra` reads",
+            ),
+            // Two operands replace it.
+            (
+                vec![in_place, write("ra", sum(ra, rb))],
+                [replace(&a, &fixed), replace(&b, &fixed), read(&c)],
+                "different values",
+            ),
+        ];
+        for (effects, operands, reason) in cases {
+            let (mut machine, abi) = (machine.clone(), abi.clone());
+            let mut instructions = machine.isa.instructions.iter_mut();
+            instructions.find(|i| i.name == "add").unwrap().effects = effects;
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let text = "select wrong\n (add (add (add $a $b) $c) r5) -> r5\n ORI rd=r5 ra=$a imm=0";
+            let mut rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+            let mut forms = model.syntax.forms.iter();
+            let form = forms.position(|form| form.form.name == "ADD").unwrap();
+            let step = Step {
+                form,
+                operands: operands.into(),
+            };
+            rule.action = Action::Select(vec![step]);
+            let error = rules::check(&model, &rule).expect_err("no rule may do this");
+            assert!(error.contains(reason), "{error}");
+            let budget = Budget::new(None, Duration::from_secs(60));
+            let answer = prove(&model, &rule, rule.steps(), About::Rule, &budget);
+            let Err(Failure::Unsupported(reason)) = answer else {
+                panic!(
+                    "the prover must refuse {operands:?}",
+                    operands = rule.steps()
+                );
+            };
+            assert!(reason.contains("two values in one register"), "{reason}");
+        }
     }
 }
