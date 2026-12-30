@@ -199,3 +199,54 @@ impl Progress {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cache_of_one_hour_costs_more_to_write_but_is_written_less_often() {
+        let agent = |name: &str, round| RunnerEvent::Agent {
+            agent: name.into(),
+            round,
+            group: 0,
+            system: String::new(),
+            first_message: String::new(),
+            tools: String::new(),
+        };
+        let tokens = |name: &str, cache_write_5_minutes| RunnerEvent::Tokens {
+            agent: name.into(),
+            count: Count {
+                total: Tokens {
+                    cache_read: 1000,
+                    cache_write_5_minutes,
+                    ..Tokens::default()
+                },
+                ..Count::default()
+            },
+        };
+        let wait = |again| RunnerEvent::Wait {
+            agent: "a".into(),
+            milliseconds: 1,
+            again,
+        };
+        let progress = Progress::new(&[
+            agent("a", 0),
+            tokens("a", 100),
+            // The last number counts.
+            tokens("a", 700),
+            wait(400),
+            agent("b", 1),
+            tokens("b", 50),
+            wait(0),
+        ]);
+        assert_eq!(progress.tokens(|(round, _)| round == 1).cache_write(), 50);
+        assert_eq!((progress.waits.count, progress.waits.again), (2, 400));
+        let expected = Tokens {
+            cache_read: 2400,
+            cache_write_1_hour: 350,
+            ..Tokens::default()
+        };
+        assert_eq!(progress.tokens_with_one_hour(), expected);
+    }
+}

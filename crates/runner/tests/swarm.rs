@@ -14,6 +14,12 @@ use model::TargetModel;
 use runner::{Conversation, Job, Outcome, Settings, process::CacheTime, tokens::Weights};
 use serde_json::{Value, json};
 
+/// Only a part of it is needed here.
+#[path = "../../server/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod client;
+use client::Client;
+
 const RUN: &str = "run";
 /// The version that `claude.sh` prints.
 const VERSION: &str = "1.2.3";
@@ -61,6 +67,8 @@ impl Test {
         let test = Self::at(name, entries);
         let _ = fs::remove_dir_all(&test.folder);
         fs::create_dir_all(test.steps()).unwrap();
+        let tests = env::current_exe().unwrap();
+        fs::write(test.steps().join("tests"), tests.to_str().unwrap()).unwrap();
         test.default_step(&finished("done"));
         test
     }
@@ -635,6 +643,131 @@ fn wait_until(is_true: impl Fn() -> bool) {
         assert!(start.elapsed() < LONG);
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What `claude.sh` starts to call a tool.
+#[test]
+#[ignore = "claude.sh starts it"]
+fn agent_that_calls_a_tool() {
+    let Ok(configuration) = env::var("VB_TEST_CONFIGURATION") else {
+        return;
+    };
+    let client = Client::new(&fs::read_to_string(configuration).unwrap());
+    let arguments = env::var("VB_TEST_ARGUMENTS").unwrap();
+    let arguments = serde_json::from_str(&arguments).unwrap();
+    let tool = env::var("VB_TEST_TOOL").unwrap();
+    println!("{:?}", client.call(&tool, arguments));
+}
+
+/// A command that submits a right rule for this operation of toymin.
+fn submit(operation: &str) -> String {
+    let name = operation.to_uppercase();
+    let rule = format!("select {operation}\n  ({operation} $a $b)\n  {name} rd=$dst ra=$a rb=$b");
+    format!("call submit_rule '{}'\n", json!({ "rules": rule }))
+}
+
+#[test]
+fn agents_solve_their_entries_in_the_first_or_the_second_round() {
+    let mut test = Test::new("solved", 3);
+    assert_eq!(test.entries, ["`add`", "`sub`", "`and`"]);
+    test.settings.group_size = 1;
+    // One solves its entry at once, another one when it continues, and one not at all.
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    let second = "round1-group2-agent1";
+    let crash = [&print(&[begun("session")]), &*submit("sub"), "exit 1\n"].concat();
+    test.step(second, 0, &crash);
+    test.step(
+        "round2-group1-agent1",
+        0,
+        &[submit("and"), finished("done")].concat(),
+    );
+    let outcome = test.start().unwrap();
+    let mut expected = test.agents();
+    expected.sort();
+    assert_eq!(
+        expected,
+        [
+            FIRST,
+            second,
+            "round1-group3-agent1",
+            "round2-group1-agent1"
+        ]
+    );
+    // The entry was covered, so nobody continued the session.
+    assert!(test.seen(second, 1, "id").is_none());
+    assert_eq!(test.ends()[1], "all entries are covered");
+    let second = outcome.second;
+    assert_eq!((second.entries, second.solved, second.spent), (1, 1, 150.0));
+    let solved = ["`add`", "`sub`", "`and`"];
+    assert!(!outcome.missing.iter().any(|entry| {
+        solved
+            .iter()
+            .any(|name| entry.contains(&format!("covers {name}:")))
+    }));
+    let rules = fs::read_to_string(test.folder.join("rules/toymin/run/toymin.rules")).unwrap();
+    assert!(rules.contains("ADD") && rules.contains("SUB") && rules.contains("AND"));
+}
+
+#[test]
+fn a_long_call_of_a_tool_is_not_stuck() {
+    let mut test = Test::new("long_call", 1);
+    test.settings.stuck_after = Duration::from_secs(2);
+    let rule = |n| format!("select r{n}\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n");
+    let rules: String = (0..100).map(rule).collect();
+    let call = format!("call check '{}'\n", json!({ "rules": rules }));
+    test.step(
+        FIRST,
+        0,
+        &[&print(&[begun("session")]), &*call, &finished("done")].concat(),
+    );
+    test.start().unwrap();
+    assert_eq!(test.failures(), [""; 0]);
+    let log = test.log();
+    let answered = log.lines().filter_map(|line| {
+        let line: Line = serde_json::from_str(line).unwrap();
+        match line.event {
+            Event::Answered { milliseconds, .. } => Some(milliseconds),
+            _ => None,
+        }
+    });
+    let longest = answered.max().unwrap();
+    assert!(
+        longest > 2000,
+        "the call took only {longest} ms, so this shows nothing"
+    );
+}
+
+#[test]
+fn optional_entries_get_what_is_left() {
+    let mut test = Test::new("optional", 2);
+    test.settings.group_size = 1;
+    test.settings.agents = 3;
+    // An optional entry comes first here.
+    let no_rules = rules::RuleSet::parse(&model(), "").unwrap();
+    let list = rules::work_list::WorkList::new(&model(), &no_rules).unwrap();
+    let optional = list
+        .entries
+        .iter()
+        .find(|entry| !entry.is_required)
+        .unwrap();
+    test.entries.insert(0, optional.name.clone());
+    test.start().unwrap();
+    let events = test.events();
+    let place = |wanted: &dyn Fn(&RunnerEvent) -> bool| events.iter().position(wanted).unwrap();
+    for round in 0..2 {
+        let start = place(
+            &|event| matches!(event, RunnerEvent::Agent { round: r, group: 2, .. } if *r == round),
+        );
+        let ends = events[..start].iter().filter(
+            |event| matches!(event, RunnerEvent::GroupEnded { round: r, .. } if *r == round),
+        );
+        assert_eq!(ends.count(), 2);
+    }
+    // If the budget is used up, optional entries get no agent.
+    test.settings.budget = 250.0;
+    fs::remove_dir_all(test.folder.join(RUN)).unwrap();
+    assert!(test.start().unwrap().is_budget_used);
+    assert!(!test.agents().contains(&"round1-group3-agent1".into()));
 }
 
 /// The runner of `a_killed_runner_takes_its_agents_with_it`, which kills this process.

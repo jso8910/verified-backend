@@ -785,3 +785,20 @@ pub fn now() -> u64 {
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
     time.map_or(0, |time| time.as_millis() as u64)
 }
+
+#[cfg(test)]
+impl Swarm<'_, '_> {
+    /// Returns what the other threads see after one panics while it changes the state.
+    pub fn crash_in_a_thread(&self) -> Result<(), Stop> {
+        let crashed = thread::scope(|scope| {
+            let thread = scope.spawn(|| {
+                let _guard = StopOnPanic(self);
+                let _state = self.state();
+                panic!("on purpose");
+            });
+            thread.join()
+        });
+        assert!(crashed.is_err());
+        self.check()
+    }
+}

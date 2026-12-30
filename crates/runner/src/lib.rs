@@ -167,7 +167,16 @@ impl<'a> Job<'a> {
         }
     }
 
-    fn finish(&self, mut run: Run<'a>) -> Result<Outcome, String> {
+    fn finish(&self, run: Run<'a>) -> Result<Outcome, String> {
+        self.finish_with(run, |run| self.work(run))
+    }
+
+    /// `work` is another one only in a test.
+    fn finish_with(
+        &self,
+        mut run: Run<'a>,
+        work: impl Fn(&Run) -> Result<Result<(), Stop>, String>,
+    ) -> Result<Outcome, String> {
         let weights = &self.settings.weights;
         let is_budget_used = loop {
             let progress = Progress::new(&run.runner_events()?);
@@ -176,7 +185,7 @@ impl<'a> Job<'a> {
             if progress.is_finishing {
                 break before >= self.settings.budget;
             }
-            match self.work(&run)? {
+            match work(&run)? {
                 Ok(()) => break false,
                 Err(Stop::BudgetUsed) => break true,
                 Err(Stop::Everyone(reason)) => return Err(reason),
@@ -236,5 +245,142 @@ impl<'a> Job<'a> {
         serve(run, |server| {
             Ok(Swarm::new(run, server, &self.settings, &files)?.work(&entries))
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use harness::log::Count;
+
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    /// A job for toymin in a new folder. The program does not exist.
+    fn with_job<T>(name: &str, act: impl FnOnce(&Job) -> T) -> T {
+        let mut all = toy_isas::all().into_iter();
+        let (machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let logs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tests/runner-units");
+        let logs = logs.join(name);
+        let _ = std::fs::remove_dir_all(&logs);
+        let each = 1.0;
+        act(&Job {
+            model: &model,
+            logs: &logs,
+            name: "run",
+            rules: &logs.join("rules"),
+            harness: harness::Settings::new(LONG),
+            settings: Settings {
+                program: "/missing/claude".into(),
+                version: "1".into(),
+                model: "a-model".into(),
+                weights: Weights {
+                    input: each,
+                    output: each,
+                    cache_read: each,
+                    cache_write_5_minutes: each,
+                    cache_write_1_hour: each,
+                },
+                cache: CacheTime::FiveMinutes,
+                budget: 100.0,
+                entry_limit: 10.0,
+                agents: 1,
+                group_size: 1,
+                conversation: None,
+                stuck_after: LONG,
+                attempts: 2,
+                retry_after: LONG,
+                give_up_after: LONG,
+                stop_time: LONG,
+            },
+            entries: None,
+        })
+    }
+
+    fn new_run<'a>(job: &Job<'a>) -> Run<'a> {
+        Run::start(job.model, job.logs, job.name, job.harness.clone()).unwrap()
+    }
+
+    /// As if an agent had used so many tokens.
+    fn use_tokens(run: &Run, output: u64) {
+        let agent = "a".to_owned();
+        let total = Tokens {
+            output,
+            ..Tokens::default()
+        };
+        let events = [
+            RunnerEvent::Agent {
+                agent: agent.clone(),
+                round: 0,
+                group: 0,
+                system: String::new(),
+                first_message: String::new(),
+                tools: String::new(),
+            },
+            RunnerEvent::Tokens {
+                agent,
+                count: Count {
+                    total,
+                    ..Count::default()
+                },
+            },
+        ];
+        for event in events {
+            run.record_runner(event).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_run_with_an_error_continues_from_its_log_while_there_is_progress() {
+        let crashed = || Ok(Err(Stop::Run("a tool crashed".into())));
+        with_job("continues", |job| {
+            let times = Cell::new(0);
+            let outcome = job.finish_with(new_run(job), |run| {
+                times.set(times.get() + 1);
+                use_tokens(run, times.get());
+                match times.get() {
+                    3 => Ok(Ok(())),
+                    _ => crashed(),
+                }
+            });
+            assert_eq!((times.get(), outcome.unwrap().tokens.output), (3, 3));
+        });
+        with_job("no_progress", |job| {
+            let times = Cell::new(0);
+            let outcome = job.finish_with(new_run(job), |_| {
+                times.set(times.get() + 1);
+                crashed()
+            });
+            assert_eq!(outcome.unwrap_err(), "a tool crashed");
+            assert_eq!(times.get(), 1);
+            assert!(!job.rules.exists());
+        });
+    }
+
+    #[test]
+    fn a_panic_in_the_thread_of_one_agent_stops_the_others() {
+        with_job("panic", |job| {
+            let run = new_run(job);
+            let files = Files::new(&job.logs.join(job.name)).unwrap();
+            let result = serve(&run, |server| {
+                let swarm = Swarm::new(&run, server, &job.settings, &files).unwrap();
+                swarm.crash_in_a_thread()
+            });
+            let Err(Stop::Everyone(reason)) = result.unwrap() else {
+                panic!("the others go on")
+            };
+            assert_eq!(reason, "the runner crashed");
+        });
+    }
+
+    #[test]
+    fn a_missing_program_starts_no_run() {
+        with_job("missing", |job| {
+            assert!(job.start().unwrap_err().contains("/missing/claude"));
+            assert!(!job.logs.exists());
+        });
     }
 }
