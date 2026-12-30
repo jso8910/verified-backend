@@ -327,14 +327,15 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
     let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         let library = machine.library(isa, tools, &format!("{kind}-"));
-        let place = match &machine {
-            Machine::Simulator(_) => "the simulator",
-            Machine::Qemu(qemu) => qemu.command,
+        // The simulator's programs stay, so that others can run them again.
+        let (place, prefix) = match &machine {
+            Machine::Simulator(_) => ("the simulator", kind.to_owned()),
+            Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(tests, |test| {
             let objects = test.objects.as_ref()?;
             // Both kinds have a `crc32`, and they run at the same time.
-            let name = format!("{kind}-{}", test.name);
+            let name = format!("{prefix}-{}", test.name);
             let program = link(tools, &name, objects, &library, &[]);
             let exit = machine.run(tools, &program)?;
             if exit.status != 0 {

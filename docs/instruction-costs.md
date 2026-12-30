@@ -110,3 +110,14 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
 
 - `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.
+
+### The sizes of ARM's factors
+
+`crates/sim/examples/arm_factors.rs` runs programs in the simulator. For each program and each of the six multiplications, it prints how often the multiplication ran and its average m. A multiplication whose condition is false does not count.
+
+```sh
+scripts/e2e.sh arm7tdmi mc
+cargo run --release -p sim --example arm_factors -- target/tmp/VBArm7tdmi/Embench-{ud,edn}-O{2,s}.elf
+```
+
+The averages for the table may only use the [visible benchmark programs](testing.md#benchmark-programs), which are not chosen yet. Until then, m = 2 stays in the table.
