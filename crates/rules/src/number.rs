@@ -10,7 +10,7 @@ use model::conditions::{both, either, negate};
 
 /// A calculation in 64 bits, where a constant of the program is sign-extended
 /// from 32.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Number {
     Literal(i64),
     /// A constant that the pattern binds.
@@ -27,7 +27,7 @@ pub enum Number {
 }
 
 /// As in C, with 1 for true. `>>` keeps the sign.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NumberOperator {
     Add,
     Subtract,
