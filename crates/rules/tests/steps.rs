@@ -6,7 +6,7 @@ use std::time::Duration;
 use prover::{Answer, InSteps, Method, NEVER, solve_in_steps, solve_with};
 use rules::{
     Node, RuleSet,
-    steps::{self, Proof, Use},
+    steps::{self, Proof, Step, Use},
     test::About,
 };
 
@@ -291,7 +291,12 @@ fn facts_use_only_facts_that_are_proved() {
     assert!(error.contains("the fact `first` is not proved"), "{error}");
     // Another number of values.
     let proof = "proof r\n  fact f $x\n    (eq $x $x)\n  use f $a";
-    let none = |proof: &mut Proof| proof.uses[0].values.clear();
+    let none = |proof: &mut Proof| {
+        let Some(Step::Use(used)) = proof.steps.first_mut() else {
+            panic!("the first step is a use");
+        };
+        used.values.clear();
+    };
     let error = prove_changed(toymin(), rule, proof, LIMIT, none).unwrap_err();
     assert!(error.contains("another number of values"), "{error}");
 }

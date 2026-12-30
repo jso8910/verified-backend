@@ -19,7 +19,7 @@ use model::{
 use rules::{
     Node,
     operation::Meaning,
-    steps::{Fact, Method, Proof, Use},
+    steps::{Case, Fact, Method, Proof, Step, Use},
     tree::{Access, Side, Source, describe},
 };
 
@@ -35,8 +35,16 @@ pub struct Help<'h> {
     /// For tests, and to find out whether a proof needs [the fact](crate::division).
     pub leaves_out_division: bool,
     pub proved: Proved<'h>,
-    /// Of the proved facts.
-    pub uses: &'h [Use],
+    /// For every case. The uses are of the proved facts.
+    pub steps: &'h [Step],
+    pub cases: &'h [Case],
+}
+
+impl Help<'_> {
+    /// Whether nothing here can name a value of an instruction.
+    pub fn has_no_steps(&self) -> bool {
+        self.steps.is_empty() && self.cases.is_empty()
+    }
 }
 
 /// Facts that the solver has proved for all values. Only [`prove`] adds one.
@@ -95,8 +103,8 @@ impl Proved<'_> {
         let uses: Vec<_> = uses.collect::<Result<_, _>>()?;
         let verdict = budget.bits(|left| {
             let help = sequence::Help {
-                facts: &[],
                 uses: &uses,
+                ..Default::default()
             };
             semantics.prove_with(
                 &[&sequence],
@@ -174,14 +182,22 @@ fn truths(
 }
 
 /// Whether an expression is not 0.
-fn truth(node: &Node, known: &[(Node, Expr)], sequence: &mut Sequence) -> Result<Expr, Failure> {
+pub fn truth(
+    node: &Node,
+    known: &[(Node, Expr)],
+    sequence: &mut Sequence,
+) -> Result<Expr, Failure> {
     let value = value(node, known, sequence)?;
     Ok(negate(equal(value, constant(0, 32))))
 }
 
 /// The 32 bits of an expression. It always has a value: where an operation is undefined, it
 /// is the one that the evaluator calculates.
-fn value(node: &Node, known: &[(Node, Expr)], sequence: &mut Sequence) -> Result<Expr, Failure> {
+pub fn value(
+    node: &Node,
+    known: &[(Node, Expr)],
+    sequence: &mut Sequence,
+) -> Result<Expr, Failure> {
     let mut values = Values { known, sequence };
     // Side and alignment only matter for what is undefined.
     let tree = describe(node, Side::Replacement, true, &mut values)?;
@@ -296,7 +312,10 @@ mod tests {
             for (a, b) in edges.iter().flat_map(|a| edges.map(|b| (*a, b))) {
                 let known = [("a", a), ("b", b)]
                     .map(|(name, value)| (Node::Register(name.into()), constant(value, 32)));
-                for used in &proof.uses {
+                for step in &proof.steps {
+                    let Step::Use(used) = step else {
+                        panic!("{step:?}");
+                    };
                     let mut sequence = semantics.sequence();
                     let statement = proved.statement(used, &known, &mut sequence);
                     let statement =
@@ -329,7 +348,10 @@ mod tests {
             ] {
                 let known = [(Node::Register("a".into()), value)];
                 let mut sequence = semantics.sequence();
-                let statement = proved.statement(&proof.uses[0], &known, &mut sequence);
+                let [Step::Use(used)] = &proof.steps[..] else {
+                    panic!("{:?}", proof.steps);
+                };
+                let statement = proved.statement(used, &known, &mut sequence);
                 match statement {
                     Ok(_) => assert!(is_right, "{known:?}"),
                     Err(failure) => {
@@ -357,7 +379,7 @@ mod tests {
                 let proof = read(model, &fact);
                 let help = Help {
                     proved: Proved(vec![&proof.facts[0]]),
-                    uses: &proof.uses,
+                    steps: &proof.steps,
                     ..Help::default()
                 };
                 let budget = Budget::new(Some(Method::Bits), LIMIT);

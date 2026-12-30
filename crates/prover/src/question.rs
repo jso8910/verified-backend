@@ -1,6 +1,10 @@
 //! What both kinds of rules have in common: unknown inputs, assumptions, and the
 //! way from an answer of the solver to an answer about the rule.
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    slice,
+    time::Duration,
+};
 
 use isa_spec::{
     claim::{Example, Reason, Unknown},
@@ -15,13 +19,15 @@ use model::{
     lost_access,
     places::{is_multiple, number, offset, same_number, selector},
     sequence::{
-        self, NoVerdict, Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit,
+        self, Case as StepCase, Cases, NoVerdict, Requirement, RequirementKind, Semantics,
+        Sequence, Verdict, with_limit,
     },
 };
 use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
     operation::Operation,
+    steps::Step,
     test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
 };
@@ -30,8 +36,15 @@ use crate::{
     Method, Open,
     division::{self, Fact},
     method::Budget,
-    steps::Help,
+    steps::{Help, truth, value},
 };
+
+/// The sequence of a `select` rule, and each value that its instructions write.
+pub type After<'a, 'q> = (&'a mut Sequence<'q>, &'a HashMap<String, Expr>);
+
+/// The unknown values that a step can name, and whether each is from before the
+/// instructions.
+type Names = HashMap<String, (Expr, bool)>;
 
 /// Why a rule is not proved.
 pub enum Failure {
@@ -94,6 +107,12 @@ pub struct Question<'q> {
     facts: Vec<Expr>,
     /// Proved facts of an agent, for values of this rule. They are always true.
     uses: Vec<Expr>,
+    /// Values of this rule that an agent has named as unknown.
+    unknown: Vec<Expr>,
+    /// The cases of an agent. Nothing has shown yet that they cover everything.
+    cases: Vec<StepCase>,
+    /// Whether no case is about a value that an instruction calculates.
+    cases_are_before: bool,
     /// Whether the numbers that the rule calculates have a value.
     are_valid: Expr,
     /// The width of each unknown value.
@@ -120,6 +139,9 @@ impl<'q> Question<'q> {
             help,
             facts: vec![],
             uses: vec![],
+            unknown: vec![],
+            cases: vec![],
+            cases_are_before: true,
             are_valid: bool_const(true),
             unknowns: vec![],
         };
@@ -159,50 +181,115 @@ impl<'q> Question<'q> {
         self.assumptions.push(condition);
     }
 
-    /// Adds the facts that an agent uses for this rule. `after` has the sequence of a
-    /// `select` rule, and each value that its instructions write.
+    /// Reads the steps of an agent for this rule. `after` has the sequence of a `select`
+    /// rule, and each value that its instructions write.
     ///
     /// This assumes nothing about the rule: a proved fact is true for all values, also for
-    /// one that means nothing because a requirement does not hold.
-    pub fn use_facts(
-        &mut self,
-        mut after: Option<(&mut Sequence<'q>, &HashMap<String, Expr>)>,
-    ) -> Result<(), Failure> {
-        for used in self.help.uses {
-            let mut leaves = vec![];
-            for value in &used.values {
-                value.visit(&mut |node| {
-                    if !matches!(node, Node::Operation(..)) {
-                        leaves.push(node.clone());
-                    }
-                });
-            }
-            let mut is_before = true;
-            let mut known = vec![];
-            for leaf in leaves {
-                let value = match &leaf {
-                    Node::Register(name) if !self.values.contains_key(name) => {
-                        is_before = false;
-                        let written = after.as_ref().and_then(|(_, written)| written.get(name));
-                        written
-                            .ok_or_else(|| format!("`${name}` has no value"))?
-                            .clone()
-                    }
-                    // The rule does not depend on this number, so it does not have to be
-                    // valid. It has 32 bits anyway.
-                    Node::Number(number) => number.operand(&self.constants)?.value,
-                    leaf => self.leaf(leaf)?,
-                };
-                known.push((leaf, value));
-            }
-            let sequence = match &mut after {
-                Some((after, _)) if !is_before => after,
-                _ => &mut self.before,
+    /// one that means nothing because a requirement does not hold. The other steps only say
+    /// how the claim is shown.
+    pub fn read_steps(&mut self, mut after: Option<After<'_, 'q>>) -> Result<(), Failure> {
+        let help = self.help;
+        let mut names = HashMap::new();
+        (self.uses, self.unknown) = self.steps(help.steps, &mut names, &mut after)?;
+        for case in help.cases {
+            let condition = match &case.condition {
+                Some(condition) => {
+                    let (known, is_before) =
+                        self.known(slice::from_ref(condition), &names, &after)?;
+                    self.cases_are_before &= is_before;
+                    truth(condition, &known, self.sequence(is_before, &mut after))?
+                }
+                None => {
+                    let others = self.cases.iter().map(|case| case.condition.clone());
+                    negate(any(others))
+                }
             };
-            let statement = self.help.proved.statement(used, &known, sequence)?;
-            self.uses.push(statement);
+            let (uses, unknown) = self.steps(&case.steps, &mut names.clone(), &mut after)?;
+            self.cases.push(StepCase {
+                condition,
+                uses,
+                unknown,
+            });
         }
         Ok(())
+    }
+
+    /// What the uses among these steps say, and the unknown values. `names` gets the names
+    /// of these.
+    fn steps(
+        &mut self,
+        steps: &[Step],
+        names: &mut Names,
+        after: &mut Option<After<'_, 'q>>,
+    ) -> Result<(Vec<Expr>, Vec<Expr>), Failure> {
+        let (mut uses, mut unknown) = (vec![], vec![]);
+        for step in steps {
+            let (known, is_before) = self.known(step.values(), names, after)?;
+            let proved = &self.help.proved;
+            let sequence = self.sequence(is_before, after);
+            match step {
+                Step::Use(used) => uses.push(proved.statement(used, &known, sequence)?),
+                Step::Unknown { name, value: node } => {
+                    // With a name, it looks the same everywhere.
+                    let value = value(node, &known, sequence)?;
+                    let value = sequence.name(value);
+                    names.insert(name.clone(), (value.clone(), is_before));
+                    unknown.push(value);
+                }
+            }
+        }
+        Ok((uses, unknown))
+    }
+
+    /// The sequence that has all names in an expression.
+    fn sequence<'s>(
+        &'s mut self,
+        is_before: bool,
+        after: &'s mut Option<After<'_, 'q>>,
+    ) -> &'s mut Sequence<'q> {
+        match after {
+            Some((after, _)) if !is_before => after,
+            _ => &mut self.before,
+        }
+    }
+
+    /// The value of each leaf in these expressions of a step, and whether all of them are
+    /// from before the instructions.
+    fn known(
+        &mut self,
+        nodes: &[Node],
+        names: &Names,
+        after: &Option<After<'_, 'q>>,
+    ) -> Result<(Vec<(Node, Expr)>, bool), Failure> {
+        let mut leaves = vec![];
+        for node in nodes {
+            node.visit(&mut |node| {
+                if !matches!(node, Node::Operation(..)) {
+                    leaves.push(node.clone());
+                }
+            });
+        }
+        let mut all_before = true;
+        let mut known = vec![];
+        for leaf in leaves {
+            let value = match &leaf {
+                Node::Register(name) if !self.values.contains_key(name) => {
+                    let written = after.as_ref().and_then(|(_, written)| written.get(name));
+                    let written = written.map(|value| (value.clone(), false));
+                    let found = names.get(name).cloned().or(written);
+                    let (value, is_before) =
+                        found.ok_or_else(|| format!("`${name}` has no value"))?;
+                    all_before &= is_before;
+                    value
+                }
+                // The rule does not depend on this number, so it does not have to be
+                // valid. It has 32 bits anyway.
+                Node::Number(number) => number.operand(&self.constants)?.value,
+                leaf => self.leaf(leaf)?,
+            };
+            known.push((leaf, value));
+        }
+        Ok((known, all_before))
     }
 
     /// An instruction is at this address, so the assembler has aligned it.
@@ -278,7 +365,20 @@ impl<'q> Question<'q> {
             Failure::Unknown(open(reason, budget.limit, &place))
         };
         let never = || Failure::Error(crate::NEVER.into());
-        match self.ask(&sequences, &all(parts), &self.uses, budget)? {
+        // Without the cases, the solver may still find a mistake in the rule.
+        let (cases, gap) = match self.cover(&sequences, budget)? {
+            Ok(cases) => (cases, None),
+            Err(gap) => (None, Some(gap)),
+        };
+        let help = sequence::Help {
+            cases: cases.as_ref(),
+            ..self.help_in_all_cases()
+        };
+        let verdict = self.ask(&sequences, &all(parts), help, budget)?;
+        if let (Verdict::Proved | Verdict::Unknown { .. }, Some(gap)) = (&verdict, gap) {
+            return Err(gap);
+        }
+        match verdict {
             Verdict::Proved => {}
             Verdict::Contradiction => return Err(never()),
             // There is nothing to run, because the evaluator leaves it out too.
@@ -303,8 +403,9 @@ impl<'q> Question<'q> {
 
         // This is about the rule alone. So the example also shows that what the uses say
         // is no contradiction, which would prove everything.
-        match self.ask(&sequences, &negate(has_result.clone()), &[], budget)? {
-            Verdict::Refuted(example) => self.check_uses(&sequences, &example),
+        let nothing = sequence::Help::default();
+        match self.ask(&sequences, &negate(has_result.clone()), nothing, budget)? {
+            Verdict::Refuted(example) => self.check_steps(&sequences, &example),
             Verdict::Proved | Verdict::Contradiction => Err(never()),
             Verdict::Broken { .. } => Err(Failure::Error(
                 "the prover has a mistake: a requirement held only once".into(),
@@ -316,19 +417,96 @@ impl<'q> Question<'q> {
         }
     }
 
+    /// What helps to show a claim about this rule, whatever case it is.
+    fn help_in_all_cases(&self) -> sequence::Help<'_> {
+        sequence::Help {
+            uses: &self.uses,
+            unknown: &self.unknown,
+            ..Default::default()
+        }
+    }
+
+    /// Shows that the cases cover everything. The inner error says why this is not so, or
+    /// not known. `None` if there are no cases.
+    fn cover(
+        &self,
+        sequences: &[&Sequence],
+        budget: &Budget,
+    ) -> Result<Result<Option<Cases>, Failure>, Failure> {
+        if self.cases.is_empty() {
+            return Ok(Ok(None));
+        }
+        // Then this also counts for the requirements of the instructions.
+        let sequences = match self.cases_are_before {
+            true => &sequences[..1],
+            false => sequences,
+        };
+        let help = sequence::Help {
+            facts: &self.facts,
+            ..self.help_in_all_cases()
+        };
+        let verdict = budget.bits(|left| {
+            self.semantics.cover(
+                sequences,
+                &self.assumptions,
+                help,
+                self.cases.clone(),
+                left,
+                &|claim, optional| budget.whole_numbers(claim, optional),
+            )
+        });
+        let undecided = "it is not decided whether the cases cover everything";
+        Ok(Err(match verdict? {
+            Ok(cases) => return Ok(Ok(Some(cases))),
+            Err(Verdict::Contradiction) => return Err(Failure::Error(crate::NEVER.into())),
+            Err(Verdict::Refuted(example)) => {
+                let inputs = self.in_example(sequences, &example, |calculate| {
+                    let case = self.case(calculate)?;
+                    let values = BTreeMap::from_iter(case.values).into_iter();
+                    let values = values.map(|(name, value)| format!("${name} = {value:#x}"));
+                    let constants = BTreeMap::from_iter(case.constants).into_iter();
+                    let constants = constants.map(|(name, value)| format!("{name} = {value}"));
+                    Ok(Vec::from_iter(values.chain(constants)).join(", "))
+                })?;
+                let example = match inputs.is_empty() {
+                    true => String::new(),
+                    false => format!(", for example not {inputs}"),
+                };
+                let text = format!("the cases do not cover everything{example}");
+                Failure::Unknown((&*text).into())
+            }
+            // The question about the rule finds this mistake too.
+            Err(Verdict::Broken { .. }) => Failure::Unknown(undecided.into()),
+            Err(Verdict::Unknown { reason, .. }) => {
+                let Open { reason, for_agents } = open(reason, budget.limit, "");
+                Failure::Unknown(Open {
+                    reason: format!("{undecided}: {reason}"),
+                    for_agents: format!("{undecided}: {for_agents}"),
+                })
+            }
+            Err(Verdict::Proved) => {
+                return Err("a proof about cases has no cases".to_owned().into());
+            }
+        }))
+    }
+
+    /// `help` does not need the built-in facts.
     fn ask(
         &self,
         sequences: &[&Sequence],
         conclusion: &Expr,
-        uses: &[Expr],
+        help: sequence::Help,
         budget: &Budget,
     ) -> Result<Verdict, Failure> {
-        let facts = &self.facts;
+        let help = sequence::Help {
+            facts: &self.facts,
+            ..help
+        };
         let verdict = budget.bits(|left| {
             self.semantics.prove_with(
                 sequences,
                 &self.assumptions,
-                sequence::Help { facts, uses },
+                help,
                 conclusion,
                 left,
                 &|claim, optional| budget.whole_numbers(claim, optional),
@@ -337,22 +515,29 @@ impl<'q> Question<'q> {
         verdict.map_err(Failure::from)
     }
 
-    /// Whether everything that the uses say is true in this example, for the evaluator. A
-    /// proved fact is true everywhere, so anything else is a mistake of the prover.
-    fn check_uses(&self, sequences: &[&Sequence], example: &Example) -> Result<(), Failure> {
+    /// Whether everything that the uses say is true in this example, for the evaluator, and
+    /// one of the cases holds. This is proved for everything, so anything else is a mistake
+    /// of the prover.
+    fn check_steps(&self, sequences: &[&Sequence], example: &Example) -> Result<(), Failure> {
+        let in_cases = self.cases.iter().flat_map(|case| &case.uses);
+        let uses = self.uses.iter().chain(in_cases);
+        let uses = uses.map(|used| (used, "a fact that is false for the evaluator"));
+        let one_holds = any(self.cases.iter().map(|case| case.condition.clone()));
+        let covers = "that the cases cover everything, but the evaluator finds a gap";
+        let covers = (!self.cases.is_empty()).then_some((&one_holds, covers));
         let wrong = self.in_example(sequences, example, |calculate| {
-            for used in &self.uses {
-                if calculate(used)? == 0 {
-                    return Ok(Some(used));
+            for (proved, what) in uses.chain(covers) {
+                if calculate(proved)? == 0 {
+                    return Ok(Some((proved, what)));
                 }
             }
             Ok(None)
         });
         match wrong? {
             None => Ok(()),
-            Some(used) => Err(Failure::Error(crate::contradicts(
-                "the solver has proved a fact that is false for the evaluator",
-                &format!("{used:?} is 0 in {example:?}"),
+            Some((proved, what)) => Err(Failure::Error(crate::contradicts(
+                &format!("the solver has proved {what}"),
+                &format!("{proved:?} is 0 in {example:?}"),
             ))),
         }
     }
@@ -442,7 +627,7 @@ impl<'q> Question<'q> {
         let none = negate(all(wanted.iter().cloned()));
         // Bits know every operation, and an input is easier to find than a proof.
         let budget = Budget::new(Some(Method::Bits), limit);
-        match self.ask(&sequences, &none, &[], &budget)? {
+        match self.ask(&sequences, &none, sequence::Help::default(), &budget)? {
             Verdict::Refuted(example) => {
                 let input = self.input(&sequences, &example, |calculate| case(self, calculate));
                 Ok(Ok(input?))

@@ -559,7 +559,10 @@ fn a_fact_relates_products() {
         semantics.prove_with(
             &[&sequence],
             assumptions,
-            Help { facts, uses: &[] },
+            Help {
+                facts,
+                ..Help::default()
+            },
             conclusion,
             limit,
             &nothing_more,
@@ -588,8 +591,8 @@ fn a_fact_relates_products() {
     // A use can be about it, because it is true for every value. It shows no requirement.
     let use_fact = |sequences: &[&Sequence], used: &[Expr], conclusion: &Expr| {
         let help = Help {
-            facts: &[],
             uses: used,
+            ..Help::default()
         };
         let limit = Duration::from_secs(5);
         semantics.prove_with(sequences, &[], help, conclusion, limit, &|_, _| Ok(None))
