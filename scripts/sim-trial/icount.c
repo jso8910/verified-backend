@@ -36,7 +36,7 @@ int main(int n, char **a) {
     e.size = sizeof e; e.type = PERF_TYPE_HARDWARE;
     e.config = ((uint64_t)type(pmus[i]) << 32) | PERF_COUNT_HW_INSTRUCTIONS;
     e.exclude_kernel = e.exclude_hv = 1; e.disabled = 1; e.enable_on_exec = 1;
-    if (period) { e.sample_period = period; e.sample_type = PERF_SAMPLE_IP; e.mmap = 1; e.mmap2 = 1; }
+    if (period) { e.sample_period = period; e.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_CALLCHAIN; e.exclude_callchain_kernel = 1; e.mmap = 1; e.mmap2 = 1; }
     else e.inherit = 1;
     fd[i] = syscall(SYS_perf_event_open, &e, child, -1, -1, 0);
     if (fd[i] < 0) { perror("perf_event_open"); return 1; }
@@ -56,9 +56,15 @@ int main(int n, char **a) {
         for (unsigned k = 0; k < sizeof e; k++) ((char *)&e)[k] = d[(t + k) % z];
         for (unsigned k = 0; k < e.size && k < sizeof r; k++) r[k] = d[(t + k) % z];
         if (e.type == PERF_RECORD_SAMPLE) {
-          uint64_t ip = *(uint64_t *)(r + 8); const char *f = "?"; uint64_t o = ip;
-          for (int k = 0; k < maps; k++) if (ip >= m[k].a && ip < m[k].a + m[k].l) { f = m[k].f; o = ip - m[k].a + m[k].o; }
-          fprintf(out, "%#lx %s\n", o, f);
+          uint64_t depth = *(uint64_t *)(r + 16), *chain = (uint64_t *)(r + 24);
+          for (uint64_t j = 0; j < depth && j < 24; j++) {
+            uint64_t ip = chain[j], o = ip; const char *f = "?";
+            if (ip > (uint64_t)-4096) continue; // Only marks what follows.
+            if (j > 1) ip--; // The call, not the instruction after it.
+            for (int k = 0; k < maps; k++) if (ip >= m[k].a && ip < m[k].a + m[k].l) { f = m[k].f; o = ip - m[k].a + m[k].o; }
+            fprintf(out, "%#lx %s;", o, f);
+          }
+          fprintf(out, "\n");
         } else if (e.type == PERF_RECORD_MMAP2 && maps < 256) {
           m[maps].a = *(uint64_t *)(r + 16); m[maps].l = *(uint64_t *)(r + 24); m[maps].o = *(uint64_t *)(r + 32);
           snprintf(m[maps++].f, 256, "%s", r + 72);

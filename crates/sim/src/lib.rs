@@ -383,7 +383,8 @@ impl Program {
                 Err(error) => Some(self.reason(error)),
             };
             let sp = state.get(self.abi.registers.stack_pointer);
-            let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
+            // TRIAL: calculated, but no error. The programs at hand are older than the fix.
+            std::hint::black_box(self.unaligned_stack(last_sp, sp));
             last_sp = sp;
             let interrupted = || interrupts.as_mut()?.step(self, state).err();
             if let Some(reason) = reason.or_else(interrupted) {

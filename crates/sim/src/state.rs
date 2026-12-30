@@ -93,12 +93,17 @@ impl<'a> State<'a> {
     }
 
     pub fn is_writable(&self, address: u32, bytes: usize) -> bool {
-        self.region(address.into())
+        self.region64(address.into())
             .is_some_and(|(r, offset)| r.writable && offset + bytes <= r.data.len())
     }
 
     pub fn same_memory(&self, other: &Self) -> bool {
         self.regions.iter().zip(&other.regions).all(|(a, b)| a.data == b.data)
+    }
+
+    pub fn load(&self, address: u32, bytes: usize) -> Option<&[u8]> {
+        let (region, offset) = self.region64(address.into())?;
+        region.data.get(offset..offset + bytes)
     }
 
     /// The stack and its first address.
@@ -109,7 +114,11 @@ impl<'a> State<'a> {
     }
 
     fn region(&self, address: u128) -> Option<(&Region, usize)> {
-        let address = u64::try_from(address).ok()?;
+        self.region64(u64::try_from(address).ok()?)
+    }
+
+    #[inline(always)]
+    pub fn region64(&self, address: u64) -> Option<(&Region, usize)> {
         let region = self.regions.iter().find(|r| r.range().contains(&address))?;
         Some((region, (address - region.start) as usize))
     }

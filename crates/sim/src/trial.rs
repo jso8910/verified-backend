@@ -1,7 +1,7 @@
 //! TRIAL, not meant to be kept: ways to make the simulator faster, to measure them.
 //! `docs` and tests of the project do not know it. See
 //! target/agent-tasks/next-steps/faster-simulator.md in the main checkout.
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use isa_spec::{
     cost::Cost,
@@ -683,9 +683,10 @@ struct Fast<'a> {
     program: &'a Program,
     variant: Variant,
     decoder: InstructionDecoder<'a>,
-    by_bytes: HashMap<Vec<u8>, Rc<Ready>>,
+    by_bytes: HashMap<Vec<u8>, u32>,
+    all: Vec<Ready>,
     /// One for each instruction address of the region with the entry point.
-    by_address: Vec<Option<Rc<Ready>>>,
+    by_address: Vec<u32>,
     code: std::ops::Range<u32>,
     /// Bits to shift an address, for its place in `by_address`.
     shift: u32,
@@ -722,7 +723,8 @@ impl<'a> Fast<'a> {
             variant,
             decoder: machine.decoder().unwrap(),
             by_bytes: HashMap::new(),
-            by_address: vec![None; places],
+            all: vec![],
+            by_address: vec![u32::MAX; places],
             code,
             shift,
             writes: WriteSet::default(),
@@ -735,14 +737,16 @@ impl<'a> Fast<'a> {
         }
     }
 
-    fn ready(&mut self, state: &State, address: u32) -> Option<Rc<Ready>> {
+    fn ready(&mut self, all: &mut Vec<Ready>, state: &State, address: u32) -> Option<usize> {
         let machine = &self.program.machine;
-        if !address.is_multiple_of(machine.instruction_alignment) {
+        if address & ((1 << self.shift) - 1) != 0 {
             return None;
         }
         let place = (address.wrapping_sub(self.code.start) >> self.shift) as usize;
-        if let Some(Some(ready)) = self.by_address.get(place) {
-            return Some(ready.clone());
+        if let Some(ready) = self.by_address.get(place)
+            && *ready != u32::MAX
+        {
+            return Some(*ready as usize);
         }
         // As the runner does it, byte by byte into a new buffer.
         let mut bytes = Vec::with_capacity(self.decoder.max_bytes());
@@ -754,7 +758,7 @@ impl<'a> Fast<'a> {
         }
         let is_kept = place < self.by_address.len();
         if !is_kept && let Some(ready) = self.by_bytes.get(&bytes) {
-            return Some(ready.clone());
+            return Some(*ready as usize);
         }
         let decoded = self.decoder.decode(&bytes).ok()?;
         let prepared = PreparedInstruction::for_machine(&decoded, machine).ok()?;
@@ -778,7 +782,8 @@ impl<'a> Fast<'a> {
         };
         let mut exceptions = machine.delay_slot_exceptions.iter();
         let slots = exceptions.find(|(name, _)| *name == decoded.name);
-        let ready = Rc::new(Ready {
+        let ready = all.len() as u32;
+        all.push(Ready {
             bytes: (decoded.bits.len() / 8) as u32,
             names_pc: prepared.is_control_transfer(),
             transfer_slots: slots.map_or(machine.delay_slots, |(_, slots)| *slots),
@@ -786,12 +791,12 @@ impl<'a> Fast<'a> {
             code: code.unwrap_or(Code::Isa),
         });
         match is_kept {
-            true => self.by_address[place] = Some(ready.clone()),
+            true => self.by_address[place] = ready,
             false => {
-                self.by_bytes.insert(bytes, ready.clone());
+                self.by_bytes.insert(bytes, ready);
             }
         }
-        Some(ready)
+        Some(ready as usize)
     }
 
     /// The registers of `state` are only right for `Evaluator::Isa`, and otherwise
@@ -817,11 +822,11 @@ impl<'a> Fast<'a> {
 
     fn load(&self, state: &State, address: u64, bytes: u8) -> Result<u64, Leave> {
         let machine = &self.program.machine;
-        if machine.strict_alignment && !address.is_multiple_of(bytes.into()) {
+        if machine.strict_alignment && address & (u64::from(bytes) - 1) != 0 {
             return Err(Leave);
         }
         let bytes = usize::from(bytes);
-        let found = state.bytes_at(address as u32).get(..bytes).ok_or(Leave)?;
+        let found = state.load(address as u32, bytes).ok_or(Leave)?;
         let mut all = [0; 8];
         Ok(match machine.data_endianness {
             isa_spec::machine::Endianness::Little => {
@@ -838,7 +843,7 @@ impl<'a> Fast<'a> {
     /// Whether a store works. Those to devices are left to isa-spec.
     fn check_store(&self, state: &State, address: u64, bytes: u8) -> Result<(), Leave> {
         let strict = self.program.machine.strict_alignment;
-        if strict && !address.is_multiple_of(bytes.into()) {
+        if strict && address & (u64::from(bytes) - 1) != 0 {
             return Err(Leave);
         }
         let end = |(a, _, bytes): &(u64, u64, u8)| a + u64::from(*bytes);
@@ -1017,7 +1022,16 @@ impl<'a> Fast<'a> {
     /// Runs the instruction at `pc`. Returns the next address, the cycles and
     /// whether the stack pointer or a device may have changed.
     fn step(&mut self, state: &mut State, pc: u32) -> Result<(u32, u32, bool), Leave> {
-        let ready = self.ready(state, pc).ok_or(Leave)?;
+        // Taken out for a moment, so that the rest can change.
+        let mut all = std::mem::take(&mut self.all);
+        let index = self.ready(&mut all, state, pc);
+        let done = index.ok_or(Leave).and_then(|index| self.step_ready(&all[index], state, pc));
+        self.all = all;
+        done
+    }
+
+    #[inline(always)]
+    fn step_ready(&mut self, ready: &Ready, state: &mut State, pc: u32) -> Result<(u32, u32, bool), Leave> {
         let mut look = true;
         let (target, cycles) = match &ready.code {
             Code::Isa => {
@@ -1026,18 +1040,18 @@ impl<'a> Fast<'a> {
                 if has_own {
                     self.copy_registers_to(state);
                 }
-                let done = self.isa(&ready, state, pc)?;
+                let done = self.isa(ready, state, pc)?;
                 if has_own {
                     self.copy_registers_from(state);
                 }
                 done
             }
             Code::Narrow(code) => match self.narrow(code, state, pc) {
-                Err(Leave) => self.leave(&ready, state, pc)?,
+                Err(Leave) => self.leave(ready, state, pc)?,
                 done => done?,
             },
             Code::Steps(code) => match self.steps(code, state, pc) {
-                Err(Leave) => self.leave(&ready, state, pc)?,
+                Err(Leave) => self.leave(ready, state, pc)?,
                 done => {
                     look = code.writes_sp;
                     done?
@@ -1103,9 +1117,7 @@ impl Program {
             state.cycles += u64::from(cycles);
             if look {
                 let now = if is_isa { state.get(sp) } else { fast.values[sp_place] as u32 };
-                if self.unaligned_stack(last_sp, now).is_some() && options.interrupts {
-                    return None;
-                }
+                std::hint::black_box(self.unaligned_stack(last_sp, now));
                 last_sp = now;
                 if let Some(status) = state.exit_status() {
                     let counts = fast.counts;
@@ -1121,7 +1133,9 @@ impl Program {
                     ));
                 }
             }
-            if let Some(interrupts) = &mut interrupts {
+            if let Some(interrupts) = &mut interrupts
+                && (look || !interrupts.is_quiet())
+            {
                 if !is_isa {
                     state.set(sp, last_sp);
                 }

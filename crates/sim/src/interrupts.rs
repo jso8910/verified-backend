@@ -31,6 +31,15 @@ impl Interrupts {
         interrupts
     }
 
+    /// TRIAL: [`Self::step`] for an instruction that did not change the stack pointer,
+    /// if no random interrupt comes now.
+    #[inline(always)]
+    pub fn is_quiet(&mut self) -> bool {
+        let is_quiet = self.left > 1;
+        self.left -= u32::from(is_quiet);
+        is_quiet
+    }
+
     fn wait(&mut self) {
         self.left = self.rng.random_range(1..2 * DISTANCE);
     }
