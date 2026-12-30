@@ -171,7 +171,11 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
         "{}",
         run.errors
     );
-    // Removing the lines leaves the one that Clang writes at such a call.
+    // Removing the lines of the instructions leaves that of the function.
+    compile(&["-g", "-fstack-usage"], &plain);
+    let usage = fs::read_to_string(tools.path("unsupported.su")).unwrap();
+    assert!(usage.contains("plain.c:2:f\t"), "{usage}");
+    // It also leaves the line that Clang writes at such a call.
     let call = "__attribute__((warning(\"x\"))) void f(void);\nvoid g(void) {\n  f();\n}\n";
     let call = tools.write("call-with-warning.c", call);
     let run = compile(&["-g"], &call);

@@ -82,14 +82,18 @@ void freezeIndex(Instruction &I) {
 /// not supported, and later passes could make other code because of it: LLVM's
 /// `CSEMIRBuilder::generateCopiesIfRequired` does if an instruction has a line.
 /// Errors that need the line must come before this. `!srcloc`, which Clang writes
-/// at some calls, stays.
+/// at some calls, stays. So does the description of the function, with its line
+/// for `-fstack-usage`.
 class @ID@IRTranslator : public IRTranslator {
 public:
   using IRTranslator::IRTranslator;
 
   bool runOnMachineFunction(MachineFunction &MF) override {
-    stripDebugInfo(MF.getFunction());
-    for (Instruction &I : instructions(MF.getFunction()))
+    Function &F = MF.getFunction();
+    DISubprogram *Description = F.getSubprogram();
+    stripDebugInfo(F);
+    F.setSubprogram(Description);
+    for (Instruction &I : instructions(F))
       freezeIndex(I);
     return IRTranslator::runOnMachineFunction(MF);
   }
