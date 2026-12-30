@@ -134,10 +134,11 @@ pub fn find(
         let mut run = Run::new(question, steps, &registers, about, choice, constants)?;
         let pattern = run.start()?;
         let mut wanted = pattern.has_result;
-        let mut after = None;
+        // This also says which registers can be the same one, and then the inputs have the
+        // same value there.
+        let after = run.execute()?;
         if about == About::StackPointer {
             // The evaluator skips other values, because they never occur.
-            after = Some(run.execute()?);
             for value in [run.stack_pointer.first(), run.stack_pointer.last()] {
                 let value = value.expect("it starts with a value");
                 wanted = both(wanted, can_be_end(model, value));
@@ -158,7 +159,7 @@ pub fn find(
             instructions: &instructions,
         };
         let case = |question: &Question, calculate: Calculate| code.case(question, calculate);
-        let found = question.find_all(after.as_ref(), &wanted, count, limit, &case)?;
+        let found = question.find_all(Some(&after), &wanted, count, limit, &case)?;
         all.extend(found.into_iter().map(|(what, search)| match choice {
             Choice::OneForEachValue => (what, search),
             Choice::NewForEachInstruction => {

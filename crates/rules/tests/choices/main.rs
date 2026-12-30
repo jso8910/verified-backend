@@ -428,8 +428,8 @@ fn short_rules_with_a_register_that_never_changes() {
     let kinds = ["proved, and right", "wrong for both"];
     let counts = kinds.map(|kind| report.count(kind));
     // The other 5 read `$a` twice, and are only wrong with it in two registers.
-    assert_eq!(counts, [277, 267]);
-    assert_eq!(report.rules, 549);
+    assert_eq!(counts, [286, 288]);
+    assert_eq!(report.rules, 579);
 }
 
 /// `ADD` adds 1 more if `ra` names `r1`, which is always 0. Without the prover, the
@@ -510,6 +510,26 @@ fn an_operand_can_be_in_a_register_that_never_changes() {
             assert!(!example.contains("only because"), "{example}");
         }
         other => panic!("the prover says {other:?}"),
+    }
+}
+
+/// Lanai has such a register. The runs of this test only know numbers of two bits.
+#[test]
+fn a_register_can_always_be_minus_1() {
+    let (machine, mut abi) = (toytiny::machine_with_zero(), toytiny::abi_with_zero());
+    abi.registers.constants[0].1 = u32::MAX;
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    let text = "select it\n  (and (add $a $b) 3)\n  ADD rd=$dst ra=$a rb=$b";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    let tested = rules::test::test(&model, &set.rules[0], RUNS);
+    let proved = prover::prove(&model, &set.rules[0], LIMIT);
+    let (Err(rules::test::Failure::Example(tested)), Ok(Answer::Wrong(proved))) = (tested, proved)
+    else {
+        panic!("both must find the mistake");
+    };
+    for example in [tested, proved] {
+        assert!(example.contains("$a = 0xffffffff"), "{example}");
+        assert!(example.contains("$a in r1"), "{example}");
     }
 }
 

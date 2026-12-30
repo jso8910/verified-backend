@@ -479,10 +479,12 @@ impl<'r> Compiler<'r> {
                     let mut class = operand.class.clone();
                     class.retain(|r| {
                         let is_right = match holds(&held, *r) {
-                            Some(other) => other == value(input),
-                            None if self.constant.contains(r) => {
+                            // Also if another operand is there already: a value that an
+                            // instruction wrote never is.
+                            _ if self.constant.contains(r) => {
                                 self.is_input(input) && value(&Place::Fixed(*r)) == value(input)
                             }
+                            Some(other) => other == value(input),
                             None => self.can_be_read(input, *r),
                         };
                         let mut others = step

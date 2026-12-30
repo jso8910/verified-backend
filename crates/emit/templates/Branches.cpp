@@ -13,6 +13,7 @@
 #include "MCTargetDesc/InternalError.h"
 #include "Rules.h"
 #include "TargetMachine.h"
+#include "Unsupported.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
@@ -162,6 +163,9 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   if (JumpThrough(Free, NewDestBB))
     return;
 
+  constexpr StringLiteral NoAddress =
+      "no rule can load the address of a long jump with two registers and "
+      "without changing others";
   // Borrow some, and restore them right before the destination. The frame
   // pointer can be the base of the slots.
   auto &Info = *MF.getInfo<@ID@MachineFunctionInfo>();
@@ -175,6 +179,24 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   if (auto *First = find_if(Borrowed, CanHaveAddress); First != Borrowed.end())
     std::rotate(Borrowed.begin(), First, std::next(First));
   Borrowed.truncate(std::min(Borrowed.size(), Slots.size()));
+
+  // LLVM puts each RestoreBB right before the destination. If they are together
+  // longer than a jump reaches, the jump at the end of one gets here too. Its own
+  // RestoreBB would push others out of reach, and so on without an end. LLVM gave
+  // this jump a new block, whose only predecessor is the old one.
+  if (!Info.GaveUpLongJumps && MBB.pred_size() == 1 &&
+      Info.RestoreBlocks.contains(*MBB.pred_begin())) {
+    Info.GaveUpLongJumps = true;
+    reportUnsupported(MF.getFunction(),
+                      "too many long jumps have the same target");
+  }
+  // After the error, nobody sees the code. Without a RestoreBB, LLVM ends.
+  if (Info.GaveUpLongJumps) {
+    if (!JumpThrough(Borrowed, NewDestBB))
+      internalError(NoAddress, MF.getName());
+    return;
+  }
+  Info.RestoreBlocks.insert(&RestoreBB);
   for (auto [Reg, Slot] : zip(Borrowed, Slots)) {
     // A free one can be of no use for the address alone. It may have no value, and
     // LLVM does not allow an instruction to store that.
@@ -186,9 +208,7 @@ void @ID@InstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
   }
   // LLVM deletes RestoreBB if it is empty.
   if (!JumpThrough(Borrowed, RestoreBB.empty() ? NewDestBB : RestoreBB))
-    internalError("no rule can load the address of a long jump with two "
-                  "registers and without changing others",
-                  MF.getName());
+    internalError(NoAddress, MF.getName());
 }
 
 namespace {

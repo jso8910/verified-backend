@@ -181,7 +181,7 @@ Another hidden option, `-test-buffer-errors`, makes printing the machine code fa
 - **The choice has no state.** It depends on the seed, the function, the operation and its registers. So when `fits` tries a selection, it gets the same answer as the real one later.
 - **Rewrites end,** because only four choices inside one another are random. After that, the normal order applies.
 - **If only some registers are free, the normal order applies,** because a random rule could need more than there are.
-- **Too few registers for a function** is a known error of LLVM. Such a case is skipped, and the test prints how many there were. A crash or any other error is never skipped, and the test fails if all mixes were skipped.
+- **Two errors are allowed:** too few registers for a function, which is a known error of LLVM, if the option limits the registers (LLVM then searches for registers without its usual limits, so that this answer is certain), and [too many long jumps to one target](calls-and-frames.md#after-register-allocation), if the option limits the reach. Such a case is skipped, and the test prints how many there were for each error. A crash or any other error is never skipped, and the test fails if all mixes were skipped.
 - **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
 - **The test prints the rules that no mix used.** Skipped mixes do not count. A used rule did not always run: LLVM can remove its code later.
 - **`mix_options`** compiles one program with and without each option for the seed, the registers, the frames and the reach. Each option must change the object file. Otherwise the mixes could pass because the options do nothing.
