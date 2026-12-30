@@ -121,4 +121,27 @@ A run already stops if random inputs show that a rule is wrong which the solver 
 - **a) Leave it.** No wrong rule is accepted this way.
 - **b) It stops the run too. Recommended.** The mistake is then seen at once, and does not cost tokens for hours.
 
-The next one is Q207.
+### Q207. What does the random tester say about a rule that passed only near its own numbers?
+
+**The merge of the branch `narrow-conditions` waits for this since 30 December 2026, 5:15.** No proof depends on it: the solver refuses such wrong rules before and after.
+
+[As decided](decisions.md#random-inputs-for-narrow-conditions), the tester now also tries the numbers of a rule, such as 49, 50 and 51 for `c == 50`. A rule with numbers is tested twice: first near its numbers, then with the same inputs as before. The review of the branch found two problems. The coordinator checked both in the code, but did not repeat the reviewer's runs.
+
+**1. A wrong rule can pass `vb check-rules` now.** An example for toymin that is right only for `c == 0x1234`:
+
+    (add $a #c)  if c & 0xffff == 0x1234
+    ADDI rd=$dst ra=$a imm=0x1234
+
+Before, the answer was the error that the rule applied to none of the inputs. Now it passes, because all 1000 inputs that passed had this one constant. In the tests of the prover, such a rule also counts as tested well, so the solver is not asked for more inputs.
+
+- **a) Say it separately: "passed only near its own numbers". Recommended.** This is a notice in `vb check-rules` and `vb prove`, and no error. In the tests of the prover, the solver then finds more inputs, as it does for rules with fewer than 100. Rules with `c == 50` get the notice too, although they are tested completely.
+- **b) The same, but as an error in `vb check-rules`.** Then a correct rule with `c == 50` is refused there, as it is now on main.
+- **c) Leave it, and only describe it.**
+
+**2. Both tests share the one second of `vb prove`, and the new inputs come first.** The reviewer measured this on a busy computer: 37 of 593 questions got none of the old inputs. For 27, the answer was "passed", and nothing said that the second test was not finished.
+
+- **a) Each test gets half of the time, and `vb prove` says if one of them was not finished. Recommended.** The total time stays the same.
+- **b) The old inputs first.** Then the new ones are often missing where they are needed most.
+- **c) One second for each.** Proving many rules then takes a little longer.
+
+The next one is Q208.
