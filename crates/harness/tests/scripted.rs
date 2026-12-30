@@ -31,6 +31,8 @@ use times::time_in;
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+/// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
+const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
@@ -539,8 +541,6 @@ fn no_answer_about_the_stack_pointer() {
     // Both write their result twice, and the second time without a change.
     const ANY: &str = "select any\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
                        CADD rd=$t -> $dst rs1=r0";
-    // `CADD` changes a register, so the compiler needs it.
-    const COPY: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
     const NAMED: &str = "select named\n  (add sp #c) -> sp\n  ADDI rd=sp rs1=sp imm=c\n  \
                          ADDI rd=sp rs1=sp imm=0";
     const LOWER: &str = "adding -16 to `r2`";
@@ -563,7 +563,7 @@ fn no_answer_about_the_stack_pointer() {
         assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
     };
     let run = start_late();
-    check(&add(&run, "a", &[ANY, COPY]), true);
+    check(&add(&run, "a", &[ANY, COPY_FOR_CADD]), true);
     drop(run);
     let resume_late = || {
         let before = fs::read(log(&folder)).unwrap();
@@ -593,7 +593,7 @@ fn no_answer_about_the_stack_pointer() {
     assert_eq!(logged(), any(&[MovesSp::TimedOut]));
     // No entry depends on this rule. The log must not say that the answer is a proved "no".
     let run = Run::resume(model, &folder, RUN, late.clone()).unwrap();
-    assert_eq!(names(&run), ["any"]);
+    assert_eq!(names(&run), ["any", "copy"]);
     drop(run);
     assert_eq!(logged(), any(&[MovesSp::TimedOut; 2]));
 
@@ -1847,7 +1847,11 @@ fn no_agent_sees_a_time_or_a_method() {
     let run = Run::start(model("toymixed"), &folder.join("sp"), RUN, late).unwrap();
     assign_all(&run, "a");
     for tool in ["check", "submit_rule"] {
-        let answer = ask(&run, tool, json!({ "rules": TWICE }));
+        let answer = ask(
+            &run,
+            tool,
+            json!({ "rules": format!("{TWICE}\n{COPY_FOR_CADD}") }),
+        );
         assert!(answer.contains("no answer in time"), "{answer}");
     }
 
