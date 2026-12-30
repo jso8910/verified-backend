@@ -135,6 +135,33 @@ Decided on 29 December 2026. This work comes after phase A. It needs no knowledg
 
 [Areas are checked](decisions.md#areas-of-the-optimization-harness), by the server and by the orchestrator, and [attacks](decisions.md#attacks-on-the-harness) test that.
 
+### Proposal: `search_sequence` also searches for operations
+
+An idea of the designer from 29 December 2026, for the plan of this step. Not decided, and nothing is built for it. Today, `search_sequence` is planned only for instructions. It could also find or complete `combine` rules, which replace LLVM's operations by others: "`x * 10` with only shifts and additions", or the two constants in `(x << ?) + (x << ?)`. The answer compares the costs of both sides with the current selection rules.
+
+**Benefit:**
+- One such rule helps all programs and works with every selection rule. On RV32IM, `x * 10` costs 4 cycles today: 1 for the constant and [3 for the multiplication](instruction-costs.md). `(x << 3) + (x << 1)` costs 3. On ARM, one instruction can shift and add, so the gain is larger.
+- The agent decides which pattern is worth it, and the tool finds the constants. LLMs often make mistakes with those.
+- It helps only where LLVM does not do the same already. Nobody has measured how often the visible programs have such places. This should come first, with a few hand-written rules.
+
+**What LLVM does already,** read in LLVM 23.1.7:
+- The rules for all targets in GlobalISel (`Combine.td`), which our compilers use, turn a multiplication by a power of two into a shift. I found none that splits one by another constant into shifts and additions.
+- AArch64 has code of its own for this, for constants such as 3, 6 and 7 (`matchAArch64MulConstCombine`), and says that more cases are missing. RISC-V and x86 have it only for the older SelectionDAG (`decomposeMulByConstant`).
+- So the gap is real for new targets. LLVM's many other rules for all targets already cover most simple identities.
+
+**Effort,** if [B3a](progress.md#plan-for-phase-b) keeps making candidates apart from testing and proving them:
+
+| Part | New work |
+|---|---|
+| Making candidates from operations | Small: the catalogue has the operations and their meanings |
+| Filling in constants | None beyond the search for instructions, which needs it too |
+| Testing and proving | None, if the prover takes `combine` rules, which this step needs anyway |
+| Comparing costs | None beyond [the costs of `combine` rules](decisions.md#costs-before-the-proof) |
+| Constants that depend on each other, such as all `2^a + 2^b` | Medium: the search finds single examples, and the agent or the tool must find the general condition |
+| Tests and the tool's description | Small |
+
+**Recommendation:** build it as a second kind of candidate in `search_sequence`, without a tool of its own, after a measurement shows that the visible programs have enough such places. First only fixed patterns with open constants, and up to three operations.
+
 **Done when** a run on RV32IM and one on ARM improve programs that the agents never saw, compared with the result of the selection harness, and all program tests still pass. Tests show that a rule waits or is switched off when costs change, that two agents cannot overwrite each other's rules, and that the two example rules in [Costs](harnesses.md#costs) do not loop.
 
 ## 7. Is a peephole step worth it?
