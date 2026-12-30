@@ -123,7 +123,7 @@ If a rule changes an operand in the middle of a pseudo-instruction, the operand 
 | Case | Meaning |
 |---|---|
 | Found | At least one instruction or sequence of two does the same, and this is proved. The list names all that the search kept, a sequence as `FF1 + ADDI`. For `a constant`, it is enough that the instructions can hold some constants. |
-| Nothing fits | None of the sequences of one and two instructions that were tried does the same for any registers. **This never means that nothing exists:** a longer sequence can still do it. |
+| Nothing fits | The search compared every instruction and every sequence of two, and found none that does the same for any registers. **A longer sequence can still do it.** |
 | Undecided | The prover did not decide in time about some instructions, or some candidates were left out [without being compared](search.md#sequences-of-two), and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
 | Not searched | There was no limit |
 

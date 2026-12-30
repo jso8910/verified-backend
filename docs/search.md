@@ -218,7 +218,7 @@ For many others, the search finds different instructions with the same cost. In 
 
 Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong rule count as proved. That is up to [the prover](prover.md#what-is-trusted).
 
-"Nothing fits" in the work list is therefore not proved. It says that none of the sequences of one and two instructions that were tried does the same, in the ways listed above. It never says that nothing exists.
+"Nothing fits" in the work list is therefore not proved. It says that the search compared every instruction and every sequence of two in the ways listed above.
 
 ## How to test
 

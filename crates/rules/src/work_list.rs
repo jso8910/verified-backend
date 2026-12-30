@@ -85,7 +85,7 @@ pub enum SearchState {
     #[default]
     NotSearched,
     Found,
-    /// None of the sequences of one and two instructions that were tried does the
+    /// Every instruction and every sequence of two was compared, and none does the
     /// same.
     NothingFits,
     /// The prover did not decide about some instructions, or some were not compared, and
@@ -1361,8 +1361,8 @@ impl WorkList {
             ),
             (
                 SearchState::NothingFits,
-                "None of the sequences of one and two instructions that were tried does the same as \
-                 these for any registers, and longer sequences were not tried",
+                "Neither one instruction nor two do the same as these for any registers, but longer \
+                 sequences were not tried",
             ),
             (
                 SearchState::NotSearched,
