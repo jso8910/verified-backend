@@ -675,7 +675,7 @@ fn check_use(model: &TargetModel, tools: &Tools, library: &[PathBuf], rule: &Rul
 /// The rules of Lanai limit the distance of a shift, so that it is defined even
 /// if LLVM moves it. So the functions are compiled a second time without this
 /// limit. Then only LLVM's flag keeps the shift behind its check.
-pub fn check_checks(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_checks(isa: &str, tools: &Tools) {
     let library = run::library(tools, "checks-", &[]);
     let source = fs::read_to_string(fixture("checks.ll")).unwrap();
     type Calculate = fn(u32, u32) -> u32;
@@ -730,7 +730,7 @@ fn defined(source: &str) -> impl Iterator<Item = &str> {
 /// Runs functions that use undefined values and still have a defined result. A
 /// proof gives such a value one register, and LLVM only does so if the value is
 /// not undefined for it.
-pub fn check_undefined(model: &TargetModel, tools: &Tools) {
+pub fn check_undefined(tools: &Tools) {
     let input = fixture("undefined.ll");
     let source = fs::read_to_string(&input).unwrap();
     let limits = fs::read_to_string(fixture("limits.ll")).unwrap();

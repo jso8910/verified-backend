@@ -278,7 +278,7 @@ fn check_instructions(isa: &str, tools: &Tools) {
 /// Checks LLVM's operations on fixed-point numbers, which rules do not have. LLVM
 /// can write the two plain multiplications with others, up to 32 bits. The rest must be an error
 /// about the program, not one that looks like a crash of the compiler.
-pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
+pub fn check_fixed_point(tools: &Tools) {
     let function = |name: &str, intrinsic: &str, bits: u32, scale: u32| {
         format!(
             "define i{bits} @{name}(i{bits} %a, i{bits} %b) {{\n  \

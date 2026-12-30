@@ -946,7 +946,7 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
 /// Frames from LLVM IR, with each register allocator. Rules for large constants
 /// must work for the stack pointer, which is the operand and the result. ARM has
 /// two for the smaller ones that must not be used there.
-fn check_large_frames(tester: &Tester, tools: &Tools) {
+fn check_large_frames(tools: &Tools) {
     for words in [6_001, 10_001, 25_001] {
         let ir = format!(
             "
@@ -1684,7 +1684,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frames(&tester, tools);
+    check_large_frames(tools);
     check_no_renaming(tools);
     check_steps(isa, model, tools);
 }
