@@ -158,6 +158,8 @@ struct RuleStep {
   /// Index in forms().
   uint16_t Form;
   ArrayRef<StepOperand> Operands;
+  /// The fixed registers that it writes and nobody reads.
+  ArrayRef<MCPhysReg> Unread;
 };
 
 /// A rule has a slot for each register that it does not fix: first those of the
@@ -170,6 +172,7 @@ struct Rule {
   /// The fixed register for the result, or no register.
   MCPhysReg Into;
   /// The other fixed registers that the instructions change, such as flags.
+  /// Nobody reads them after the rule.
   ArrayRef<MCPhysReg> Changes;
   uint8_t NumPatternRegisters;
   uint8_t NumConstants;
@@ -255,6 +258,9 @@ public:
   static unsigned oppositeBranch(unsigned Opcode,
                                  ArrayRef<MachineOperand> Operands);
 
+  /// Marks what the rule of a branch changes as dead, as for each other rule.
+  static void markUnread(MachineInstr &Branch);
+
   /// Whether a branch can go this far from its start.
   static bool reaches(unsigned Opcode, int64_t Distance);
 
@@ -280,8 +286,9 @@ private:
   bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   void emitStep(const RuleStep &Step, ArrayRef<Register> Slots, const Match &M);
   bool keepsOthers(const Rule &R) const;
+  /// Unread has the fixed registers to mark as dead.
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
-              const Match &M);
+              const Match &M, ArrayRef<MCPhysReg> Unread);
   /// Returns no register if none is left.
   Register newRegister();
   /// Chooses a new register for a slot that the rule can use there with those of

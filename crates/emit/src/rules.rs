@@ -431,8 +431,13 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         None => "{}".into(),
     };
     let operators = forms::operators(model);
+    let registers = |registers: Vec<_>, arrays: &mut Arrays| {
+        let registers = registers.into_iter();
+        let names = registers.map(|register| names::register_of(model, register));
+        Ok::<_, String>(arrays.add("MCPhysReg", names.collect::<Result<Vec<_>, _>>()?))
+    };
     let mut steps = vec![];
-    for step in rule.steps() {
+    for (step, unread) in rule.steps().iter().zip(rule.unread_writes(model)) {
         let mut operands = vec![];
         for operand in &step.operands {
             operands.push(emit_step_operand(
@@ -440,7 +445,8 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
             )?);
         }
         let operands = arrays.add("StepOperand", operands);
-        steps.push(format!("{{{}, {operands}}}", step.form));
+        let unread = registers(unread, arrays)?;
+        steps.push(format!("{{{}, {operands}, {unread}}}", step.form));
     }
     let steps = arrays.add("RuleStep", steps);
     let replacement = match &rule.action {
@@ -455,11 +461,7 @@ fn emit_rule(model: &TargetModel, rule: &Rule, arrays: &mut Arrays) -> Result<St
         Some(register) => names::register_of(model, register)?,
         None => "0".into(),
     };
-    let changed = rule
-        .changes(model)
-        .into_iter()
-        .map(|register| names::register_of(model, register));
-    let changed = arrays.add("MCPhysReg", changed.collect::<Result<Vec<_>, _>>()?);
+    let changed = registers(rule.changes(model), arrays)?;
     let operands = layout.pseudo.iter().flat_map(|pseudo| &pseudo.operands);
     let pseudo_operands = arrays.add("uint8_t", operands.map(ToString::to_string));
     let mut overlaps = vec![];
@@ -980,6 +982,29 @@ mod tests {
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
         let text = files.remove("Rules.td").unwrap();
         assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
+    }
+
+    /// The compiler marks these as dead. The branch reads only one of four flags.
+    #[test]
+    fn unread_registers_are_in_the_table() {
+        let mut toys = toy_isas::all().into_iter();
+        let toy = toys.find(|(machine, _)| machine.name == "toyflags");
+        let (machine, abi) = toy.unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = "select equal\n  (branch (eq $a $b) @l)\n  CMP ra=$a rb=$b\n  BEQ target=@l\n";
+        let rules = RuleSet::parse(&model, rule).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let text = files.remove("Rules.inc").unwrap();
+        let flags = "{R_FLAG_N, R_FLAG_C, R_FLAG_V}";
+        let array = text
+            .lines()
+            .find(|line| line.contains(&format!("] = {flags};")));
+        let array = array.unwrap_or_else(|| panic!("no {flags} in {text}"));
+        let name = array.split([' ', '[']).nth(2).unwrap();
+        let steps = text.lines().find(|line| line.contains("RuleStep "));
+        let steps = steps.unwrap();
+        assert!(steps.contains(&format!("{name}}}, {{")), "{steps}");
+        assert!(steps.ends_with(", {}}};"), "{steps}");
     }
 
     /// `Rules.cpp` gets these facts also for rules without a pseudo-instruction.
