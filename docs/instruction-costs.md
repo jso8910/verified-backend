@@ -121,3 +121,20 @@ cargo run --release -p sim --example arm_factors -- target/tmp/VBArm7tdmi/Embenc
 ```
 
 The averages for the table may only use the [visible benchmark programs](testing.md#benchmark-programs), which are not chosen yet. Until then, m = 2 stays in the table.
+
+### Compared with published numbers
+
+Done once, on 29 December 2026, with CoreMark on Ibex. The simulator needs 1.3 % more cycles than published. **This is no measurement of real hardware, and no proof that the table is right.**
+
+| | CoreMark/MHz | Cycles for one iteration |
+|---|---|---|
+| Published by Ibex, configuration `small` | 2.47 | about 404,900, calculated from the score |
+| Our simulator | 2.44 | 410,086 |
+
+- **Published:** [Ibex's README](https://github.com/lowRISC/ibex/blob/c06c5bde6c73315f37d5523c5a3827380d71a7bf/README.md), revision `c06c5bd`. The number comes from a simulation of the processor's source code, with memory that answers in one cycle. `ibex_configs.yaml` describes `small` as our table does: 3 cycles for `mul`, 4 for `mulh`, no separate adder for branch targets, and no writeback stage.
+- **Ours:** the CoreMark sources in the same revision, with the options of its makefile (`examples/sw/benchmarks/coremark/ibex/core_portme.mak`) for `rv32im`, which its documentation calls the best choice for `small`. CoreMark's own checksums were right. The number is the difference between 20 and 10 iterations, divided by 10, so start and end do not count.
+- **No official result:** Ibex's copy of CoreMark is changed so that it accepts a run of less than 10 seconds.
+- **What differs:** we used GCC 16.1.0, and the README does not name its compiler. The code for time and output is our own. So the 1.3 % also contains the difference between two compilers, and mistakes in the table could cancel each other out.
+- **How much the setup matters:** [a paper](https://carrv.github.io/2021/papers/CARRV2021_paper_8_Gallmann.pdf) (Gallmann and others, CARRV 2021, Table 2) has 2.36 for the default Ibex, with GCC 10.2.0 and similar options. That is 4.7 % more cycles than in Ibex's README.
+
+For the ARM7TDMI and the OR1200, we found no numbers that can be compared fairly. The Dhrystone and CoreMark scores that we found do not name the compiler, its options or the memory.
