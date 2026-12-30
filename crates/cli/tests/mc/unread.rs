@@ -145,7 +145,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
 
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("unread{level}.ll");
-        let program = run::compile(model, tools, &name, &source, &arguments, &library);
+        let program = run::compile(tools, &name, &source, &arguments, &library);
         let mut caller = program.caller();
         for [a, b, n] in [[1, 2, 9], [2, 1, 9], [u32::MAX, 0, 1]] {
             let one = |i| if a < b { 7 } else { i };

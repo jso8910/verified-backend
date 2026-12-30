@@ -37,7 +37,6 @@ const LIBC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/libc");
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
 /// LLVM writes it as assembly text first.
 pub fn compile<'a>(
-    model: &TargetModel,
     tools: &Tools<'a>,
     name: &str,
     source: &str,
@@ -142,7 +141,7 @@ pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
     let text = return_mir(model);
     let source = format!("---\nname: nothing\nbody: |\n  bb.0:\n    {text}\n...\n");
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
-    let program = compile(model, tools, "run.mir", &source, &[&pass], &[]);
+    let program = compile(tools, "run.mir", &source, &[&pass], &[]);
     steps_of(&program, "nothing")
 }
 

@@ -228,7 +228,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O1", "-O2", "-O3"] {
         for (kind, source) in [("declaration", LIFETIMES), ("call", &only_call)] {
             let name = format!("setjmp-lifetimes-{kind}{level}.ll");
-            let program = run::compile(model, tools, &name, source, &[level], &library);
+            let program = run::compile(tools, &name, source, &[level], &library);
             let result = call(&program, &mut program.caller(), "f", &[])[0];
             if result != 7 {
                 wrong.push(format!("{name}: {result} instead of 7"));

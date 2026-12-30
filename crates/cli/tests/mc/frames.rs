@@ -839,14 +839,7 @@ fn check_copies(tester: &Tester, tools: &Tools) {
         source += &tester.text(&name, &[], 0, false, true, &body);
         names.push(name);
     }
-    let program = compile(
-        tester.model,
-        tools,
-        "copies.mir",
-        &source,
-        &FROM_FRAMES,
-        &[],
-    );
+    let program = compile(tools, "copies.mir", &source, &FROM_FRAMES, &[]);
     for name in &names {
         let results = call(&program, &mut program.caller(), name, &[0x1234_5678]);
         assert_eq!(results[0], 0x1234_5678, "{name}");
@@ -870,7 +863,7 @@ fn check_functions(
     let texts = (0..functions.len())
         .map(|index| tester.function_text(&format!("f{index}"), &functions, index));
     let source: String = texts.collect();
-    let program = compile(tester.model, tools, name, &source, arguments, &[]);
+    let program = compile(tools, name, &source, arguments, &[]);
     tester.compare(rng, &program, &functions);
 }
 
@@ -953,7 +946,7 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
 /// Frames from LLVM IR, with each register allocator. Rules for large constants
 /// must work for the stack pointer, which is the operand and the result. ARM has
 /// two for the smaller ones that must not be used there.
-fn check_large_frames(tester: &Tester, tools: &Tools) {
+fn check_large_frames(tools: &Tools) {
     for words in [6_001, 10_001, 25_001] {
         let ir = format!(
             "
@@ -973,7 +966,7 @@ fn check_large_frames(tester: &Tester, tools: &Tools) {
         for allocator in ALLOCATORS {
             let arguments = [allocator, &["-verify-machineinstrs"]].concat();
             let name = format!("large-{words}.ll");
-            let program = compile(tester.model, tools, &name, &ir, &arguments, &[]);
+            let program = compile(tools, &name, &ir, &arguments, &[]);
             // This also checks that the stack pointer is restored.
             let results = call(&program, &mut program.caller(), "large", &[50, 8]);
             assert_eq!(results[0], 42, "{words} words, {allocator:?}");
@@ -1012,7 +1005,7 @@ fn check_small_frames(tester: &Tester, tools: &Tools) {
     let steps = check_return(tester.model, tools);
     for allocator in ALLOCATORS {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        let program = compile(tester.model, tools, "alignment.ll", &ir, &arguments, &[]);
+        let program = compile(tools, "alignment.ll", &ir, &arguments, &[]);
         let run = |name: &str, argument| {
             let mut caller = program.caller().with_interrupts();
             call(&program, &mut caller, name, &[argument])[0]
@@ -1090,7 +1083,7 @@ fn check_steps_of(
     let run = |kind: &str, source: &str| {
         let name = format!("{kind}-{}{level}.ll", rule.name);
         let arguments = [level, "-verify-machineinstrs", option];
-        let program = compile(model, tools, &name, source, &arguments, &[]);
+        let program = compile(tools, &name, source, &arguments, &[]);
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
         let uses = rule_files::count_uses(model, rule, constants, &object.text);
         (program, uses)
@@ -1192,7 +1185,7 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
         for allocator in ALLOCATORS {
             let arguments = [allocator, &["-verify-machineinstrs"]].concat();
             let name = format!("stack_pointer{level}.ll");
-            let program = compile(tester.model, tools, &name, &ir, &arguments, &library);
+            let program = compile(tools, &name, &ir, &arguments, &library);
             let functions: [(&str, fn(u32, u32) -> u32); 3] =
                 [("few", few), ("many", many), ("frame", frame)];
             for (name, expected) in functions {
@@ -1324,14 +1317,7 @@ fn check_calls(tester: &Tester, tools: &Tools) {
         true,
         &(allocate + body.as_str()),
     );
-    let program = compile(
-        tester.model,
-        tools,
-        "aligned.mir",
-        &source,
-        &FROM_FRAMES,
-        &[],
-    );
+    let program = compile(tools, "aligned.mir", &source, &FROM_FRAMES, &[]);
     for name in ["fixed", "dynamic"] {
         let address = call(&program, &mut program.caller(), name, &[])[0];
         assert!(address.is_multiple_of(alignment), "{name}: {address:#x}");
@@ -1382,7 +1368,7 @@ fn check_long_jumps(tester: &Tester, tools: &Tools) {
         source += &tester.text(&format!("far{index}"), &[(size, 4)], 0, false, false, &body);
     }
     let arguments = [&FROM_FRAMES[..], &["-O0"]].concat();
-    let program = compile(model, tools, "long-jumps.mir", &source, &arguments, &[]);
+    let program = compile(tools, "long-jumps.mir", &source, &arguments, &[]);
     let mut caller = program.caller();
     let mut call = |index| call(&program, &mut caller, &format!("far{index}"), &[])[0];
     let first = call(0);
@@ -1569,7 +1555,7 @@ fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let mut used = vec![];
     let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
         let start = format!("-start-before={pass}");
-        let program = compile(model, tools, "slots.s.mir", &run.output, &[&start], &[]);
+        let program = compile(tools, "slots.s.mir", &run.output, &[&start], &[]);
         let object = ElfFile::read(&tools.path("slots.s.mir.o"));
         used.push(check_slots(model, &object.text));
         let mut rng = StdRng::seed_from_u64(1);
@@ -1620,7 +1606,7 @@ fn check_call_register(tester: &Tester, tools: &Tools) {
     }
     callee += &tester.return_results();
     source += &tester.text("callee", &[], 0, false, false, &callee);
-    let program = compile(model, tools, "register.mir", &source, &FROM_FRAMES, &[]);
+    let program = compile(tools, "register.mir", &source, &FROM_FRAMES, &[]);
     let address = program.symbol("callee").expect("is in the program");
     assert_eq!(
         call(&program, &mut program.caller(), "caller", &[address, 77])[0],
@@ -1703,7 +1689,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frames(&tester, tools);
+    check_large_frames(tools);
     check_no_renaming(tools);
     check_steps(isa, model, tools);
 }

@@ -226,7 +226,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("operations{level}.mir");
         let arguments = [level, "-start-after=irtranslator", "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         let mut defined = BTreeMap::new();
         for (opcode, function) in &all {
@@ -282,7 +282,7 @@ fn check_instructions(isa: &str, tools: &Tools) {
 /// Checks LLVM's operations on fixed-point numbers, which rules do not have. LLVM
 /// can write the two plain multiplications with others, up to 32 bits. The rest must be an error
 /// about the program, not one that looks like a crash of the compiler.
-pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
+pub fn check_fixed_point(tools: &Tools) {
     let function = |name: &str, intrinsic: &str, bits: u32, scale: u32| {
         format!(
             "define i{bits} @{name}(i{bits} %a, i{bits} %b) {{\n  \
@@ -333,7 +333,7 @@ pub fn check_fixed_point(model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let name = format!("fixed-point{level}.ll");
         let arguments = [level, "-verify-machineinstrs"];
-        let program = run::compile(model, tools, &name, &code, &arguments, &library);
+        let program = run::compile(tools, &name, &code, &arguments, &library);
         let mut caller = program.caller();
         for (name, is_signed, unused, scale) in &functions {
             let mut inputs: Vec<[u32; 2]> = vec![];
