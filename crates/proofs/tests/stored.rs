@@ -2,9 +2,9 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use isa_abi::Abi;
@@ -581,6 +581,18 @@ fn two_files() -> [ProofFile; 2] {
     })
 }
 
+/// Ends the program also if the test fails. Otherwise it would write forever, and
+/// `cargo test` would wait for it.
+struct Writer(Child);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // It may have ended already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Not a test of its own: the next one starts it as a program that it can kill.
 #[test]
 fn writer() {
@@ -588,7 +600,12 @@ fn writer() {
         return;
     };
     let files = two_files();
+    // Much longer than the next test needs, but not forever if nobody kills it.
+    let start = Instant::now();
     for file in files.iter().cycle() {
+        if start.elapsed() > Duration::from_secs(60) {
+            return;
+        }
         file.save(Path::new(&path)).unwrap();
     }
 }
@@ -606,7 +623,7 @@ fn a_killed_program_leaves_a_whole_file() {
     for round in 0..20 {
         let mut writer = Command::new(env::current_exe().unwrap());
         writer.args(["--exact", "writer"]).env(WRITER, &path);
-        let mut writer = writer.stdout(Stdio::null()).spawn().unwrap();
+        let writer = Writer(writer.stdout(Stdio::null()).spawn().unwrap());
         // It needs some time to start. Meanwhile, others can read the file.
         for _ in 0..100 {
             let text = fs::read_to_string(&path).unwrap();
@@ -614,8 +631,7 @@ fn a_killed_program_leaves_a_whole_file() {
             seen[found.expect("a whole file")] = true;
             thread::sleep(Duration::from_millis(1 + round % 7));
         }
-        writer.kill().unwrap();
-        writer.wait().unwrap();
+        drop(writer);
         let text = fs::read_to_string(&path).unwrap();
         assert!(texts.contains(&text), "round {round}");
     }
