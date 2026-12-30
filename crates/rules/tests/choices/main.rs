@@ -1,0 +1,273 @@
+//! Whether the prover sees every choice of registers that the compiler may make.
+//!
+//! Each short rule for `toytiny` runs with every choice of registers and all inputs.
+//! Which choices there are is in `docs/register-choices.md`, and does not come from
+//! the prover. If the prover calls a rule proved, each of these runs must be right.
+//! So this can find mistakes of a kind that nobody knows yet.
+mod programs;
+mod runs;
+
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    thread,
+    time::{Duration, Instant},
+};
+
+use model::TargetModel;
+use prover::Answer;
+use rules::{Place, RuleSet, choices::Compiler};
+use toy_isas::toytiny;
+
+use programs::{Domain, Program, Size, Term};
+use runs::{Cpu, Mistake, Runs};
+
+/// For one proof. They take milliseconds.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// Each needs memory for a solver.
+const THREADS: usize = 3;
+
+/// What is true about a rule, whatever the prover says.
+enum Truth {
+    Right,
+    /// Only with new registers for each instruction, and the generator makes a
+    /// pseudo-instruction of the rule. So no program is wrong today.
+    WrongIfSeparate(Mistake),
+    Wrong(Mistake),
+}
+
+/// Runs a rule for all inputs in its domain.
+fn truth(runs: &Runs, program: &Program, term: &Term, domain: Domain) -> Truth {
+    if !runs.can_name_fixed() {
+        return Truth::Wrong("an operand cannot name a register of the rule".into());
+    }
+    let inputs = program.inputs();
+    let stays_together = runs.compiler.stays_together();
+    let mut only_separate = None;
+    for number in 0..1u32 << (2 * inputs.len()) {
+        let index = |name: &str| inputs.iter().position(|input| *input == name);
+        let leaf = |name: &str| number >> (2 * index(name).expect("it is an input")) & 3;
+        if !domain.contains(&leaf) {
+            continue;
+        }
+        let expected = term.value(&leaf);
+        let places = inputs
+            .iter()
+            .map(|name| (place(runs.cpu.model, name), leaf(name)));
+        let places: Vec<_> = places.collect();
+        let describe = |mistake: Mistake| {
+            let inputs: Vec<_> = inputs
+                .iter()
+                .map(|i| format!("{i} = {}", leaf(i)))
+                .collect();
+            format!("{mistake}, for {}", inputs.join(", "))
+        };
+        if let Some(mistake) = runs.whole(&places, expected) {
+            return Truth::Wrong(describe(mistake));
+        }
+        if only_separate.is_none()
+            && let Some(mistake) = runs.separate(&places, expected)
+        {
+            let mistake = describe(mistake);
+            if !stays_together {
+                return Truth::Wrong(mistake);
+            }
+            only_separate = Some(mistake);
+        }
+    }
+    only_separate.map_or(Truth::Right, Truth::WrongIfSeparate)
+}
+
+fn place(model: &TargetModel, name: &str) -> Place {
+    match name.strip_prefix('$') {
+        Some(name) => Place::Virtual(name.into()),
+        None => {
+            let mut roles = model.abi.registers.roles.iter();
+            Place::Fixed(roles.find(|role| role.name == name).expect(name).register)
+        }
+    }
+}
+
+/// How often something happened, with the first examples.
+#[derive(Default)]
+struct Report {
+    counts: BTreeMap<String, (usize, Vec<String>)>,
+    /// For all runs, and for all proofs.
+    times: [Duration; 2],
+}
+
+impl Report {
+    fn add(&mut self, what: impl Into<String>, example: impl FnOnce() -> String) {
+        let (count, examples) = self.counts.entry(what.into()).or_default();
+        *count += 1;
+        if examples.len() < 3 {
+            examples.push(example());
+        }
+    }
+
+    fn join(&mut self, other: Self) {
+        for (time, more) in self.times.iter_mut().zip(other.times) {
+            *time += more;
+        }
+        for (what, (count, examples)) in other.counts {
+            let ours = self.counts.entry(what).or_default();
+            ours.0 += count;
+            ours.1.extend(examples);
+            ours.1.truncate(3);
+        }
+    }
+
+    fn count(&self, what: &str) -> usize {
+        self.counts.get(what).map_or(0, |(count, _)| *count)
+    }
+
+    fn print(&self) {
+        for (what, (count, examples)) in &self.counts {
+            println!("{count:7} {what}");
+            for example in examples {
+                println!("            {}", example.replace('\n', "\n            "));
+            }
+        }
+    }
+}
+
+const NO_CHOICE: &str = "no choice of registers for one of the two ways";
+const MISTAKE: &str = "PROVED ALTHOUGH WRONG";
+
+/// Compares the prover with the truth for one rule.
+fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &mut Report) {
+    let text = program.rule(term, domain);
+    let set = match RuleSet::parse(cpu.model, &text) {
+        Ok(set) => set,
+        Err(error) => {
+            let reason = error.split(": ").last().unwrap_or_default().to_owned();
+            return report.add(format!("refused by the rule check: {reason}"), || text);
+        }
+    };
+    let rule = &set.rules[0];
+    let compiler = Compiler::new(cpu.model, rule);
+    let start = Instant::now();
+    let choices = Default::default();
+    let runs = Runs {
+        cpu,
+        rule,
+        compiler,
+        choices,
+    };
+    let truth = truth(&runs, program, term, domain);
+    // Otherwise, a rule would be right only because nothing was tried.
+    let [separate, whole] = runs.choices.each_ref().map(Cell::get);
+    if matches!(truth, Truth::Right) && (separate == 0 || whole == 0) {
+        report.add(NO_CHOICE, || {
+            format!("{text}\n{separate} separate, {whole} whole")
+        });
+    }
+    let middle = Instant::now();
+    let answer = prover::prove(cpu.model, rule, LIMIT);
+    report.times[0] += middle - start;
+    report.times[1] += middle.elapsed();
+    match (answer, truth) {
+        (Ok(Answer::Proved), Truth::Right) => report.add("proved, and right", || text),
+        (Ok(Answer::Proved), Truth::Wrong(mistake)) => {
+            report.add(MISTAKE, || format!("{text}\n{mistake}"));
+        }
+        (Ok(Answer::Proved), Truth::WrongIfSeparate(mistake)) => {
+            let what = "proved, and wrong if it were no pseudo-instruction";
+            report.add(what, || format!("{text}\n{mistake}"));
+        }
+        (Ok(Answer::Wrong(_)), Truth::Wrong(_)) => report.add("wrong for both", || text),
+        (Ok(Answer::Wrong(example)), Truth::WrongIfSeparate(_)) => {
+            let what = "called wrong, and right only because it is a pseudo-instruction";
+            report.add(what, || format!("{text}\n{example}"));
+        }
+        (Ok(Answer::Wrong(example)), Truth::Right) => {
+            report.add("called wrong, but right", || format!("{text}\n{example}"));
+        }
+        (Ok(Answer::Unsupported(reason)), _) => {
+            report.add(format!("unsupported: {reason}"), || text);
+        }
+        (Ok(Answer::Unknown(reason)), _) => report.add(format!("unknown: {reason}"), || text),
+        (Err(error), _) => report.add(format!("no answer: {error}"), || text),
+    }
+}
+
+/// Whether to ask only about patterns that are defined for all inputs, or also about
+/// those that need two of them to be equal or different.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Domains {
+    One,
+    All,
+}
+
+/// Every rule of a program.
+fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domain)) {
+    let inputs = program.inputs();
+    for term in program.terms() {
+        found(&term, Domain::All);
+        if domains == Domains::One {
+            continue;
+        }
+        for (index, &a) in inputs.iter().enumerate() {
+            for &b in &inputs[index + 1..] {
+                found(&term, Domain::Different(a, b));
+                found(&term, Domain::Equal(a, b));
+            }
+        }
+    }
+}
+
+/// Asks about all rules of every `step`-th program, with a few threads. Each thread
+/// makes the programs again and takes its own ones, so none of them needs a list.
+fn run(size: &Size, domains: Domains, step: usize) -> Report {
+    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let start = Instant::now();
+    let mut report = Report::default();
+    thread::scope(|scope| {
+        let work = |worker: usize| {
+            let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+            let cpu = Cpu::new(&model);
+            let mut report = Report::default();
+            let mut number = 0;
+            size.programs(|program| {
+                if number % step == 0 && number / step % THREADS == worker {
+                    cases(&program, domains, |term, domain| {
+                        compare(&cpu, &program, term, domain, &mut report);
+                    });
+                }
+                number += 1;
+            });
+            report
+        };
+        let workers: Vec<_> = (0..THREADS).map(|n| scope.spawn(move || work(n))).collect();
+        for worker in workers {
+            report.join(worker.join().expect("a worker does not panic"));
+        }
+    });
+    let rules: usize = report.counts.values().map(|(count, _)| count).sum();
+    let [runs, proofs] = report.times;
+    println!(
+        "{rules} rules in {:?}: {runs:?} for runs, {proofs:?} for proofs",
+        start.elapsed()
+    );
+    report.print();
+    report
+}
+
+fn number(name: &str, otherwise: usize) -> usize {
+    std::env::var(name).map_or(otherwise, |value| value.parse().expect(name))
+}
+
+#[test]
+fn trial() {
+    let (mut programs, mut one, mut all) = (0, 0, 0);
+    let size = Size::all();
+    size.programs(|program| {
+        programs += 1;
+        cases(&program, Domains::One, |_, _| one += 1);
+        cases(&program, Domains::All, |_, _| all += 1);
+    });
+    println!("{programs} programs, {one} rules, {all} with domains");
+    let report = run(&size, Domains::All, number("STEP", 500));
+    assert_eq!(report.count(MISTAKE), 0);
+}

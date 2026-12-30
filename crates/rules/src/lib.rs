@@ -4,6 +4,7 @@
 //! rules are stand-ins: [`test`] runs each one on random inputs, which finds
 //! mistakes but proves nothing. `docs/rules.md` describes the file format.
 mod check;
+pub mod choices;
 pub mod fits;
 pub mod number;
 pub mod operation;

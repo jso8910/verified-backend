@@ -1,0 +1,314 @@
+//! Runs a rule for `toytiny` with every choice of registers, and all inputs.
+use std::cell::{Cell, RefCell};
+
+use isa_spec::{
+    evaluator::{PcConvention, PreparedInstruction, ReadState, State},
+    isa_specification::{ArchitecturalRegister, DecodeIndex},
+    machine::word_to_bits,
+    semantic_matching::{BitWord, MachineState},
+};
+use model::TargetModel;
+use rules::{
+    Operand, Place, RESULT, Rule,
+    choices::{Assignment, Chosen, Compiler, Pick},
+};
+
+/// Goes through all possibilities, one after the other.
+#[derive(Default)]
+pub struct Every {
+    /// What was picked, and from how many.
+    picks: Vec<(usize, usize)>,
+    next: usize,
+}
+
+impl Pick for Every {
+    fn pick(&mut self, _: usize, all: usize) -> usize {
+        if self.next == self.picks.len() {
+            self.picks.push((0, all));
+        }
+        let (picked, before) = self.picks[self.next];
+        assert_eq!(before, all, "the same picks must lead to the same question");
+        self.next += 1;
+        picked
+    }
+
+    fn may_share(&mut self) -> bool {
+        true
+    }
+}
+
+impl Every {
+    /// Calls `work` once for each possibility, until it returns something.
+    pub fn first<R>(mut work: impl FnMut(&mut Self) -> Option<R>) -> Option<R> {
+        let mut every = Self::default();
+        loop {
+            every.next = 0;
+            if let Some(found) = work(&mut every) {
+                return Some(found);
+            }
+            every.picks.truncate(every.next);
+            loop {
+                let (picked, all) = every.picks.last_mut()?;
+                *picked += 1;
+                if *picked < *all {
+                    break;
+                }
+                every.picks.pop();
+            }
+        }
+    }
+}
+
+/// The values of all places, in the order in which they got them.
+type Values = Vec<(Place, u32)>;
+
+fn value(values: &Values, place: &Place) -> u32 {
+    let mut values = values.iter();
+    let found = values.find(|(known, _)| known == place);
+    // Nothing names the stack pointer. Its value is none of the four numbers.
+    found.map_or(0x1000, |(_, value)| *value)
+}
+
+fn put(values: &mut Values, place: Place, new: u32) {
+    values.retain(|(known, _)| *known != place);
+    values.push((place, new));
+}
+
+/// Two bits for each of these numbers, which are all below 4.
+fn packed(numbers: impl IntoIterator<Item = u32>) -> usize {
+    numbers.into_iter().fold(0, |all, number| {
+        assert!(number < 4, "a value has two bits");
+        all << 2 | number as usize
+    })
+}
+
+/// Executes single instructions, each one only once.
+pub struct Cpu<'m> {
+    pub model: &'m TargetModel<'m>,
+    decoder: DecodeIndex<'m>,
+    /// What `r0` to `r3` hold after each instruction, by its form, its registers and
+    /// what they held before.
+    known: RefCell<Vec<Option<[u8; 4]>>>,
+}
+
+fn selector(register: ArchitecturalRegister) -> BitWord {
+    BitWord::new(register.identifier.into(), register.identifier_width.into())
+}
+
+impl<'m> Cpu<'m> {
+    pub fn new(model: &'m TargetModel<'m>) -> Self {
+        Self {
+            model,
+            decoder: model.machine.isa.decode_index(),
+            known: RefCell::new(vec![None; model.syntax.forms.len() << 14]),
+        }
+    }
+
+    /// `registers` has at most three.
+    fn execute(&self, form: usize, registers: &[u8], before: [u32; 4]) -> Result<[u32; 4], String> {
+        let numbers = registers.iter().map(|r| u32::from(*r));
+        let index = form << 14 | packed(numbers) << 8 | packed(before);
+        if let Some(after) = self.known.borrow()[index] {
+            return Ok(after.map(u32::from));
+        }
+        let machine = self.model.machine;
+        let syntax = &self.model.syntax.forms[form];
+        let numbers: Vec<_> = registers.iter().map(|r| i64::from(*r)).collect();
+        let word = syntax.encode(&numbers)?;
+        let bits = word_to_bits(word.into(), syntax.pattern.len());
+        let decoded = self.decoder.decode(&bits).expect("it is an instruction");
+        let prepared = PreparedInstruction::for_machine(&decoded, machine).unwrap();
+        let mut state = MachineState::default();
+        for register in &machine.isa.registers {
+            let value = before.get(usize::from(register.identifier)).copied();
+            let value = BitWord::new(value.unwrap_or(0x1000).into(), register.width.into());
+            state.write_register(selector(*register), value);
+        }
+        state.write_register(selector(machine.isa.pc), BitWord::new(0x2000, 32));
+        let convention = PcConvention {
+            read_offset: machine.pc_read_offset,
+            instruction_bytes: self.model.instructions[form].size.into(),
+        };
+        convention.step(&prepared, &mut state).expect("it can run");
+        let after = [0, 1, 2, 3].map(|number| {
+            let register = BitWord::new(number, 2);
+            state.read_register(register).unwrap().value as u32
+        });
+        self.known.borrow_mut()[index] = Some(after.map(|value| value as u8));
+        Ok(after)
+    }
+}
+
+/// What a rule does wrong, in words.
+pub type Mistake = String;
+
+/// A rule with what is right for it.
+pub struct Runs<'a> {
+    pub cpu: &'a Cpu<'a>,
+    pub rule: &'a Rule,
+    pub compiler: Compiler<'a>,
+    /// How many choices there were with new registers for each instruction, and with
+    /// one for each value.
+    pub choices: [Cell<usize>; 2],
+}
+
+fn count(choices: &Cell<usize>) {
+    choices.set(choices.get() + 1);
+}
+
+impl Runs<'_> {
+    /// Whether every operand can name the fixed register that the rule wants there.
+    /// The rule check does not ask this.
+    pub fn can_name_fixed(&self) -> bool {
+        self.rule.steps().iter().all(|step| {
+            let facts = &self.cpu.model.instructions[step.form].operands;
+            let mut operands = step.operands.iter().zip(facts);
+            operands.all(|(operand, facts)| match operand.register() {
+                Some(Place::Fixed(register)) => facts.registers.iter().any(|(_, r)| r == register),
+                _ => true,
+            })
+        })
+    }
+
+    /// Executes a step. `registers` has one for each operand.
+    fn step(&self, step: usize, registers: &Chosen, values: &Values) -> Values {
+        let step = &self.rule.steps()[step];
+        let mut before = [0; 4];
+        let mut set = |register: ArchitecturalRegister, value| {
+            if register.identifier_width == 2 {
+                before[usize::from(register.identifier)] = value;
+            }
+        };
+        for (place, value) in values {
+            if let Place::Fixed(register) = place {
+                set(*register, *value);
+            }
+        }
+        let operands = || step.operands.iter().zip(registers);
+        // The copies come first.
+        for copies in [true, false] {
+            for (operand, register) in operands() {
+                if let Operand::Register {
+                    input: Some(input),
+                    output,
+                } = operand
+                    && output.is_some() == copies
+                    && (copies || matches!(input, Place::Virtual(_)))
+                {
+                    set(register.expect("it has one"), value(values, input));
+                }
+            }
+        }
+        let numbers = registers.iter().map(|r| r.expect("it has one").identifier);
+        let numbers: Vec<_> = numbers.collect();
+        let after = self.cpu.execute(step.form, &numbers, before);
+        let after = after.unwrap_or_else(|error| panic!("{error}: {:?}", self.rule));
+        let mut values = values.clone();
+        let get = |register: ArchitecturalRegister| after[usize::from(register.identifier)];
+        for (operand, register) in operands() {
+            if let Operand::Register {
+                output: Some(output),
+                ..
+            } = operand
+            {
+                put(
+                    &mut values,
+                    output.clone(),
+                    get(register.expect("it has one")),
+                );
+            }
+        }
+        for (register, access) in &self.cpu.model.instructions[step.form].implicit {
+            if access.write != model::Write::Never {
+                put(&mut values, Place::Fixed(*register), get(*register));
+            }
+        }
+        values
+    }
+
+    fn result(&self) -> Place {
+        self.rule
+            .into
+            .map_or_else(|| Place::Virtual(RESULT.into()), Place::Fixed)
+    }
+
+    /// The first choice with new registers for each instruction that gives something
+    /// else than `expected`.
+    pub fn separate(&self, inputs: &Values, expected: u32) -> Option<Mistake> {
+        Every::first(|every| {
+            let order = self.compiler.order(every);
+            // Different registers mostly lead to the same values.
+            let mut states = vec![(inputs.clone(), vec![])];
+            for (position, &step) in order.iter().enumerate() {
+                let mut next: Vec<(Values, Vec<_>)> = vec![];
+                for (values, path) in &states {
+                    Every::first(|every| {
+                        let read = |place: &Place| value(values, place);
+                        let chosen = self.compiler.separate(&order, position, read, every)?;
+                        let after = self.step(step, &chosen, values);
+                        if next.iter().all(|(known, _)| *known != after) {
+                            let path: Vec<_> = [&path[..], &[(step, chosen)]].concat();
+                            next.push((after, path));
+                        }
+                        None::<()>
+                    });
+                }
+                states = next;
+            }
+            if !states.is_empty() {
+                count(&self.choices[0]);
+            }
+            let result = self.result();
+            let wrong = states
+                .iter()
+                .find(|(values, _)| value(values, &result) != expected);
+            wrong.map(|(values, path)| {
+                let path: Vec<_> = path
+                    .iter()
+                    .map(|(step, chosen)| show(*step, chosen))
+                    .collect();
+                let actual = value(values, &result);
+                format!("{actual} and not {expected} with {}", path.join(", "))
+            })
+        })
+    }
+
+    /// The same with one register for each value.
+    pub fn whole(&self, inputs: &Values, expected: u32) -> Option<Mistake> {
+        Every::first(|every| {
+            let are_equal = |a: &Place, b: &Place| value(inputs, a) == value(inputs, b);
+            let assignment = self.compiler.whole(are_equal, None, every)?;
+            count(&self.choices[1]);
+            let mut values = inputs.clone();
+            for (index, step) in self.rule.steps().iter().enumerate() {
+                let chosen = step.operands.iter().map(|operand| operand.register());
+                let chosen: Chosen = chosen.map(|p| Some(register(&assignment, p?))).collect();
+                values = self.step(index, &chosen, &values);
+            }
+            let actual = value(&values, &self.result());
+            (actual != expected).then(|| {
+                let names = assignment
+                    .iter()
+                    .map(|(name, r)| format!("${name} in r{}", r.identifier));
+                let names: Vec<_> = names.collect();
+                format!("{actual} and not {expected} with {}", names.join(", "))
+            })
+        })
+    }
+}
+
+fn register(assignment: &Assignment, place: &Place) -> ArchitecturalRegister {
+    match place {
+        Place::Virtual(name) => assignment[name],
+        Place::Fixed(register) => *register,
+    }
+}
+
+fn show(step: usize, chosen: &Chosen) -> String {
+    let registers = chosen
+        .iter()
+        .flatten()
+        .map(|r| format!("r{}", r.identifier));
+    let registers: Vec<_> = registers.collect();
+    format!("instruction {}: {}", step + 1, registers.join(" "))
+}
