@@ -645,6 +645,12 @@ fn replaces_and_removes_exactly_the_named_rules() {
 /// Exactly at a limit, everything still works.
 #[test]
 fn refuses_what_is_over_a_limit() {
+    let known = settings();
+    assert_eq!(known.submission_bytes, 65_536);
+    assert_eq!(known.submission_rules, 50);
+    assert_eq!(known.report_characters, 10_000);
+    assert_eq!(known.calls_at_once, 4);
+
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");
     let start = |name: &str, submission_bytes, submission_rules| {
@@ -663,15 +669,16 @@ fn refuses_what_is_over_a_limit() {
         assert!(names(run).is_empty());
         error
     };
-    let bytes = start(RUN, both.len(), 2);
+    let bytes = start(RUN, both.len() + 2, 2);
     let rules = start("rules", 1000, 1);
     for tool in ["check", "submit_rule"] {
-        let text = error(&bytes, tool, json!({ "rules": format!("{both};") }));
+        // Bytes count here, not characters.
+        let text = error(&bytes, tool, json!({ "rules": format!("{both};ä") }));
         assert!(text.contains("bytes, and at most"), "{text}");
         let text = error(&rules, tool, json!({ "rules": both }));
         assert!(text.contains("2 rules, and at most 1"), "{text}");
     }
-    // Characters count here, not bytes.
+    // Here, characters count.
     let report = |text: &str| json!({ "kind": "general", "text": text });
     let text = error(&bytes, "report_problem", report("äöüß"));
     assert!(text.contains("4 characters, and at most 3"), "{text}");
@@ -684,7 +691,7 @@ fn refuses_what_is_over_a_limit() {
     bytes
         .call_json("a", "report_problem", &report("äöü"))
         .unwrap();
-    add(&bytes, "a", &[ADD, SUB]);
+    add(&bytes, "a", &[ADD, SUB, ";"]);
     add(&rules, "a", &[ADD]);
 }
 

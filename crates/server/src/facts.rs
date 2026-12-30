@@ -223,9 +223,14 @@ mod tests {
 
     /// No ISA that we have is like this.
     #[test]
-    fn says_if_addresses_need_no_alignment() {
+    fn unusual_machines() {
         let (mut machine, abi) = targets().swap_remove(2);
         machine.strict_alignment = false;
-        assert!(facts_of(&machine, &abi).contains("does not have `strict_alignment`"));
+        // Only the order of data matters to a rule.
+        assert_eq!(machine.instruction_endianness, Endianness::Big);
+        machine.data_endianness = Endianness::Little;
+        let facts = facts_of(&machine, &abi);
+        assert!(facts.contains("does not have `strict_alignment`"));
+        assert!(facts.contains("little-endian") && !facts.contains("big-endian"));
     }
 }
