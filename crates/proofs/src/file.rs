@@ -58,8 +58,9 @@ impl Answer {
     /// What the prover has said. Everything but a proof is something else than
     /// [`Answer::Proved`].
     ///
-    /// The file has one word for the method. If the two questions about a rule were
-    /// proved in different ways, no word is right, so this is an error.
+    /// The file has one word for the method. What it says if the two questions about a
+    /// rule were proved in different ways is an open question for the designer (Q213).
+    /// Until the answer, this is an error, because then nothing wrong is stored.
     pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
         let Ok(decision) = decision else {
             return Ok(Self::Error);

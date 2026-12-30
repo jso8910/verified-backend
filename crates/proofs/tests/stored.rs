@@ -378,7 +378,7 @@ fn only_a_proof_is_stored_as_one() {
             assert_eq!(about_sp(bits, answer, Times::default()), expected);
         }
     }
-    // One word cannot say both.
+    // One word cannot say both. What to store is open (Q213).
     for (rule, sp) in [(bits, both), (both, bits), (bits, whole)] {
         let error = about_sp(rule, prover::Answer::Proved, sp).unwrap_err();
         assert!(error.contains("cannot say"), "{error}");
