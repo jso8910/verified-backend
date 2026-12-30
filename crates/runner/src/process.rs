@@ -416,6 +416,10 @@ mod tests {
             ("--tools", ""),
             ("--allowedTools", "mcp__vb__*"),
             ("--setting-sources", ""),
+            ("--permission-mode", "dontAsk"),
+            ("--autocompact", "150000"),
+            ("--output-format", "stream-json"),
+            ("--settings", r#"{"showThinkingSummaries": true}"#),
             ("--mcp-config", "/configuration.json"),
             ("--system-prompt", "the system prompt"),
             ("--model", "a-model"),
@@ -423,7 +427,14 @@ mod tests {
             let place = first.iter().position(|part| part == option).unwrap();
             assert_eq!(first[place + 1], value, "{option}");
         }
-        assert!(first.contains(&"--strict-mcp-config".into()));
+        for option in [
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--verbose",
+            "--include-partial-messages",
+        ] {
+            assert!(first.contains(&option.into()), "{option}");
+        }
         let mut second = arguments(Some("a-session"));
         assert_eq!(second.split_off(first.len()), ["--resume", "a-session"]);
         assert_eq!(second, first);

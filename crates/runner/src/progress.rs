@@ -18,6 +18,8 @@ pub struct Progress {
     /// The end of the last pause, also if it is over.
     pub last_pause: Option<u64>,
     pub waits: Waits,
+    /// The processes whose last message had impossible numbers.
+    pub wrong_ends: usize,
     /// Agents could change nothing any more.
     pub is_finishing: bool,
 }
@@ -150,9 +152,10 @@ impl Progress {
             }
             RunnerEvent::Unpaused => self.pause = None,
             RunnerEvent::Finishing => self.is_finishing = true,
-            RunnerEvent::Message { .. }
-            | RunnerEvent::Compared { .. }
-            | RunnerEvent::Stopped { .. } => {}
+            RunnerEvent::Compared { is_possible, .. } => {
+                self.wrong_ends += usize::from(!is_possible);
+            }
+            RunnerEvent::Message { .. } | RunnerEvent::Stopped { .. } => {}
         }
     }
 

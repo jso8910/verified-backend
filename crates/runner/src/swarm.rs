@@ -159,8 +159,8 @@ impl<'a, 'm> Swarm<'a, 'm> {
         let entries = list.entries.iter();
         let entries = entries.filter(|entry| names.contains(&entry.name));
         let (required, optional): (Vec<_>, Vec<_>) = entries.partition(|entry| entry.is_required);
-        let mut groups = harness::groups(required, self.settings.group_size);
-        groups.extend(harness::groups(optional, self.settings.group_size));
+        let mut groups = harness::groups(required, self.settings.open.group_size);
+        groups.extend(harness::groups(optional, self.settings.open.group_size));
         let round = self.state().progress.rounds.len();
         self.record(RunnerEvent::Round { round, groups })
     }
@@ -219,7 +219,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
                 break "the token limit of the entries is used up".into();
             }
             let group = self.state().progress.group(place);
-            if group.failures >= self.settings.attempts {
+            if group.failures >= self.settings.open.attempts {
                 break "its agents failed too often".into();
             }
             let agent = match group.agent {
@@ -342,15 +342,15 @@ impl<'a, 'm> Swarm<'a, 'm> {
         let mut stopping: Option<(Result<End, Stop>, Instant)> = None;
         let stop = |why, stopping: &mut Option<_>| {
             process.interrupt();
-            *stopping = Some((why, Instant::now() + self.settings.stop_time));
+            *stopping = Some((why, Instant::now() + self.settings.open.stop_time));
         };
         // Claude Code saves the tokens of the session when it ends by itself.
-        let mut time_to_end = self.settings.stop_time;
+        let mut time_to_end = self.settings.open.stop_time;
         loop {
             let why = match process.next(TICK) {
                 Next::Line(line) => watcher.read(&line).transpose(),
                 // It has said everything, but does not end.
-                Next::Nothing if watcher.has_ended_for(self.settings.stop_time) => {
+                Next::Nothing if watcher.has_ended_for(self.settings.open.stop_time) => {
                     time_to_end = Duration::ZERO;
                     break;
                 }
@@ -725,7 +725,7 @@ impl Watcher<'_, '_> {
         let activity = self.swarm.server.activity(self.name);
         let last = activity.last_answer.max(Some(self.last_message))?;
         let is_waiting = self.limited_until.is_some_and(|until| now() < until);
-        let after = self.swarm.settings.stuck_after;
+        let after = self.swarm.settings.open.stuck_after;
         if self.ended.is_some()
             || is_waiting
             || !activity.running.is_empty()

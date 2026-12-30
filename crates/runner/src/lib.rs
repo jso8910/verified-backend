@@ -8,6 +8,7 @@
 //!
 //! `docs/harnesses.md` describes the design.
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,7 +21,9 @@ use model::TargetModel;
 use rules::work_list::{Entry, State};
 use server::serve;
 
+pub mod models;
 mod progress;
+mod report;
 mod swarm;
 
 pub mod messages;
@@ -32,7 +35,7 @@ use progress::{Began, Progress};
 use swarm::{Stop, Swarm};
 use tokens::Weights;
 
-/// All values depend on the model or on measurements, so none has a default here.
+/// [`Settings::new`] has the values that are decided.
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// The program of Claude Code, and the only version that it may have.
@@ -49,20 +52,55 @@ pub struct Settings {
     pub entry_limit: f64,
     /// How many agents work at once.
     pub agents: usize,
-    /// The highest number of entries in a group.
-    pub group_size: usize,
     /// If there is none, Claude Code shortens long conversations by itself.
     pub conversation: Option<Conversation>,
-    /// An agent without a message and without a running call for this time is stuck.
-    pub stuck_after: Duration,
-    /// After so many crashed or stuck processes, the entries of a group are unsolved.
-    pub attempts: usize,
     /// After a rate limit without a time, one agent tries again after this time.
     pub retry_after: Duration,
     /// And after this time without success, the run stops. It can be continued.
     pub give_up_after: Duration,
+    pub open: Open,
+}
+
+/// The settings that the designer has not decided yet, so they have no value here.
+#[derive(Clone, Debug)]
+pub struct Open {
+    /// The highest number of entries in a group.
+    pub group_size: usize,
+    /// An agent without a message and without a running call for this time is stuck.
+    pub stuck_after: Duration,
+    /// After so many crashed or stuck processes, the entries of a group are unsolved.
+    pub attempts: usize,
     /// How long a process may take to end by itself before it is killed.
     pub stop_time: Duration,
+}
+
+impl Settings {
+    /// "The runner" and "Harnesses for the LLM" in `docs/decisions.md` have the reasons.
+    /// The error is for a model whose costs nobody has written down.
+    pub fn new(
+        program: PathBuf,
+        version: &str,
+        model: &str,
+        budget: f64,
+        entry_limit: f64,
+        open: Open,
+    ) -> Result<Self, String> {
+        let known = models::find(model)?;
+        Ok(Self {
+            program,
+            version: version.into(),
+            model: model.into(),
+            weights: known.weights,
+            cache: CacheTime::FiveMinutes,
+            budget,
+            entry_limit,
+            agents: 4,
+            conversation: known.conversation,
+            retry_after: Duration::from_secs(15 * 60),
+            give_up_after: Duration::from_secs(6 * 60 * 60),
+            open,
+        })
+    }
 }
 
 /// When another agent continues, in tokens that the LLM reads.
@@ -96,12 +134,14 @@ pub struct Outcome {
     pub is_budget_used: bool,
     /// Why the compiler would fail with these rules.
     pub missing: Vec<String>,
-    /// The entries that agents gave up, with the reason.
+    /// The open entries that agents gave up, with the reason.
     pub given_up: Vec<(String, String)>,
     pub tokens: Tokens,
     /// The tokens with their weights.
     pub spent: f64,
     pub second: SecondAttempts,
+    /// How many processes ended with tokens that cannot be right. Only their answers count.
+    pub wrong_ends: usize,
     /// How often an agent sent nothing to the LLM for more than 5 minutes.
     pub waits: usize,
     /// What the run would have cost if the cache had always lasted for 1 hour.
@@ -187,6 +227,8 @@ impl<'a> Job<'a> {
             }
             match work(&run)? {
                 Ok(()) => break false,
+                // Whether such a run may go on later with a larger budget is not decided.
+                // Now it ends here, so it cannot.
                 Err(Stop::BudgetUsed) => break true,
                 Err(Stop::Everyone(reason)) => return Err(reason),
                 Err(Stop::Run(reason)) => {
@@ -208,13 +250,16 @@ impl<'a> Job<'a> {
         let list = run.work_list()?;
         let second = progress.rounds.get(1).map(|groups| groups.concat());
         let second = second.unwrap_or_default();
-        let solved = list.entries.iter();
-        let solved = solved.filter(|e| e.state == State::Covered && second.contains(&e.name));
+        let covered = list.entries.iter().filter(|e| e.state == State::Covered);
+        let covered: BTreeSet<_> = covered.map(|entry| &*entry.name).collect();
+        let solved = second.iter().filter(|name| covered.contains(&***name));
+        let mut given_up = run.given_up()?;
+        given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
         Ok(Outcome {
             is_budget_used,
             missing,
-            given_up: run.given_up()?,
+            given_up,
             tokens,
             spent: weights.of(tokens),
             second: SecondAttempts {
@@ -222,6 +267,7 @@ impl<'a> Job<'a> {
                 solved: solved.count(),
                 spent: weights.of(progress.tokens(|(round, _)| round == 1)),
             },
+            wrong_ends: progress.wrong_ends,
             waits: progress.waits.count,
             spent_with_one_hour: weights.of(progress.tokens_with_one_hour()),
         })
@@ -310,13 +356,15 @@ mod tests {
                 budget: 100.0,
                 entry_limit: 10.0,
                 agents: 1,
-                group_size: 1,
                 conversation: None,
-                stuck_after: LONG,
-                attempts: 2,
                 retry_after: LONG,
                 give_up_after: LONG,
-                stop_time: LONG,
+                open: Open {
+                    group_size: 1,
+                    stuck_after: LONG,
+                    attempts: 2,
+                    stop_time: LONG,
+                },
             },
             entries: None,
         })
@@ -425,7 +473,10 @@ mod tests {
             fs::write(steps.join("default.sh"), agent).unwrap();
             let settings = Settings {
                 program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh").into(),
-                stuck_after: Duration::from_secs(2),
+                open: Open {
+                    stuck_after: Duration::from_secs(2),
+                    ..job.settings.open.clone()
+                },
                 ..job.settings.clone()
             };
             let files = Files::new(&job.logs.join(job.name).canonicalize().unwrap()).unwrap();
@@ -436,7 +487,7 @@ mod tests {
             };
             let wait = |_: &str, _: &str, _: &Value| {
                 fs::write(steps.join("started"), "").unwrap();
-                thread::sleep(settings.stuck_after + Duration::from_secs(1));
+                thread::sleep(settings.open.stuck_after + Duration::from_secs(1));
                 fs::write(steps.join("ending"), "").unwrap();
                 Ok("done".into())
             };

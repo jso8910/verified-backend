@@ -11,7 +11,7 @@ use std::{
 
 use harness::log::{Event, Line, RunnerEvent};
 use model::TargetModel;
-use runner::{Conversation, Job, Outcome, Settings, process::CacheTime, tokens::Weights};
+use runner::{Conversation, Job, Open, Outcome, Settings, process::CacheTime, tokens::Weights};
 use serde_json::{Value, json};
 
 /// Only a part of it is needed here.
@@ -44,13 +44,15 @@ fn settings() -> Settings {
         budget: 1e9,
         entry_limit: 1e6,
         agents: 1,
-        group_size: 10,
         conversation: None,
-        stuck_after: LONG,
-        attempts: 2,
         retry_after: Duration::from_millis(300),
         give_up_after: LONG,
-        stop_time: LONG,
+        open: Open {
+            group_size: 10,
+            stuck_after: LONG,
+            attempts: 2,
+            stop_time: LONG,
+        },
     }
 }
 
@@ -278,7 +280,7 @@ fn working(input: u64, output: u64) -> String {
 #[test]
 fn a_run_without_problems() {
     let mut test = Test::new("no_problems", 3);
-    test.settings.group_size = 2;
+    test.settings.open.group_size = 2;
     test.settings.agents = 2;
     let outcome = test.start().unwrap();
     assert!(!outcome.is_budget_used);
@@ -319,7 +321,7 @@ fn a_run_without_problems() {
 #[test]
 fn the_budget_stops_everybody() {
     let mut test = Test::new("budget", 2);
-    test.settings.group_size = 1;
+    test.settings.open.group_size = 1;
     test.settings.agents = 2;
     test.settings.budget = 1000.0;
     // Only the output of the second agent is too much, which only the partial message says.
@@ -345,7 +347,7 @@ fn the_budget_stops_everybody() {
 #[test]
 fn the_limit_of_the_entries_stops_one_group() {
     let mut test = Test::new("entry_limit", 3);
-    test.settings.group_size = 2;
+    test.settings.open.group_size = 2;
     test.settings.entry_limit = 200.0;
     // Two entries may use 400 together, and one only 200.
     test.step(FIRST, 0, &finished("done"));
@@ -412,8 +414,8 @@ fn a_session_that_cannot_be_continued_gets_a_new_agent() {
 #[test]
 fn a_stuck_agent_is_stopped_even_if_it_does_not_listen() {
     let mut test = Test::new("stuck", 1);
-    test.settings.stuck_after = Duration::from_secs(2);
-    test.settings.stop_time = Duration::from_secs(1);
+    test.settings.open.stuck_after = Duration::from_secs(2);
+    test.settings.open.stop_time = Duration::from_secs(1);
     test.step(FIRST, 0, &working(100, 10));
     test.step(FIRST, 1, "trap '' INT\nsleep 1000\n");
     test.start().unwrap();
@@ -426,7 +428,7 @@ fn a_stuck_agent_is_stopped_even_if_it_does_not_listen() {
 #[test]
 fn a_process_that_said_everything_is_not_stuck() {
     let mut test = Test::new("does_not_end", 1);
-    test.settings.stop_time = Duration::from_secs(1);
+    test.settings.open.stop_time = Duration::from_secs(1);
     test.step(FIRST, 0, &(finished("done") + "sleep 1000\n"));
     let outcome = test.start().unwrap();
     assert_eq!(test.failures(), [""; 0]);
@@ -447,7 +449,7 @@ fn lines_that_nobody_can_read_are_a_failure() {
 #[test]
 fn a_rate_limit_pauses_everybody_until_it_ends() {
     let mut test = Test::new("rate_limit", 2);
-    test.settings.group_size = 1;
+    test.settings.open.group_size = 1;
     let until = seconds() + 3;
     let limit = print(&[begun("session"), limited(Some(until)), refused(429)]);
     test.step(FIRST, 0, &limit);
@@ -466,7 +468,7 @@ fn a_rate_limit_pauses_everybody_until_it_ends() {
 #[test]
 fn an_agent_that_waits_for_the_limit_by_itself_is_not_stuck() {
     let mut test = Test::new("waits_itself", 1);
-    test.settings.stuck_after = Duration::from_secs(2);
+    test.settings.open.stuck_after = Duration::from_secs(2);
     let mut messages = answer("a", 100, 10);
     messages.push(ended("done", 100, 10));
     // It says nothing for more than 3 seconds, and goes on as soon as the limit ends.
@@ -488,7 +490,7 @@ fn an_agent_that_waits_for_the_limit_by_itself_is_not_stuck() {
 #[test]
 fn only_one_agent_tries_again_if_nobody_knows_when_the_limit_ends() {
     let mut test = Test::new("guess", 3);
-    test.settings.group_size = 1;
+    test.settings.open.group_size = 1;
     test.settings.agents = 3;
     // All three are refused at the same time, long before anybody tries again.
     test.settings.retry_after = Duration::from_secs(3);
@@ -560,7 +562,7 @@ fn errors_that_hit_everybody_stop_the_run() {
         ("no_start", vec![], "does not start"),
     ] {
         let mut test = Test::new(&format!("everybody_{name}"), 2);
-        test.settings.group_size = 1;
+        test.settings.open.group_size = 1;
         let last = if name == "status" || name == "no_start" {
             ""
         } else {
@@ -692,7 +694,7 @@ fn submit(operation: &str) -> String {
 fn agents_solve_their_entries_in_the_first_or_the_second_round() {
     let mut test = Test::new("solved", 3);
     assert_eq!(test.entries, ["`add`", "`sub`", "`and`"]);
-    test.settings.group_size = 1;
+    test.settings.open.group_size = 1;
     // One solves its entry at once, another one when it continues, and one not at all.
     test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
     let second = "round1-group2-agent1";
@@ -733,7 +735,7 @@ fn agents_solve_their_entries_in_the_first_or_the_second_round() {
 #[test]
 fn optional_entries_get_what_is_left() {
     let mut test = Test::new("optional", 2);
-    test.settings.group_size = 1;
+    test.settings.open.group_size = 1;
     test.settings.agents = 3;
     // An optional entry comes first here.
     let no_rules = rules::RuleSet::parse(&model(), "").unwrap();
@@ -763,22 +765,61 @@ fn optional_entries_get_what_is_left() {
     assert!(!test.agents().contains(&"round1-group3-agent1".into()));
 }
 
-/// The runner of `a_killed_runner_takes_its_agents_with_it`, which kills this process.
+/// What `in_another_process` starts.
 #[test]
 #[ignore = "another test starts it"]
-fn runner_that_is_killed() {
-    if env::var_os("VB_TEST_RUNNER").is_some() {
-        let _ = Test::at("killed", 1).start();
+fn runner_in_another_process() {
+    if let Ok(name) = env::var("VB_TEST_RUNNER") {
+        Test::at(&name, 1).start().unwrap();
     }
+}
+
+/// A runner for the test in this folder. A test can kill it or change its environment.
+fn in_another_process(name: &str) -> Command {
+    let mut runner = Command::new(env::current_exe().unwrap());
+    runner.args(["--exact", "runner_in_another_process", "--ignored"]);
+    runner.env("VB_TEST_RUNNER", name);
+    runner
+}
+
+#[test]
+fn no_secret_reaches_an_agent_or_the_log() {
+    let test = Test::new("secrets", 1);
+    let print = "env >\"$seen/environment\"\n";
+    test.step(FIRST, 0, &[print, &*finished("done")].concat());
+    let mut runner = in_another_process("secrets");
+    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HTTPS_PROXY"] {
+        runner.env(name, format!("secret-{name}"));
+    }
+    let output = runner.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let environment = test.seen(FIRST, 0, "environment").unwrap();
+    assert!(environment.contains("CLAUDE_CODE_PROMPT_CACHE_TTL=5m"));
+    assert!(!environment.contains("ANTHROPIC"), "{environment}");
+    // An agent may need the proxy, but the log only says that there is one.
+    assert!(environment.contains("secret-HTTPS_PROXY"));
+    let log = test.log();
+    assert!(log.contains("HTTPS_PROXY") && !log.contains("secret-"));
+}
+
+#[test]
+fn no_run_starts_without_setpriv() {
+    let test = Test::new("no_setpriv", 1);
+    let mut runner = in_another_process("no_setpriv");
+    let output = runner.env("PATH", "/missing").output().unwrap();
+    assert!(!output.status.success());
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("cannot start `setpriv`"), "{text}");
+    assert!(text.contains("util-linux"), "{text}");
+    assert_eq!(test.log(), "");
 }
 
 #[test]
 fn a_killed_runner_takes_its_agents_with_it() {
     let test = Test::new("killed", 1);
     test.step(FIRST, 0, &working(100, 10));
-    let mut runner = Command::new(env::current_exe().unwrap());
-    runner.args(["--exact", "runner_that_is_killed", "--ignored"]);
-    let mut runner = runner.env("VB_TEST_RUNNER", "1").spawn().unwrap();
+    let mut runner = in_another_process("killed").spawn().unwrap();
     // The exact output is the last thing that the agent says.
     wait_until(|| {
         let outputs = test.pick(|event| match event {
@@ -806,4 +847,109 @@ fn a_killed_runner_takes_its_agents_with_it() {
     let new_key = test.seen(FIRST, 1, "configuration").unwrap();
     assert!(new_key.contains("Bearer") && new_key != old_key);
     assert!(!configuration.exists());
+}
+
+/// Settings for a small run with the real Claude Code and Haiku 5.5, with so many weighted
+/// tokens. 100,000 are 1 cent. Nobody may start one unless the designer said so, also not
+/// together with other ignored tests.
+fn real(test: &mut Test, budget: f64) {
+    let allowed = env::var("VB_REAL_LLM").is_ok_and(|value| value == "yes");
+    assert!(
+        allowed,
+        "this test calls a real LLM. The designer must allow each run: see docs/harnesses.md"
+    );
+    let open = Open {
+        group_size: 1,
+        // The LLM can think for a long time before it says anything.
+        stuck_after: Duration::from_secs(300),
+        attempts: 1,
+        stop_time: LONG,
+    };
+    let settings = Settings::new(
+        "claude".into(),
+        "2.1.358",
+        "claude-haiku-5-5",
+        budget,
+        budget,
+        open,
+    );
+    test.settings = Settings {
+        agents: 1,
+        // It pauses for a limit with a time. Otherwise, nobody wants to wait here.
+        retry_after: LONG,
+        give_up_after: LONG,
+        ..settings.unwrap()
+    };
+}
+
+/// What must hold for each small run. The runner itself stops with an error if Claude Code
+/// has another version, model or tool than ours.
+fn check_real(test: &Test, outcome: &Outcome) {
+    println!("{outcome}");
+    assert_eq!(test.failures(), [""; 0]);
+    assert!(test.log().contains("\"called\""), "no tool was called");
+    // The last messages agree with the answers.
+    assert_eq!(outcome.wrong_ends, 0);
+    assert!(outcome.tokens.cache_write_5_minutes > 0);
+    assert_eq!(outcome.tokens.cache_write_1_hour, 0);
+    // Whether the thinking arrives, if there was any.
+    let messages = test.pick(|event| match event {
+        RunnerEvent::Message { message, .. } => Some(message),
+        _ => None,
+    });
+    let parts = messages
+        .iter()
+        .filter_map(|message| message["message"]["content"].as_array());
+    let texts = parts.flatten().filter_map(|part| part["thinking"].as_str());
+    let characters: usize = texts.map(str::len).sum();
+    let counts = messages
+        .iter()
+        .filter(|message| message["type"] == "result");
+    let counts = counts.map(|end| &end["usage"]["output_tokens_details"]["thinking_tokens"]);
+    let tokens: u64 = counts.filter_map(Value::as_u64).sum();
+    println!("thinking: {tokens} tokens, and {characters} characters arrived");
+    assert!(tokens == 0 || characters > 0, "the thinking was left out");
+}
+
+/// Costs at most about 1 cent.
+#[test]
+#[ignore = "calls a real LLM, only if the designer allowed it"]
+fn a_small_run_with_haiku() {
+    let mut test = Test::new("real_small", 2);
+    real(&mut test, 100_000.0);
+    let outcome = test.start().unwrap();
+    check_real(&test, &outcome);
+    // One more answer can begin before the budget is checked again.
+    assert!(outcome.spent < 1.5 * test.settings.budget);
+    let rules = test.folder.join("rules/toymin/run/toymin.rules");
+    println!("{}", fs::read_to_string(rules).unwrap());
+}
+
+/// Every agent is stopped after its first calls, writes a note, and is replaced, until the
+/// budget stops the run. Costs at most about 1 cent.
+#[test]
+#[ignore = "calls a real LLM, only if the designer allowed it"]
+fn haiku_continues_after_it_was_stopped() {
+    let mut test = Test::new("real_continued", 1);
+    real(&mut test, 80_000.0);
+    test.settings.conversation = Some(Conversation {
+        note_at: 1,
+        end_at: 90_000,
+    });
+    let outcome = test.start().unwrap();
+    check_real(&test, &outcome);
+    let of_first = |event: &RunnerEvent| match event {
+        RunnerEvent::Session { agent, .. } if agent == FIRST => Some("start"),
+        // Only a last message leads to this, here after SIGINT.
+        RunnerEvent::Compared { agent, .. } if agent == FIRST => Some("end with its tokens"),
+        RunnerEvent::Lost { agent, .. } if agent == FIRST => Some("lost"),
+        RunnerEvent::Replaced { agent, note } if agent == FIRST => {
+            println!("note: {note:?}");
+            Some(note.as_ref().map_or("no note", |_| "note"))
+        }
+        _ => None,
+    };
+    let steps: Vec<_> = test.events().iter().filter_map(of_first).collect();
+    let process = ["start", "end with its tokens"];
+    assert_eq!(steps, [&process[..], &process, &["note"]].concat());
 }
