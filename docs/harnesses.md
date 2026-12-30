@@ -43,7 +43,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
-| `compile` | Compiles sample programs with the current rules. Shows the assembly, the size, the number of executed instructions, and which rules were used. |
+| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [Details](decisions.md#details-of-the-selection-harness). |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
 [All eight](decisions.md#harnesses-for-the-llm) are built with this harness.
