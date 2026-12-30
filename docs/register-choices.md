@@ -18,7 +18,7 @@ The source of each fact is a function of LLVM, at the revision in `llvm/revision
 
 | | Separate instructions | One pseudo-instruction |
 |---|---|---|
-| Which rules | All others | Branches, and rules where an instruction reads a fixed register or flags that an earlier one wrote (`needs_pseudo` in `crates/emit/src/rules.rs`) |
+| Which rules | All others | Branches, and rules where an instruction reads a fixed register or flags that an earlier one wrote (`Rule::is_pseudo` in `crates/rules/src/sequence.rs`) |
 | Order of the instructions | Any that keeps the meaning. Other instructions can come between them. | As in the rule |
 | Registers | New ones for each instruction | One for each value, for the whole rule |
 
@@ -30,7 +30,7 @@ A rule may change from one way to the other when the generator changes. So a rul
 
 LLVM sees what each instruction reads and writes, also without an operand. It promises one thing: every operand that is read holds the right value, and no value is lost that is still needed. It promises nothing about which registers these are. So:
 
-1. **Order.** An instruction can move before another one if neither reads or writes what the other writes (the schedulers, MachineSink, MachineLICM, MachineCSE). Then a fixed register can have its last use earlier than in the rule.
+1. **Order.** An instruction can move before another one if neither reads or writes what the other writes (the schedulers, MachineSink, MachineLICM, MachineCSE). Two instructions that write the same register can also change places if nobody reads either value, as with flags (`ScheduleDAGInstrs::addPhysRegDeps` adds nothing between two dead results). Then a fixed register can have its last use earlier than in the rule.
 2. **Every instruction has registers of its own.** Between two instructions, LLVM can copy a value, or store and load it (live range splitting, spilling).
 3. **A register that is read** can be any of the operand's class that holds the value at that moment. That is
    - a register that holds nothing else that is still needed, or
@@ -39,7 +39,7 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    So two operands with different names can be one register if their values are equal, and must be different ones otherwise.
 4. **The same name twice in one instruction** is one register when LLVM allocates registers. Afterwards, `MachineCopyPropagation::forwardUses` looks at each operand by itself, and can replace the register of only one of them by another one with the same value:
    - One operand is read and written, and the other is only read. It never replaces the first.
-   - The operands have different classes. It replaces only an operand whose class has the new register (`isForwardableRegClassCopy`). LLVM 23.1.7 does this: on AArch64, `$q1 = COPY $q20` and `MULv8i16_indexed $q1, $q1, 0` become `MULv8i16_indexed $q20, $q1, 0` with `llc -run-pass=machine-cp`.
+   - The operands have different classes. It replaces only an operand whose class has the new register (`isForwardableRegClassCopy`). This can be the first or the second operand. LLVM 23.1.7 does this: on AArch64, `$q1 = COPY $q20` and `MULv8i16_indexed $q1, $q1, 0` become `MULv8i16_indexed $q20, $q1, 0` with `llc -run-pass=machine-cp`.
    - Only one of them is `renamable`. No way is known for this to happen: the register allocator marks all operands with values alike, and what our C++ inserts later is not marked at all.
 
    So in LLVM, two operands with the same name and class are one register, as far as is known. The prover should not rely on this (Q180). `SameName` in `choices.rs` has both ways.
@@ -54,7 +54,7 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
 6. **An operand that is read and written,** `$a -> $b`. Directly before the instruction, `TwoAddressInstructionPass` copies `$a` to the register of `$b`. So:
    - `$a` itself stays where it was.
    - The register of `$b` must be free before the instruction reads. It cannot be that of another operand, unless that has an equal value.
-   - It cannot be a fixed register that the instruction still reads. For the stack pointer, [only the generator ensures this](#the-result-in-the-stack-pointer).
+   - It cannot be a fixed register that the instruction still reads. For the stack pointer, [only the generator ensures this](#the-result-in-the-stack-pointer), and it allows one case: `$a` is in `sp` already, so that the copy changes nothing.
    - If the register of `$b` is a fixed one, its old value is lost before the instruction reads. An operand that names this register reads `$a`. The rule check refuses such rules.
    - If `$a` is a fixed register, the copy is its last use there, if nothing reads it later. Then the instruction can already have another operand in this register.
 7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that reads it. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
@@ -82,9 +82,11 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 
 ### Which registers there are
 
-- **A value between instructions:** every register that LLVM allocates and that all operands with this value can name.
+- **A value between instructions:** every register that LLVM allocates and that all operands with this value can name. It is never in the stack pointer, but only because the class `GPR` of the generated compiler has no `sp`. Otherwise, LLVM could put a value there whose only use is a copy to `sp` (`RegisterCoalescer::joinReservedPhysReg`). The comment at `becomes` in `InstructionSelector.cpp` says this too.
 - **An operand of the pattern:** also the stack pointer, the frame pointer and the return address, if the program's value is there.
 - **The result `$dst`:** also these, if the program wants it there. The generator can forbid the stack pointer for a rule.
+
+**One choice is missing here, in `choices.rs` and in the prover: an operand in a register that never changes,** such as `zero`. If a rewrite names `zero` in its replacement, the compiler can give this register to an operand of the next rule. An instruction that does something else for the number of this register would then be wrong, and the prover would not notice. None of today's ISAs has such an instruction, as far as a test with random inputs shows. [Trust](trust.md#5-known-gaps-today) lists this gap.
 
 ## What is trusted
 
@@ -94,7 +96,7 @@ That this page is right about LLVM. It comes from reading, and no test compares 
 
 ### Every choice of registers
 
-`cargo test -p rules --test choices` compares the prover with this page, for about 2,200 rules that it does not refuse at once. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that the list has a rule for each one which is wrong for no other reason. The complete list has 349,361 rules, and takes about 7 hours of processor time:
+`cargo test -p rules --test choices` compares the prover with this page, for about 2,400 rules that the rule check accepts. It must find each kind of mistake that the prover has had, and `former_mistakes_are_wrong` checks that the list has a rule for each one which is wrong for no other reason. It also fails if the prover gives no answer about a rule, and if the numbers of right, wrong and refused rules change. The complete list has 349,361 rules, and takes about 7 hours of processor time:
 
 `DOMAINS=0 RIGHT=10 VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test choices all_short_rules -- --ignored --nocapture`
 
@@ -141,6 +143,7 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 - an operand that is read, written, or both, as in `ra=r1`, `rd=r1`, `rd=r1 -> $t`, `rd=$a -> r1` and `rd=r1 -> r1`
 - a value that is changed on the way from one fixed register to another, as in `rd=r2 -> r1`. Only here can a rule name both.
 - the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`, and two instructions that name it, as in `IGN_SP rd=$a -> $dst ra=sp`. The pattern names `sp` only if the usual or odd result depends on it.
+- two instructions that write the same flag, which nobody reads. Only `former_mistakes_are_wrong` has a rule where their order matters, because it names `r1` and `r2`.
 - instructions that read `r1`, write it, or read it and change another register, without an operand for it
 - the result of the rule in `r1` or `r2`, written by the first or the second instruction
 
@@ -148,7 +151,7 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 
 - rules of three instructions, two odd instructions, or two fixed registers in any other form
 - `sp` as a result, and the question of whether the result may be there
-- memory, branches, flags, constants, and registers that always hold the same number
+- memory, branches, flags that an instruction reads, constants, and registers that always hold the same number
 - an operand that reads `sp`, except in `ign_sp`, whose result does not depend on `sp`, and in `cmp_sp`, where it depends on `sp` only if `rb` is `r1`
 - the reviewer's rule that found the gap in b6b099a, because it has three instructions. `cmp_sp` shows the same gap with two.
 - mistakes in this page, in `choices.rs`, or in the evaluator

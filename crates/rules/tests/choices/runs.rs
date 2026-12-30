@@ -78,7 +78,8 @@ fn put(values: &mut Values, place: Place, new: u32) {
     values.push((place, new));
 }
 
-/// What `r0` to `r3`, `sp` and `lr` hold, by their numbers. The others have 0.
+/// What `r0` to `r3`, `sp` and `lr` hold, by their numbers. The others have 0, also the
+/// flag, which no instruction reads.
 type Held = [u32; 8];
 
 /// One number for all of these, which are below 8.

@@ -16,12 +16,15 @@ use std::{
 };
 
 use model::TargetModel;
-use prover::Answer;
-use rules::{Place, RuleSet, choices::SameName};
+use prover::{Answer, NEVER};
+use rules::{
+    Place, RuleSet,
+    choices::{Compiler, SameName},
+};
 use toy_isas::toytiny;
 
 use programs::{Domain, Program, Size, Term};
-use runs::{Cpu, Mistake, Runs, show_all};
+use runs::{Cpu, Every, Mistake, Runs, show_all};
 
 /// For one proof. They take milliseconds.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -99,7 +102,8 @@ fn names_sp(rule: &str) -> bool {
 #[derive(Default)]
 struct Report {
     counts: BTreeMap<String, (usize, Vec<String>)>,
-    /// How many rules are right, and about how many of these the prover was asked.
+    rules: usize,
+    /// How many of them are right, and about how many of these the prover was asked.
     right: [usize; 2],
     /// For all runs, and for all proofs.
     times: [Duration; 2],
@@ -109,8 +113,7 @@ impl Report {
     fn add(&mut self, what: impl Into<String>, example: impl FnOnce() -> String) {
         let what = what.into();
         // A long run shows these before its end.
-        let is_urgent = ["PROVED", "unknown", "no answer", NO_CHOICE, UNEXPECTED];
-        let is_urgent = is_urgent.iter().any(|start| what.starts_with(start));
+        let is_urgent = is_failure(&what);
         let (count, examples) = self.counts.entry(what.clone()).or_default();
         *count += 1;
         if is_urgent || examples.len() < number("EXAMPLES", 3) {
@@ -125,6 +128,7 @@ impl Report {
     }
 
     fn join(&mut self, other: Self) {
+        self.rules += other.rules;
         for (right, more) in self.right.iter_mut().zip(other.right) {
             *right += more;
         }
@@ -139,14 +143,16 @@ impl Report {
         }
     }
 
-    fn count(&self, what: &str) -> usize {
-        self.counts.get(what).map_or(0, |(count, _)| *count)
+    /// How many rules have a result that starts with this.
+    fn count(&self, start: &str) -> usize {
+        let counts = self.counts.iter();
+        let counts = counts.filter(|(what, _)| what.starts_with(start));
+        counts.map(|(_, (count, _))| count).sum()
     }
 
     fn check(&self) {
-        for mistake in [MISTAKE, KNOWN_MISTAKE, KNOWN_FOR_SP, NO_CHOICE, UNEXPECTED] {
-            assert_eq!(self.count(mistake), 0, "{mistake}");
-        }
+        let failures: Vec<_> = self.counts.keys().filter(|what| is_failure(what)).collect();
+        assert!(failures.is_empty(), "{failures:?}");
         assert!(self.count("proved, and right") > 0 && self.count("wrong for both") > 0);
     }
 
@@ -160,6 +166,14 @@ impl Report {
     }
 }
 
+/// Whether the test fails if this happens once. Without an answer of the prover, the
+/// test shows nothing about a rule.
+fn is_failure(what: &str) -> bool {
+    let failures = ["PROVED", "unknown", NO_ANSWER, NO_CHOICE, UNEXPECTED];
+    failures.iter().any(|start| what.starts_with(start))
+}
+
+const NO_ANSWER: &str = "no answer";
 /// The generated compiler would really make this choice. If the rule is wrong with it,
 /// then the test says so too.
 const UNEXPECTED: &str = "the generator allows a choice of registers that cannot be right";
@@ -181,6 +195,7 @@ fn compare(
     right: usize,
     report: &mut Report,
 ) {
+    report.rules += 1;
     let text = program.rule(term, domain);
     let set = match RuleSet::parse(cpu.model, &text) {
         Ok(set) => set,
@@ -192,6 +207,9 @@ fn compare(
     let rule = &set.rules[0];
     let start = Instant::now();
     let runs = Runs::new(cpu, rule);
+    // Otherwise, a wrong program could count as impossible.
+    let stays_together = runs.compiler.stays_together();
+    assert_eq!(stays_together, rule.is_pseudo(cpu.model), "{text}");
     let truth = truth(&runs, program, term, domain);
     if let Some(assignment) = &*runs.unexpected.borrow() {
         let choice = show_all(assignment);
@@ -256,7 +274,12 @@ fn compare(
                 Truth::Right => "right".into(),
                 Truth::WrongIfSeparate(mistake) | Truth::Wrong(mistake) => mistake,
             };
-            report.add(format!("no answer: {error}"), || format!("{text}\n{truth}"));
+            // Such a rule does nothing, whether it is wrong or not.
+            let what = match error == NEVER {
+                true => error,
+                false => format!("{NO_ANSWER}: {error}"),
+            };
+            report.add(what, || format!("{text}\n{truth}"));
         }
     }
 }
@@ -360,6 +383,8 @@ fn short_list() -> Size {
         pairs: vec![
             [vec!["mov", "sub"], vec!["acc_ab"]],
             [vec!["ign_sp"], vec!["cmp_sp"]],
+            // Here `$t` can be in the register of an operand that the first one reads.
+            [vec!["sub_da"], vec!["mov"]],
         ],
         ..Size::all()
     }
@@ -367,7 +392,44 @@ fn short_list() -> Size {
 
 #[test]
 fn some_short_rules() {
-    run(&short_list(), Domains::One, 1, 10).check();
+    let report = run(&short_list(), Domains::One, 1, 10);
+    report.check();
+    // These do not depend on which right rules the prover was asked about. If a change
+    // of the list or of the choices is on purpose, correct them here.
+    let kinds = ["refused by the rule check", "wrong for both", "unsupported"];
+    let counts = kinds.map(|kind| (kind, report.count(kind)));
+    let expected = [2_146, 2_223, 16];
+    assert_eq!(counts, [0, 1, 2].map(|kind| (kinds[kind], expected[kind])));
+    assert_eq!(report.right[0], 1_750);
+    // So nothing else happened.
+    assert_eq!(report.rules, 6_135);
+}
+
+/// If an operand is in the stack pointer already, the generated compiler lets the result
+/// replace it there, although the instruction still reads the stack pointer.
+#[test]
+fn the_result_can_replace_an_operand_in_sp() {
+    let (machine, abi) = (toytiny::machine(), toytiny::abi());
+    let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
+    let sp = model.abi.registers.stack_pointer;
+    // Whether both operands can be `sp`, for an operand with this distance from it.
+    let is_possible = |old: &str, distance: u32| {
+        let text = format!("select it\n  (copy {old})\n  IGN_SP rd={old} -> $dst ra=sp");
+        let set = RuleSet::parse(&model, &text).expect("the rule check accepts it");
+        let compiler = Compiler::new(&model, &set.rules[0]);
+        assert!(compiler.keeps_sp);
+        let value = |place: &Place| match place {
+            Place::Fixed(_) => 0x1000,
+            Place::Virtual(_) => 0x1000 + distance,
+        };
+        let both = |every: &mut Every| {
+            let chosen = compiler.separate(&[0], 0, value, every)?;
+            (chosen == [Some(sp), Some(sp)]).then_some(())
+        };
+        Every::first(both).is_some()
+    };
+    assert!(is_possible("$a", 0) && is_possible("sp", 0));
+    assert!(!is_possible("$a", 4));
 }
 
 /// Each of these rules is wrong for one reason only. The short list and the choices of
@@ -377,17 +439,24 @@ fn former_mistakes_are_wrong() {
     // The prover once called these proved.
     let former = [
         // It counted the old value of r2 as needed until the end, also where the
-        // second instruction replaces it.
+        // second instruction replaces it. Wrong if `$t` and `$a` are one register.
         "(and (sub (add sp r2) $a) 3) -> r2\n  MOV rd=$t ra=r2\n  ACC_AB rd=sp -> r2 ra=$a rb=$t",
-        // It counted a fixed register as in use after its last use.
+        // It counted a fixed register as in use after its last use. Wrong if `$a` is in
+        // `r1`, which is free after the copy to `$dst`.
         "(and (sub (add r1 $b) $a) 3)\n  ACC_A1 rd=r1 -> $dst ra=$a rb=$b",
-        // One value in two registers (Q180).
+        // One value in two registers (Q180). Wrong if only `ra` is in `r1`, which `rb`
+        // cannot name.
         "(and $a 3)\n  NAR_AB rd=$dst ra=$a rb=$a",
-        // It did not ask about new registers for one instruction.
+        // The same if the first operand has the smaller class. Wrong if only `rb` is in
+        // `r1`.
+        "(and $a 3)\n  NAR_BA rd=$dst ra=$a rb=$a",
+        // It did not ask about new registers for one instruction. Wrong if `$b` is equal
+        // to `sp` and uses the copy of it in `r1`.
         "(and (sub $a $b) 3) -> r1\n  IGN_DB rd=sp -> r1 ra=$a rb=$b",
     ];
     are_wrong(&short_list(), Domain::All, true, &former);
-    // Only if the generator lets `$dst` replace the `sp` that `ra` reads.
+    // Only if the generator lets `$dst` replace the `sp` that `ra` reads. Wrong if `$t`
+    // is in `r1`, which has an equal value.
     let replaced = "(add (and $a 3) (and r1 0))\n  IGN_SP rd=sp -> $t ra=sp\n  \
                     CMP_SP rd=$a -> $dst ra=sp rb=$t";
     are_wrong(&short_list(), Domain::All, false, &[replaced]);
@@ -397,6 +466,14 @@ fn former_mistakes_are_wrong() {
         pairs: vec![[vec!["sub_a1"], vec!["mov"]]],
         fixed: 2,
         ..Size::all()
+    };
+    are_wrong(&size, Domain::Different("$a", "r1"), true, &[moved]);
+    // The same, but both instructions write the flag, and nobody reads it.
+    let moved = "FLG_A1 rd=r2 ra=$a rb=$b\n  FLG_A1 rd=$u ra=r1 rb=r1";
+    let size = Size {
+        pairs: vec![[vec!["flg_a1"], vec!["flg_a1"]]],
+        odd: 2,
+        ..size
     };
     are_wrong(&size, Domain::Different("$a", "r1"), true, &[moved]);
 }
@@ -420,6 +497,10 @@ fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]
             runs.compiler.keeps_sp = keeps_sp;
             let truth = truth(&runs, &program, term, domain);
             assert!(matches!(truth, Truth::Wrong(_)), "{text}");
+            if keeps_sp {
+                let answer = prover::prove(&model, &set.rules[0], LIMIT);
+                assert!(matches!(answer, Ok(Answer::Wrong(_))), "{text}\n{answer:?}");
+            }
             wanted.remove(index);
         });
     });

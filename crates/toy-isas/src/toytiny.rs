@@ -16,6 +16,7 @@
 //!
 //! The first bit of `rd`, `ra` and `rb` is 0, so they name `r0` to `r3`. Only those of
 //! `ign_sp` and `cmp_sp` can also name `sp` and `lr`, but not `r0` and `r1`.
+//! `flg_a1` also writes a flag, for two results in one register that nobody reads.
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
@@ -27,7 +28,7 @@ use isa_spec::{
         fixed_register, read_fixed_register, read_register_field, register_field, select, sub,
         zero_extend,
     },
-    isa_specification::{Instruction, InstructionField, Predicate, c},
+    isa_specification::{ArchitecturalRegister, Instruction, InstructionField, Predicate, c},
     machine::Machine,
     syntax::Operand,
 };
@@ -35,6 +36,8 @@ use isa_spec::{
 use crate::common::{self, *};
 
 const FP: Register = Register(3);
+/// One bit. No instruction reads it.
+const FLAG: Register = Register(5);
 const SP: Register = Register(6);
 const LR: Register = Register(7);
 const PC: Pc = Pc {
@@ -66,6 +69,10 @@ pub enum Kind {
     Distinct,
     /// `rd = ra - rb`, where `rb` can only be `r2` or `r3`.
     Narrow,
+    /// The same, where `ra` can only be `r2` or `r3`.
+    NarrowFirst,
+    /// `rd = ra - rb`, and [`FLAG`] says whether `ra` and `rb` hold the same number.
+    WritesFlag,
     /// `rd = rd + rb - ra`
     Accumulate,
     /// `rd = ra - rb`, but it also reads the old value of `rd`.
@@ -85,7 +92,7 @@ pub enum Kind {
 
 /// The instructions that do something else for certain registers. There, the result
 /// is the last operand, and not what [`Kind`] says, except for [`Kind::ComparesSp`].
-pub const ODD: [(&str, Kind, When); 25] = [
+pub const ODD: [(&str, Kind, When); 27] = [
     ("sub", Kind::Plain, When::Never),
     ("sub_ab", Kind::Plain, When::Same("ra", "rb")),
     ("sub_da", Kind::Plain, When::Same("rd", "ra")),
@@ -111,6 +118,8 @@ pub const ODD: [(&str, Kind, When); 25] = [
     ("acr_da", Kind::AccumulateR1, When::Same("rd", "ra")),
     ("wr1_ab", Kind::WritesR1, When::Same("ra", "rb")),
     ("wr1_a1", Kind::WritesR1, When::IsR1("ra")),
+    ("nar_ba", Kind::NarrowFirst, When::Same("ra", "rb")),
+    ("flg_a1", Kind::WritesFlag, When::IsR1("ra")),
 ];
 
 /// The lowest two bits of a register.
@@ -140,12 +149,17 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
     let source = |name| operand(name, "0", true, false);
     let destination = |read| operand("rd", "0", read, true);
     let none = || zeros(width.into());
+    let narrow = |name| operand(name, "01", true, false);
+    let a = match kind {
+        Kind::NarrowFirst => narrow("ra"),
+        _ => source("ra"),
+    };
     let b = match kind {
-        Kind::Narrow => operand("rb", "01", true, false),
+        Kind::Narrow => narrow("rb"),
         _ => source("rb"),
     };
     let (rd, rb, usual, last) = match kind {
-        Kind::Plain | Kind::Distinct | Kind::Narrow => {
+        Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::NarrowFirst | Kind::WritesFlag => {
             (destination(false), b, sub(read("ra"), read("rb")), "rb")
         }
         Kind::Accumulate => {
@@ -192,7 +206,7 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
         _ => register_field("rd"),
     };
     let opcode = InstructionField::constant(&format!("{number:05b}"));
-    let mut fields = [c("00"), opcode, rd, source("ra"), rb];
+    let mut fields = [c("00"), opcode, rd, a, rb];
     if let Kind::NamesSp | Kind::ComparesSp = kind {
         fields[3] = register_operand("ra", width.into(), true, false);
         // Those have the numbers 2, 3, 6 and 7.
@@ -200,7 +214,13 @@ fn odd(number: usize, (name, kind, when): (&str, Kind, When)) -> Instruction {
             field.pattern.bits[1] = c("1").pattern.bits[0].clone();
         }
     }
-    let mut instruction = instruction(name, fields, [Effect::write_register(register, value)]);
+    let mut effects = vec![Effect::write_register(register, value)];
+    if let Kind::WritesFlag = kind {
+        let flag = fixed_register(FLAG, width);
+        let is_equal = equal(read("ra"), read("rb"));
+        effects.push(Effect::write_register(flag, is_equal));
+    }
+    let mut instruction = instruction(name, fields, effects);
     if let Kind::Distinct = kind {
         let field_names = vec!["rd".into(), "ra".into()];
         instruction.forms[0].when = Predicate::FieldsDiffer { field_names };
@@ -242,9 +262,17 @@ fn instructions() -> Vec<Instruction> {
     all
 }
 
+fn flag() -> ArchitecturalRegister {
+    ArchitecturalRegister {
+        width: 1,
+        ..gpr(FLAG, ID_WIDTH)
+    }
+}
+
 pub fn machine() -> Machine {
     let mut registers = gprs(4, ID_WIDTH);
     registers.extend([SP, LR].map(|register| gpr(register, ID_WIDTH)));
+    registers.push(flag());
     let isa = isa(registers, instructions(), gpr(SP, ID_WIDTH), PC);
     let r = Operand::register;
     let mut syntax: Vec<_> = ODD
@@ -270,6 +298,7 @@ pub fn abi() -> Abi {
     let others = vec![
         role("sp", sp, Preservation::Reserved),
         role("lr", lr, Preservation::Caller),
+        role("flag", flag(), Preservation::Caller),
     ];
     let purposes = Purposes {
         sp,

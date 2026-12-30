@@ -135,9 +135,13 @@ impl Line {
             return Term::Low(boxed(self.b.or(Some(self.a))));
         }
         Term::Low(Box::new(match self.kind {
-            Kind::Plain | Kind::Distinct | Kind::Narrow | Kind::Ignore | Kind::WritesR1 => {
-                Term::Sub(a(), boxed(self.b))
-            }
+            Kind::Plain
+            | Kind::Distinct
+            | Kind::Narrow
+            | Kind::NarrowFirst
+            | Kind::WritesFlag
+            | Kind::Ignore
+            | Kind::WritesR1 => Term::Sub(a(), boxed(self.b)),
             Kind::Accumulate => Term::Sub(Box::new(Term::Add(old(), boxed(self.b))), a()),
             Kind::NamesSp | Kind::ComparesSp => *old(),
             Kind::ReadsR1 => Term::Sub(a(), boxed(Some("r1"))),

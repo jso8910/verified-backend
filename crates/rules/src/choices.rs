@@ -1,7 +1,7 @@
 //! Every choice of registers that the compiler may make for a rule, as
 //! `docs/register-choices.md` describes it.
 //!
-//! The random tester and the exhaustive test of the prover follow this file. They
+//! The exhaustive test of the prover follows this file, and the random tester will. They
 //! look for mistakes of the prover. So this file must not use [`crate::registers`],
 //! which the prover relies on, and nobody may copy anything from there to here.
 //! Where the two disagree, one of them is wrong about LLVM.
@@ -141,18 +141,6 @@ impl<'r> Instruction<'r> {
         operands.flatten().cloned().chain(implicit)
     }
 
-    /// Whether it must stay behind an earlier instruction.
-    fn depends_on(&self, earlier: &Self) -> bool {
-        let shares_a_place = self
-            .places()
-            .any(|place| earlier.writes(&place) || earlier.reads(&place) && self.writes(&place));
-        let shares_memory = match (self.memory, earlier.memory) {
-            (Some(ours), Some(theirs)) => ours || theirs,
-            _ => false,
-        };
-        shares_a_place || shares_memory || self.jumps
-    }
-
     /// Whether the ISA allows this register for an operand beside those chosen.
     fn allows(&self, chosen: &Chosen, operand: usize, register: ArchitecturalRegister) -> bool {
         self.distinct.iter().all(|&[a, b]| {
@@ -164,6 +152,13 @@ impl<'r> Instruction<'r> {
             chosen[other] != Some(register)
         })
     }
+}
+
+/// Whether two operands that read the same value can be in these registers. Copy
+/// propagation replaces the register of both, unless only one of them can name the new
+/// one. Which operand comes first does not matter.
+fn can_be_together([a, b]: [(&RegisterOperand, ArchitecturalRegister); 2]) -> bool {
+    a.1 == b.1 || !a.0.class.contains(&b.1) || !b.0.class.contains(&a.1)
 }
 
 fn uses(registers: &[ArchitecturalRegister], place: &Place) -> bool {
@@ -280,6 +275,32 @@ impl<'r> Compiler<'r> {
         self.steps.iter().any(|step| step.jumps) || self.steps.iter().enumerate().any(is_passed)
     }
 
+    /// Whether an instruction must stay behind an earlier one.
+    fn depends_on(&self, index: usize, earlier: usize) -> bool {
+        let [ours, theirs] = [index, earlier].map(|index| &self.steps[index]);
+        let shares_a_place = ours.places().any(|place| {
+            let writes_both = ours.writes(&place) && theirs.writes(&place);
+            ours.reads(&place) && theirs.writes(&place)
+                || ours.writes(&place) && theirs.reads(&place)
+                || writes_both && [index, earlier].iter().any(|i| self.is_used(&place, *i))
+        });
+        let shares_memory = match (ours.memory, theirs.memory) {
+            (Some(ours), Some(theirs)) => ours || theirs,
+            _ => false,
+        };
+        shares_a_place || shares_memory || ours.jumps
+    }
+
+    /// Whether anything needs what an instruction writes to this place. LLVM marks the
+    /// other results as dead, and keeps no order between two dead ones in the same
+    /// register (`ScheduleDAGInstrs::addPhysRegDeps`).
+    fn is_used(&self, place: &Place, writer: usize) -> bool {
+        match place {
+            Place::Fixed(register) => self.is_read_first(*register, writer + 1..self.steps.len()),
+            Place::Virtual(_) => true,
+        }
+    }
+
     /// An order in which the instructions can run.
     pub fn order(&self, pick: &mut impl Pick) -> Vec<usize> {
         let mut order = vec![];
@@ -287,7 +308,7 @@ impl<'r> Compiler<'r> {
         while !left.is_empty() {
             let is_ready = |index: usize| {
                 let mut earlier = left.iter().take_while(|other| **other < index);
-                !earlier.any(|other| self.steps[index].depends_on(&self.steps[*other]))
+                !earlier.any(|other| self.depends_on(index, *other))
             };
             let ready: Vec<_> = left.iter().copied().filter(|i| is_ready(*i)).collect();
             let next = match ready[..] {
@@ -308,11 +329,20 @@ impl<'r> Compiler<'r> {
         order: &[usize],
         position: usize,
     ) -> bool {
+        let later = order[position + 1..].iter().copied();
+        !self.steps[order[position]].writes(&Place::Fixed(register))
+            && self.is_read_first(register, later)
+    }
+
+    /// Whether these instructions, or the end of the rule, need what is in the register
+    /// before them.
+    fn is_read_first(
+        &self,
+        register: ArchitecturalRegister,
+        steps: impl IntoIterator<Item = usize>,
+    ) -> bool {
         let place = Place::Fixed(register);
-        if self.steps[order[position]].writes(&place) {
-            return false;
-        }
-        for &index in &order[position + 1..] {
+        for index in steps {
             if self.steps[index].reads(&place) {
                 return true;
             }
@@ -368,12 +398,20 @@ impl<'r> Compiler<'r> {
             let register = match output {
                 Place::Fixed(register) => *register,
                 Place::Virtual(_) => {
+                    // If the operand is in the stack pointer already, the copy changes
+                    // nothing there, and the generated compiler allows it.
+                    let is_there = |r| match input {
+                        Place::Fixed(register) => *register == r,
+                        Place::Virtual(_) => {
+                            self.can_be_read(input, r) && holds(&held, r) == Some(value(input))
+                        }
+                    };
                     let mut class = operand.class.clone();
                     class.retain(|r| {
                         self.can_be_written(output, *r)
                             && !is_needed(*r)
                             && (!step.needs_in_place(*r)
-                                || *r == self.stack_pointer && !self.keeps_sp)
+                                || *r == self.stack_pointer && (!self.keeps_sp || is_there(*r)))
                             && !written.contains(r)
                             && step.allows(&chosen, index, *r)
                     });
@@ -393,10 +431,6 @@ impl<'r> Compiler<'r> {
             let register = match input {
                 Place::Fixed(register) => *register,
                 Place::Virtual(_) => {
-                    let earlier = step.registers().take(index);
-                    let mut same = earlier.filter(|(_, o)| o.input == Some(input));
-                    let same = same.find(|(_, o)| o.output.is_none());
-                    let same = same.and_then(|(index, _)| chosen[index]);
                     let mut class = operand.class.clone();
                     class.retain(|r| {
                         let is_right = match holds(&held, *r) {
@@ -408,20 +442,16 @@ impl<'r> Compiler<'r> {
                             .filter(|(_, o)| o.output.is_none() && o.input == Some(input));
                         is_right
                             && step.allows(&chosen, index, *r)
-                            && (self.same_name != SameName::OneRegister
-                                || others.all(|(_, o)| o.class.contains(r)))
+                            && others.all(|(other, o)| match self.same_name {
+                                SameName::OneRegister => {
+                                    o.class.contains(r) && chosen[other].is_none_or(|c| c == *r)
+                                }
+                                SameName::TwoForTwoClasses => chosen[other]
+                                    .is_none_or(|c| can_be_together([(operand, *r), (o, c)])),
+                                SameName::TwoRegisters => true,
+                            })
                     });
-                    match same {
-                        // Otherwise the classes differ, and copy propagation can
-                        // have replaced only one of the two.
-                        Some(same)
-                            if class.contains(&same)
-                                && self.same_name != SameName::TwoRegisters =>
-                        {
-                            same
-                        }
-                        _ => self.pick(class, &held, pick)?,
-                    }
+                    self.pick(class, &held, pick)?
                 }
             };
             chosen[index] = Some(register);
