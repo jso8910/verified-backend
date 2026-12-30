@@ -183,6 +183,8 @@ quotient_again (2.05 s): proved with whole numbers in 0.03 s, after 2.01 s with 
 
 The second one replaces `(divu $a $b)` by `(divu (sub $a (remu $a $b)) $b)`.
 
+**No rule that we have needs whole numbers so far.** On 29 December 2026, they were tried on `clmul` of OpenRISC, the only hand-written rule that bits leave open after 60 seconds, and on the changed rules of five ISAs that bits had left open after 5. They refused all of them, so none became proved, and the attempt took no measurable time. Nearly all refusals name `Xor` (`clmul`), `Select` (signed division, conditional instructions) or bits from the middle or the top (the upper half of a product, encodings of constants).
+
 ### What needs care
 
 | Subject | Why |
