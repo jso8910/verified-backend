@@ -111,7 +111,7 @@ impl Report {
     fn add(&mut self, what: impl Into<String>, example: impl FnOnce() -> String) {
         let (count, examples) = self.counts.entry(what.into()).or_default();
         *count += 1;
-        if examples.len() < 3 {
+        if examples.len() < number("EXAMPLES", 3) {
             examples.push(example());
         }
     }
@@ -125,7 +125,7 @@ impl Report {
             let ours = self.counts.entry(what).or_default();
             ours.0 += count;
             ours.1.extend(examples);
-            ours.1.truncate(3);
+            ours.1.truncate(number("EXAMPLES", 3));
         }
     }
 
