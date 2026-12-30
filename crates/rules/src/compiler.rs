@@ -9,7 +9,10 @@
 //! the program that no pattern looks into is always such a register, so a tree
 //! with the operations of a rule's pattern stands for every program that has
 //! them.
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use isa_spec::{
     instruction_semantics::{Expr, bool_const, constant, equal as same, extract},
@@ -28,6 +31,7 @@ use crate::{
     paths::{Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
     registers::{Overlap, Registers},
+    stack_pointer::StackPointer,
 };
 
 const ADD: Operation = Operation::Binary(Binary::Add);
@@ -239,6 +243,9 @@ pub struct Answer {
     pub undecided: Vec<Undecided>,
     /// Whether it needs a branch around a copy.
     pub uses_branch: bool,
+    /// Rules that match, but nobody knows whether they may move the stack pointer. So the
+    /// compiler does not use them for that.
+    pub unanswered: BTreeSet<usize>,
     /// Whether some of `failed` are about the replacement of a rewrite. The
     /// compiler can still find another way then, which the list does not accept.
     pub is_rewrite_wrong: bool,
@@ -1362,6 +1369,11 @@ impl Selector<'_> {
             }
             let sp = Register::Physical(model.abi.registers.stack_pointer);
             if result == Some(sp) && !prepared.rule.may_move_sp()? {
+                if prepared.rule.moves_sp == Some(StackPointer::Unknown)
+                    && !prepared.matches(root)?.is_empty()
+                {
+                    self.answer.unanswered.insert(index);
+                }
                 continue;
             }
             for found in prepared.matches(root)? {

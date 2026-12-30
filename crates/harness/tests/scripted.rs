@@ -22,6 +22,8 @@ use rules::{
 use serde_json::{Value, json};
 
 mod common;
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 use common::{LIMIT, folder, model, model_within};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
@@ -197,10 +199,7 @@ fn log(folder: &Path) -> PathBuf {
 
 /// The rules that the scripted agents know. The real ones have to find their own.
 fn known(model: &TargetModel) -> Vec<(String, rules::Rule)> {
-    let file = format!("tests/unproved-rules/{}.rules", model.machine.name);
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(file);
+    let file = hand_written::rule_file(&model.machine.name);
     RuleSet::split(model, &fs::read_to_string(file).unwrap()).unwrap()
 }
 

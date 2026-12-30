@@ -49,7 +49,7 @@ pub struct Marked<'m> {
 
 impl<'m> Marked<'m> {
     /// Reads the only rule in a text, and asks about the stack pointer. Without an answer
-    /// in time, the rule counts as one that may not move it.
+    /// in time, [`Rule::moves_sp`] says so, and the compiler treats that like a no.
     pub fn new(model: &'m TargetModel<'m>, text: &str, limit: Duration) -> Result<Self, NotProved> {
         Self::with(model, text, |rule| {
             let answer = prover::stack_pointer(model, rule, None, limit)?;
@@ -67,8 +67,7 @@ impl<'m> Marked<'m> {
         let [mut rule] = <[Rule; 1]>::try_from(rules)
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
         let stack_pointer = no_crash(|| ask(&rule)).map_err(not_proved)?;
-        let moves_sp = prover::moves_sp(model, &rule, stack_pointer.as_ref());
-        rule.moves_sp = Some(moves_sp.unwrap_or(false));
+        rule.moves_sp = Some(prover::moves_sp(model, &rule, stack_pointer.as_ref()));
         Ok(Self {
             model,
             text: text.into(),
@@ -556,7 +555,10 @@ fn exchange<T>(
 mod tests {
     use std::cell::RefCell;
 
-    use rules::test::{Failure, Inputs, Notice};
+    use rules::{
+        stack_pointer::StackPointer,
+        test::{Failure, Inputs, Notice},
+    };
 
     use super::*;
     use crate::{
@@ -648,25 +650,30 @@ mod tests {
         let model = model("toymin");
         let mark = |answer: Result<Option<Answer>, String>| Marked::with(model, TWICE, |_| answer);
         let text = || "text".to_owned();
-        for (answer, may_move, is_late, start) in [
-            (None, false, false, None),
-            (Some(Answer::Proved), true, false, None),
-            (Some(Answer::Wrong(text())), false, false, Some("no: ")),
+        for (answer, moves_sp, is_late, start) in [
+            (None, StackPointer::MustNot, false, None),
+            (Some(Answer::Proved), StackPointer::May, false, None),
+            (
+                Some(Answer::Wrong(text())),
+                StackPointer::MustNot,
+                false,
+                Some("no: "),
+            ),
             (
                 Some(Answer::Unsupported(text())),
-                false,
+                StackPointer::MustNot,
                 false,
                 Some("no: "),
             ),
             (
                 Some(Answer::Unknown(text())),
-                false,
+                StackPointer::Unknown,
                 true,
                 Some("no answer in time: "),
             ),
         ] {
             let marked = mark(Ok(answer)).ok().unwrap();
-            assert_eq!(marked.rule().moves_sp, Some(may_move));
+            assert_eq!(marked.rule().moves_sp, Some(moves_sp));
             assert_eq!(marked.is_late(), is_late);
             let shown = marked.stack_pointer();
             assert_eq!(shown.is_some(), start.is_some(), "{shown:?}");
@@ -690,7 +697,7 @@ mod tests {
         let once = Marked::with(model, ADD, |_| Ok(None)).ok().unwrap();
         assert_eq!(
             (once.rule().moves_sp, once.stack_pointer()),
-            (Some(true), None)
+            (Some(StackPointer::May), None)
         );
     }
 
@@ -735,7 +742,7 @@ mod tests {
             assert!(
                 marked
                     .iter()
-                    .all(|marked| marked.rule().moves_sp == Some(true))
+                    .all(|marked| marked.rule().moves_sp == Some(StackPointer::May))
             );
         }
         let (rules, limits) = try_until(5, None);
@@ -759,7 +766,7 @@ mod tests {
         let model = model("toymin");
         let rule = proved(model, ADD);
         let mut expected = RuleSet::parse(model, ADD).unwrap().rules.remove(0);
-        expected.moves_sp = Some(true);
+        expected.moves_sp = Some(StackPointer::May);
         assert_eq!((&*rule.0.text, rule.0.rule()), (ADD, &expected));
 
         let answer = |text: &str, limit| {

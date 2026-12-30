@@ -3,6 +3,9 @@
 pub mod listed;
 pub mod results;
 
+#[path = "../../../../tests/hand_written.rs"]
+pub mod hand_written;
+
 use std::{
     fmt::{self, Display, Formatter},
     time::{Duration, Instant},
@@ -235,7 +238,7 @@ pub fn is_refused_by_tester(model: &TargetModel, rule: &Rule, runs: usize) -> Re
 #[track_caller]
 pub fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
-    prover::mark(model, &mut rules, LIMIT).unwrap();
+    prover::mark_all(model, &mut rules, LIMIT).unwrap();
     rules
 }
 

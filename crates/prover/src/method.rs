@@ -26,6 +26,20 @@ pub struct Times {
     pub whole_numbers: Option<Duration>,
 }
 
+impl Times {
+    /// What a proof with these times needs: whole numbers if they answered any
+    /// question, and otherwise bits. `None` if the solver was not needed.
+    ///
+    /// Only for a proof. Without one, both can have tried in vain.
+    pub fn method(&self) -> Option<Method> {
+        match (self.bits, self.whole_numbers) {
+            (_, Some(_)) => Some(Method::WholeNumbers),
+            (Some(_), None) => Some(Method::Bits),
+            (None, None) => None,
+        }
+    }
+}
+
 /// What worked, and how long each took. Nothing if the solver was not needed.
 impl fmt::Display for Times {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -209,13 +223,19 @@ mod tests {
     #[test]
     fn times_are_shown() {
         let [bits, whole_numbers] = [1500, 20].map(|ms| Some(Duration::from_millis(ms)));
-        for (bits, whole_numbers, text) in [
-            (None, None, ""),
-            (bits, None, " with bits in 1.50 s"),
-            (None, whole_numbers, " with whole numbers in 0.02 s"),
+        for (bits, whole_numbers, method, text) in [
+            (None, None, None, ""),
+            (bits, None, Some(Method::Bits), " with bits in 1.50 s"),
+            (
+                None,
+                whole_numbers,
+                Some(Method::WholeNumbers),
+                " with whole numbers in 0.02 s",
+            ),
             (
                 bits,
                 whole_numbers,
+                Some(Method::WholeNumbers),
                 " with whole numbers in 0.02 s, after 1.50 s with bits",
             ),
         ] {
@@ -223,7 +243,7 @@ mod tests {
                 bits,
                 whole_numbers,
             };
-            assert_eq!(times.to_string(), text);
+            assert_eq!((times.method(), &*times.to_string()), (method, text));
         }
     }
 }

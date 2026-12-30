@@ -949,6 +949,7 @@ impl<'a> Review<'a> {
             return (State::Open, self.only_some(*operation));
         }
         let mut uses_branch = false;
+        let mut unanswered = BTreeSet::new();
         // A required entry that is not decided counts as open. For an optional one,
         // something else can still be an error.
         let mut why_undecided = None;
@@ -972,6 +973,7 @@ impl<'a> Review<'a> {
         let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
             let answer = answer?;
             uses_branch |= answer.uses_branch;
+            unanswered.extend(answer.unanswered.iter().copied());
             is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
@@ -1002,7 +1004,15 @@ impl<'a> Review<'a> {
             let mut programs = need.programs().into_iter();
             programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
         };
-        if let Err(problem) = result {
+        if let Err(mut problem) = result {
+            for (_, rule) in self.rules().filter(|(index, _)| unanswered.contains(index)) {
+                problem += &format!(
+                    ". The rule `{}` matches, but the prover has no answer whether it may move the \
+                     stack pointer, for example because its time ran out. So the compiler does not \
+                     use it here",
+                    rule.name
+                );
+            }
             return (bad, Some(problem));
         }
         // The compiler tries no other rule after a rewrite.
@@ -1595,6 +1605,11 @@ fn values_of(constants: &[String], example: &Constants) -> Option<String> {
     (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
 }
 
+// Stored proofs depend on this file. It must not change when the rules move.
+#[cfg(test)]
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1619,11 +1634,11 @@ mod tests {
     fn needed_rules_do_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
         }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
@@ -1653,11 +1668,11 @@ mod tests {
     fn a_decided_list_does_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
         }
         let list = WorkList::decided(&model, &rules).unwrap();
         assert_eq!(list.errors().count(), 0);

@@ -79,7 +79,7 @@ After LLVM has chosen registers, a rule often cannot get another one. So these e
 |---|---|
 | A copy of any register that LLVM allocates. If they are special registers of their own, also a copy of the frame pointer and of the return address. | None |
 | A copy of the stack pointer, and one to it | None between it and the frame pointer. For all others, the rule itself [limits the choice](instruction-selection.md#applying-rules). |
-| Moving the stack pointer by its alignment, down and up. Other distances can take several steps. If a call pushes less than the alignment, as on Lanai, also by the rest of it: this is the first step of a function and the last. | None |
+| Moving the stack pointer by its alignment, down and up. Other distances can take several steps. If a call pushes less than the alignment, as on Lanai, also by the rest of it: this is the first step of a function and the last. A rule counts only if [it may move the stack pointer](prover.md#the-stack-pointer-between-two-instructions). If there is no answer about that, for example because the time ran out, the entry stays open and says so. | None |
 | Storing and loading a register near the stack pointer or the frame pointer, for every offset that saved registers and the compiler's own slots can have, without [arguments of calls](#what-it-does-not-decide) | None |
 | The same for the return address, near the stack pointer | One |
 | An address, and every load and store, at any distance from both | As many as they need |

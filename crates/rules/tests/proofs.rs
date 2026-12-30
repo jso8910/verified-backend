@@ -25,7 +25,7 @@ use rules::{
     Action, Place, RESULT, Rule, RuleSet,
     operation::{OPERATIONS, Operation},
     registers::Registers,
-    stack_pointer,
+    stack_pointer::{self, StackPointer},
     test::{
         About, Failure, INSERTED_AS_ONE, INSERTED_SEPARATELY, Inputs, Notice, Part, test,
         test_within,
@@ -1069,7 +1069,8 @@ fn the_result_decides_where_another_value_is() {
         let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
         let decision = decide(&model, rule, None, LIMIT).unwrap();
         assert_eq!(decision.answer, Answer::Proved, "{text}");
-        decision.stack_pointer.map(|(answer, times)| {
+        decision.stack_pointer.map(|asked| {
+            let (answer, times) = asked.unwrap();
             // Random inputs alone never say yes.
             assert_eq!(answer == Answer::Proved, times.bits.is_some(), "{text}");
             answer
@@ -1197,7 +1198,8 @@ fn a_result_stays_out_of_a_stack_pointer_that_an_operand_reads() {
     passes(arm(true), &combined("$t rn=$w\n MOV_R rd=$dst rm=$t"));
 }
 
-/// Whether a result may be in the stack pointer is never a guess.
+/// Whether a result may be in the stack pointer is never a guess. A missing answer is
+/// different from a proved "no".
 #[test]
 fn a_mark_needs_an_answer() {
     let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
@@ -1215,11 +1217,32 @@ fn a_mark_needs_an_answer() {
                 .collect::<Vec<_>>(),
         )
     };
-    assert_eq!(mark(copy, Duration::ZERO), Ok(vec![Some(true)]));
+    assert_eq!(
+        mark(copy, Duration::ZERO),
+        Ok(vec![Some(StackPointer::May)])
+    );
     let both = [copy, eq].concat();
-    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(true); 2]));
-    let error = mark(&both, Duration::ZERO).unwrap_err();
-    assert!(error.contains("is_equal: it is not known"), "{error}");
+    assert_eq!(mark(&both, LIMIT), Ok(vec![Some(StackPointer::May); 2]));
+    let late = [StackPointer::May, StackPointer::Unknown].map(Some);
+    assert_eq!(mark(&both, Duration::ZERO), Ok(late.to_vec()));
+
+    // `mark_all` does not accept that. It asks again, but only about what is missing.
+    let mark_all = |marks: [Option<StackPointer>; 2], limit| {
+        let mut set = RuleSet::parse(&model, &both).unwrap();
+        for (rule, mark) in set.rules.iter_mut().zip(marks) {
+            rule.moves_sp = mark;
+        }
+        prover::mark_all(&model, &mut set, limit)?;
+        Ok::<_, String>([0, 1].map(|index: usize| set.rules[index].moves_sp))
+    };
+    let may = [Some(StackPointer::May); 2];
+    let known = [StackPointer::MustNot, StackPointer::May].map(Some);
+    for missing in [late, [None; 2]] {
+        assert_eq!(mark_all(missing, LIMIT), Ok(may));
+        let error = mark_all(missing, Duration::ZERO).unwrap_err();
+        assert!(error.ends_with("within 0ns: is_equal"), "{error}");
+    }
+    assert_eq!(mark_all(known, Duration::ZERO), Ok(known));
 
     // If the prover cannot describe the rule, its result is never there.
     let (mut machine, abi) = toymin();
@@ -1238,7 +1261,7 @@ fn a_mark_needs_an_answer() {
         "{there:?}"
     );
     prover::mark(&model, &mut set, LIMIT).unwrap();
-    assert_eq!(set.rules[0].moves_sp, Some(false));
+    assert_eq!(set.rules[0].moves_sp, Some(StackPointer::MustNot));
 }
 
 /// Which rules the question is about, and that only `$dst` is put in the stack pointer.
@@ -1260,7 +1283,7 @@ fn the_question_is_about_the_result() {
     let answer = ask(&sum);
     assert!(matches!(answer, Ok(Some(Answer::Wrong(_)))), "{answer:?}");
     // The answer is there already. That `$a` can be in the stack pointer is no question.
-    sum.moves_sp = Some(false);
+    sum.moves_sp = Some(StackPointer::MustNot);
     assert_eq!(ask(&sum), Ok(None));
     // Only the result can be there.
     let number = "select number\n (value #c)\n if c >= 0 && c <= 200\n MOV_I rd=$t imm=0\n \
@@ -1282,7 +1305,7 @@ fn the_question_is_about_the_result() {
 /// steps. Its own copies count. These are all of the hand-written rules like that.
 #[test]
 fn results_that_are_never_the_stack_pointer() {
-    let never = |(machine, abi): common::Toy, text: &str| {
+    let never_in = |(machine, abi): common::Toy, text: &str| {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let mut set = RuleSet::parse(&model, text).unwrap();
         let can_be_sp = |rule: &Rule| {
@@ -1297,7 +1320,8 @@ fn results_that_are_never_the_stack_pointer() {
         prover::mark(&model, &mut set, LIMIT).unwrap();
         let mut never = vec![];
         for (rule, before) in set.rules.iter().zip(before) {
-            let may_be_sp = rule.moves_sp.expect("every rule has a mark");
+            let may_be_sp = rule.may_move_sp().expect("every rule has a mark");
+            assert_ne!(rule.moves_sp, Some(StackPointer::Unknown), "{}", rule.name);
             assert_eq!(can_be_sp(rule), before && may_be_sp, "{}", rule.name);
             if before && !may_be_sp {
                 never.push(rule.name.clone());
@@ -1305,38 +1329,34 @@ fn results_that_are_never_the_stack_pointer() {
         }
         never.join(" ")
     };
-    macro_rules! never_of {
-        ($isa:literal, $target:expr) => {
-            never(
-                $target,
-                include_str!(concat!("../../../tests/unproved-rules/", $isa, ".rules")),
-            )
-        };
-    }
+    let never = |isa: &str, toy: common::Toy| {
+        let text = std::fs::read_to_string(common::hand_written::rule_file(isa)).unwrap();
+        never_in(toy, &text)
+    };
     let selects = "select_ltu select_leu select_gtu select_geu select_lts select_les select_gts \
                    select_ges";
     let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
     assert_eq!(
-        never_of!("arm7tdmi", arm),
+        never("arm7tdmi", arm),
         format!("add_late add_too_high_first select_product select_eq select_ne {selects}")
     );
     let toymixed = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     assert_eq!(
-        never_of!("toymixed", toymixed),
+        never("toymixed", toymixed),
         format!("select_eq_zero select_ne_zero select_eq select_ne {selects}")
     );
-    assert_eq!(never_of!("lanai", lanai()), "");
+    assert_eq!(never("lanai", lanai()), "");
     assert_eq!(
-        never_of!("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
+        never("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
         ""
     );
     assert_eq!(
-        never_of!("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
+        never("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
         ""
     );
-    assert_eq!(never_of!("toyflags", toyflags()), "");
-    assert_eq!(never_of!("toymin", toymin()), "");
-    assert_eq!(never_of!("toyshort", toyshort()), "");
+    assert_eq!(never("toyflags", toyflags()), "");
+    assert_eq!(never("toymin", toymin()), "");
+    assert_eq!(never("toyshort", toyshort()), "");
     // `$t` needs a register besides those of `$dst` or `$a`, but the instruction that
     // replaces it reads the stack pointer. So if `$dst` were there, the copy of the old
     // value would destroy what that instruction reads.
@@ -1355,7 +1375,7 @@ fn results_that_are_never_the_stack_pointer() {
           ADD_R_COND rd=$t -> $dst rn=$a rm=$b cond=eq
         ";
     let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
-    assert_eq!(never(arm, reading), "late_sp odd_add");
+    assert_eq!(never_in(arm, reading), "late_sp odd_add");
 }
 
 /// An example says which of the two ways to insert a rule failed, from random inputs and

@@ -52,7 +52,7 @@ A candidate that the solver does not decide in time is neither right nor wrong. 
 
 - the revision of `isa-spec`
 - a hash of all files here that can change the result. `crates/search/src/files.rs` lists them: `Cargo.lock`, the root `Cargo.toml`, all of `model`, `prover`, `rules`, `search`, `source-hash` and `toy-isas` without their tests, and the list of targets in `cli`. `crates/source-hash` makes the hash when the tool is built.
-- the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](decisions.md#stored-proofs) will use the same function.
+- the version of Z3, which `prover::solver_version` asks the loaded library for while the tool runs. An update of the system can change it without a new build. [Stored proofs](prover.md#stored-proofs) use the same function.
 
 `Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
 

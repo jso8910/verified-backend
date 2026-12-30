@@ -68,14 +68,8 @@ mc | mc-all | required)
         # The tests read the rules too.
         export VB_ONLY_REQUIRED=1
     fi
-    if [[ $stage != required ]]; then
-        # This one gets more rules, which only some tests use. Writing it twice would
-        # build it again each time.
-        cargo run --quiet --package cli --example test-target "$targets"
-        known=$(grep -vxF toyshort <<<"$known")
-    fi
     # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved "${only[@]}" $known
+    cargo run --quiet --package cli --example test-targets "$targets" "${only[@]}" $known
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-programs.sh

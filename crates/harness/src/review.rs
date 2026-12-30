@@ -4,6 +4,7 @@ use emit::Refusal;
 use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet,
+    stack_pointer::StackPointer,
     work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
 };
 
@@ -63,7 +64,7 @@ pub fn waiting(
     let mut set = set_of(rules);
     for (rule, marked) in set.rules.iter_mut().zip(rules) {
         if marked.is_late() {
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(StackPointer::May);
         }
     }
     let best = WorkList::decided(model, &set).map_err(no_list)?;

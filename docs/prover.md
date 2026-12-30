@@ -1,8 +1,8 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file. The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up, whole numbers get it again, so a rule can take twice the limit. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up, whole numbers get it again, so a rule can take twice the limit. It has no default yet.
 
-Not built: stored proofs, and with them `vb generate` without `--allow-unproved`, `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
+Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -76,7 +76,7 @@ So a rule with several steps can only pass on Lanai if its condition limits the 
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.
-2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. `vb generate` asks this itself, and writes the answer into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. `vb generate` stops with an error if there is no answer after 60 seconds with bits and up to 60 more with [whole numbers](#bits-first-then-whole-numbers). [A run of the harness](harnesses.md#the-state-of-a-run) goes on, and counts this as a no. If the prover cannot describe the rule, the answer is no.
+2. **May its result `$dst` be in the stack pointer?** If not, the rule stays, but the compiler never puts the result there. The answer is [stored with the proof](#stored-proofs). `vb generate` writes it into the table of rules (`MovesSP`), which `applyRules` checks wherever it chooses a rule for the stack pointer. A rule with a pseudo-instruction also gets it in its register classes. For the others, LLVM could still put a result there when it removes a copy to the stack pointer. It does that only for a value with one definition (`canJoinPhys`), and then the stack pointer changes in one step. A value in between is never joined with the stack pointer this way: `RuleSelector::newRegister` gives it the class `GPR`, which has no stack pointer, so LLVM's coalescer refuses. `selectCopy` limits a value that is copied there to the same class. If the solver has no answer in time, also with [whole numbers](#bits-first-then-whole-numbers), or the prover cannot describe the rule, the compiler never puts the result there. The two are [kept apart](#stored-proofs), also in [a run of the harness](harnesses.md#the-state-of-a-run).
 
 The second question is only asked about rules that write the stack pointer more than once if their result is there. With one write, it never has another value than its first and its last one. `rules::stack_pointer` counts the writes, and has the only definition of the two points. Of the hand-written rules, 13 on ARM and 12 on toymixed must never move the stack pointer. One of the 13, `add_too_high_first`, exists only to test this. A test has the list.
 
@@ -291,7 +291,72 @@ Some correct rules stay unknown, because the first question, in which [products]
 
 ### Stored proofs
 
-**Not built.** [Decided](decisions.md#stored-proofs): a text file beside the rules, with a hash of everything that a proof depends on. If something changes, the proof runs again. `vb generate` accepts only rules with a valid proof that [come from a run](decisions.md#a-run-uses-only-its-own-rules). `--allow-unproved` and `--allow-hand-written` are for tests. Proved rules of a run go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+**Built in `crates/proofs`,** but no file is in the repository yet. [Decided](decisions.md#stored-proofs): a text file beside the rules, such as `or1k.proofs` beside `or1k.rules`, with hashes of [everything that a proof depends on](#what-an-answer-depends-on). Only the tool writes it. [The decision](decisions.md#stored-proofs) has an example. A line has the name of the rule, its hash, the answer, for a proof whether bits or whole numbers worked and the answer about the stack pointer if somebody has to ask, and where the rule comes from.
+
+- **`vb prove` writes it.** A rule is proved again only if it, or something in the first line, has changed, or if it had no complete answer. `--again` repeats all proofs.
+- **If two answers contradict each other,** the prover has a mistake, or somebody has changed the file by hand. Then [`wrong` wins over `proved`](decisions.md#stored-proofs), whichever is newer, and `vb generate` refuses the rule. `not-sp` wins over `sp` in the same way. But then the rule is still proved, so `vb generate` accepts it, and the compiler never puts its result in the stack pointer. `unknown`, `unsupported` and any other `error` are only missing answers, and a later proof replaces them.
+  - **The line gets the word `contradicted`** before the origin, as in `proved bits not-sp contradicted hand-written`. It stays until the rule or something in the first line changes. As long as it is there, every `vb prove` fails and names the rule, also if it asks nothing again.
+  - **One run can [contradict itself](#comparing-random-inputs-with-the-solver),** which `prover::is_contradiction` recognizes. That is stored in the same way, as `wrong`. If only the question about the stack pointer has it, `not-sp` is stored, and the proof stays.
+  - **It is stored at once,** before `vb prove` prints it and goes on. All other lines stay as they were until the end. So it is still there if the run is killed, or stops because of another rule. If the first line is out of date, or there is no file, everything is stored at the end: no old answer counts then, and the next run asks about every rule again.
+  - **`not-sp` stays without a proof:** if a repetition has no answer, the line says `unknown not-sp`, `unsupported not-sp` or `error not-sp`, and the rule is refused. If it is proved again, it is `not-sp`, never `sp`.
+  - **A rule that is taken out and comes back** is a new one: a `vb prove` in between drops its line, and the contradiction with it. The same holds for a first line that changes and changes back, for example with a debug build after a release build.
+  - `vb prove` prints the new answer, with its example if it is wrong, and the word that was stored. The file has no examples. `scripts/prove-all.sh` keeps the output of all its runs in `target/prove`, so both answers are there.
+- **Everything is written at once,** into a new file that then replaces the old one. If the program is killed, the whole old file or the whole new one is there. Only one `vb prove` can work on a rule file at a time, and a second one stops with an error.
+- **The times are only printed,** with the method that worked, the median, the slowest ten and the total of all rules that ran.
+- **`vb generate` compares the hashes,** and never asks the prover. It refuses a file that is not exactly as the tool writes it, and every rule without a valid proof or [not from a run](decisions.md#a-run-uses-only-its-own-rules). The error names the rules and the reason. `--allow-unproved` and `--allow-hand-written` are for tests, and the generated code then names these rules. Each allows one thing, so a hand-written rule without a proof needs both.
+- **`bits` or `whole-numbers` comes from the prover.** It is `whole-numbers` if they answered at least one question about the rule. The line has one word for this. If the rule was proved in one way and "may be in the stack pointer" in the other, [`vb prove` stops with an error that names the rule, and stores nothing](decisions.md#stored-proofs) but contradictions. This has never happened: only `select` rules get the second question, and [whole numbers cannot prove those yet](#bits-first-then-whole-numbers).
+- **A file has rules of [one run at most](decisions.md#a-run-uses-only-its-own-rules).** Otherwise `vb prove`, `vb generate` and `ProofFile::save` refuse it with every option, and name the runs. Rules that the search and an LLM of the same run found may be together.
+- **"No" and "no answer" about the stack pointer are different.** `not-sp` is proved. `sp-unknown` means that the time ran out. The compiler puts the result there in neither case, but only the second one can change with more time or an easier proof. `rules::stack_pointer::StackPointer` has both, and [the work list](work-list.md) says at an open entry if a rule matches that only lacks this answer.
+- **`scripts/prove-all.sh` makes the files of all hand-written rules,** and then runs the test that compares them. It proves only what has no valid proof, or everything with `--again`. If a `vb prove` stops before it has stored all answers, the script fails, because the old file would still pass the test.
+- **A rule without a proof fails the test,** except those in the list `NOT_PROVED` of `crates/cli/tests/proofs.rs`, which is [`clmul` of OpenRISC](#results) alone. The test also fails if a rule of this list gets proved, or has another answer than `unknown`.
+- **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
+- **The tests of generated compilers ask the prover for what the file does not have.** During development, the files are usually out of date, and the compiler would then put fewer results in the stack pointer. So `scripts/e2e.sh ISA mc` writes its targets with `cargo run -p cli --example test-targets`, which asks for each missing answer about the stack pointer, and fails without one. The tests read the rules in the same way: `RuleSource::for_tests`. Without any proofs, this takes 14 seconds for all eight ISAs together, nearly all of it for ten comparisons of ARM.
+- **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It only prints its answers. Where such a file may be, and how it gets the warning, is not decided.
+- **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
+
+#### What an answer depends on
+
+If something is missing in this list, an old proof would count for a new question. So it comes from reading the code, starting at `prover::decide`. "First line" means the first line of the file, whose hashes all rules share.
+
+| What | Where it is in the code | Covered by |
+|---|---|---|
+| The rule: name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. |
+| Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
+| `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
+| The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
+| Registers, constants such as `x0`, stack alignment, relocations | `Abi`, from the crate of the ISA | `abi`: the `Abi` that the proof used. Its source code is in `isa`. |
+| Which ABI belongs to an ISA | `targets` in `crates/cli/src/lib.rs`, in no crate of an ISA | `abi`, because it is made from the value and not from the source code |
+| What the tool derives from both, such as implicit writes | `crates/model` | `prover` |
+| What operations mean, which registers LLVM can choose, also for a value that an instruction changes, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
+| The claims, and how an answer is made: [with bits, then with whole numbers](#bits-first-then-whole-numbers), and [the fact about division](#the-fact-about-division) | `crates/prover` | `prover` |
+| Whether bits or whole numbers proved the rule | `Times::method` | Its line. `vb prove` chooses no method. |
+| [Whether the result may be in the stack pointer](#the-stack-pointer-between-two-instructions) | `prover::stack_pointer` | Its line. The question is about the same rule, so the same hashes cover it. |
+| How an answer becomes a line of the file | `crates/proofs` | `prover` |
+| What expressions mean, their translation for Z3, the evaluator, the options of Z3 | `isa-spec`, which all ISAs share | `prover` |
+| The form of an ABI | `isa-abi`, which all ISAs share | `prover` |
+| Libraries of these crates, such as `z3`, `rand` and `rhai` | `Cargo.lock` | `prover`: name, version, source and features of each. If a folder replaces one, its content. |
+| Whether the tool checks for overflow while it calculates | The profile of Cargo | `prover`: whether debug assertions are on |
+| Z3 | The library of the system, chosen when the tool starts, and not in `Cargo.lock` | `z3`: the version that this library reports |
+
+These can change without making a proof invalid, for these reasons:
+
+| What | Why |
+|---|---|
+| `--seconds`, `--question-seconds`, the second for random inputs, and the speed of the computer | They only decide whether there is an answer. More time never turns "proved" into something else. If a question about the target has no answer, the tool stops with an error, and never continues with less knowledge. |
+| Other rules, and their order | A proof is about one rule alone |
+| Another ISA | It has a crate of its own. All toy ISAs share one, so a change of one of them counts for all. |
+| Tests of the crates above in `tests/` | No proof runs them |
+| Which rules become pseudo-instructions, and which registers are marked as dead | No proof asks. The generator uses both. The code is in `crates/rules`, so a change of it makes proofs invalid anyway. |
+| `crates/emit` and the C++ templates | They are the reason why the [assumptions](#what-a-proof-assumes) hold, and are [trusted](trust.md). A change there needs a look at the assumptions, not a new proof. |
+
+These are covered by no hash, and trusted:
+
+- **The Rust compiler, its standard library and the C++ library of the system.**
+- **Two different builds of Z3 with the same version number,** and the header `z3.h` that `z3-sys` was built with, if it is not from the library that the tool loads.
+- **The edition in `Cargo.toml`** at the top of both repositories, and `overflow-checks`, if a profile there, a configuration file, `RUSTFLAGS` or `CARGO_PROFILE_DEV_OVERFLOW_CHECKS` sets it.
+- **Some ways to replace a crate through Cargo's configuration.** With `paths`, a folder replaces a crate, and `Cargo.lock` stays the same. The hash covers the folder, but the build script of `crates/proofs` must notice the change. It watches each configuration file that exists when it runs, so `.cargo/config.toml` is in the repository for this reason alone. Until something else makes it run, it does not notice a new configuration file in another folder, another `CARGO_HOME`, `cargo --config`, a file that a configuration file names with `include`, or a configuration file that is replaced by one with an older time.
+- **Source files with an older time.** Cargo compares only times. If somebody replaces a source file of the prover by an older one, for example with `mv` or `cp -p`, the hash can be that of the new text while the old program still runs. `git checkout` sets new times. Nobody notices a changed file in `~/.cargo/registry/src` either.
+- **The words in the file.** If somebody writes "proved" beside the right hash, [only a repetition of the proofs finds it](decisions.md#stored-proofs).
 
 ## What is trusted
 
@@ -318,6 +383,9 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
+| `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. |
+| `cargo test -p cli --test proofs` | The stored proofs of the hand-written rules, as above |
+| `cargo test -p cli --test generate` | The way from `vb prove` to the generated code, also with a proof that somebody wrote by hand |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
 
 ### Comparing random inputs with the solver

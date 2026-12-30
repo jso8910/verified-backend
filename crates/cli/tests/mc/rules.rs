@@ -1,13 +1,15 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{collections::BTreeSet, sync::OnceLock};
 
+use cli::{rule_files::RuleSource, unseen::PUBLIC};
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
 use crate::{
+    hand_written,
     rule_queries::{Queries, expected_line},
     test_rules,
     tools::{Tools, decode},
@@ -15,15 +17,20 @@ use crate::{
 
 const RANDOM_PER_RULE: usize = 200;
 
-/// The rules that the target was generated with.
+/// The rules that the target was generated with. Asks the prover for missing answers only
+/// once, because all tests of this program are about one ISA.
 pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../tests/unproved-rules/{isa}.rules"));
-    let text =
-        fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
-    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
-    match only_required() {
+    static RULES: OnceLock<RuleSet> = OnceLock::new();
+    RULES.get_or_init(|| read_once(isa, model)).clone()
+}
+
+fn read_once(isa: &str, model: &TargetModel) -> RuleSet {
+    let file = hand_written::rule_file(isa);
+    let source = RuleSource::for_tests(file.parent().unwrap(), only_required());
+    let (set, _) = source
+        .read(&PUBLIC, model)
+        .unwrap_or_else(|error| panic!("{isa}: {error:#}"));
+    match source.only_required {
         true => set.only_required(model).expect("complete rules"),
         false => set,
     }

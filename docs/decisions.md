@@ -174,7 +174,7 @@ Decided on 29 December 2026:
 - **The origin of a rule is in the file with its proof**, which only the tool writes. The rule stays exactly what the search or the LLM submitted.
 
 **Hand-written rules are never used for a real backend.** They may only test the tool, be compared with the results after a run, and show the format in a prompt for another ISA.
-- **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. Not built.
+- **A file of rules comes from one run at most** (30 December 2026, Q221, passed on by vb-advisor). If the origins name more than one run, that is an error that names both, wherever rules of a run are written or used, also with `--allow-hand-written`. `search` and `llm` of the same run may be together. [Built](prover.md#stored-proofs) for files with proofs. The harness writes none yet.
 - **If the origin of a rule does not match the log of its run, that is an error, and the result of the run does not count** (30 December 2026, Q220, passed on by vb-advisor). The evaluation of a run checks it. The reason: `vb generate` tells hand-written rules apart only by this word, so a wrong word could bring one into a real backend. Not built.
 
 ### A wrong combining rule in LLVM
@@ -239,7 +239,7 @@ Approved on 29 December 2026. All of it is built, unless it says otherwise.
 
 ### Stored proofs
 
-Decided on 29 December 2026. Not built.
+Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repository has no such file yet.
 
 - **A text file beside the rules,** with one line for each rule, and what all of them share at the top. The details are decided too (Q181, 29 December 2026, passed on by vb-advisor). The hashes are shortened here:
 

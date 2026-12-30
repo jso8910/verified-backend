@@ -16,7 +16,7 @@ A rule goes through these steps:
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
 3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers [as the compiler may](register-choices.md#the-random-tester), constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
 4. **The proof**, only in `vb prove`. [The prover](prover.md) tries to show that the rule is correct for all inputs. It can also find a counterexample or give up. The generator does not ask for a proof yet.
-5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules). Using the rules with `vb generate` currently requires `--allow-unproved`.
+5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules). `vb generate` needs [a stored proof](prover.md#stored-proofs) for each rule. For the hand-written ones, tests use `--allow-hand-written` and `--allow-unproved`.
 
 What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
 

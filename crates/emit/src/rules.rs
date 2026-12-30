@@ -87,13 +87,14 @@ pub(crate) fn emit_td(
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    note: &str,
     files: &mut Files,
 ) -> Result<(), String> {
     let id = ("ID", &*model.names.id);
     let operations = OPERATIONS.map(|(_, operation, _)| operation_name(operation));
     template!("Rules.h").fill(files, &[id, ("OPERATIONS", &operations.join(", "))]);
     template!("Rules.cpp").fill(files, &[id, ("NAME", &model.names.triple)]);
-    files.insert("Rules.inc".into(), emit_inc(model, rule_set)?);
+    files.insert("Rules.inc".into(), emit_inc(model, rule_set, note)?);
     Ok(())
 }
 
@@ -435,7 +436,7 @@ fn emit_rule_pseudo(
     ))
 }
 
-fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, String> {
+fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>, note: &str) -> Result<String, String> {
     let mut arrays = Arrays::default();
     let rules = rule_set.map_or(Ok(vec![]), |set| set.by_priority(model))?;
     let mut rows = vec![];
@@ -444,10 +445,16 @@ fn emit_inc(model: &TargetModel, rule_set: Option<&RuleSet>) -> Result<String, S
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
-    let warning = match rule_set {
-        Some(_) => "// UNPROVED: nothing has proved these rules. Use them only in tests.\n\n",
-        None => "",
-    };
+    let lines = note.lines().map(|line| {
+        format!(
+            "// {line}
+"
+        )
+    });
+    let mut warning: String = lines.collect();
+    if !note.is_empty() {
+        warning.push('\n');
+    }
 
     let (mut info, mut by_operation) = (vec![], vec![]);
     for (_, operation, _) in OPERATIONS {
@@ -754,6 +761,8 @@ fn operation_name(operation: Operation) -> String {
 mod tests {
     use isa_spec::isa_specification::Predicate;
 
+    use ::rules::stack_pointer::StackPointer;
+
     use super::*;
 
     const COPY_ON_TOYSHORT: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
@@ -762,7 +771,7 @@ mod tests {
     fn marked(model: &TargetModel, text: &str) -> RuleSet {
         let mut set = RuleSet::parse(model, text).unwrap();
         for rule in &mut set.rules {
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(StackPointer::May);
         }
         set
     }
@@ -777,7 +786,7 @@ mod tests {
         let (machine, abi) = toys.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
         Ok(files.remove("Rules.td").unwrap())
     }
 
@@ -792,7 +801,7 @@ mod tests {
         let mut rules = marked(&model, &format!("{copy}{eq}"));
         let mut result = |mark| {
             rules.rules[1].moves_sp = mark;
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules))?;
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "")?;
             let pseudos = files.remove("Rules.td").unwrap();
             let class = pseudos.split("(outs ").nth(1).unwrap().split(':').next();
             let class = format!("def {} ", class.unwrap());
@@ -804,8 +813,10 @@ mod tests {
             let mark = row.split(", ").nth(2).unwrap() == "true";
             Ok::<_, String>((mark, class.unwrap().contains("R_SP")))
         };
-        assert_eq!(result(Some(true)), Ok((true, true)));
-        assert_eq!(result(Some(false)), Ok((false, false)));
+        assert_eq!(result(Some(StackPointer::May)), Ok((true, true)));
+        for no in [StackPointer::MustNot, StackPointer::Unknown] {
+            assert_eq!(result(Some(no)), Ok((false, false)));
+        }
         let missing = result(None).unwrap_err();
         assert!(missing.contains("is_equal"), "{missing}");
         assert!(missing.contains("the prover has not said"), "{missing}");
@@ -848,7 +859,7 @@ mod tests {
         ] {
             let model = TargetModel::derive(&machine, &abi).unwrap();
             let rules = marked(&model, rules);
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
             let text = files.remove("Rules.td").unwrap();
             let mut count = 0;
             for definition in text.split("let ").skip(1) {
@@ -882,7 +893,7 @@ mod tests {
               BF target=@l
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.td").unwrap();
         let (quotient, sum) = text.split_once("P_BRANCH_QUOTIENT").unwrap();
         assert!(quotient.contains("hasSideEffects = true"), "{text}");
@@ -1016,7 +1027,7 @@ mod tests {
                      select add_fixed\n (add $a $b) -> r5\n MOV_I rd=$t imm=0\n \
                      CMP_R rn=$t rm=$t\n ADD_R_COND rd=$t -> r5 rn=$a rm=$b cond=eq\n";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let pseudos = files.remove("Rules.td").unwrap();
         let operands = pseudos.split("(ins ").nth(1).unwrap();
         let (class, rest) = operands.split_once(":$r0, ").unwrap();
@@ -1034,7 +1045,7 @@ mod tests {
         let rm = operands.iter().position(|o| o.operand.name == "rm");
         let registers = &mut model.instructions[add.unwrap()].operands[rm.unwrap()].registers;
         registers.retain(|(number, _)| *number == 5);
-        let error = crate::emit(&model, abi.elf.machine, Some(&rules))
+        let error = crate::emit(&model, abi.elf.machine, Some(&rules), "")
             .err()
             .unwrap();
         assert!(error.contains("no register can hold `$b`"), "{error}");
@@ -1095,7 +1106,7 @@ mod tests {
               MOV_I_COND rd=$zero -> $dst imm=1 cond=eq
             ";
         let rules = marked(&model, rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         // C is the class of the registers that a rule can be given. Other
         // values are only in allocatable ones, unless the result replaces them.
         let pseudos = files.remove("Rules.td").unwrap();
@@ -1198,7 +1209,7 @@ mod tests {
                 .distinct()
                 .is_empty()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.td").unwrap();
         assert!(text.contains(":$dst, GPR:$t0), (ins"), "{text}");
     }
@@ -1218,7 +1229,7 @@ mod tests {
                     ADD rd=$dst ra=$t rb=$b\n";
         let rules = format!("{rules}\n\n{twice}\n\n{once}");
         let rules = marked(&model, &rules);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         let table = text
             .lines()
@@ -1245,7 +1256,7 @@ mod tests {
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let rule = "select equal\n  (branch (eq $a $b) @l)\n  CMP ra=$a rb=$b\n  BEQ target=@l\n";
         let rules = marked(&model, rule);
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         let flags = "{R_FLAG_N, R_FLAG_C, R_FLAG_V}";
         let array = text
@@ -1278,7 +1289,7 @@ mod tests {
                 .pseudo
                 .is_some()
         );
-        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
         // $dst (slot 2) with $a and $b, and $t (slot 3) with $dst.
         for (written, other) in [(2, 0), (2, 1), (3, 2)] {
@@ -1307,7 +1318,7 @@ mod tests {
                 &model,
                 &format!("select replaced\n (copy $a)\n {steps}\n{copy}"),
             );
-            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules)).unwrap();
+            let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
             let text = files.remove("Rules.inc").unwrap();
             let sp = names::register_of(&model, model.abi.registers.stack_pointer).unwrap();
             let row = format!("{{{{false, 1}}, {{true, {sp}}}, {{false, 0}}}}");

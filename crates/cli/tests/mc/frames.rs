@@ -1069,7 +1069,7 @@ fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         stack_pointer::is_open(model, &rule).unwrap()
     };
     let mut checked = vec![];
-    for rule in set.rules.iter().filter(|r| r.moves_sp == Some(false)) {
+    for rule in set.rules.iter().filter(|r| !r.may_move_sp().unwrap()) {
         let Some(name) = far_constant(rule).filter(|_| is_open(rule)) else {
             continue;
         };
@@ -1269,7 +1269,7 @@ fn check_no_renaming(tools: &Tools) {
 /// Rules may name the stack pointer, but no value that is copied to or from it may
 /// have a register class with it. LLVM could then use it for that value.
 fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
-    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model)), "").unwrap();
     let mut classes = HashMap::new();
     for definition in files["Target.td"].split("\ndef ").skip(1) {
         if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {

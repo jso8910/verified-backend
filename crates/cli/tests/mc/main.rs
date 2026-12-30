@@ -8,6 +8,8 @@ mod codegen;
 mod copies;
 mod forms;
 mod frames;
+#[path = "../../../../tests/hand_written.rs"]
+mod hand_written;
 mod mixes;
 mod operations;
 #[path = "../common/random_number.rs"]

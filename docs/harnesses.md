@@ -116,7 +116,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No"** means that the rule stays, but the compiler never puts its result there. So the rule covers no entry that needs this. The answer to the agent gives the reason in `stack_pointer`.
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, the run does not continue, and nothing changes. The error names the rules and the entries that depend on them. This also stops a run whose rule never had an answer, and where no entry depends on it.
-- **The end of a run** repeats only the proofs. `vb generate` asks this question itself, and stops without an answer.
+- **The end of a run** repeats only the proofs. The rules of a run are not yet written into [a file with stored proofs](prover.md#stored-proofs), which `vb generate` needs.
 
 #### The server
 

@@ -574,7 +574,7 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
 /// If an instruction writes another register too, such as flags, MachineCSE never
 /// moves it, and MachineLICM only if that is marked as dead, as it is in a rule.
 fn check_moves(model: &TargetModel, machine_number: u16, tools: &Tools) {
-    let files = emit::emit(model, machine_number, None).unwrap();
+    let files = emit::emit(model, machine_number, None, "").unwrap();
     let description = &files["Target.td"];
     let source = fs::read_to_string(fixture("checks.mir")).unwrap();
     let mut kept = 0;

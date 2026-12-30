@@ -10,11 +10,6 @@ publish.workspace = true
 name = "vb"
 path = "src/main.rs"
 
-# For `scripts/e2e.sh ISA mc`.
-[[example]]
-name = "test-target"
-path = "tests/common/test_target.rs"
-
 [lints]
 workspace = true
 
@@ -29,6 +24,7 @@ isa-or1k.workspace = true
 isa-riscv.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+proofs.workspace = true
 prover.workspace = true
 rules.workspace = true
 runner.workspace = true

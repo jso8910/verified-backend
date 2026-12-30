@@ -563,10 +563,8 @@ fn a_panic_stops_all_work() {
     assert!(calculated.into_inner() < count - 1);
 }
 
-macro_rules! rules_of {
-    ($name:literal) => {
-        include_str!(concat!("../../../tests/unproved-rules/", $name, ".rules"))
-    };
+fn rules_of(isa: &str) -> String {
+    std::fs::read_to_string(common::hand_written::rule_file(isa)).unwrap()
 }
 
 /// Shifting to the left and back does the same as rotating first.
@@ -578,7 +576,7 @@ const EXTENSIONS: [&str; 3] = [
 
 #[test]
 fn changed_rules_of_toymin() {
-    let proved = still_proved(toymin(), rules_of!("toymin"), 1);
+    let proved = still_proved(toymin(), &rules_of("toymin"), 1);
     let harmless = [
         // The operand holds only these constants anyway.
         "constant_small: no condition",
@@ -617,7 +615,7 @@ fn changed_rules_of_toymin() {
 
 #[test]
 fn changed_rules_of_toyshort() {
-    let proved = still_proved(toyshort(), rules_of!("toyshort"), 1);
+    let proved = still_proved(toyshort(), &rules_of("toyshort"), 1);
     let harmless = [
         // The comparison is only there to change the flags. Without it, this is
         // the rule `symbol`.
@@ -677,7 +675,7 @@ fn changed_rules_of_toyshort() {
 
 #[test]
 fn changed_rules_of_toyflags() {
-    let proved = still_proved(toyflags(), rules_of!("toyflags"), 1);
+    let proved = still_proved(toyflags(), &rules_of("toyflags"), 1);
     let harmless = [
         // These commute.
         "add: 0 ADD: ra and rb swapped",
@@ -707,14 +705,14 @@ macro_rules! samples {
 
             #[test]
             fn some_changed_rules() {
-                still_proved($target, rules_of!($file), 50);
+                still_proved($target, &rules_of($file), 50);
             }
 
             /// Prints what is still proved, so that it can be checked by hand.
             #[test]
             #[ignore = "takes long, see docs/prover.md"]
             fn all_changed_rules() {
-                for rule in still_proved_of_all($target, rules_of!($file)) {
+                for rule in still_proved_of_all($target, &rules_of($file)) {
                     println!("{rule}");
                 }
             }

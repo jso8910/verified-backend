@@ -256,6 +256,6 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     for rule in &set.rules {
         rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
     }
-    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    prover::mark_all(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
     (set, queries)
 }
