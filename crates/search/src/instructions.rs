@@ -342,5 +342,7 @@ mod tests {
         // They differ in byte order, flags, and registers that are read and written.
         check((toy_isas::toymin::machine(), toy_isas::toymin::abi()));
         check((toy_isas::toyshort::machine(), toy_isas::toyshort::abi()));
+        // It can replace a register that never changes.
+        check((toy_isas::toymixed::machine(), toy_isas::toymixed::abi()));
     }
 }

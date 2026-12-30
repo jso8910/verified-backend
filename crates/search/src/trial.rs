@@ -400,15 +400,22 @@ impl<'m> Trials<'m> {
             world.set(*register, known.unwrap_or(other) & mask);
         }
         for (operand, register) in step.operands.iter().zip(registers) {
-            if let Operand::Register {
-                input: Some(Place::Virtual(name)),
-                ..
-            } = operand
-                && let Some((_, register)) = register
-            {
-                let index = REGISTERS.iter().position(|known| known == name);
-                let index = index.expect("patterns only use these names");
-                world.set(*register, values[index]);
+            let (Operand::Register { input, .. }, Some((_, register))) = (operand, register) else {
+                continue;
+            };
+            match input {
+                Some(Place::Virtual(name)) => {
+                    let index = REGISTERS.iter().position(|known| known == name);
+                    let index = index.expect("patterns only use these names");
+                    world.set(*register, values[index]);
+                }
+                // If it is also written, the old value is copied to the output's register.
+                Some(Place::Fixed(fixed)) => {
+                    if let Some(known) = self.model.abi.registers.constant(*fixed) {
+                        world.set(*register, known);
+                    }
+                }
+                None => {}
             }
         }
         world.set(machine.isa.pc, ADDRESS.wrapping_add(machine.pc_read_offset));
