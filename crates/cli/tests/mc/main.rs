@@ -16,6 +16,7 @@ mod rules;
 mod run;
 mod select;
 mod tools;
+mod unread;
 mod work_list;
 
 use anyhow::Result;
@@ -74,6 +75,7 @@ checks! {
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);
     undefined_values: |t| select::check_undefined(t.model, t.tools);
+    unread_registers: |t| unread::check(t.model, t.tools);
     special_operations: |t| operations::check(t.isa, t.model, t.tools);
     fixed_point: |t| operations::check_fixed_point(t.model, t.tools);
     wide_copies: |t| copies::check(t.model, t.tools);
