@@ -234,7 +234,10 @@ MachineBasicBlock &
     Rest = MBB.splitAt(*std::prev(Next));
     ToGap[Rest] = 0;
   }
-  if (Before->canFallThrough())
+  // Not canFallThrough(), which is also true if a conditional branch goes to Rest
+  // and a jump follows it. A second jump would hide the first from
+  // BranchRelaxation, which only looks at the last one.
+  if (Before->getLogicalFallThrough())
     TII->insertUnconditionalBranch(*Before, Rest, DebugLoc());
   Position += JumpSize;
   place(*Before);
