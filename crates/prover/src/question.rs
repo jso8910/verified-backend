@@ -46,6 +46,30 @@ pub type After<'a, 'q> = (&'a mut Sequence<'q>, &'a HashMap<String, Expr>);
 /// instructions.
 type Names = HashMap<String, (Expr, bool)>;
 
+/// What steps of an agent say about the values of a rule.
+#[derive(Default)]
+struct Said {
+    /// Proved facts, which are always true.
+    uses: Vec<Expr>,
+    /// The values that are unknown.
+    unknown: Vec<Expr>,
+}
+
+impl Said {
+    fn extend(&mut self, other: &Self) {
+        self.uses.extend_from_slice(&other.uses);
+        self.unknown.extend_from_slice(&other.unknown);
+    }
+
+    fn help(&self) -> sequence::Help<'_> {
+        sequence::Help {
+            uses: &self.uses,
+            unknown: &self.unknown,
+            ..Default::default()
+        }
+    }
+}
+
 /// Why a rule is not proved.
 pub enum Failure {
     Wrong(String),
@@ -105,10 +129,10 @@ pub struct Question<'q> {
     pub help: &'q Help<'q>,
     /// About the divisions of both sides. They are always true.
     facts: Vec<Expr>,
-    /// Proved facts of an agent, for values of this rule. They are always true.
-    uses: Vec<Expr>,
-    /// Values of this rule that an agent has named as unknown.
-    unknown: Vec<Expr>,
+    /// The steps of an agent that count for every case.
+    steps: Said,
+    /// Those of them that are not about values that instructions calculate.
+    steps_before: Said,
     /// The cases of an agent. Nothing has shown yet that they cover everything.
     cases: Vec<StepCase>,
     /// Whether no case is about a value that an instruction calculates.
@@ -138,8 +162,8 @@ impl<'q> Question<'q> {
             assumptions: vec![],
             help,
             facts: vec![],
-            uses: vec![],
-            unknown: vec![],
+            steps: Said::default(),
+            steps_before: Said::default(),
             cases: vec![],
             cases_are_before: true,
             are_valid: bool_const(true),
@@ -190,7 +214,7 @@ impl<'q> Question<'q> {
     pub fn read_steps(&mut self, mut after: Option<After<'_, 'q>>) -> Result<(), Failure> {
         let help = self.help;
         let mut names = HashMap::new();
-        (self.uses, self.unknown) = self.steps(help.steps, &mut names, &mut after)?;
+        (self.steps, self.steps_before) = self.steps(help.steps, &mut names, &mut after)?;
         for case in help.cases {
             let condition = match &case.condition {
                 Some(condition) => {
@@ -204,7 +228,8 @@ impl<'q> Question<'q> {
                     negate(any(others))
                 }
             };
-            let (uses, unknown) = self.steps(&case.steps, &mut names.clone(), &mut after)?;
+            let (steps, _) = self.steps(&case.steps, &mut names.clone(), &mut after)?;
+            let Said { uses, unknown } = steps;
             self.cases.push(StepCase {
                 condition,
                 uses,
@@ -214,31 +239,41 @@ impl<'q> Question<'q> {
         Ok(())
     }
 
-    /// What the uses among these steps say, and the unknown values. `names` gets the names
-    /// of these.
+    /// What these steps say, and the part of it that is not about values that instructions
+    /// calculate. `names` gets the names of the unknown values.
     fn steps(
         &mut self,
         steps: &[Step],
         names: &mut Names,
         after: &mut Option<After<'_, 'q>>,
-    ) -> Result<(Vec<Expr>, Vec<Expr>), Failure> {
-        let (mut uses, mut unknown) = (vec![], vec![]);
+    ) -> Result<(Said, Said), Failure> {
+        let (mut all, mut before) = (Said::default(), Said::default());
         for step in steps {
             let (known, is_before) = self.known(step.values(), names, after)?;
             let proved = &self.help.proved;
             let sequence = self.sequence(is_before, after);
-            match step {
-                Step::Use(used) => uses.push(proved.statement(used, &known, sequence)?),
+            let said = match step {
+                Step::Use(used) => Said {
+                    uses: vec![proved.statement(used, &known, sequence)?],
+                    ..Said::default()
+                },
                 Step::Unknown { name, value: node } => {
                     // With a name, it looks the same everywhere.
                     let value = value(node, &known, sequence)?;
                     let value = sequence.name(value);
                     names.insert(name.clone(), (value.clone(), is_before));
-                    unknown.push(value);
+                    Said {
+                        unknown: vec![value],
+                        ..Said::default()
+                    }
                 }
+            };
+            if is_before {
+                before.extend(&said);
             }
+            all.extend(&said);
         }
-        Ok((uses, unknown))
+        Ok((all, before))
     }
 
     /// The sequence that has all names in an expression.
@@ -366,13 +401,13 @@ impl<'q> Question<'q> {
         };
         let never = || Failure::Error(crate::NEVER.into());
         // Without the cases, the solver may still find a mistake in the rule.
-        let (cases, gap) = match self.cover(&sequences, budget)? {
+        let (cases, gap) = match budget.half(|| self.cover(&sequences, budget))? {
             Ok(cases) => (cases, None),
             Err(gap) => (None, Some(gap)),
         };
         let help = sequence::Help {
             cases: cases.as_ref(),
-            ..self.help_in_all_cases()
+            ..self.steps.help()
         };
         let verdict = self.ask(&sequences, &all(parts), help, budget)?;
         if let (Verdict::Proved | Verdict::Unknown { .. }, Some(gap)) = (&verdict, gap) {
@@ -417,16 +452,7 @@ impl<'q> Question<'q> {
         }
     }
 
-    /// What helps to show a claim about this rule, whatever case it is.
-    fn help_in_all_cases(&self) -> sequence::Help<'_> {
-        sequence::Help {
-            uses: &self.uses,
-            unknown: &self.unknown,
-            ..Default::default()
-        }
-    }
-
-    /// Shows that the cases cover everything. The inner error says why this is not so, or
+    /// Shows that the cases cover everything, in [half of the time](Budget::half). The inner error says why this is not so, or
     /// not known. `None` if there are no cases.
     fn cover(
         &self,
@@ -436,14 +462,15 @@ impl<'q> Question<'q> {
         if self.cases.is_empty() {
             return Ok(Ok(None));
         }
-        // Then this also counts for the requirements of the instructions.
-        let sequences = match self.cases_are_before {
-            true => &sequences[..1],
-            false => sequences,
+        // Without the instructions, this also counts for their requirements. Then no step can
+        // be about a value that they calculate.
+        let (sequences, steps) = match self.cases_are_before {
+            true => (&sequences[..1], &self.steps_before),
+            false => (sequences, &self.steps),
         };
         let help = sequence::Help {
             facts: &self.facts,
-            ..self.help_in_all_cases()
+            ..steps.help()
         };
         let verdict = budget.bits(|left| {
             self.semantics.cover(
@@ -478,7 +505,7 @@ impl<'q> Question<'q> {
             // The question about the rule finds this mistake too.
             Err(Verdict::Broken { .. }) => Failure::Unknown(undecided.into()),
             Err(Verdict::Unknown { reason, .. }) => {
-                let Open { reason, for_agents } = open(reason, budget.limit, "");
+                let Open { reason, for_agents } = open(reason, budget.limit / 2, "");
                 Failure::Unknown(Open {
                     reason: format!("{undecided}: {reason}"),
                     for_agents: format!("{undecided}: {for_agents}"),
@@ -520,7 +547,7 @@ impl<'q> Question<'q> {
     /// of the prover.
     fn check_steps(&self, sequences: &[&Sequence], example: &Example) -> Result<(), Failure> {
         let in_cases = self.cases.iter().flat_map(|case| &case.uses);
-        let uses = self.uses.iter().chain(in_cases);
+        let uses = self.steps.uses.iter().chain(in_cases);
         let uses = uses.map(|used| (used, "a fact that is false for the evaluator"));
         let one_holds = any(self.cases.iter().map(|case| case.condition.clone()));
         let covers = "that the cases cover everything, but the evaluator finds a gap";
@@ -953,6 +980,40 @@ mod tests {
             ] {
                 let text = without_limit(&open);
                 assert!(text.ends_with(&format!("{what}{why}")), "{text}");
+            }
+        }
+    }
+
+    /// The solver has shown that one case holds, so only a mistake in it can cause this.
+    #[test]
+    fn an_example_without_a_case_is_a_contradiction() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "rewrite right\n  (sub $a #c)\n  (add $a #(-c))";
+        let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+        let (semantics, help) = (Semantics::new(&model), Help::default());
+        for (holds, one_holds) in [
+            (vec![], true),
+            (vec![false, false], false),
+            (vec![false, true], true),
+        ] {
+            let mut question = Question::new(&model, &semantics, &rule, &help)
+                .ok()
+                .unwrap();
+            let cases = holds.iter().map(|holds| StepCase {
+                condition: bool_const(*holds),
+                uses: vec![],
+                unknown: vec![],
+            });
+            question.cases = cases.collect();
+            let checked = question.check_steps(&[&question.before], &Example::default());
+            match checked {
+                Ok(()) => assert!(one_holds, "{holds:?}"),
+                Err(Failure::Error(error)) => {
+                    assert!(!one_holds && crate::is_contradiction(&error), "{error}");
+                    assert!(error.contains("the evaluator finds a gap"), "{error}");
+                }
+                Err(_) => panic!("{holds:?}: this is always an error"),
             }
         }
     }

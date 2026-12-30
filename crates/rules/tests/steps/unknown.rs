@@ -1,5 +1,5 @@
 //! Unknown values and cases, which only say how a claim is shown.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use prover::{Answer, Method, NEVER};
 use rules::steps::{Proof, Step};
@@ -126,6 +126,86 @@ fn a_quotient_between_instructions() {
     is_unknown(&result.answer, "it is not decided");
 }
 
+/// The cases must cover everything before the requirements hold, so the steps above them that
+/// name `$q` do not count for that. They still count for the rule.
+#[test]
+fn steps_about_an_instruction_above_cases_about_an_operand() {
+    let rule = "select r\n (remu $a $b)\n DIVU rd=$q rs1=$a rs2=$b\n \
+                MUL rd=$p rs1=$q rs2=$b\n SUB rd=$dst rs1=$a rs2=$p";
+    let two = "  fact two $x\n    (eq (add $x 0) $x)\n";
+    let used = "  use division $a $b\n";
+    let cases = "  case (lts $a 0)\n  case else\n";
+    for steps in [
+        format!("{used}  unknown $n $q\n{cases}"),
+        format!("{used}  use two $q\n{cases}"),
+        format!("{used}  unknown $n $q\n  use two $n\n{cases}"),
+        format!("  unknown $n $q\n  unknown $m $n\n{used}{cases}"),
+        // The condition needs a name from above.
+        format!("{used}  unknown $n $q\n  unknown $m $a\n  case (lts $m 0)\n  case else\n"),
+    ] {
+        let proof = format!("proof r\n{}{two}{steps}", division());
+        assert_eq!(prove(riscv(), rule, &proof), Answer::Proved, "{steps}");
+        let wrong = rule.replace("rs1=$q rs2=$b", "rs1=$q rs2=$a");
+        is_wrong(&prove(riscv(), &wrong, &proof), "");
+        let gap = proof.replace("case else", "case (gts $a 0)");
+        let gap = prove(riscv(), rule, &gap);
+        is_unknown(
+            &gap,
+            "the cases do not cover everything, for example not $a = 0x0",
+        );
+    }
+}
+
+/// Preparing hundreds of steps must not take longer than the limit, and must leave enough
+/// time to see that the rule is wrong. Once, this took 40 times the limit.
+#[test]
+fn many_steps_keep_the_limit() {
+    let rule = "rewrite r\n (remu $a (mul $b $c))\n \
+                (sub $a (mul (divu $a (mul $c $b)) (mul $b (add $c 1))))";
+    let limit = Duration::from_secs(8);
+    for (unknown, cases) in [(50, 0), (0, 50), (100, 100)] {
+        let mut proof = format!("proof r\n{}", division());
+        for i in 0..unknown {
+            proof += &format!("  unknown $u{i} (mul (add $a {i}) (xor $b {i}))\n");
+        }
+        for i in 0..cases {
+            proof += &format!("  case (eq $a {i})\n    unknown $v (divu $a (add $b {i}))\n");
+        }
+        if cases > 0 {
+            proof += "  case else\n";
+        }
+        let start = Instant::now();
+        let result = prove_changed(toymin(), rule, &proof, limit, |_| {}).unwrap();
+        // Bits and whole numbers have the limit each. The rest is for a busy computer.
+        let took = start.elapsed();
+        assert!(took < 3 * limit, "{unknown}, {cases}: {took:?}");
+        is_wrong(&result.answer, "");
+    }
+}
+
+/// Nobody knows in time whether these cases cover everything. That must not take the time
+/// in which the solver finds out that the rule is wrong.
+#[test]
+fn a_wrong_rule_is_found_beside_open_cases() {
+    // True for all values, and hard for both methods.
+    let [only_a, only_b] = ["(and $a (xor $b -1))", "(and $b (xor $a -1))"];
+    let product = format!("(add (mul (and $a $b) (or $a $b)) (mul {only_a} {only_b}))");
+    let cases = format!("  case (eq {product} (mul $a $b))\n  case (eq $a 0)\n");
+    let ask = |rule: &str| {
+        let rule = format!("rewrite r\n (add (mul $a $b) (and $c 0))\n {rule}");
+        let proof = format!("proof r\n{}{cases}", division());
+        let limit = Duration::from_secs(6);
+        prove_changed(toymin(), &rule, &proof, limit, |_| {})
+            .unwrap()
+            .answer
+    };
+    is_unknown(
+        &ask("(mul $b $a)"),
+        "it is not decided whether the cases cover everything",
+    );
+    is_wrong(&ask("(mul $b (add $a 1))"), "");
+}
+
 /// Then something else would be shown than what the rule says.
 #[test]
 fn only_equal_values_are_replaced() {
@@ -172,6 +252,13 @@ fn only_equal_values_are_replaced() {
             "(add (divu $b $c) (and $a 0))\n (divu $a $c)",
             "  case (eq $a $b)\n    unknown $q (divu $a $c)\n  case else\n    \
              unknown $q (divu $a $c)\n",
+            false,
+        ),
+        // What the solver has shown for one case says nothing about the next one.
+        (
+            "(add (mul (add $b 1) $c) (and $a 0))\n (mul (add $a 1) $c)",
+            "  case (eq $a $b)\n    unknown $q (add $a 1)\n  case else\n    \
+             unknown $q (add $a 1)\n",
             false,
         ),
         (
@@ -339,7 +426,17 @@ fn a_name_means_nothing_before_its_line() {
     };
     assert!(change(|_| {}).is_ok());
     let error = |name| Err(format!("the rule has no value `${name}`"));
-    let changes: [(fn(&mut Proof), &str); 5] = [
+    let changes: [(fn(&mut Proof), &str); 6] = [
+        // A value in terms of itself
+        (
+            |proof| {
+                let Step::Unknown { name, value } = &mut proof.steps[0] else {
+                    panic!("{:?}", proof.steps);
+                };
+                *value = rules::Node::Register(name.clone());
+            },
+            "q",
+        ),
         (|proof| proof.steps.reverse(), "q"),
         (|proof| proof.steps.truncate(0), "q"),
         (|proof| proof.cases[0].steps.reverse(), "r"),
