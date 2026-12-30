@@ -350,7 +350,10 @@ fn the_limit_of_the_entries_stops_one_group() {
     test.settings.open.group_size = 2;
     test.settings.entry_limit = 200.0;
     // Two entries may use 400 together, and one only 200.
-    test.step(FIRST, 0, &finished("done"));
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 300, 0));
+    messages.push(ended("done", 300, 0));
+    test.step(FIRST, 0, &print(&messages));
     test.step("round1-group2-agent1", 0, &working(200, 0));
     test.start().unwrap();
     let ends = test.ends();
@@ -392,6 +395,23 @@ fn a_crashed_agent_continues_its_session_once() {
     assert_eq!(first[place..], second[message..]);
     let message = second[1..message].join("\n");
     assert_eq!(message.trim_end(), server::go_on().trim_end());
+}
+
+#[test]
+fn an_answer_that_a_crash_cuts_off_counts() {
+    let test = Test::new("cut_off", 1);
+    let start = answer("a", 100, 0).swap_remove(0);
+    let part = json!({"type": "stream_event", "event": {
+        "type": "content_block_delta",
+        "delta": {"type": "text_delta", "text": "abc".repeat(20)},
+    }});
+    let crash = print(&[begun("session"), start, part]) + "exit 1\n";
+    test.step(FIRST, 0, &crash);
+    // An estimate of 20 tokens of output, and two processes without problems.
+    assert_eq!(
+        test.start().unwrap().spent,
+        100.0 + 5.0 * 20.0 + 2.0 * 150.0
+    );
 }
 
 #[test]
