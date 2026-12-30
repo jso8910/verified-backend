@@ -41,6 +41,7 @@ cargo run -p cli -- model rv32im     # print what the generators know about a ta
 scripts/e2e.sh rv32im model          # compare that with the expected model
 cargo run -p cli -- check-rules toymin tests/unproved-rules/toymin.rules   # test hand-written rules
 cargo run -p cli -- work-list toymin tests/unproved-rules/toymin.rules     # what they do not cover
+cargo run -p cli -- find-operations or1k --seconds 60   # what one instruction can do
 cargo run -p cli -- prove toymin tests/unproved-rules/toymin.rules --seconds 60   # prove them
 cargo run -p cli -- generate DIR rv32im or1k    # write LLVM targets to DIR
 scripts/e2e.sh rv32im mc             # build LLVM with the targets and test them

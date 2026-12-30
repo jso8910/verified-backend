@@ -34,7 +34,7 @@ An operand of an instruction can be:
 
 ### Trials
 
-Millions of candidates would take too long with the random tester. So `trial.rs` runs one instruction once for each input, and compares the result with all patterns of the same shape. The inputs are fixed, and constants are chosen so that the instruction can hold them.
+The random tester would take too long for all candidates. So `trial.rs` runs one instruction once for each input, and compares the result with all patterns of the same shape. The inputs are fixed, and constants are chosen so that the instruction can hold them.
 
 A trial only leaves out candidates. Whatever it cannot run stays, for example everything with a symbol, because only the linker fills in the address. It also leaves out rules for shifts that apply only to distances of 0, or of 32 and more.
 
@@ -57,6 +57,8 @@ A run of the harness will use this, so that it does not search again when it con
 - **An instruction that reads flags or other registers which no operand names,** such as a conditional move after a comparison. A rule with one instruction does not know what is in them.
 - **Operations on certain registers,** such as adding to the stack pointer with an instruction only for that.
 - **Numbers that need another calculation** than those above.
+- **An instruction for one single constant,** except 0, 1 and -1 in comparisons and stores. For example, OpenRISC's `l.extbz` is `and` with 255. The prover accepts such a rule, but the search does not make it.
+- **An instruction that the manual defines only for some values in registers.** Lanai's `sh` is not defined for distances above 31, so it cannot shift by any register alone. This is right: the rule needs a second instruction.
 - **An operand that is a list of registers.** Rules cannot use these.
 - **Instructions that no rule can use.** The [work list](work-list.md#instructions-that-need-attention) names them with the reason.
 

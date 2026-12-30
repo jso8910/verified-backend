@@ -41,7 +41,7 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 
 ## 3. Work list
 
-**State: the list is built.** What is left makes it [depend on the ISA](work-list.md#how-it-works).
+**State: built.** The list says at each entry [what one instruction can do](work-list.md#what-one-instruction-can-do).
 
 **Done when** the tool finds, without help, that OpenRISC can rotate and that Lanai can count ones and zeros, and compiled programs use these instructions. Also, a set of rules only for required entries compiles all test programs, and removing any needed rule from it adds an entry (built).
 
