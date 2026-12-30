@@ -233,10 +233,10 @@ pub struct Program {
 
 /// Which programs there are.
 pub struct Size {
-    /// The instructions of programs with one of them, and of those with two.
+    /// The instructions of programs with one of them, and the first and second ones of
+    /// programs with two.
     pub only: Vec<&'static str>,
-    pub first: Vec<&'static str>,
-    pub second: Vec<&'static str>,
+    pub pairs: Vec<[Vec<&'static str>; 2]>,
     /// How many instructions with an odd case, besides others.
     pub odd: usize,
     /// How many fixed registers a program can name. An instruction that uses `r1` by
@@ -274,11 +274,11 @@ impl Size {
     }
 
     pub fn all() -> Self {
-        let odd: Vec<_> = ODD.iter().map(|(name, ..)| *name).collect();
+        let odd = ODD.iter().map(|(name, ..)| *name);
+        let all: Vec<_> = ["mov"].into_iter().chain(odd).collect();
         Self {
-            only: [&["mov"], &odd[..]].concat(),
-            first: [&["mov"], &odd[..]].concat(),
-            second: [&["mov"], &odd[..]].concat(),
+            only: all.clone(),
+            pairs: vec![[all.clone(), all]],
             odd: 1,
             fixed: 1,
             values: 2,
@@ -305,7 +305,11 @@ impl Size {
             found(Program::new(vec![line]));
         }
         let targets = [&["$t"], &FIXED[..]].concat();
-        for (first, mut known) in lines(&named(&self.first), &FIXED, &targets) {
+        let pairs = self.pairs.iter().flat_map(|[first, second]| {
+            let firsts = lines(&named(first), &FIXED, &targets);
+            firsts.into_iter().map(move |first| (first, second))
+        });
+        for ((first, mut known), seconds) in pairs {
             let is_result = is_fixed(first.target());
             if !is_result {
                 known.push("$t");
@@ -316,7 +320,7 @@ impl Size {
                 true => vec!["$u", first.target()],
                 false => [&["$dst"], &FIXED[..]].concat(),
             };
-            for (second, _) in lines(&named(&self.second), &known, &targets) {
+            for (second, _) in lines(&named(seconds), &known, &targets) {
                 let uses_first = second.reads().any(|place| place == first.target());
                 if uses_first || second.target() == "$u" {
                     found(Program::new(vec![first, second]));

@@ -251,7 +251,13 @@ fn compare(
             report.add(format!("unsupported: {reason}"), || text);
         }
         (Ok(Answer::Unknown(reason)), _) => report.add(format!("unknown: {reason}"), || text),
-        (Err(error), _) => report.add(format!("no answer: {error}"), || text),
+        (Err(error), truth) => {
+            let truth = match truth {
+                Truth::Right => "right".into(),
+                Truth::WrongIfSeparate(mistake) | Truth::Wrong(mistake) => mistake,
+            };
+            report.add(format!("no answer: {error}"), || format!("{text}\n{truth}"));
+        }
     }
 }
 
@@ -351,8 +357,10 @@ fn number(name: &str, otherwise: usize) -> usize {
 /// [`all_short_rules`], because each proof takes time.
 fn short_list() -> Size {
     Size {
-        first: vec!["mov", "sub", "ign_sp"],
-        second: vec!["acc_ab", "cmp_sp"],
+        pairs: vec![
+            [vec!["mov", "sub"], vec!["acc_ab"]],
+            [vec!["ign_sp"], vec!["cmp_sp"]],
+        ],
         ..Size::all()
     }
 }
