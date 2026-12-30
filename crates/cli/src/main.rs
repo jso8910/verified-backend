@@ -34,6 +34,7 @@ use std::{
 use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
     find_public,
+    generate::generate,
     rule_files::{RuleSource, proofs_of, read_proofs},
     targets,
     unseen::{self, Scope},
@@ -47,7 +48,6 @@ use rules::{
     Rule, RuleSet,
     stack_pointer::{StackPointer, is_open},
     test::{Failure, test},
-    work_list::{Entry, State, WorkList},
 };
 
 mod run;
@@ -278,67 +278,6 @@ fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String>
     });
     let _ = fs::remove_file(&file);
     served?
-}
-
-/// Writes the targets of ISAs.
-fn generate(
-    scope: &Scope<'_>,
-    directory: &str,
-    rules: Option<RuleSource>,
-    isas: &[&str],
-    question_limit: Duration,
-) -> Result<()> {
-    for isa in isas {
-        with_model_within(isa, question_limit, |model, machine_number| {
-            let rules = rules.as_ref();
-            let rules = rules.map(|source| read_rules(scope, model, source, isa));
-            let rules = rules.transpose()?;
-            let (rules, note) = match &rules {
-                Some((rules, note)) => (Some(rules), note.as_str()),
-                None => (None, ""),
-            };
-            let files = emit::emit(model, machine_number, rules, note);
-            let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
-            let directory = Path::new(directory).join(&model.names.id);
-            emit::write(&directory, &files)
-                .with_context(|| format!("cannot write {}", directory.display()))
-        })?;
-    }
-    Ok(())
-}
-
-/// Reads an ISA's rules, which must cover every required entry of its work list. Also
-/// gives what the generated code must say about them.
-fn read_rules(
-    scope: &Scope<'_>,
-    model: &TargetModel,
-    source: &RuleSource,
-    isa: &str,
-) -> Result<(RuleSet, String)> {
-    let (mut rules, note) = source.read(scope, model)?;
-    let explain = |error| anyhow!("{isa}: {error}");
-    let mut list = WorkList::new(model, &rules).map_err(explain)?;
-    let missing = missing(&list);
-    if !missing.is_empty() {
-        bail!("{isa}: {}", missing.join("\n"));
-    }
-    if source.only_required {
-        rules = rules.only_required(model).map_err(explain)?;
-        list = WorkList::new(model, &rules).map_err(explain)?;
-    }
-    let is_open = |entry: &&Entry| entry.state == State::Open;
-    let open = list.entries.iter().filter(is_open);
-    let open: Vec<_> = open.map(|entry| &*entry.name).collect();
-    if !open.is_empty() {
-        eprintln!(
-            "{isa}: no rule covers these, which is allowed: {}",
-            open.join(", ")
-        );
-    }
-    for warning in &list.warnings {
-        eprintln!("{isa}: {warning}");
-    }
-    Ok((rules, note))
 }
 
 /// Tests every rule on random inputs, and lists what the rules do not cover. Also
