@@ -1,6 +1,6 @@
 # Which registers the compiler may choose
 
-**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).**
+**State: the description is complete. [A test with every choice of registers](#how-to-test) and [the random tester](#the-random-tester) follow it.**
 
 ## What it does
 
@@ -83,6 +83,18 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 - Two operands of the pattern can share a register only if their values are equal. Values between the instructions never move to another register.
 - A choice is possible if each instruction finds each value that it reads in its register. **This holds only if the generator knows every pair that must be apart** (`Registers::overlaps` in `registers.rs`), because after register allocation nothing but `keepsApart` in `Rules.cpp` checks it. If a pair is missing there, the compiler can make a choice that this page calls impossible.
 - An operand that is read and written gets its copy directly before the instruction, as above.
+
+### The random tester
+
+`test.rs` chooses registers with `choices.rs`, and with nothing from the prover or `registers.rs` ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)):
+
+- For half of its inputs, each value has one register for the whole rule.
+- For the other half, it chooses an order of the instructions, and new registers just before each one. It takes registers that hold an equal value more often than chance would. An instruction that reads one value twice can have it in two registers.
+- After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. Without this, a calculated value is nearly never equal to an operand.
+
+**Open (Q217):** should it also choose new registers if the rule becomes one pseudo-instruction today? The prover asks about them for every rule. The tester does not do it yet, and so accepts such a rule that is wrong only for separate instructions.
+
+If too few registers are left after some choices, the input counts as skipped.
 
 ### Which registers there are
 

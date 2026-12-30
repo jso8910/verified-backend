@@ -275,6 +275,12 @@ impl<'r> Compiler<'r> {
         }
     }
 
+    /// The registers that the rule names or that an instruction uses without an operand,
+    /// and the stack pointer. Without those that always hold the same value.
+    pub fn fixed(&self) -> &[ArchitecturalRegister] {
+        &self.fixed
+    }
+
     /// Whether an instruction reads a register that the rule fixes, or flags, after
     /// an earlier one wrote it. The generator then makes one pseudo-instruction, as
     /// for a branch, and the registers are those of [`Self::whole`].
@@ -442,7 +448,10 @@ impl<'r> Compiler<'r> {
             };
             chosen[index] = Some(register);
             written.push(register);
-            hold(&mut held, register, value(input));
+            // A copy to a register with a value that never changes is lost.
+            if matches!(output, Place::Virtual(_)) || self.fixed.contains(&register) {
+                hold(&mut held, register, value(input));
+            }
         }
 
         // What the instruction only reads.

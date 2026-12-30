@@ -978,7 +978,7 @@ A rule is refused when it is checked if one of its instructions overwrites a fix
 
 ### An instruction that reads the same value twice
 
-Decided on 29 December 2026 (Q180, passed on by vb-advisor). Built in the prover. Not built in the random tester.
+Decided on 29 December 2026 (Q180, passed on by vb-advisor). Built.
 
 LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces each operand by itself. So two operands that a rule gives the same name, such as `ra=$a rb=$a`, can be in two registers with the same value. This matters only for an instruction that does something else if both are one register. No instruction of our eight ISAs that a rule can use does this.
 
@@ -991,7 +991,7 @@ LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces ea
 
 ### The random tester and the choice of registers
 
-Decided on 29 December 2026 (Q171, passed on by vb-advisor). Not built. It follows after the corrections of the prover.
+Decided on 29 December 2026 (Q171, passed on by vb-advisor). Built, except that the tester does not choose new registers yet for a rule that becomes one pseudo-instruction (Q217).
 
 Three ways to prove a wrong rule were found on that day. The random tester accepted the wrong rules of the first two kinds, because it keeps each value in one register for the whole rule.
 

@@ -105,6 +105,14 @@ fn both_about(
     }
 }
 
+/// Whether random inputs alone show that a rule is wrong. The error is another answer.
+pub fn is_refused_by_tester(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
+    match test_within(model, rule, About::Rule, runs, Duration::MAX) {
+        Err(Failure::Example(_)) => Ok(()),
+        other => Err(format!("the random tester says {other:?} about {rule:?}")),
+    }
+}
+
 /// Reads rules and asks which may move the stack pointer, as `vb generate` does.
 #[track_caller]
 pub fn marked(model: &TargetModel, text: &str) -> RuleSet {

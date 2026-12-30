@@ -4,6 +4,8 @@
 //! Which choices there are is in `docs/register-choices.md`, and does not come from
 //! the prover. If the prover calls a rule proved, each of these runs must be right.
 //! So this can find mistakes of a kind that nobody knows yet.
+#[path = "../common/mod.rs"]
+mod common;
 mod programs;
 mod runs;
 
@@ -23,6 +25,7 @@ use rules::{
 };
 use toy_isas::toytiny;
 
+use common::{RUNS, is_refused_by_tester};
 use programs::{Domain, Program, Size, Term};
 use runs::{Cpu, Every, Mistake, Runs, show_all};
 
@@ -541,6 +544,7 @@ fn former_mistakes_are_wrong() {
 /// [`rules::choices::Compiler`].
 fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]) {
     let mut wanted = wanted.to_vec();
+    let mut missed = vec![];
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
     let model = TargetModel::derive(&machine, &abi).expect("the toy is supported");
     let cpu = Cpu::new(&model);
@@ -559,11 +563,13 @@ fn are_wrong(size: &Size, wanted_domain: Domain, keeps_sp: bool, wanted: &[&str]
             if keeps_sp {
                 let answer = prover::prove(&model, &set.rules[0], LIMIT);
                 assert!(matches!(answer, Ok(Answer::Wrong(_))), "{text}\n{answer:?}");
+                missed.extend(is_refused_by_tester(&model, &set.rules[0], RUNS).err());
             }
             wanted.remove(index);
         });
     });
     assert!(wanted.is_empty(), "not in the list: {wanted:?}");
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 #[test]
