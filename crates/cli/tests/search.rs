@@ -134,7 +134,9 @@ fn comparisons_with_or_equal() {
                 let mut all = patterns.iter();
                 let index = all.position(|p| p.node.text(model) == pattern);
                 let group = std::mem::take(&mut candidates[index.unwrap()]);
-                let judged = judge(model, &[Group::new(group)], LIMIT, 1).unwrap().remove(0);
+                let judged = judge(model, &[Group::new(group)], LIMIT, 1)
+                    .unwrap()
+                    .remove(0);
                 let texts: Vec<_> = judged.proved.iter().map(|rule| rule.text(model)).collect();
                 let is_this = |text: &&String| {
                     let has_condition = text.contains("\n  if ");

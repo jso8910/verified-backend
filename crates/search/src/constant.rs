@@ -10,7 +10,7 @@
 //!
 //! The rule then gets the condition that the constant has this value.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
 
@@ -36,14 +36,18 @@ use crate::{
     code::{LANES, bytes},
     instructions::{Position, has_result, kind, needed},
     judge::tried,
-    pairs::{Filled, Runner, Sample, samples},
-    pattern::{CONSTANTS, NUMBERS, Pattern, REGISTERS, Shape},
-    trial::{Expected, Leaves, Outcome, expected},
+    pairs::{Filled, Runner, Sample, in_parallel, samples},
+    pattern::{CONSTANTS, NUMBERS, Pattern, REGISTERS, Shape, by_shape},
+    trial::{Expected, Leaves, Outcome, SAMPLES, expected},
 };
 
 /// How many other constants the solver looks for, for one instruction and pattern.
 /// For a rotation there are millions, one for each multiple of 32.
 const OTHERS: usize = 4;
+
+/// The start and width of some fields. For most values, a pattern that extracts a field
+/// is only defined if a constant is one of them.
+const FIELDS: [[u32; 2]; 5] = [[31, 1], [16, 16], [8, 24], [20, 3], [3, 6]];
 
 /// Rules for single constants.
 #[derive(Default)]
@@ -52,6 +56,10 @@ pub struct Constants {
     pub candidates: Vec<Vec<Rule>>,
     /// How often the solver was asked for a constant.
     pub questions: usize,
+    /// For each pattern, instructions for which the solver did not say in time if there
+    /// is a constant, with the reason. The rules have no condition, because nobody
+    /// knows it.
+    pub undecided: Vec<Vec<(Rule, String)>>,
     /// What was not compared to the end, with the reason.
     pub left_out: BTreeSet<String>,
 }
@@ -63,6 +71,23 @@ struct Fixed {
     has_number: bool,
 }
 
+impl Fixed {
+    fn matches(&self, pattern: usize, value: u32) -> Match {
+        Match {
+            pattern,
+            form: self.form,
+            choice: self.choice,
+            value,
+        }
+    }
+}
+
+/// Instructions with the same outcomes for all samples.
+struct Group {
+    outcomes: Vec<Option<Outcome>>,
+    members: Vec<Fixed>,
+}
+
 pub fn single_constants(
     model: &TargetModel,
     patterns: &[Pattern],
@@ -70,41 +95,31 @@ pub fn single_constants(
 ) -> Result<Constants, String> {
     let mut result = Constants {
         candidates: vec![vec![]; patterns.len()],
+        undecided: vec![vec![]; patterns.len()],
         ..Constants::default()
     };
     let semantics = Semantics::new(model);
-    let mut shapes: Vec<Shape> = vec![];
-    for pattern in patterns {
-        let shape = pattern.shape;
-        if shape.constants == 1 && shape.registers > 0 && !shapes.contains(&shape) {
-            shapes.push(shape);
+    for (shape, same) in by_shape(patterns) {
+        if shape.constants != 1 || shape.registers == 0 {
+            continue;
         }
-    }
-    for shape in shapes {
         let without = Shape {
             constants: 0,
             ..shape
         };
-        let samples = samples(without);
-        let groups = instructions(model, &semantics, without, &samples, &mut result.left_out)?;
-        let names = |members: &[Fixed]| {
-            let forms = members.iter().filter(|member| !member.has_number);
-            let forms = forms.map(|member| groups.1[member.form].form);
-            let names: BTreeSet<_> = forms.map(|f| &*model.syntax.forms[f].form.name).collect();
-            names.into_iter().collect::<Vec<_>>().join(", ")
-        };
-        let same = patterns
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.shape == shape);
+        let mut samples = samples(without);
+        samples.extend(FIELDS.map(|[start, width]| Sample {
+            registers: [start, width, 0x9abc_def0, 0x1357_9bdf],
+            constants: vec![],
+            symbol: 0,
+        }));
+        // The solver gets the first ones first, and divisions of small numbers are easy.
+        samples.sort_by_key(|sample| sample.registers[..shape.registers].iter().max().copied());
+        let (groups, forms) =
+            instructions(model, &semantics, without, &samples, &mut result.left_out)?;
+        let mut matches = vec![];
+        let mut questions = vec![];
         for (index, pattern) in same {
-            let mut add = |form: &Filled, choice, value: u32| {
-                let rule = rule(model, pattern, form, choice, value);
-                if refusal(model, &rule)?.is_none() {
-                    result.candidates[index].push(rule);
-                }
-                Ok::<_, String>(())
-            };
             let known = tried(1).into_iter().map(|all| all[0]);
             let known: Vec<_> = known
                 .filter(|value| !is_other_pattern(pattern, *value))
@@ -118,72 +133,204 @@ pub fn single_constants(
                 if !wanted.iter().any(|w| matches!(w, Expected::Outcome(_))) {
                     continue;
                 }
-                for (outcomes, members) in &groups.0 {
-                    let mut pairs = outcomes.iter().zip(&wanted);
+                for group in &groups {
+                    let mut pairs = group.outcomes.iter().zip(&wanted);
                     if pairs.all(|(outcome, wanted)| agrees(outcome.as_ref(), wanted)) {
-                        for member in members {
-                            add(&groups.1[member.form], member.choice, *value)?;
+                        matches.extend(group.members.iter().map(|m| m.matches(index, *value)));
+                    }
+                }
+            }
+            // For a rotation, all that matter are among those that are tried.
+            if !pattern.has_rotation {
+                let mut known = known;
+                known.extend(NUMBERS.map(|number| number as u32));
+                let without_numbers = |group: &&Group| group.members.iter().any(|m| !m.has_number);
+                let some = groups.iter().filter(without_numbers);
+                questions.extend(some.map(|group| (index, known.clone(), group)));
+            }
+        }
+
+        let ask = |(semantics, answers): &mut (Semantics, Vec<_>), number: usize| {
+            let (index, known, group) = &questions[number];
+            let pattern = &patterns[*index];
+            let others = others(semantics, model, pattern, &samples, group, known, limit);
+            answers.push((number, others));
+        };
+        let answers = in_parallel(questions.len(), || (Semantics::new(model), vec![]), ask);
+        // Threads finish in any order.
+        let mut answers: Vec<_> = answers.into_iter().flat_map(|(_, all)| all).collect();
+        answers.sort_by_key(|(number, _)| *number);
+        for (number, others) in answers {
+            let (index, _, group) = &questions[number];
+            let Others {
+                values,
+                questions,
+                end,
+            } = others?;
+            result.questions += questions;
+            let members = || group.members.iter().filter(|member| !member.has_number);
+            for value in values {
+                matches.extend(members().map(|member| member.matches(*index, value)));
+            }
+            match end {
+                End::NoMore => {}
+                End::TooMany => {
+                    let names = members().map(|member| forms[member.form].form);
+                    let names: BTreeSet<_> =
+                        names.map(|f| &*model.syntax.forms[f].form.name).collect();
+                    let names = names.into_iter().collect::<Vec<_>>().join(", ");
+                    let pattern = patterns[*index].node.text(model);
+                    result.left_out.insert(format!(
+                        "{names} for more than {OTHERS} constants of {pattern}"
+                    ));
+                }
+                End::Unknown(reason) => {
+                    for member in members() {
+                        let form = &forms[member.form];
+                        let rule = rule(model, &patterns[*index], form, member.choice, None);
+                        if refusal(model, &rule)?.is_none() {
+                            let reason = format!("for which constant, if any: {reason}");
+                            result.undecided[*index].push((rule, reason));
                         }
                     }
                 }
             }
-            for (outcomes, members) in &groups.0 {
-                if members.iter().all(|member| member.has_number) {
-                    continue;
-                }
-                let mut excluded = known.clone();
-                excluded.extend(NUMBERS.map(|number| number as u32));
-                if pattern.has_rotation {
-                    // All that matter are among those that are tried.
-                    continue;
-                }
-                for count in 0..=OTHERS {
-                    result.questions += 1;
-                    let answer = other(
-                        &semantics, model, pattern, &samples, outcomes, &excluded, limit,
-                    )?;
-                    let value = match answer {
-                        Ok(value) => value,
-                        Err(reason) => {
-                            let names = names(members);
-                            let pattern = pattern.node.text(model);
-                            result
-                                .left_out
-                                .insert(format!("{names} for one constant of {pattern}: {reason}"));
-                            break;
-                        }
-                    };
-                    let Some(value) = value else { break };
-                    if count == OTHERS {
-                        let names = names(members);
-                        let pattern = pattern.node.text(model);
-                        result.left_out.insert(format!(
-                            "{names} for more than {OTHERS} constants of {pattern}"
-                        ));
-                        break;
-                    }
-                    for member in members.iter().filter(|member| !member.has_number) {
-                        add(&groups.1[member.form], member.choice, value)?;
-                    }
-                    excluded.push(value);
-                }
+        }
+        for found in confirmed(model, &semantics, without, patterns, &forms, matches)? {
+            let form = &forms[found.form];
+            let pattern = &patterns[found.pattern];
+            let rule = rule(model, pattern, form, found.choice, Some(found.value));
+            if refusal(model, &rule)?.is_none() {
+                result.candidates[found.pattern].push(rule);
             }
         }
     }
     Ok(result)
 }
 
-/// Instructions with the same outcomes for all samples.
-type Groups = (HashMap<Vec<Option<Outcome>>, Vec<Fixed>>, Vec<Filled>);
+/// An instruction that does the same as a pattern with one constant, for all samples
+/// so far.
+struct Match {
+    pattern: usize,
+    /// Its position among all [`Filled`].
+    form: usize,
+    choice: u64,
+    value: u32,
+}
 
-/// Runs every instruction that has all registers of a shape.
+/// Inputs that tell an instruction from a pattern with this constant. The other samples
+/// are the same for all constants, so `xor $a $a` would pass as `eq $a 17`. Here,
+/// registers are close to the constant, or are the position of a bit that ends a row of
+/// equal ones.
+fn samples_near(value: u32) -> Vec<Sample> {
+    let near = [
+        value,
+        value.wrapping_sub(1),
+        value.wrapping_add(1),
+        !value,
+        value.wrapping_neg(),
+    ];
+    let near = near.map(|value| [[Some(value), None], [None, Some(value)]]);
+    let bits = [
+        value.trailing_zeros(),
+        value.leading_zeros(),
+        value.trailing_ones(),
+        value.leading_ones(),
+    ];
+    // Also where a row begins if somebody counts from the other side.
+    let bits = bits.into_iter().flat_map(|bit| [bit % 32, 31 - bit % 32]);
+    let bits = bits.flat_map(|bit| [[bit, 1], [bit, 32 - bit], [1, bit]]);
+    let all = near.into_iter().flatten().chain(bits.map(|b| b.map(Some)));
+    all.zip(SAMPLES.iter().cycle())
+        .map(|(chosen, others)| {
+            let mut registers = *others;
+            for (register, chosen) in registers.iter_mut().zip(chosen) {
+                *register = chosen.unwrap_or(*register);
+            }
+            Sample {
+                registers,
+                constants: vec![],
+                symbol: 0,
+            }
+        })
+        .collect()
+}
+
+/// The matches that also agree for [`samples_near`] their constants, in the same order.
+fn confirmed(
+    model: &TargetModel,
+    semantics: &Semantics,
+    shape: Shape,
+    patterns: &[Pattern],
+    forms: &[Filled],
+    matches: Vec<Match>,
+) -> Result<Vec<Match>, String> {
+    let mut by_form: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (index, found) in matches.iter().enumerate() {
+        by_form.entry(found.form).or_default().push(index);
+    }
+    let mut expected: HashMap<(usize, u32), Vec<Expected>> = HashMap::new();
+    let mut is_wrong = vec![false; matches.len()];
+    for (form, indexes) in by_form {
+        let mut first = HashMap::new();
+        let mut samples = vec![];
+        for index in &indexes {
+            first
+                .entry(matches[*index].value)
+                .or_insert_with_key(|value| {
+                    let first = samples.len();
+                    samples.extend(samples_near(*value));
+                    first..samples.len()
+                });
+        }
+        let form = forms[form].form;
+        let does = Some(shape.kind);
+        let filled = Filled::new(
+            model,
+            semantics,
+            (form, does),
+            shape,
+            Position::Only,
+            &samples,
+        )?
+        .ok_or("an instruction ran before, but not again")?;
+        let mut runner = Runner::new(model, &samples);
+        for index in indexes {
+            let Match { pattern, value, .. } = matches[index];
+            let range = first[&value].clone();
+            let wanted = expected.entry((pattern, value)).or_insert_with(|| {
+                let samples = samples[range.clone()].iter();
+                samples
+                    .map(|sample| wanted(model, &patterns[pattern], sample, value))
+                    .collect()
+            });
+            let mut ready = runner.ready(&filled, matches[index].choice, &[])?;
+            let numbers: Vec<_> = range.collect();
+            for (numbers, wanted) in numbers.chunks(LANES).zip(wanted.chunks(LANES)) {
+                ready.run(numbers, &[]);
+                for (lane, wanted) in wanted.iter().enumerate() {
+                    let outcome = ready.outcome(model, shape.kind, lane);
+                    is_wrong[index] |= !agrees(outcome.as_ref(), wanted);
+                }
+            }
+        }
+    }
+    let all = matches.into_iter().zip(is_wrong);
+    Ok(all
+        .filter(|(_, wrong)| !wrong)
+        .map(|(found, _)| found)
+        .collect())
+}
+
+/// Runs every instruction that has all registers of a shape. The groups are in the order
+/// of their first instructions.
 fn instructions(
     model: &TargetModel,
     semantics: &Semantics,
     shape: Shape,
     samples: &[Sample],
     left_out: &mut BTreeSet<String>,
-) -> Result<Groups, String> {
+) -> Result<(Vec<Group>, Vec<Filled>), String> {
     let mut runner = Runner::new(model, samples);
     let mut groups: HashMap<Vec<Option<Outcome>>, Vec<Fixed>> = HashMap::new();
     let mut forms = vec![];
@@ -244,6 +391,11 @@ fn instructions(
         }
         forms.push(filled);
     }
+    let groups = groups.into_iter();
+    let mut groups: Vec<_> = groups
+        .map(|(outcomes, members)| Group { outcomes, members })
+        .collect();
+    groups.sort_by_key(|group| (group.members[0].form, group.members[0].choice));
     Ok((groups, forms))
 }
 
@@ -314,34 +466,66 @@ impl Source for Unknown<'_> {
     }
 }
 
-/// A constant for which the pattern does the same as an instruction in all samples,
-/// besides those that are known. `Ok(None)` if there is none, and `Err` with the reason
-/// if the solver does not know.
+/// Constants for which a pattern does the same as an instruction in all samples.
+struct Others {
+    values: Vec<u32>,
+    questions: usize,
+    end: End,
+}
+
+/// Why nobody looks for another one.
+enum End {
+    NoMore,
+    TooMany,
+    /// The solver does not know, with the reason.
+    Unknown(String),
+}
+
+/// Looks for constants besides those that are known, [`OTHERS`] at most.
 ///
 /// Many samples at once are hard for the solver, above all with divisions. So it gets
 /// only one at first, and then each for which its answer is wrong.
-fn other(
+fn others(
     semantics: &Semantics,
     model: &TargetModel,
     pattern: &Pattern,
     samples: &[Sample],
-    outcomes: &[Option<Outcome>],
+    group: &Group,
     known: &[u32],
     limit: Duration,
-) -> Result<Result<Option<u32>, String>, String> {
+) -> Result<Others, String> {
+    let mut known = known.to_vec();
     let mut asked = vec![0];
+    let mut result = Others {
+        values: vec![],
+        questions: 0,
+        end: End::NoMore,
+    };
     loop {
+        result.questions += 1;
+        let outcomes = &group.outcomes;
         let value = match for_some(
-            semantics, model, pattern, samples, outcomes, &asked, known, limit,
+            semantics, model, pattern, samples, outcomes, &asked, &known, limit,
         )? {
             Ok(Some(value)) => value,
-            answer => return Ok(answer),
+            Ok(None) => return Ok(result),
+            Err(reason) => {
+                result.end = End::Unknown(reason);
+                return Ok(result);
+            }
         };
         let wrong = samples.iter().zip(outcomes).position(|(sample, outcome)| {
             !agrees(outcome.as_ref(), &wanted(model, pattern, sample, value))
         });
         match wrong {
-            None => return Ok(Ok(Some(value))),
+            None if result.values.len() == OTHERS => {
+                result.end = End::TooMany;
+                return Ok(result);
+            }
+            None => {
+                result.values.push(value);
+                known.push(value);
+            }
             Some(index) if asked.contains(&index) => {
                 return Err("the solver and the evaluator do not agree".into());
             }
@@ -443,22 +627,28 @@ fn for_some(
     )
 }
 
-fn rule(model: &TargetModel, pattern: &Pattern, form: &Filled, choice: u64, value: u32) -> Rule {
+/// Without a value, nobody knows for which constant it is.
+fn rule(
+    model: &TargetModel,
+    pattern: &Pattern,
+    form: &Filled,
+    choice: u64,
+    value: Option<u32>,
+) -> Rule {
     let Node::Operation(operation, _) = &pattern.node else {
         unreachable!("every pattern is an operation");
     };
     let name = model.syntax.forms[form.form].form.name.to_lowercase();
-    let value = Number::Literal((value as i32).into());
-    let constant = Number::Constant(CONSTANTS[0].into());
+    let condition = value.map(|value| {
+        let value = Number::Literal((value as i32).into());
+        let constant = Number::Constant(CONSTANTS[0].into());
+        Number::Binary(NumberOperator::Equal, Box::new(constant), Box::new(value))
+    });
     Rule {
         name: format!("{}_{name}", operation.name()),
         pattern: pattern.node.clone(),
         into: None,
-        condition: Some(Number::Binary(
-            NumberOperator::Equal,
-            Box::new(constant),
-            Box::new(value),
-        )),
+        condition,
         action: Action::Select(vec![form.step(choice)]),
         moves_sp: None,
     }

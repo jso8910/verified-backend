@@ -172,6 +172,7 @@ pub fn find_and_measure(
     });
     let both: Vec<_> = both.collect();
     let mut judged = judge(model, &both, limit, threads)?;
+    let of_constants = constants.undecided;
     for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
         works.patterns[index] = Work {
             candidates: groups[index].candidates.len() + both[index].candidates.len(),
@@ -179,6 +180,7 @@ pub fn find_and_measure(
             time: single.time + all.time,
         };
         all.undecided.splice(0..0, single.undecided);
+        all.undecided.extend(of_constants[index].iter().cloned());
     }
 
     let mut names = HashMap::new();

@@ -42,7 +42,7 @@ use crate::{
     },
     judge::tried,
     numbers::all_of,
-    pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape},
+    pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape, by_shape},
     trial::{ADDRESS, Expected, Leaves, Outcome, SAMPLES, World, expected, values},
 };
 
@@ -818,7 +818,7 @@ impl Walk<'_, '_> {
 
 /// Calls `action` with each number below `count`, on several threads. Each one has a
 /// state of its own, and all states come back.
-fn in_parallel<T: Send>(
+pub fn in_parallel<T: Send>(
     count: usize,
     state: impl Fn() -> T + Sync,
     action: impl Fn(&mut T, usize) + Sync,
@@ -860,21 +860,8 @@ pub fn pairs(model: &TargetModel, patterns: &[Pattern], limits: &[usize]) -> Res
         candidates: vec![vec![]; patterns.len()],
         ..Pairs::default()
     };
-    let mut shapes: Vec<Shape> = vec![];
-    let mut by_shape: BTreeMap<usize, Vec<(usize, &Pattern)>> = BTreeMap::new();
-    for (index, pattern) in patterns.iter().enumerate() {
-        if limits[index] == 0 {
-            continue;
-        }
-        let shape = shapes.iter().position(|shape| *shape == pattern.shape);
-        let shape = shape.unwrap_or_else(|| {
-            shapes.push(pattern.shape);
-            shapes.len() - 1
-        });
-        by_shape.entry(shape).or_default().push((index, pattern));
-    }
-    for (shape, patterns) in by_shape {
-        let shape = shapes[shape];
+    for (shape, mut patterns) in by_shape(patterns) {
+        patterns.retain(|(index, _)| limits[*index] > 0);
         for patterns in patterns.chunks(Patterns::BITS as usize) {
             one_shape(model, shape, patterns, limits, &mut result)?;
         }
