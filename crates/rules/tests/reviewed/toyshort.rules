@@ -78,28 +78,28 @@ select pool_of_a_number_without_a_value
   LDPC rd=$t target=pool(1 << c)
   ADD rd=$t -> $dst rs=$a
 
-; proved
+; refused: `LDPC`: operand `target` cannot be `pool(...)` in a rule for `branch`
 select branch_with_a_symbol_too
   (branch (eq $a (value @s)) @l)
   LDPC rd=$t target=pool(@s)
   CMP rs=$a rb=$t
   BEQ target=@l
 
-; refused: `BEQ`: it must go to the label of the pattern
+; refused: `LDPC`: operand `target` cannot be `pool(...)` in a rule for `branch`
 select branch_goes_to_the_symbol
   (branch (eq $a (value @s)) @l)
   LDPC rd=$t target=pool(@s)
   CMP rs=$a rb=$t
   BEQ target=@s
 
-; proved
+; refused: `LDPC`: operand `target` cannot be `pool(...)` in a rule for `branch`
 select branch_with_a_symbol_two
   (branch (eq $a @s) @l)
   LDPC rd=$t target=pool(@s)
   CMP rs=$a rb=$t
   BEQ target=@l
 
-; proved
+; refused: `LDPC`: operand `target` cannot be `pool(...)` in a rule for `branch`
 select branch_with_a_symbol_three
   (branch (eq $a (add $a (value @s))) @l)
   LDPC rd=$t target=pool(@s)

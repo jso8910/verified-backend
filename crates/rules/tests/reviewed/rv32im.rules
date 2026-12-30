@@ -439,3 +439,32 @@ select narrowed
 rewrite undefined_branch
   (branch (eq $a $b) @l)
   (branch (eq (and (shl $a $b) 0) (sub $a $b)) @l)
+
+; proved
+select branch_with_a_symbol_too
+  (branch (eq $a (value @s)) @l)
+  LUI rd=$high imm=reloc("%hi", @s)
+  ADDI rd=$t rs1=$high imm=reloc("%lo", @s)
+  BEQ rs1=$a rs2=$t target=@l
+
+; refused: `BEQ`: it must go to the label of the pattern
+select branch_goes_to_the_symbol
+  (branch (eq $a (value @s)) @l)
+  LUI rd=$high imm=reloc("%hi", @s)
+  ADDI rd=$t rs1=$high imm=reloc("%lo", @s)
+  BEQ rs1=$a rs2=$t target=@s
+
+; proved
+select branch_with_a_symbol_two
+  (branch (eq $a @s) @l)
+  LUI rd=$high imm=reloc("%hi", @s)
+  ADDI rd=$t rs1=$high imm=reloc("%lo", @s)
+  BEQ rs1=$a rs2=$t target=@l
+
+; proved
+select branch_with_a_symbol_three
+  (branch (eq $a (add $a (value @s))) @l)
+  LUI rd=$high imm=reloc("%hi", @s)
+  ADDI rd=$t rs1=$high imm=reloc("%lo", @s)
+  ADD rd=$u rs1=$t rs2=$a
+  BEQ rs1=$a rs2=$u target=@l

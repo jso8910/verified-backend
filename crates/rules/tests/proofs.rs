@@ -136,9 +136,9 @@ fn one_value_in_two_registers() {
         answer(only_same(), two_steps),
         &["gives 0x0 instead of", "(`ra`), $t in", "(`rb`)"],
     );
-    // A register that the rule names itself stays that one. LLVM replaces only operands
-    // with the mark `renamable`, which those from a virtual register get, and generated
-    // C++ never sets.
+    // A register that the rule names itself stays that one. If a target allows LLVM to
+    // replace operands, which ours do not, only those from a virtual register can get the
+    // mark `renamable` that this needs. Generated C++ never sets it.
     passes(
         only_same(),
         "select one_step\n (shl sp 1)\n ADD rd=$dst ra=sp rb=sp\n
@@ -617,23 +617,25 @@ fn branches_with_a_symbol() {
     let rule = |symbol: &str, label: &str, target: &str| {
         format!(
             "select branch\n (branch (eq $a (value @{symbol})) @{label})\n \
-             LDPC rd=$t target=pool(@{symbol})\n CMP rs=$a rb=$t\n BEQ target=@{target}"
+             LUI rd=$high imm=reloc(\"%hi\", @{symbol})\n \
+             ADDI rd=$t rs1=$high imm=reloc(\"%lo\", @{symbol})\n \
+             BEQ rs1=$a rs2=$t target=@{target}"
         )
     };
+    let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
     for (symbol, label) in [("s", "l"), ("a", "b"), ("b", "a")] {
-        passes(toyshort(), &rule(symbol, label, label));
+        passes(riscv(), &rule(symbol, label, label));
         fails(
-            toyshort(),
+            riscv(),
             &rule(symbol, label, symbol),
             "the label of the pattern",
         );
     }
     // One name for both would say that both are the same address. Then this rule
     // could rely on an aligned symbol.
-    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
     let rule = "select wrong\n (branch (eq (and (value @l) 1) 1) @l)\n \
                 XORI rd=$t rs1=zero imm=1\n BEQ rs1=$t rs2=zero target=@l";
-    fails(riscv, rule, "the pattern has `l` twice");
+    fails(riscv(), rule, "the pattern has `l` twice");
 }
 
 /// Adds a constant to the stack pointer in two steps.

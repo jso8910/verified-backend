@@ -500,6 +500,17 @@ define i32 @select_shifted_nested(i32 %a, i32 %b, i32 %t) {
   ret i32 %x
 }
 
+; The rule `select_once` uses the last operand once, and `masked_shl` calculates
+; it together with the operation around it.
+define i32 @select_shifted_once(i32 %a, i32 %b, i32 %t) {
+  %far = or i32 %t, 33
+  %shifted = shl i32 %b, %far
+  %moved = xor i32 %t, 343
+  %negative = icmp slt i32 %moved, 0
+  %x = select i1 %negative, i32 %a, i32 %shifted
+  ret i32 %x
+}
+
 ; An undefined value is not a constant for the rule: all uses must see the same.
 ; LLVM's combining removes this select, so only -O0 reaches the rule.
 define i32 @select_undefined_by_parts(i32 %a, i32 %b, i32 %t) {
