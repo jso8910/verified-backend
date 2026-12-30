@@ -8,70 +8,91 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q250: how many entries does one agent get in the practice run?
+None is urgent.
 
-**Waits for it:** the start of the practice run, from about 11:50 on 30 December.
+### Q259: may `run` refuse an instruction whose effects are not all described?
 
-The table of groups is decided, and the highest number of entries in one group is a setting that Claude proposes after measuring. Your numbers for the practice run did not name it. The 54 required entries of `toymin` give these groups: loads and stores 30, arithmetic 10, frames and copies 8, constants and addresses 3, comparisons and branches 3. Source: `vb work-list` for `toymin` without rules, and the table in [decisions](decisions.md#details-of-the-selection-harness).
+**Waits for it:** the merge of `run` ([#67](https://github.com/jso8910/verified-backend/pull/67)), in an hour or two.
 
-**Options:** (a) at most 10. Loads and stores then go to three agents, and there are seven agents in the first round, four at once. (b) At most 30. No group is split, and one agent has most of the budget. (c) At most 5, so twelve agents. More of them need the same rules, such as a constant in a register.
+[Decided](decisions.md#details-of-the-selection-harness) (Q252): "`run` refuses only what can't be run". Some instructions have an effect that the ISA specification leaves out with a reason, such as an exception (`undescribed_effect` in `crates/model/src/lib.rs`). No rule can use them. The same holds for an instruction that loses an access to memory with these registers (`find_lost_access` in `crates/model/src/accesses.rs`), such as RISC-V's `lw` into `x0`: the specification leaves the access out there.
 
-**Recommendation:** a, only for this run. Its log then shows whether 10 is a good number. The time limit for a proof is the normal 60 seconds.
+- **a) `run` refuses both,** and says what is not described. It is built like this.
+- b) It runs them, and the answer says what it does not show.
 
-### Q251: can a value between two instructions be in a register that never changes?
+**Recommendation:** a. The evaluator cannot run such an effect, and no rule could use the instruction anyway.
 
-**Waits for it:** `constant-registers`, which is part of the joint version, from about 12:15 on 30 December.
+### Q260: how does a proof in steps name the facts that the prover already has?
 
-Q210 says that the prover tries registers such as RISC-V's `x0` "for each operand that is only read". A rule has two kinds of these: operands of the pattern (`$a` in `(add $a $b)`), and values that one instruction of the rule passes to the next (`$t`). The prover tries `x0` only for the first kind. The random tester also does it for the second kind in one special case, so it called a rule wrong that the prover had proved. That would stop a run. No wrong rule is proved by this, and no instruction of today's ISAs is affected. Source: the reviewer tried it with a changed `add`.
+**Waits for it:** a later piece of B9, from about 31 December.
 
-**Options:** (a) Only operands of the pattern, and the random tester is corrected. The author and the reviewer both read LLVM's source and found no way in which the compiler puts a value between two instructions into such a register. (b) Both kinds, and the prover is corrected. This is stricter, and would refuse a few right rules on an ISA with such odd instructions.
+An agent can write `use NAME VALUE ...` for a fact of its own. The prover has one built-in fact, about [division](prover.md#the-fact-about-division): `x = (x / y) * y + x % y`, unsigned and signed. It uses it by itself for the divisions in the pattern and the replacement. An agent may need it for other values, for example in a step in between.
 
-**Recommendation:** a, because the prover should describe what the compiler does. docs/trust.md names what this depends on in LLVM.
+- **a) `use` cannot name it.** The agent has to write and prove the fact itself, as in [the example](harnesses.md#intermediate-steps). That takes about 0.1 s with whole numbers.
+- **b) Fixed names:** `divide-unsigned` and `divide-signed`. An agent's own fact cannot have such a name. The prompt lists them with their text.
 
-### Q252: three details of `run`
+**Recommendation:** b. It is little work, and the signed one took 12 s when it was asked in one question, so an agent might not manage to prove it.
 
-**Waits for it:** the end of B12, from about 13:00 on 30 December. The rest of it is being built.
+### Q261: may a step say something about memory from before the rule?
 
-`run` shows an agent what a few instructions do with given values. What is decided about it (Q208) shows only values such as `$a`.
+**Waits for it:** a later piece of B9, from about 31 December.
 
-1. **How does an agent give the other values?** (a) Everything with a name goes into `values`, written as in a rule: `$a`, `#c`, `@s`, and registers and flags by their ABI name, such as `sp`. The address of the first instruction is asked for only if an instruction depends on it. Memory is a second, optional argument with bytes in the order of their addresses, such as `"0x100": "78 56 34 12"`. (b) The same, but memory as 32-bit words in the byte order of the ISA. That is shorter, but awkward for bytes and halfwords.
-2. **Can an agent choose the registers?** (a) Not now. Different names are in different registers. The answer cannot show what happens if the compiler puts two names in one register, and the tool's description says so. A proof covers that case, because it is about all registers. (b) An optional argument for it, with more text for every agent.
-3. **What does `run` refuse,** besides more than 50 instructions? (a) What can't be run: wrong operands, one register that needs two values, two operands that must differ, and a jump before the end. It runs what a rule may not do, such as writing `sp`, and shows it. (b) Everything that a rule may not do.
+[Decided](harnesses.md#intermediate-steps): a step can name the operands of the pattern, values between two instructions, and the result. Memory *between* two instructions is not possible at first. Memory from *before* the rule, `(load32 $a)`, is not mentioned.
 
-**Recommendation:** a for all three. Nothing is accepted because of an answer of `run`, so 3 (a) lets nothing wrong through.
+- **a) Not at first.** The answer says that steps cannot name memory yet. It is built like this.
+- b) Allowed. A rule that loads a value and calculates with it could then have steps about this value. Such a value can also be named as `$t` after the instruction that loads it.
 
-### Q253: very many far jumps to one place
+**Recommendation:** a, because `$t` already gives a name to the loaded value. The report of a run shows how often an agent wanted it.
 
-**Waits for it:** one of the random mixes, and so the joint version, from about 12:45 on 30 December.
+### Q264: may a step name `sp` and registers that never change?
 
-If a jump does not reach its target and no register is free, LLVM saves a register before the jump and restores it in an extra block directly before the target. Each jump gets a block of its own. With enough of them, a jump cannot reach over these blocks, needs a register again, and gets one more block. **The compiler then never ends, and uses all memory.** It gives no wrong program. Main has the same code, but no test there shows it.
+**Waits for it:** the merge of helper facts in proofs ([#65](https://github.com/jso8910/verified-backend/pull/65)), perhaps today.
 
-On toyshort, whose jumps reach 2 KiB, a function of 20 KB with 300 to 400 `goto` to one label is enough (measured). All other ISAs would need far more, by calculation: RISC-V about 130,000 far jumps to one place, in a function of at least 3 MB, and ARM and OpenRISC millions. LLVM's own backend for RISC-V has the same limit by reading. We found no issue about it at LLVM.
+[Decided](harnesses.md#intermediate-steps): a step can name the operands of the pattern, values between two instructions, and the result. The code also accepts the stack pointer before the rule, and registers that never change, such as RISC-V's `x0`. The review of the code found this. Nobody had asked.
 
-**Options,** all without a change to LLVM. None changes a function without far jumps.
-- (a) All far jumps to one target share one restore block. This removes the cause, and makes the code smaller. It is not tried yet.
-- (b) Large functions keep a register free, as LLVM's AMDGPU backend does. That costs speed, and the loop stays possible.
-- (c) The compiler counts these blocks, and stops with a clear error. Correct programs are refused, but it is small.
+- **a) Yes, both.** Rules for stack frames calculate with `sp`, and other rules can name these registers too.
+- b) No. The code refuses them, as it does with memory.
 
-**Recommendation:** (c) now, so that the joint version does not wait, and (a) afterwards as a small change of its own. (c) then stays as a safety net. The random mixes count a program with this error as skipped, as they do for "ran out of registers".
+**Recommendation:** a. It cannot make a wrong rule count as proved: the tool proves each fact for all values, and what is put in is only a value.
 
-### Q254: does `cargo test` fail for a contradiction in a stored proof?
+### Q265: does `vb prove` save "wrong" at once?
 
-**Waits for it:** nothing. It is one more line in a test.
+**Waits for it:** nothing. It should be answered before the first full run.
 
-If the solver gave two opposite answers about a rule, the file with its stored proof says `contradicted`. You decided that `vb prove` then fails and `vb generate` still accepts the rule (Q246). Nothing is decided about `cargo test`. At the moment it passes with such a file in git.
+If two answers about a rule contradict each other, [one of them is a mistake of the tool](decisions.md#stored-proofs), and `vb prove` saves this at once. Every other answer is saved at the end. So if the program is killed, a first "wrong" is lost. If the rule is then proved in the next run, nobody notices that the two answers contradict each other. The review of the stored proofs tried this by killing the program.
 
-**Options:** (a) `cargo test` fails, and names the rule. (b) It passes, and only `vb prove` and the script that proves all rules fail.
+- **a) "Wrong" and `not-sp`** (the result must not go into the stack pointer) **are saved at once too.** These answers are rare, so this costs nearly no time.
+- b) It stays as it is.
 
-**Recommendation:** a. A contradiction means that something is wrong with the prover or the solver, and `cargo test` is what everybody runs.
+**Recommendation:** a.
 
-### Q255: two details of the limits for agents
+### Q262: does the list of an entry's rules get a limit too?
 
-**Waits for it:** the end of [the first attacks](https://github.com/jso8910/verified-backend/pull/63), from about 13:00 on 30 December.
+**Waits for it:** the first full run.
 
-1. **One attempt that is too long for the list.** You decided that `work_list` shows only the newest attempts at an entry that fit into 100,000 characters (Q241). A submission has at most 64 KiB, but in the answer, each quotation mark becomes two characters. So one submission with 60,000 of them is longer than the limit, and the list then shows no attempts at all, only how many it left out (the reviewer tried it). (a) Such an attempt is shortened, with a note that says so, and the older ones that fit are still shown. (b) It is skipped, and the older ones that fit are shown. (c) As it is now.
-2. **Spaces that are not the normal one,** such as U+00A0, the space without a line break. You decided that rule files refuse control characters and invisible characters (Q243). These spaces look like a normal one, and the change refuses them too. (a) They stay refused. (b) They are allowed in comments.
+Since [Q255](decisions.md#attacks-on-the-harness), long answers about outdated rules are limited to 100,000 characters. `work_list` with one entry also shows all rules that cover this entry, without a limit. With the largest rules that are possible, this can be very long.
 
-**Recommendation:** 1 b, because it is simple, and nobody writes such an attempt except as an attack. 2 a, because nobody can tell them from a normal space.
+- **a) The same limit,** and the answer says how many rules are left out, and how to see them.
+- b) No limit. Rules get [at most 50 instructions](decisions.md#attacks-on-the-harness) soon, so this needs very many rules for one entry.
 
-The next one is Q256.
+**Recommendation:** a, so that every answer has a limit.
+
+### Q263: three details of the build for trials
+
+**Waits for it:** the merge of the second half of B1 (`trial-build`), perhaps today. It is built in the recommended way, and easy to change.
+
+[Decided](decisions.md#harnesses-for-the-llm): a separate build of LLVM reads the rules of a trial from a small library, and refuses one that does not fit.
+
+1. **What does this build do without a file of rules?** The target asks for the rules as soon as it is created (`Subtarget.cpp`, `LegalizerInfo.cpp`), so its Clang needs the file too. Compilers of other builds do not.
+   - **a) It stops with an error** that says what to do.
+   - b) It uses the rules that it was built with.
+   - **Recommendation:** a. With b, a forgotten option would measure the wrong rules, and nobody would notice.
+2. **A rule with a new description needs a new build of LLVM. Do the descriptions from before stay in it?**
+   - **a) Yes,** and new ones are added at the end.
+   - b) No, only those of the current rules.
+   - **Recommendation:** a. With b, the libraries of other workers would need yet another build. The risk is that unused descriptions change what LLVM's register allocator does. This is not checked yet. The test that compares this build with the final compiler tries exactly that case, and I report every difference.
+3. **What decides whether a library fits?** The plan has a hash of all generated files except the rules, of `llvm/revision` and of `llvm/fixed.patch`.
+   - **a) Also `scripts/build-llvm.sh`,** which has the options of the build, such as assertions. Each change of this script then needs a new build for trials.
+   - b) Only what the plan has.
+   - **Recommendation:** a.
+
+The next one is Q266.

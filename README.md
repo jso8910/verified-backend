@@ -4,7 +4,19 @@
 
 Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code generates everything that follows mechanically from the inputs. An LLM supplies the rest as rules and instruction sequences, and each one is proved before it is accepted.
 
-Work in progress: the deterministic parts are built. The prover can decide about rules, but the generator does not ask it yet. The LLM harnesses are not built. Start with [the architecture](docs/architecture.md), which links to a page about each part.
+**Work in progress.** What exists:
+
+- **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written. 638 of the 639 are proved.
+- **The prover** decides with Z3 whether a rule is right for all inputs.
+- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
+
+What is missing:
+
+- A backend for a real ISA whose rules an LLM wrote.
+- Some tools for agents, such as running instructions on given values, and proofs in several steps.
+- The harness that makes the generated code faster.
+
+Start with [the architecture](docs/architecture.md), which links to a page about each part.
 
 ## Why: compilers for one purpose
 
@@ -52,7 +64,7 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `cargo run -p cli -- list` prints the public ISAs. After an intended change of a model, read the difference and run the second command again with `--update`.
 
-`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only rules so far are [hand-written and unproved](tests/unproved-rules), so `generate` needs `--rules DIR --allow-hand-written --allow-unproved` for a target that compiles C, and that target is only for tests.
+`generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only complete sets of rules so far are [hand-written](tests/unproved-rules), with [stored proofs](docs/prover.md#stored-proofs) beside them. `generate` needs `--rules DIR --allow-hand-written` for them, and `--allow-unproved` too for OpenRISC, where one rule has no proof.
 
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
@@ -69,7 +81,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [32 programs](tests/c), [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 

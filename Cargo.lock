@@ -372,6 +372,7 @@ dependencies = [
  "isa-spec",
  "model",
  "prover",
+ "rand",
  "rules",
  "schemars",
  "serde",

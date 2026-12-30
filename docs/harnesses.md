@@ -94,7 +94,9 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
-**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): a submission or a `check` has at most 64 KiB and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+
+For one entry, `work_list` shows the newest submissions that have at most 100,000 characters together, and `attempts_left_out` says how many are missing. One that is longer alone is skipped. The same limit holds for the new versions of outdated rules in a refusal, which only names the others.
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
@@ -120,7 +122,7 @@ If a rule was proved again with more time, only the last attempt is there.
 - A run does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
-- A limit for the size of an answer.
+- A limit for the size of an answer, except for the earlier submissions in `work_list`.
 
 #### The question about the stack pointer
 
@@ -528,6 +530,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
@@ -553,6 +556,35 @@ On 30 December 2026, with the designer's permission. Haiku 5.5, `toymin`, Claude
 - **Not shown:** entries that are difficult, several agents at once, a real rate limit, a long conversation, and any other model or ISA. Two easy entries say nothing about how good Haiku is.
 
 The new tests for these runner changes use a scripted client. These two runs took place before the runner required an effort setting and checked `/usage` before starting. They do not show how those options or a second Ctrl-C work with real Claude Code.
+
+### The practice run
+
+On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with medium effort, `toymin`, four agents at once, at most ten entries for each. It tests the harness, and [its results do not count](next-steps.md#stages). The coordinator read what all eight agents thought, called and submitted.
+
+**All 54 required entries are covered by proved rules, at the first attempt.** A compiler with these rules passed the machine-code tests of `toymin`: all 144 C programs and 38 Embench programs ran correctly in the simulator. This is the first complete rule set by an LLM. `toymin` is a small toy ISA that is similar to well-known ones, so this says little about real ISAs.
+
+| | |
+|---|---|
+| Entries | 54 of 54 required ones, and 10 optional comparisons. The runner gave these out because they do not work before there are rules for branches. [Only optional entries for which the search finds an instruction](decisions.md#details-of-the-selection-harness) should be given out. This is being corrected |
+| Rules | 72, and 48 of them would be enough. The hand-written file has 51 |
+| Weighted tokens | 526,098 of 5,000,000 |
+| Cost at API prices | 5.3 cents |
+| Time | 100 seconds, and 23 to repeat all proofs at the end |
+| Submissions | 10 of 16 accepted. Six were refused before any proof: names that existed already (3), rules for entries of others (2), a register written twice (1) |
+| Wrong rules, proofs without an answer | None |
+| Reports, wishes for a missing helper, use of induction | None |
+
+**The code is almost as good as with the hand-written rules.** Both compilers are from the same version of the tool. The programs execute 3.9% more instructions (144 C programs) and 4.9% more (38 Embench programs), and are 4.1% and 5.0% larger. The worst one needs 15% more. Two limits: `toymin` has few instructions to choose from, and [the benchmarks do not support general claims yet](testing.md#benchmark-programs).
+
+**What the log shows:**
+
+- **42% of the tokens were not needed.** One agent wrote general rules for loads and stores, and they covered the frame entries of two other agents too. Both still wrote their own rules.
+- **Three of eight agents wrote rules for entries of others.** `work_list` shows these entries too, and the prompt does not say clearly enough that they are not theirs. One agent sent 28 and then 26 rules in vain.
+- **A refusal named only one of several names that existed already,** so one agent tried twice in vain.
+- **Six rules that are never used stayed.** Their agent wanted to remove them, but the warning did not have the number that `remove_rule` needs.
+- **An agent did not understand that it was finished.** Its rules were accepted, but the answer lists only entries whose state changed, and there were none.
+- **Claude Code tells the agents its limit in dollars.** Five of eight wrote about a "tight" budget, and one skipped steps because of it. The limit is for the whole run, and is only a safety net.
+- **Nobody submitted one entry at a time,** as the prompt says. Up to 16 rules together were accepted at once.
 
 ## Experiment: areas or a message board
 

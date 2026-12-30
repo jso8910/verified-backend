@@ -203,10 +203,16 @@ pub fn compile_file(
     }
     let print = tools.print_stages();
     let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
-    let Ok((object, printed)) = compile(&[options, &print].concat()) else {
+    let (object, printed) = match compile(&[options, &print].concat()) {
+        Ok(result) => result,
         // Only the errors, without the machine code.
-        let error = compile(options).err();
-        return Err(error.unwrap_or("it only compiles without printing".to_owned()));
+        Err(with_print) => {
+            let only_print = || {
+                let last = with_print.lines().last().unwrap_or_default();
+                format!("it only compiles without printing: {last}")
+            };
+            return Err(compile(options).err().unwrap_or_else(only_print));
+        }
     };
     // Some programs of others have files with only data.
     if !has_code(&object) {

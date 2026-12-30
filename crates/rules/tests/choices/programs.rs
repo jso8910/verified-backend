@@ -317,7 +317,10 @@ impl Size {
         Self {
             only: all.clone(),
             pairs: vec![
-                [vec!["mov", "sub"], vec!["add", "acc_a1", "acc_d1"]],
+                [
+                    vec!["mov", "sub"],
+                    vec!["add", "add_b1", "acc_a1", "acc_d1"],
+                ],
                 [vec!["add", "acc_d1"], vec!["mov", "sub"]],
             ],
             fixed: 0,

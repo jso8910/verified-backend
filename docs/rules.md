@@ -6,6 +6,8 @@
 
 A rule says how a target carries out an operation. The LLM will submit rules in this form, and each one must be proved before it is used. The files in [tests/unproved-rules](../tests/unproved-rules) are hand-written stand-ins for tests and are **not proved**.
 
+A rule file must not have control characters, except tabs and the line breaks LF and CRLF, or invisible Unicode characters, also not in comments.
+
 `crates/rules` reads rule files, refuses rules that cannot become code, tests rules on random inputs, and lists [what is missing](work-list.md).
 
 ## How it works
@@ -155,7 +157,7 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `$a`, `$dst`, `$t` | A value of the pattern, the result, or a value passed between instructions. Each is written once |
 | `$a -> $dst` | The register is read and then written |
 | `r0` | A register by its name in the ABI |
-| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number |
+| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, [cannot be calculated yet](decisions.md#a-number-inside-a-name) |
 | `eq`, `"#1"` | One of the operand's names |
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |

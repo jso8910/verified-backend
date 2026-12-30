@@ -6,7 +6,7 @@ use std::{
 };
 
 use cli::{rule_files, targets, unseen::PUBLIC, versions, with_model};
-use proofs::{Allowed, Answer, Origin, ProofFile, Task, prove};
+use proofs::{Allowed, Answer, Entry, Origin, ProofFile, Task, prove};
 use rules::RuleSet;
 
 #[path = "../../../tests/hand_written.rs"]
@@ -39,6 +39,14 @@ fn read(isa: &str) -> (String, ProofFile) {
     let proofs = rule_files::read_proofs(&PUBLIC, &path).unwrap();
     let proofs = proofs.unwrap_or_else(|| panic!("{isa} has no file with proofs"));
     (PUBLIC.read(&path).unwrap(), proofs)
+}
+
+/// The rules about which the solver gave two opposite answers. Then the prover or the solver
+/// has a mistake, although `vb generate` still accepts a rule whose proof stays.
+fn contradicted(file: &ProofFile) -> Option<String> {
+    let entries = file.entries.iter().filter(|entry| entry.contradicted);
+    let names: Vec<_> = entries.map(|entry| &*entry.name).collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// What is wrong with the stored proofs of an ISA. First, whether the prover, the
@@ -84,6 +92,24 @@ fn only_the_known_rules_may_lack_a_proof() {
     }
 }
 
+#[test]
+fn a_contradiction_in_a_file_is_found() {
+    let entry = |name: &str, contradicted| Entry {
+        name: name.into(),
+        hash: String::new(),
+        answer: Answer::Wrong,
+        origin: Origin::HandWritten,
+        contradicted,
+    };
+    let file = |entries| ProofFile {
+        versions: with_model("toymin", |model, _| versions(model)).unwrap(),
+        entries,
+    };
+    assert_eq!(contradicted(&file(vec![entry("add", false)])), None);
+    let entries = vec![entry("add", true), entry("or", false), entry("sub", true)];
+    assert_eq!(contradicted(&file(entries)).unwrap(), "add, sub");
+}
+
 /// A changed rule needs a new proof at once. If only the prover or a specification has
 /// changed, this test says so and passes, and the next one fails before a merge.
 #[test]
@@ -101,6 +127,8 @@ fn every_rule_has_its_proof() {
             );
         }
         errors.extend(error.map(|error| format!("{isa}: {error}")));
+        let contradicted = contradicted(&read(isa).1);
+        errors.extend(contradicted.map(|names| format!("{isa}: two opposite answers: {names}")));
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
