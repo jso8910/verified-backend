@@ -829,6 +829,7 @@ Storage. Passed on by vb-advisor (30 December 2026, about 1:25):
 - A script deletes old builds of agents about once an hour, without an LLM. It deletes only what a compiler can make again. Its first list is checked before it deletes anything.
 - Builds get smaller: only line numbers for our own code, and no debug information for libraries.
 - One agent more than usual, only for this and only until it is done.
+- The script may also delete builds without cargo's marker file `CACHEDIR.TAG`, if two other files of cargo show what they are. The designer's own message in this chat, 30 December 2026, about 1:50: "yep let hte cleanup script go"
 
 The first small test with a real LLM. The designer's own message in this chat, 30 December 2026, 0:53:
 
