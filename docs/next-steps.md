@@ -31,7 +31,7 @@ This design is decided (28 December 2026). The restriction belongs to the instru
 1. **`isa-spec`** has a condition that fields differ, `fields_differ`. An encoding that breaks it is not an instruction, so [the assembler and disassembler](machine-code.md#how-it-works) refuse it and the simulator stops.
 2. **The generator** marks the result `@earlyclobber`. LLVM's register allocator then never gives it the register of an input. This is slightly stricter than ARM needs, and LLVM's ARM backend does the same. The generator sometimes reuses the register of an input for a result on purpose, but not here.
 3. **The rule check** [refuses a rule](rules.md#what-the-tool-works-out-itself) that forces two such operands into one register.
-4. **The random tester** leaves out assignments of registers that cannot happen. `registers.rs` in `crates/rules` is the one place that decides this, and the prover must use it too.
+4. **The random tester** leaves out assignments of registers that cannot happen. The prover and the generator take this from `registers.rs` in `crates/rules`. The tester must not use that file. It follows [`choices.rs`](register-choices.md), so that it does not repeat a mistake of the prover ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).
 
 ## 2. Prover
 
@@ -62,7 +62,11 @@ The plan below is only about the selection harness, and was decided on 29 Decemb
 Each stage starts only when the designer says so, after seeing the results of the one before, with a proposed token budget for the next.
 
 1. **Only the search, without an LLM,** on all eight ISAs. Report how many entries are left for each ISA. If few are left, propose fewer runs. This is also the baseline that shows what the LLM adds.
-2. **`toymin` once with Haiku 5.5**, to test the harness.
+2. **`toymin` once with Haiku 5.5**, to test the harness: a practice run, whose results do not count. It shows whether agents understand the instructions, and where they get stuck. The designer allowed this one run on 30 December 2026 (Q224), as soon as two changes are merged: those to the runner (Q200 to Q205), and the answers about the harness (Q198, Q206, Q215, Q218).
+   - **Entries:** all 54 required ones of the work list (24 for selection, 30 for frames), also those that the search could solve.
+   - **Budget:** at most 5 million weighted tokens for everything together, which is 0.50 dollars at API prices, and at most 150,000 for each entry.
+   - **Settings:** medium effort, which is the default of Haiku 5.5, and four agents at once. A new agent tries each entry that is still open once more, as decided.
+   - **Afterwards:** Claude reads the whole log, and reports what agents misunderstood, which entries are unsolved and why, and what each entry cost. Changes to the prompts are only proposed.
 3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
 4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
 5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).

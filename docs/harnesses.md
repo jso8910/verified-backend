@@ -349,7 +349,28 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Cases | Conditions, such as constants below 0 and the others | Proves the rule for each, and that the cases cover everything |
 | Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
-| Induction | A fact, one variable and its largest value | Proves the fact for 0, and from n to n + 1 below the largest value, with all other variables fixed. No rule is known that needs it, so it is built last and stays small. |
+
+**The form** (30 December 2026, Q223, passed on by vb-advisor). Not built.
+
+```
+proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  unknown $q (divu $a $b)
+  unknown $r (remu $a $b)
+  use division $a $b
+```
+
+- **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
+- **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
+- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
+- **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
+- **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
+- **Cases** must cover everything, and the tool proves that. `case else` stands for all others.
+- **A stored proof** of such a rule has a third word, `steps`, and each step below it has its own.
+- **Whole numbers** also learn "exclusive or" for one bit, and NOT for any width.
 
 - **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
 - **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
@@ -357,7 +378,7 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 - **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
 - **Tests without an LLM:**
   - The scripted client proves `remu` and `rems` with the built-in fact about division switched off, and the upper half of a 32-bit multiplication from four 16-bit ones.
-  - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, an induction with a wrong start or step, steps that prove another rule, and an unknown value that hides a real mistake.
+  - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, steps that prove another rule, and an unknown value that hides a real mistake.
 - **Which facts an agent sees,** and [a helper for slow proofs](decisions.md#facts-and-the-proof-helper): an agent sees the built-in facts and its own.
 - **Afterwards,** Claude proposes a small run with a cheap model and a fixed budget: does an agent find the proof of `remu` without the built-in fact, and without the tool trying whole numbers?
 
@@ -389,7 +410,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 
 **`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
-Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but most have the same description: ARM's 40 have 4 different ones, and RV32IM's 6 have one. So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
+Pseudo-instructions need a change first. LLVM needs a description of each one, with its operands and the flags that it changes, and TableGen compiles these into LLVM. Today every such rule has a pseudo-instruction of its own, but many have the same description: all eight ISAs together have 180 with 34 different ones, ARM 46 with 10, and RV32IM 8 with 2 (counted on 30 December 2026 in the generated files). So there will be one pseudo-instruction for each description, with the number of the rule as an operand. The tool computes a rule's description from its pattern and the ISA specification: results, inputs with the registers that each allows, constants, changed flags, and which registers must be equal or different. If LLVM was built with the same description, the rule uses that pseudo-instruction. Otherwise the tool adds one and builds LLVM again. The size of a pseudo-instruction then comes from the rule, not from LLVM's table.
 
 A rule with several instructions needs no pseudo-instruction, unless they pass a value in flags or a fixed register. The code makes a new virtual register for each value in between.
 
