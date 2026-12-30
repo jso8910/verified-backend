@@ -46,6 +46,36 @@ If a rule is proved, others for the same pattern are only tried if they apply to
 
 A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
+### Sequences of two
+
+**State: planned, not built.** The numbers were calculated on 29 December 2026 from the forms and operands of each ISA.
+
+| ISA | Forms | Pairs with operands |
+|---|---|---|
+| toyshort | 44 | 6 million |
+| toymin, toyflags | 38, 43 | 21 and 27 million |
+| RV32IM, toymixed | 47, 46 | 51 and 57 million |
+| OpenRISC | 71 | 120 million |
+| Lanai | 243 | 21 billion |
+| ARM | 915 | 96 trillion |
+
+This is the number of ways to fill the operands of the first instruction, times that of the second, added up for all kinds of patterns. Nearly all of ARM's come from fixed shift distances in both instructions and from the 14 conditions.
+
+No solver and no random tester can look at each. So pairs are sorted out by results:
+
+1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
+2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
+3. **For each group that agrees with a pattern for every input,** every pair in it becomes a candidate.
+
+The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
+
+This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts each of them:
+
+- **It cannot be better.** A proved rule covers the same constants with an order of `quality` that no pair of these two instructions can reach.
+- **It applies to none of the constants that are tried.** These are the same ones that decide whether a rule is [needed](#decisions).
+- **The second instruction uses nothing from the first one.** Then one instruction does the same alone. The only exception would be two stores that each write a part.
+- **An instruction cannot run in the trial.** The result names it.
+
 ### Saved results
 
 `Found::save` writes a result as JSON, and `Found::read` reads it again. It has two versions: the revision of `isa-spec`, and a hash of the source code of `model`, `prover`, `rules`, `search` and `toy-isas` with `Cargo.lock`. `crates/source-hash` makes it when the tool is built. `Found::read` returns nothing if one of them has changed. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
