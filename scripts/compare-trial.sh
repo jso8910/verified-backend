@@ -6,7 +6,9 @@
 #   scripts/compare-trial.sh OUT [ISA...]      by default all public ISAs
 #
 # One LLVM build is for trials, and one gets each set of rules in turn, so this takes
-# about an hour. Afterwards, OUT/result has a line for each comparison.
+# about an hour. It ends with an error as soon as a program does not compile, with either
+# compiler, so two that fail in the same way never count as equal. OUT/result has a line
+# for each set and ISA, and the last one is the sum.
 #
 # VB_BUILD  the beginning of the names of both builds, by default that of this directory
 set -euo pipefail
@@ -26,10 +28,13 @@ root=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}
 embench=${VB_EMBENCH:-$HOME/Research/compiler/embench/embench-iot}
 export embench out
 rm -rf "$out"/{asm,libraries,final,trial,result}
-mapfile -t files < <(find "$embench/src" "$embench/support" tests/c tests/embench -name '*.c' | sort)
+# Embench's board.c and chip.c are no programs: they need a config.h that nobody has here.
+mapfile -t files < <(find "$embench/src" "$embench/support" tests/c tests/embench -name '*.c' \
+    ! -path "$embench/support/board.c" ! -path "$embench/support/chip.c" | sort)
 [[ ${#files[@]} -gt 50 ]] || { echo "Embench is missing: $embench" >&2; exit 1; }
 
-# TOOL TO FILE OPTION...: the assembly, or what is wrong with the program, in TO.
+# TOOL TO FILE OPTION...: the assembly or bitcode in TO. The code 255 stops xargs, and so
+# this script.
 compile() {
     local tool=$1 to=$2 file=$3 code=0
     shift 3
@@ -38,12 +43,10 @@ compile() {
     [[ $tool == */clang ]] || input=()
     timeout 120 prlimit --core=0 --data=4294967296 "$tool" "${input[@]}" "$@" \
         -o "$to" "$file" 2>"$to.err" || code=$?
-    # A time limit says nothing about the code.
-    if [[ $code == 124 ]]; then
-        echo "$to" >>"$out/timeouts"
-    fi
-    if [[ $code != 0 ]]; then
-        { echo "exit code $code" && grep -o 'error: .*' "$to.err" | grep -v 'command failed'; } >"$to" || true
+    if [[ $code != 0 || ! -s $to ]]; then
+        echo "$tool $* $file: exit code $code" >&2
+        head -5 "$to.err" >&2
+        return 255
     fi
     rm "$to.err"
 }
@@ -80,15 +83,32 @@ assembly() {
     done
 }
 
-# SET SIDE SIDE
+# The names of the assembly of all programs for an ISA.
+outputs() {
+    local file name level
+    for file in "${files[@]}"; do
+        name=$(tr / _ <<<"$file")
+        for level in 0 1 2 3 4; do echo "$level/$name.s"; done
+        echo "llc/$name.bc.s"
+    done
+}
+
+all_expected=0 all_compared=0 all_different=0
+# SET SIDE: against the final compiler with the same rules.
 compare() {
-    local id total different
-    for directory in "$out/asm/$1/$2"/*/; do
-        id=$(basename "$directory")
-        total=$(find "$directory" -type f | wc -l)
-        different=$( (diff -rq "$directory" "$out/asm/$1/$3/$id" || true) | wc -l)
-        echo "$1 $id, $2 and $3: $different of $total different," \
-            "$(grep -rlx 'exit code [0-9]*' "$directory" | wc -l) do not compile" >>"$out/result"
+    local id output expected compared different old new
+    for id in "${ids[@]}"; do
+        expected=0 compared=0 different=0
+        while read -r output; do
+            expected=$((expected + 1))
+            old=$out/asm/$1/final/$id/$output new=$out/asm/$1/$2/$id/$output
+            [[ -s $old && -s $new ]] || { echo "missing: $old or $new" >&2; continue; }
+            compared=$((compared + 1))
+            cmp -s "$old" "$new" || { different=$((different + 1)) && echo "different: $old $new" >&2; }
+        done < <(outputs)
+        echo "$1 $id, final and $2: $compared of $expected compared, $different different" >>"$out/result"
+        all_expected=$((all_expected + expected)) all_compared=$((all_compared + compared))
+        all_different=$((all_different + different))
     done
 }
 
@@ -162,22 +182,13 @@ for set in few turned required known all; do
     build final
     assembly "$name-final" "$set" final
 done
-for set in few turned required known; do compare "$set" final trial; done
-for set in all few; do compare "$set" final later; done
+for set in few turned required known; do compare "$set" trial; done
+for set in all few; do compare "$set" later; done
 # Without a difference between the sets, the comparison would show nothing.
 for set in turned required known all; do
     count=$( (diff -rq "$out/asm/few/final" "$out/asm/$set/final" || true) | wc -l)
     echo "few and $set, both final: $count files differ" >>"$out/result"
 done
+echo "$all_compared of $all_expected compared, $all_different different" >>"$out/result"
 cat "$out/result"
-if [[ -e $out/timeouts ]]; then
-    echo "$(wc -l <"$out/timeouts") files took too long, see $out/timeouts" >&2
-    exit 1
-fi
-if grep -E '(trial|later): [1-9][0-9]* of' "$out/result"; then
-    exit 1
-fi
-if grep -E '(trial|later): 0 of 0 ' "$out/result"; then
-    exit 1
-fi
-echo "trial and final compilers give the same assembly"
+[[ $all_expected -gt 0 && $all_compared == "$all_expected" && $all_different == 0 ]]
