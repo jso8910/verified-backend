@@ -735,13 +735,13 @@ impl<'m> Run<'m> {
                         return Ok(Err(vec![(Reason::Names, taken.unwrap_or(text))]));
                     }
                 };
-                let mut no_answer = |(reason, error)| {
+                let mut no_list = |(reason, error)| {
                     notes.refused.insert(reason);
                     format!("{error}. Nothing was changed")
                 };
-                let (after, reason) = review(self.model, &set).map_err(&mut no_answer)?;
+                let (after, reason) = review(self.model, &set).map_err(&mut no_list)?;
                 let endless = endless(self.model, &set, &new, number_of);
-                let mut reasons = endless.map_err(&mut no_answer)?;
+                let mut reasons = endless.map_err(&mut no_list)?;
                 reasons.extend(objections(&before, (&after, reason)));
                 Ok(match reasons.is_empty() {
                     true => Ok(after),
@@ -909,11 +909,12 @@ fn results_of(
     let results = proofs
         .iter()
         .zip(problems)
-        .map(|(proof, problem)| RuleResult {
+        .map(|(proof, problem)| (proof, problem.is_none(), problem))
+        .map(|(proof, is_proved, problem)| RuleResult {
             name: proof.rule.clone(),
-            is_proved: problem.is_none(),
+            is_proved,
             problem,
-            note: (!proof.hidden_steps.is_empty())
+            note: (is_proved && !proof.hidden_steps.is_empty())
                 .then_some("proved, with additional steps that you cannot see"),
         });
     results.collect()
@@ -1350,9 +1351,13 @@ mod tests {
             tested: "tested".into(),
             hidden_steps: hidden_steps.iter().map(|step| (*step).into()).collect(),
         };
-        let results = results_of(&[proof(&["SECRET"]), proof(&[])], [None, None].into_iter());
+        // The helper can also try steps that do not help.
+        let proofs = [proof(&["SECRET"]), proof(&[]), proof(&["SECRET"])];
+        let late = NotProved::Unknown("late".into());
+        let results = results_of(&proofs, [None, None, Some(late)].into_iter());
         let note = "proved, with additional steps that you cannot see";
-        assert_eq!((results[0].note, results[1].note), (Some(note), None));
+        let notes: Vec<_> = results.iter().map(|result| result.note).collect();
+        assert_eq!(notes, [Some(note), None, None]);
         assert!(!format!("{results:?}").contains("SECRET"));
     }
 

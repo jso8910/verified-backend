@@ -31,6 +31,10 @@ pub fn review(
 fn no_list(why: NoList) -> (Reason, String) {
     match why {
         NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::Failed(error) => {
+            let error = format!("the tool failed, which is not your mistake: {error}");
+            (Reason::ToolFailed, error)
+        }
         NoList::Refused(error) => (Reason::RuleSet, error),
     }
 }
@@ -164,4 +168,22 @@ fn pairs<'a>(
 ) -> impl Iterator<Item = (&'a Entry, &'a Entry)> {
     let pairs = before.entries.iter().zip(&after.entries);
     pairs.inspect(|(before, after)| assert_eq!(before.name, after.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_of_the_tool_is_not_called_late() {
+        for (why, expected) in [
+            (NoList::NoAnswer("text".into()), Reason::NoAnswer),
+            (NoList::Failed("text".into()), Reason::ToolFailed),
+            (NoList::Refused("text".into()), Reason::RuleSet),
+        ] {
+            let (reason, error) = no_list(why);
+            assert_eq!(reason, expected);
+            assert!(error.ends_with("text"), "{error}");
+        }
+    }
 }

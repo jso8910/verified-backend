@@ -18,7 +18,7 @@ use crate::{
     compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
-    paths::name as constant_name,
+    paths::{Failure, name as constant_name},
     registers::Registers,
 };
 
@@ -1056,7 +1056,7 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
         }
     }
     match compiler.failure() {
-        Some(error) => Err(NoList::NoAnswer(error)),
+        Some(failure) => Err(failure.into()),
         None => Ok(cycles),
     }
 }
@@ -1064,11 +1064,22 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
 /// Why there is no list that says for sure what the rules cover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoList {
-    /// A question to the solver had no answer, usually because the time ran out. This
-    /// says nothing about the rules.
+    /// The time for a question to the solver ran out. This says nothing about the rules.
     NoAnswer(String),
+    /// A question has no answer for another reason, so the solver or this tool has a
+    /// problem. This says nothing about the rules either.
+    Failed(String),
     /// No compiler can use these rules.
     Refused(String),
+}
+
+impl From<Failure> for NoList {
+    fn from(failure: Failure) -> Self {
+        match failure.is_late {
+            true => Self::NoAnswer(failure.error),
+            false => Self::Failed(failure.error),
+        }
+    }
 }
 
 impl WorkList {
@@ -1088,7 +1099,7 @@ impl WorkList {
     fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
         let list = Self::of(compiler);
         match compiler.failure() {
-            Some(error) => Err(NoList::NoAnswer(error)),
+            Some(failure) => Err(failure.into()),
             None => list.map_err(NoList::Refused),
         }
     }
@@ -1276,7 +1287,8 @@ fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
             };
             !entry.is_error()
         });
-        compiler.failure().map_or(Ok(is_complete), Err)
+        let failure = compiler.failure();
+        failure.map_or(Ok(is_complete), |failure| Err(failure.error))
     };
     if !is_complete(&is_used)? {
         return Err("the rules do not cover every required entry".into());
@@ -1414,5 +1426,14 @@ mod tests {
             matches!(&decided, Err(NoList::NoAnswer(error)) if error.starts_with(start)),
             "{decided:?}"
         );
+        // A problem of the tool is no question of time, even if something was late before.
+        let broken = |error: &str| Failure {
+            error: error.into(),
+            is_late: false,
+        };
+        compiler.fail(broken("first"));
+        compiler.fail(broken("second"));
+        let decided = WorkList::decided_by(&compiler);
+        assert_eq!(decided.unwrap_err(), NoList::Failed("first".into()));
     }
 }

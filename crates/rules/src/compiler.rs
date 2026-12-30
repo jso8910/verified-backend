@@ -25,7 +25,7 @@ use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
-    paths::{Path, Solver, everything, name, unknowns},
+    paths::{Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
     registers::{Overlap, Registers},
 };
@@ -585,8 +585,13 @@ fn is_true(condition: &Number, error: &mut Option<String>) -> bool {
 
 impl<'a> Compiler<'a> {
     /// The first question to the solver that had no answer, see [`Solver::failure`].
-    pub fn failure(&self) -> Option<String> {
+    pub fn failure(&self) -> Option<Failure> {
         self.solver.failure()
+    }
+
+    #[cfg(test)]
+    pub fn fail(&self, failure: Failure) {
+        self.solver.fail(failure);
     }
 
     #[cfg(test)]

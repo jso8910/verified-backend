@@ -134,7 +134,7 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 | `wrong`, `unknown`, `unsupported`, `proof_error` | What [the prover](prover.md) says about a rule. `unknown` usually means that the time was not enough. |
 | `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
 | `rule_set` | `vb generate` refuses the rules together for another reason |
-| `no_answer` | The solver did not say in time what the rules cover together. This says nothing about the rules. |
+| `no_answer` | The time was not enough to say what the rules cover together. This says nothing about the rules. If the solver fails for another reason, it is `tool_failed`. |
 | `breaks`, `uncovers` | An entry would break, or rewrites would surely lead back to each other. An entry that was covered would be open or undecided. |
 | `names` | The name of a new rule is taken, or a rule is replaced twice |
 | `not_yours` | The rule is for none of the entries of the agent |
