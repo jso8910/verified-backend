@@ -250,6 +250,10 @@ public:
   /// Whether a rule fits that needs no other register. Inserts nothing.
   bool fits(Node N, Register Result = Register());
 
+  /// Like select. With the hidden option for random choices, also stops the
+  /// compiler if `fits` says that no other register is needed, but one is.
+  bool selectAsTried(Node N, Register Result);
+
   /// Ends the block with a branch to True if the comparison Condition is true,
   /// and to False otherwise.
   bool branch(Node Condition, MachineBasicBlock &True,
@@ -278,6 +282,9 @@ public:
 private:
   struct Match;
 
+  /// Whether a hidden option for tests makes the choice of the next rule random.
+  bool isRandom() const;
+  void shuffle(MutableArrayRef<uint16_t> Order, Node N, Register Result) const;
   bool applyRules(Node N, Register Result);
   bool selectByBranch(Node N, Register Result);
   Node opposite(Node Comparison);
@@ -311,9 +318,23 @@ private:
   bool IsTrial = false;
   bool MakesRegisters = true;
   bool IsExpanded = false;
+  /// How many rules are being applied inside one another.
+  unsigned RandomDepth = 0;
   std::optional<LiveRegUnits> InUse;
   SmallVector<Register, 16> Free;
 };
+
+/// Hard conditions that hidden options make for tests. 0 stands for none.
+struct TestConditions {
+  /// How many registers can have values, with optimization.
+  unsigned Registers = 0;
+  /// How much larger each stack frame is.
+  unsigned FrameBytes = 0;
+  /// How many bytes jumps and branches reach at most. If this is less than some
+  /// jumps around a jump need, the compiler does not end.
+  unsigned Reach = 0;
+};
+const TestConditions &testConditions();
 
 /// Prints how the rules treat the constants in a file and exits, if the option
 /// for this test is set.

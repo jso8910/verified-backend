@@ -103,6 +103,9 @@ bool @ID@InstrInfo::reverseBranchCondition(
 
 bool @ID@InstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
                                           int64_t BrOffset) const {
+  if (unsigned Reach = testConditions().Reach;
+      Reach && std::abs(BrOffset) > Reach)
+    return false;
   ArrayRef<IdiomStep> Idiom = idiomOf(BranchOpc);
   if (Idiom.empty())
     return RuleSelector::reaches(get(BranchOpc), BrOffset);

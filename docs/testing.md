@@ -136,6 +136,28 @@ They run in the [simulator](simulator.md), always [with interrupts](simulator.md
 
 These rules are not proved, and exist only for these tests. `scripts/e2e.sh toyshort rules` writes the target with them, builds its `llc`, and runs these tests. Run it after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
+### Random mixes of rules
+
+The normal compiler always takes the first rule that fits. So a mistake in the C++ templates can stay hidden if it shows only when rules meet in an unusual order. `random_mixes` in `crates/cli/tests/mc/mixes.rs` compiles the C programs again with hidden options of the generated compiler, and compares what they print with the same programs on this computer. These tests look for mistakes in our C++ code. They are no evidence that [proved rules work together](trust.md#why-proved-rules-also-work-together).
+
+| Option, after `-TRIPLE` | What it does |
+|---|---|
+| `-test-seed=N` | Picks at random among the rules that fit. |
+| `-test-registers=N` | Only N registers can have values. Without optimization, this only limits the registers for our own code after register allocation. |
+| `-test-frame-bytes=N` | Each stack frame is N bytes larger. A function without a frame gets none. |
+| `-test-reach=N` | Jumps and branches reach at most N bytes. |
+| `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
+
+- **The choice has no state.** It depends on the seed, the function, the operation and its registers. So when `fits` tries a selection, it gets the same answer as the real one later.
+- **Rewrites end,** because only four choices inside one another are random. After that, the normal order applies.
+- **If only some registers are free, the normal order applies,** because a random rule could need more than there are.
+- **Too few registers for a function** is a known error of LLVM. Such a case is skipped, and the test prints how many there were. A crash is never skipped.
+- **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
+- **The test prints the rules that no mix used.**
+- **`mixes_with_mistakes`** gives a wrong expected result to one mix. The test must fail, and print the seed and all options.
+
+The libraries that the programs call are compiled normally.
+
 ### Lanai programs from another backend
 
 QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator, without [interrupts](simulator.md#interrupts): at the end of a function, Google's code reads below the stack pointer. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.

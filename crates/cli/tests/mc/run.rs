@@ -60,18 +60,19 @@ pub fn compile<'a>(
     // The tests call single functions, so there is no program to start.
     let options = ["--entry=0", "--defsym=main=0"];
     let program = link(tools, name, &[object], libraries, &options);
+    let program = program.unwrap_or_else(|error| panic!("{error}"));
     load(&tools.simulator, &program)
 }
 
 /// Links a program with those of the `libraries` that it needs, and returns its
-/// path.
+/// path, or the linker's errors.
 fn link(
     tools: &Tools,
     name: &str,
     objects: &[PathBuf],
     libraries: &[PathBuf],
     options: &[&str],
-) -> PathBuf {
+) -> Result<PathBuf, String> {
     let script = format!("{PROGRAMS}/link.ld");
     let program = tools.path(&format!("{name}.elf"));
     let mut arguments = vec!["-T", &script, "-o", program.to_str().unwrap()];
@@ -81,8 +82,11 @@ fn link(
     arguments.push("--start-lib");
     arguments.extend(libraries.iter().map(|path| path.to_str().unwrap()));
     arguments.push("--end-lib");
-    tools.run("ld.lld", &arguments, &[]).succeeded();
-    program
+    let run = tools.run("ld.lld", &arguments, &[]);
+    match run.success && run.errors.is_empty() {
+        true => Ok(program),
+        false => Err(run.errors),
+    }
 }
 
 fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
@@ -119,7 +123,7 @@ pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
 }
 
 /// Runs `work` for each item on a few threads, and returns the results in order.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let results = Mutex::new(vec![]);
     thread::scope(|scope| {
@@ -147,7 +151,7 @@ const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 /// machine code of our own compiler must have no undefined values, because rules
 /// rely on that, and mark exactly the registers that nobody reads. An installed
 /// Clang has none of our rules.
-fn compile_c(
+pub fn compile_c(
     tools: &Tools,
     prefix: &str,
     files: &[PathBuf],
@@ -174,10 +178,10 @@ fn compile_c(
             _ => &[],
         };
         let arguments = [&arguments, options, model].concat();
-        let run = tools.clang(&[&arguments, print].concat(), file);
+        let run = tools.try_clang(&[&arguments, print].concat(), file)?;
         if !run.success {
             // Only the errors, without the machine code.
-            let errors = tools.clang(&arguments, file).errors;
+            let errors = tools.try_clang(&arguments, file)?.errors;
             return Err(format!("{name} {options:?}: {errors}"));
         }
         if tools.installed_clang.is_none() {
@@ -326,16 +330,18 @@ impl Machine {
 type Forms = BTreeSet<usize>;
 
 /// A program to run, and what it should print.
-struct Test {
-    name: String,
-    objects: Result<Vec<PathBuf>, String>,
-    expected: Vec<u8>,
+pub struct Test {
+    pub name: String,
+    pub objects: Result<Vec<PathBuf>, String>,
+    pub expected: Vec<u8>,
+    /// What to print after a problem, such as how to repeat the test.
+    pub note: String,
 }
 
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
 /// how many instructions each one executes, its size in bytes and its cycles, to a
 /// file for `scripts/compare-quality.sh`. Returns the forms that ran in the simulator.
-fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
+pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
     let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
     let forms = Mutex::new(Forms::new());
@@ -350,7 +356,7 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
             let objects = test.objects.as_ref()?;
             // Both kinds have a `crc32`, and they run at the same time.
             let name = format!("{prefix}-{}", test.name);
-            let program = link(tools, &name, objects, &library, &[]);
+            let program = link(tools, &name, objects, &library, &[])?;
             let run = |interrupts| {
                 let exit = machine.run(tools, &program, interrupts)?;
                 if exit.status != 0 {
@@ -403,7 +409,7 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
                 (Ok(_), true) => "Clang compiles it correctly now",
                 (Err(error), false) => error,
             };
-            Some(format!("{} in {place}: {problem}", test.name))
+            Some(format!("{} in {place}: {problem}{}", test.name, test.note))
         }));
         let good = found.iter().filter(|result| result.is_ok()).count();
         println!("{good} of {} {kind} programs run in {place}", tests.len());
@@ -503,21 +509,22 @@ fn c_files(directory: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn stem(file: &Path) -> &str {
+pub fn stem(file: &Path) -> &str {
     file.file_stem().unwrap().to_str().unwrap()
 }
 
-/// Compiles the programs in `tests/c` for the target and for this machine, and
-/// compares what they print.
-pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
+/// The programs in `tests/c`.
+pub fn programs() -> Vec<PathBuf> {
     let mut files = c_files(Path::new(PROGRAMS));
     files.retain(|path| !path.ends_with("runtime.c"));
-    if tools.installed_clang.is_some() {
-        files.retain(|path| !path.ends_with("vector_layout.c"));
-        println!("skipped vector_layout, which checks how our own compiler aligns vectors");
-    }
-    let expected = in_parallel(&files, |file| {
-        let program = tools.path(&format!("host-{}", stem(file)));
+    files
+}
+
+/// Compiles programs for this machine, and returns what they print. `prefix` keeps
+/// the files of parallel tests apart.
+pub fn expected_output(tools: &Tools, prefix: &str, files: &[PathBuf]) -> Vec<Vec<u8>> {
+    in_parallel(files, |file| {
+        let program = tools.path(&format!("{prefix}{}", stem(file)));
         let options = ["-std=gnu17", "-DVB_HOST", "-O1", "-o"].map(PathBuf::from);
         let runtime = PathBuf::from(format!("{PROGRAMS}/runtime.c"));
         let files = [program.clone(), file.clone(), runtime];
@@ -526,7 +533,18 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         assert!(clang.status.success(), "{file:?}: {errors}");
         let run = run_limited(&program, [""; 0], 60).unwrap();
         run.stdout
-    });
+    })
+}
+
+/// Compiles the programs in `tests/c` for the target and for this machine, and
+/// compares what they print.
+pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
+    let mut files = programs();
+    if tools.installed_clang.is_some() {
+        files.retain(|path| !path.ends_with("vector_layout.c"));
+        println!("skipped vector_layout, which checks how our own compiler aligns vectors");
+    }
+    let expected = expected_output(tools, "host-", &files);
     let mut tests = vec![];
     for level in ["-O0", "-O1", "-O2", "-Os"] {
         let objects = compile_c(tools, &format!("program{level}-"), &files, &[level]);
@@ -552,6 +570,7 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
                 name: format!("{}{level}", stem(file)),
                 objects: object.map(|object| vec![object]),
                 expected: expected.clone(),
+                note: String::new(),
             });
         }
     }
@@ -601,6 +620,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
                 name: format!("{name}{level}"),
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: vec![],
+                note: String::new(),
             });
         }
     }

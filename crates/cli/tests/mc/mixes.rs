@@ -1,0 +1,209 @@
+//! Compiles the C programs with random mixes of rules and hard conditions, which
+//! hidden options of the generated compiler make. This looks for mistakes in the
+//! C++ templates. It does not show that proved rules work together.
+//!
+//! `VB_SEEDS=FIRST..END` tests other seeds. `VB_MIX` repeats a single case: a
+//! failure prints the command.
+use std::{
+    collections::BTreeSet,
+    fs,
+    ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+use model::TargetModel;
+
+use crate::{
+    rules,
+    run::{Test, compile_c, expected_output, in_parallel, programs, run_all, stem},
+    tools::Tools,
+};
+
+const SEEDS: Range<u64> = 0..5;
+const LEVELS: [&str; 4] = ["-O2", "-Os", "-O1", "-O0"];
+/// What LLVM says if a function needs more registers than it may use.
+const TOO_FEW_REGISTERS: &str = "ran out of registers during register allocation";
+
+/// A program and the options to compile it with.
+struct Case {
+    program: String,
+    options: Vec<String>,
+}
+
+impl Case {
+    /// The conditions take turns, so that a few seeds have each one and all together.
+    fn new(triple: &str, seed: u64, index: usize, program: &str) -> Self {
+        let level = LEVELS[(seed as usize + index) % LEVELS.len()];
+        let mut options = vec![level.into(), format!("-{triple}-test-seed={seed}")];
+        let round = (seed / 5) as usize;
+        let frame_bytes = match program {
+            // It is 800 calls deep, and the stack has 1 MiB.
+            "recursion" => 1000,
+            _ => [5000, 100, 2000][round % 3],
+        };
+        let conditions = [
+            ("registers", [6, 4, 8, 5][round % 4]),
+            ("frame-bytes", frame_bytes),
+            ("reach", [256, 1024, 128][round % 3]),
+        ];
+        for (kind, (name, value)) in conditions.iter().enumerate() {
+            if [kind as u64 + 1, 4].contains(&(seed % 5)) {
+                options.push(format!("-{triple}-test-{name}={value}"));
+            }
+        }
+        Self {
+            program: program.into(),
+            options,
+        }
+    }
+
+    /// What `VB_MIX` has.
+    fn parse(text: &str) -> Self {
+        let mut words = text.split_whitespace().map(String::from);
+        Self {
+            program: words.next().expect("VB_MIX begins with a program"),
+            options: words.collect(),
+        }
+    }
+
+    fn text(&self) -> String {
+        format!("{} {}", self.program, self.options.join(" "))
+    }
+
+    fn repeat(&self, isa: &str, tools: &Tools) -> String {
+        format!(
+            "\n  repeat with: VB_MIX='{}' VB_ISA={isa} VB_BIN={} \\\n    \
+             cargo test --package cli --test mc -- --ignored --nocapture random_mixes",
+            self.text(),
+            tools.bin.display()
+        )
+    }
+
+    /// The options for Clang, which passes those of the generated target on.
+    fn arguments<'a>(&'a self, used: &'a str) -> Vec<&'a str> {
+        let (level, others) = self.options.split_first().expect("a level");
+        let others = others.iter().map(String::as_str).chain([used]);
+        [&**level]
+            .into_iter()
+            .chain(others.flat_map(|option| ["-mllvm", option]))
+            .collect()
+    }
+
+    /// Whether the compiler refused the program for a reason that a condition
+    /// allows. A crash is never one.
+    fn is_too_hard(&self, error: &str) -> bool {
+        let limits = |option: &String| option.contains("-test-registers=");
+        self.options.iter().any(limits)
+            && error.contains(TOO_FEW_REGISTERS)
+            && !error.contains("Stack dump")
+    }
+}
+
+fn seeds() -> Range<u64> {
+    let Ok(text) = std::env::var("VB_SEEDS") else {
+        return SEEDS;
+    };
+    let bounds = text.split_once("..").and_then(|(first, end)| {
+        let [first, end] = [first, end].map(str::parse);
+        Some(first.ok()?..end.ok()?)
+    });
+    bounds.expect("VB_SEEDS is FIRST..END")
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    let files = programs();
+    let cases: Vec<_> = match std::env::var("VB_MIX") {
+        Ok(text) => vec![Case::parse(&text)],
+        Err(_) => seeds()
+            .flat_map(|seed| {
+                let programs = files.iter().enumerate();
+                programs.map(move |(index, file)| {
+                    Case::new(&model.names.triple, seed, index, stem(file))
+                })
+            })
+            .collect(),
+    };
+    let expected = expected_output(tools, "mixes-host-", &files);
+    let used = tools.path("mixes-used-rules");
+    let _ = fs::remove_file(&used);
+    let used_option = format!("-{}-test-used-rules={}", model.names.triple, used.display());
+
+    let numbers: Vec<_> = (0..cases.len()).collect();
+    let found = in_parallel(&numbers, |&number| {
+        let case = &cases[number];
+        let index = files.iter().position(|file| stem(file) == case.program);
+        let index = index.unwrap_or_else(|| panic!("no program {}", case.program));
+        let file = &files[index..=index];
+        let prefix = format!("mix{number}-");
+        let object = compile_c(tools, &prefix, file, &case.arguments(&used_option)).remove(0);
+        if matches!(&object, Err(error) if case.is_too_hard(error)) {
+            return None;
+        }
+        Some(Test {
+            name: format!("{prefix}{}", case.program),
+            objects: object.map(|object| vec![object]),
+            expected: expected[index].clone(),
+            note: case.repeat(isa, tools),
+        })
+    });
+    let skipped = found.iter().filter(|test| test.is_none()).count();
+    let tests: Vec<_> = found.into_iter().flatten().collect();
+    println!("skipped {skipped} mixes with too few registers");
+
+    let used = fs::read_to_string(&used).unwrap_or_default();
+    let used: BTreeSet<_> = used.lines().collect();
+    let rules = rules::read(isa, model).rules;
+    let unused: Vec<_> = rules
+        .iter()
+        .map(|rule| &*rule.name)
+        .filter(|name| !used.contains(name))
+        .collect();
+    println!(
+        "{} of {} rules in no mix: {unused:?}",
+        unused.len(),
+        rules.len()
+    );
+    run_all(isa, model, tools, "mixes", &tests);
+}
+
+/// A wrong result must fail, and the message must say how to repeat the case.
+pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
+    let files = programs();
+    let index = files.iter().position(|file| stem(file) == "crc32").unwrap();
+    // This seed has all conditions.
+    let case = Case::new(&model.names.triple, 4, index, "crc32");
+    let used = format!(
+        "-{}-test-used-rules={}",
+        model.names.triple,
+        tools.path("mistakes-used-rules").display()
+    );
+    let file = &files[index..=index];
+    let object = compile_c(tools, "mistake-", file, &case.arguments(&used)).remove(0);
+    let test = Test {
+        name: "crc32".into(),
+        objects: object.map(|object| vec![object]),
+        expected: b"not what it prints\n".into(),
+        note: case.repeat(isa, tools),
+    };
+    let run = || run_all(isa, model, tools, "mistakes", &[test]);
+    let panic = catch_unwind(AssertUnwindSafe(run)).expect_err("the result is wrong");
+    let message = panic.downcast::<String>().expect("a message");
+    assert!(message.contains("wrong output"), "{message}");
+    let start = message.find("VB_MIX='").expect("a command") + "VB_MIX='".len();
+    let text = message[start..].split('\'').next().unwrap();
+    assert_eq!(Case::parse(text).options, case.options);
+    for condition in ["seed=4", "registers=", "frame-bytes=", "reach="] {
+        assert!(text.contains(condition), "{text}");
+    }
+}
+
+#[test]
+fn only_too_few_registers_are_skipped() {
+    let error = format!("error: {TOO_FEW_REGISTERS} in function 'main'");
+    let hard = Case::parse("sort -O2 -x-test-seed=1 -x-test-registers=4");
+    let easy = Case::parse("sort -O2 -x-test-seed=1");
+    assert!(hard.is_too_hard(&error));
+    assert!(!easy.is_too_hard(&error));
+    assert!(!hard.is_too_hard("error: Incomplete scavenging after 2nd pass"));
+    assert!(!hard.is_too_hard(&format!("{error}\nStack dump:\n0. clang")));
+}

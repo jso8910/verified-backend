@@ -8,6 +8,7 @@ mod codegen;
 mod copies;
 mod forms;
 mod frames;
+mod mixes;
 mod operations;
 mod relocations;
 #[path = "../common/rule_queries.rs"]
@@ -67,6 +68,8 @@ checks! {
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
+    mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
+    random_mixes: |t| mixes::check(t.isa, t.model, t.tools);
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, Tools::new(t.model, t.machine_number));
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.isa, t.model, t.tools);

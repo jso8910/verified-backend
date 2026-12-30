@@ -163,6 +163,13 @@ bool needsFrame(const MachineFrameInfo &MFI) {
   return false;
 }
 
+/// Makes the frame larger if a hidden option for tests says so. The last object
+/// is the closest to SP, so all others move away from it.
+void addTestBytes(MachineFrameInfo &MFI) {
+  if (unsigned Bytes = testConditions().FrameBytes; Bytes && needsFrame(MFI))
+    MFI.CreateStackObject(Bytes, Align(1), /*isSpillSlot=*/false);
+}
+
 /// How far the prologue moves SP before it saves registers, and the epilogue
 /// after it restores them. That is the whole frame if no rule then needs another
 /// register. Otherwise it is just enough for the saved registers.
@@ -261,8 +268,8 @@ llvm::@ID@::freeRegisters(MachineBasicBlock &MBB,
   const MachineFunction &MF = *MBB.getParent();
   LiveRegUnits Live = liveRegisters(MBB, I);
   SmallVector<Register, 32> Free;
-  for (MCPhysReg Reg : GPRRegClass)
-    if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
+  for (MCPhysReg Reg : valueRegisters(MF))
+    if (Live.available(Reg))
       Free.push_back(Reg);
   return Free;
 }
@@ -308,6 +315,7 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
                    ", which other instructions can change before",
                MF);
 
+  addTestBytes(MFI);
   // The addresses that need no other register are those close to SP, where the
   // last objects are.
   int64_t Size = 0;
@@ -427,7 +435,7 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
                   MI.memoperands());
-  if (!Selector.select(Node, Result))
+  if (!Selector.selectAsTried(Node, Result))
     fail("no rule can access a stack object with the free registers", MF);
   MI.eraseFromParent();
   return true;
