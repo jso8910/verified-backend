@@ -215,7 +215,6 @@ The first C features to support, in this order (decided on 29 December 2026):
 
 These do not block anything above:
 
-- Every function sets up a frame pointer, although most do not need one.
 - `loops_goto` at `-Os` became slower with the combiner on `toyshort` and `toyflags`, for unknown reasons.
 - Loads could be part of larger patterns, for ISAs with arithmetic on memory.
 - A model of the CPU's timing, inline assembly and debug information.
