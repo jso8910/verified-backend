@@ -62,6 +62,8 @@ An interrupt can come after every instruction, and uses the memory below the sta
 - **The stack pointer is between its first and its last value.** This compares signed distances from the first value, which is exact if the two are less than 2 GB apart.
 - **It is aligned to the one number that the ABI has for this.** For ARM, that is stricter than its ABI, which allows 4 bytes inside a function. The check assumes that the first and the last value are aligned.
 
+On an ISA whose calls push the return address, such as Lanai, every function starts and ends with a stack pointer that is the pushed bytes below an aligned address. There, the first and the last value may be like that, too. Only if one of them is, a step may be. Between two aligned values, every step must be aligned on all ISAs.
+
 There are two questions about a rule, and the random tester and the solver answer both:
 
 1. **Is it correct?** A rule that names `sp` as its result must also meet the two points above. Otherwise it is wrong.

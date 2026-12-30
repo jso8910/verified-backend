@@ -155,7 +155,6 @@ fn addresses_of_symbols() {
          ORI rd=$dst ra=$h imm=reloc(\"%lo\", @t)",
         "instead of",
     );
-    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
     // The linker takes an unsigned number too, if the signed one is out of range.
     let (machine, mut abi) = toymin();
     for relocation in &mut abi.elf.relocations {
@@ -208,16 +207,26 @@ fn branches_with_a_symbol() {
     fails(riscv, rule, "the pattern has `l` twice");
 }
 
+/// Adds a constant to the stack pointer in two steps.
+fn steps(condition: &str, first: i32) -> String {
+    format!(
+        "select steps\n (add sp #c) -> sp\n if {condition}\n ADDI rd=sp ra=sp imm={first}\n \
+         ADDI rd=sp ra=sp imm=c - {first}"
+    )
+}
+
+/// Its calls push the return address, 4 bytes. The stack pointer is aligned to 8.
+fn lanai() -> common::Toy {
+    let abi = isa_lanai::abi::abi();
+    let pushed = abi.registers.return_address.pushed_bytes();
+    assert_eq!((pushed, abi.stack_alignment), (4, 8));
+    (isa_lanai::machine(), abi)
+}
+
 /// An interrupt can come between two instructions. If the stack pointer is too high
 /// then, it overwrites data that is still in use.
 #[test]
 fn steps_of_the_stack_pointer() {
-    let steps = |condition: &str, first: i32| {
-        format!(
-            "select steps\n (add sp #c) -> sp\n if {condition}\n ADDI rd=sp ra=sp imm={first}\n \
-             ADDI rd=sp ra=sp imm=c - {first}"
-        )
-    };
     let small = "c >= -100 && c <= 100";
     passes(toymin(), &steps("c <= -40 && c >= -100", -40));
     passes(toymin(), &steps("c >= 40 && c <= 100", 40));
@@ -267,48 +276,95 @@ fn steps_of_the_stack_pointer() {
 /// The definition of a safe step, compared with whole numbers.
 #[test]
 fn safe_steps() {
-    let (machine, abi) = toymin();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
-    let alignment = i64::from(abi.stack_alignment);
-    let is_safe = |first: u32, distances: &[i64]| {
-        let values = [&[0], distances].concat().into_iter();
-        let values =
-            values.map(|distance| constant(first.wrapping_add(distance as u32).into(), 32));
-        let safe = stack_pointer::is_safe(&model, &values.collect::<Vec<_>>());
-        let value = evaluate(&safe, &MachineState::default()).unwrap();
-        value.value == 1
-    };
-    let distances = [-1024, -16, -8, -4, -2, 0, 2, 4, 8, 16, 1024].map(|n: i64| n * alignment / 4);
-    let far = [(1 << 31) - alignment, alignment - (1 << 31)];
-    let distances = [&distances[..], &far].concat();
-    let limits = [
-        0,
-        0x100,
-        1 << 31,
-        (1 << 31) - 0x100,
-        0u32.wrapping_sub(0x100),
-    ];
-    let mut safe = 0;
-    for first in limits {
-        for last in distances.iter().copied().filter(|n| n % alignment == 0) {
-            assert!(is_safe(first, &[last]));
-            for step in distances.iter().copied() {
-                let expected = step % alignment == 0 && (0.min(last)..=0.max(last)).contains(&step);
-                assert_eq!(
-                    is_safe(first, &[step, last]),
-                    expected,
-                    "{first:#x} {step} {last}"
-                );
-                // It does not matter which step is wrong.
-                assert_eq!(is_safe(first, &[0, step, last, last]), expected);
-                safe += usize::from(expected);
+    let distances = [-1024, -16, -8, -4, -2, 0, 2, 4, 8, 16, 1024].map(|n: i64| 2 * n);
+    let odd = [-12, -4, -1, 1, 4, 12, 1028];
+    let far = [(1 << 31) - 8, 8 - (1 << 31)];
+    let distances = [&distances[..], &odd, &far].concat();
+    let limits = [0, 0x100, 1 << 31, (1 << 31) - 0x100, (1 << 32) - 0x100];
+    for ((machine, abi), pushed) in [(toymin(), 0), (lanai(), 4)] {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let is_safe = |first: i64, distances: &[i64]| {
+            let values = [&[0], distances].concat().into_iter();
+            let values = values.map(|d| constant(((first + d) as u32).into(), 32));
+            let safe = stack_pointer::is_safe(&model, &values.collect::<Vec<_>>());
+            let value = evaluate(&safe, &MachineState::default()).unwrap();
+            value.value == 1
+        };
+        let is_aligned = |value: i64| value % 8 == 0;
+        let is_after_push = |value: i64| !is_aligned(value) && is_aligned(value + pushed);
+        let is_end = |value| is_aligned(value) || is_after_push(value);
+        let mut safe = 0;
+        // Nothing is known if the first or the last value is neither.
+        let mut unknown = 0;
+        for first in limits
+            .iter()
+            .flat_map(|limit| [limit + 0, limit + 1, limit + 4])
+        {
+            for last in distances.iter().copied() {
+                assert!(is_safe(first, &[last]));
+                let is_known = is_end(first) && is_end(first + last);
+                let may_be_after_push = is_after_push(first) || is_after_push(first + last);
+                for step in distances.iter().copied() {
+                    let value = first + step;
+                    let is_right = (0.min(last)..=0.max(last)).contains(&step)
+                        && (is_aligned(value) || may_be_after_push && is_after_push(value));
+                    let expected = !is_known || is_right;
+                    assert_eq!(
+                        is_safe(first, &[step, last]),
+                        expected,
+                        "{first:#x} {step} {last}, {pushed} pushed"
+                    );
+                    // It does not matter which step is wrong.
+                    assert_eq!(is_safe(first, &[0, step, last, last]), expected);
+                    safe += usize::from(is_known && is_right);
+                    unknown += usize::from(!is_known);
+                }
             }
         }
+        assert!(safe > 100 && unknown > 100, "{safe} {unknown}");
     }
-    assert!(safe > 100, "{safe}");
-    // Nothing is known if the first or the last value is not aligned.
-    assert!(is_safe(0x100, &[alignment * 4, 1]));
-    assert!(is_safe(0x101, &[alignment * 4, alignment]));
+}
+
+/// If a call pushes the return address, the stack pointer is not aligned at the start
+/// and at the end of a function. Only then, a step may be like that, too.
+#[test]
+fn steps_after_a_push() {
+    // Moves by about 40 to 1000 bytes, with this rest after a division by 8.
+    let steps = |is_down: bool, rest: i32, first: i32| {
+        let (low, high) = (40 + rest, 1000 + rest);
+        let range = match is_down {
+            true => format!("c <= -{low} && c >= -{high}"),
+            false => format!("c >= {low} && c <= {high}"),
+        };
+        // It goes back if the first step is too large.
+        let second = match is_down != (first.abs() > high) {
+            true => format!("SUB_RI_LO rd=sp rs1=sp imm={first} - c"),
+            false => format!("ADD_RI_LO rd=sp rs1=sp imm=c - {first}"),
+        };
+        let name = if first < 0 { "SUB_RI_LO" } else { "ADD_RI_LO" };
+        let first = first.abs();
+        format!(
+            "select steps\n (add sp #c) -> sp\n if {range} && (c & 7) == {rest}\n \
+             {name} rd=sp rs1=sp imm={first}\n {second}"
+        )
+    };
+    let unsafe_steps = |rule: &str| fails(lanai(), rule, "in unsafe steps");
+    for (is_down, sign) in [(true, -1), (false, 1)] {
+        // From the start of a function to an aligned address, or back.
+        for first in [4, 8, 12, 40] {
+            passes(lanai(), &steps(is_down, 4, sign * first));
+        }
+        for first in [2, 42, 1008, -4, -8] {
+            unsafe_steps(&steps(is_down, 4, sign * first));
+        }
+        // From one aligned address to another. A step must be aligned too.
+        for first in [8, 40] {
+            passes(lanai(), &steps(is_down, 0, sign * first));
+        }
+        for first in [4, 12, 36] {
+            unsafe_steps(&steps(is_down, 0, sign * first));
+        }
+    }
 }
 
 /// Whether a result may be in the stack pointer is never a guess.
@@ -383,10 +439,7 @@ fn results_that_are_never_the_stack_pointer() {
         never_of!("toymixed", toymixed),
         format!("select_eq_zero select_ne_zero select_eq select_ne {selects}")
     );
-    assert_eq!(
-        never_of!("lanai", (isa_lanai::machine(), isa_lanai::abi::abi())),
-        ""
-    );
+    assert_eq!(never_of!("lanai", lanai()), "");
     assert_eq!(
         never_of!("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
         ""
@@ -1006,7 +1059,6 @@ fn divisions_that_nobody_uses() {
 #[test]
 fn loads_that_a_specification_leaves_out() {
     let riscv = || (isa_riscv::machine(), isa_riscv::abi::ilp32());
-    let lanai = || (isa_lanai::machine(), isa_lanai::abi::abi());
     let toymixed = || (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     let refused = "leaves the access out";
     // Alone, and before a correct load.

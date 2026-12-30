@@ -24,7 +24,7 @@ let exit = program.run_with_interrupts(max_steps)?;
 
 After every instruction, the stack pointer must be aligned to the number of the ABI (`stack_alignment`). Anything else is an error, in all three ways to run a program. This also finds a step in between, for example if a large frame is made in two parts.
 
-ISAs whose calls push the return address, such as Lanai, are not checked yet. The push itself leaves the stack pointer unaligned there, and what should hold is an open question.
+On an ISA whose calls push the return address, such as Lanai, it can also be exactly the pushed bytes below an aligned address, because every function starts there. But it may never change from one such address to another. So a frame of a wrong size is still an error.
 
 ### Interrupts
 

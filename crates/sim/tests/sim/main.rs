@@ -333,25 +333,35 @@ fn uninitialized_state_is_not_zero() {
 #[test]
 fn the_stack_pointer_stays_aligned() {
     let toy = Toy::new(toymin::machine());
-    let abi = toymin::abi();
+    let mut abi = toymin::abi();
     assert_eq!(abi.stack_alignment, 8);
-    let run = |first: i64, second: i64| {
+    let run = |abi: &Abi, first: i64, second: i64| {
         let moves = [first, second].map(|bytes| [Value(14), Value(14), Value(bytes)]);
         let mut program = vec![ZERO];
         program.extend(moves.iter().map(|operands| Inst("ADDI", operands)));
         let exit = [Value(13), Value(at(EXIT)), Value(13)];
         program.push(Inst("SW", &exit));
-        let program = load(&toy, &abi, &program);
+        let program = load(&toy, abi, &program);
         let results = [program.run(100), program.run_with_interrupts(100)];
         let [plain, interrupted] = results.map(|result| result.map(|exit| exit.status));
         assert_eq!(plain, interrupted);
         plain.map_err(|failure| (failure.reason, failure.pc))
     };
-    assert_eq!(run(-16, 8), Ok(0));
-    let first = (Reason::UnalignedStack(STACK_TOP - 12), CODE + 4);
-    assert_eq!(run(-12, -4), Err(first));
-    let second = (Reason::UnalignedStack(STACK_TOP - 9), CODE + 8);
-    assert_eq!(run(-8, -1), Err(second));
+    let unaligned = |below, pc| Err((Reason::UnalignedStack(STACK_TOP - below), pc));
+    let [first, second] = [CODE + 4, CODE + 8];
+    assert_eq!(run(&abi, -16, 8), Ok(0));
+    assert_eq!(run(&abi, -12, -4), unaligned(12, first));
+    assert_eq!(run(&abi, -8, -1), unaligned(9, second));
+
+    // A call pushes 4 bytes, so the program starts 4 bytes below an aligned address.
+    abi.registers.return_address = ReturnAddress::Stack { offset: 0 };
+    assert_eq!(run(&abi, 0, 0), Ok(0));
+    // A frame, and the next call. Then the end of a function and the next call.
+    assert_eq!(run(&abi, -12, -4), Ok(0));
+    assert_eq!(run(&abi, 4, -4), Ok(0));
+    // From one unaligned value to another: a frame of a wrong size.
+    assert_eq!(run(&abi, -8, 0), unaligned(12, first));
+    assert_eq!(run(&abi, -12, -1), unaligned(17, second));
 }
 
 /// On the toy with a delay slot, so that a call ends after the slot.

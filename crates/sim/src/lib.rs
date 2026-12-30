@@ -126,7 +126,7 @@ pub enum Reason {
     /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
     OutsideStack(u32),
     /// An instruction left the stack pointer at an address that is not aligned as
-    /// the ABI requires.
+    /// the ABI requires, and that no call can leave.
     UnalignedStack(u32),
     /// A called function ended the program.
     Exited(u32),
@@ -315,6 +315,7 @@ impl Program {
         mut interrupts: Option<Interrupts>,
         max_steps: u64,
     ) -> Result<(Option<u32>, u64), Failure> {
+        let mut last_sp = state.get(self.abi.registers.stack_pointer);
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
                 return Ok((Some(status), steps));
@@ -335,7 +336,9 @@ impl Program {
                 }
                 Err(error) => Some(self.reason(error)),
             };
-            let reason = reason.or_else(|| self.unaligned_stack(state));
+            let sp = state.get(self.abi.registers.stack_pointer);
+            let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
+            last_sp = sp;
             let interrupted = || interrupts.as_mut()?.step(self, state).err();
             if let Some(reason) = reason.or_else(interrupted) {
                 state.set(self.machine.isa.pc, pc);
@@ -345,18 +348,17 @@ impl Program {
         Err(self.failure(Reason::StepLimit, state, max_steps))
     }
 
-    /// Every step keeps the alignment, not only a finished frame, because the ABI
-    /// gives one number for all times and an interrupt can come between two steps.
-    fn unaligned_stack(&self, state: &State) -> Option<Reason> {
-        let registers = &self.abi.registers;
-        // A call that pushes the return address leaves the stack pointer unaligned.
-        // What is right there is an open question, so nothing checks it yet.
-        if registers.return_address.pushed_bytes() > 0 {
-            return None;
-        }
-        let sp = state.get(registers.stack_pointer);
-        let is_aligned = sp.is_multiple_of(self.abi.stack_alignment);
-        (!is_aligned).then_some(Reason::UnalignedStack(sp))
+    /// Whether an instruction that changed the stack pointer from `last` to `sp` broke
+    /// its alignment. Every step keeps it, not only a finished frame, because an
+    /// interrupt can come between two steps.
+    ///
+    /// If a call pushes the return address, the stack pointer is that far below an
+    /// aligned address, until the called function moves it to an aligned one.
+    fn unaligned_stack(&self, last: u32, sp: u32) -> Option<Reason> {
+        let is_aligned = |sp: u32| sp.is_multiple_of(self.abi.stack_alignment);
+        let pushed = self.abi.registers.return_address.pushed_bytes();
+        let is_after_push = is_aligned(sp.wrapping_add(pushed)) && (sp == last || is_aligned(last));
+        (!is_aligned(sp) && !is_after_push).then_some(Reason::UnalignedStack(sp))
     }
 
     fn reason(&self, error: StepError) -> Reason {

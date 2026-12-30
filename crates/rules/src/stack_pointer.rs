@@ -2,14 +2,14 @@
 //!
 //! An interrupt can come after every instruction, and overwrites the memory below
 //! the stack pointer. So after each instruction it must be between its first and
-//! its last value, and aligned. If it is too high, an interrupt destroys data that
+//! its last value, and aligned as [`is_safe`] says. If it is too high, an interrupt destroys data that
 //! is still in use. If it is far too low, an interrupt writes outside the stack.
 //!
 //! A rule that names the stack pointer as its result is wrong otherwise. If the
 //! result is `$dst`, the rule stays, but [`Rule::moves_sp`] tells the compiler never
 //! to put it there. The random tester and the prover use the same definition from
 //! here.
-use isa_spec::instruction_semantics::{Expr, constant, signed_less_than, sub};
+use isa_spec::instruction_semantics::{Expr, add, constant, signed_less_than, sub};
 use model::{
     TargetModel, Write,
     conditions::{all, both, either, negate},
@@ -23,7 +23,8 @@ use crate::{
 
 /// Whether each value of the stack pointer is safe, from the one before the rule to
 /// the one after it. The first and the last one must be aligned already, or this
-/// says nothing about the others.
+/// says nothing about the others. If the ISA's calls push the return address, each
+/// of the two can also be that far below an aligned address.
 ///
 /// "Between" means the signed distance from the first value. That is exact if the
 /// first and the last value are less than 2 GB apart. Comparing addresses instead
@@ -45,15 +46,45 @@ pub fn is_safe(model: &TargetModel, values: &[Expr]) -> Expr {
             both(not_above(end, own.clone()), not_above(own, zero())),
         )
     };
-    let safe = steps
-        .iter()
-        .map(|value| both(is_between(value), is_aligned(model, value)));
-    let is_usable = both(is_aligned(model, first), is_aligned(model, last));
+    let safe = steps.iter().map(|value| {
+        both(
+            is_between(value),
+            is_aligned_step(model, first, value, last),
+        )
+    });
+    let is_end = |value| {
+        either(
+            is_aligned(model, value),
+            is_aligned_after_push(model, value),
+        )
+    };
+    let is_usable = both(is_end(first), is_end(last));
     either(negate(is_usable), all(safe))
+}
+
+/// A step between two aligned values is aligned. Only if one of the two is not,
+/// because of a push, the step may be like it.
+fn is_aligned_step(model: &TargetModel, first: &Expr, step: &Expr, last: &Expr) -> Expr {
+    let after_push = |value| is_aligned_after_push(model, value);
+    either(
+        is_aligned(model, step),
+        both(
+            after_push(step),
+            either(after_push(first), after_push(last)),
+        ),
+    )
 }
 
 pub fn is_aligned(model: &TargetModel, value: &Expr) -> Expr {
     is_multiple(value.clone(), model.abi.stack_alignment)
+}
+
+/// Whether the value is not aligned, but was before a call pushed the return address,
+/// as on Lanai. Never true if the ISA's calls push nothing.
+fn is_aligned_after_push(model: &TargetModel, value: &Expr) -> Expr {
+    let pushed = model.abi.registers.return_address.pushed_bytes();
+    let before = add(value.clone(), constant(pushed.into(), 32));
+    both(negate(is_aligned(model, value)), is_aligned(model, &before))
 }
 
 /// Whether only a test or a proof can say if the result may be in the stack pointer:

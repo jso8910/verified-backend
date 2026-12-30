@@ -129,7 +129,7 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 
 - The first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
 - Both are aligned to the number of the ABI. The compiler keeps this in every function. The simulator [checks it after every instruction](simulator.md#the-stack-pointer) in the tests. Hand-written assembly must keep the stack pointer aligned too, also between two instructions.
-- **On Lanai this is not true around every call,** because the call pushes 4 bytes and the alignment is 8. Until the first instruction of the called function that moves the stack pointer, it is not aligned. So the check says nothing about the rules that move it there, and the simulator does not check the alignment on Lanai. What should hold there is an open question.
+- On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too.
 
 ### Why proved rules also work together
 
