@@ -140,9 +140,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q271](questions.md#q271-which-programs-are-in-the-benchmark-and-how-is-the-hidden-half-chosen) | The hidden half of the benchmark, before the first full run |
+None is open.
 
 ## 3. Instructions
 
@@ -1089,6 +1087,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026: Q266, a for all six points: [`compile`](decisions.md#details-of-the-selection-harness). Passed on by vb-advisor: "1. good as long as "test program" ≠ benchmark / 2. good / 3. good / 4. the "not yet" should either interrupt the agent later when it's ready, or tell the agent it will be ready later explicitly / 5-6 good". vb-advisor showed the designer an addition to point 3: without `function`, only an overview.
 - 30 December 2026: Q267: [`compile` can wait](decisions.md#details-of-the-selection-harness) for a new build of LLVM. Passed on by vb-advisor: "yes 267 is good"
 - 30 December 2026: Q268 to Q270, all as recommended: [the search inside a run](decisions.md#the-search-inside-a-run). Passed on by vb-advisor: "yes all good" (Q268, Q269) and "all parts are good" (Q270). vb-advisor told the designer that point 1 of Q270 changes an earlier decision: all found rules stay, not only the cheapest for each entry.
+- 30 December 2026: Q271, a for all five points: [which programs count, and how the hidden half is chosen](decisions.md#test-programs), with two additions by vb-advisor that the designer saw. Also the plan for [a trial of a stochastic search](decisions.md#the-search-inside-a-run), an idea of the designer. About both, passed on by vb-advisor: "sure all sounds good"
 
 ## 5. Merged pull requests
 

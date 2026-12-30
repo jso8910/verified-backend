@@ -1210,6 +1210,13 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
 - **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269).
 
+**A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
+
+1. After the run with only the search, an agent tries it on exactly the entries that are left open, with fixed seeds and a time limit, and without an LLM.
+2. The designer then decides from the numbers whether it goes into the search, into `search_sequence`, only into phase C, or nowhere.
+
+No run with an LLM waits for it, and it starts only when a writer's place is free. If it gets into the tool, it is off by default, and reports show three results separately: only the search, the search with it, and with an LLM. If it finds nothing, that never counts as "nothing fits".
+
 ### The runner
 
 Decided on 29 December 2026. Being built. The runner starts the agents and counts their tokens.
@@ -1403,6 +1410,15 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
   - The choice is random, but both halves have about the same number of each kind, and a similar mix of short and long programs. The random seed is recorded.
   - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
+- **Which programs count** (30 December 2026, Q271, passed on by vb-advisor). All numbers of instructions are for any ISA, at `-O2` and `-Os`:
+  - **Programs below 10,000 instructions are left out:** 13 of 74, so 36 of 42 groups are left.
+  - **Programs above 200 million instructions** get their place in the visible or the hidden half like all others, but are not measured until the simulator is faster. These are `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. The designer then decides again whether they count. The four groups that have only such programs are paired with each other.
+  - **A group is mostly floating point** if more than half of its instructions are in the functions of the floating-point library, as an average over all ISAs and both levels.
+  - **Seven kinds of application** for the profiles: control, signal processing, images, security, data, mathematics and machine learning.
+- **How the hidden half is chosen** (Q271). Integer and floating-point groups are sorted by length, and neighbours form pairs. A random seed decides which one of each pair is hidden. A script does this once, prints nothing, and refuses to run again.
+  - **The seed and the list are in a file outside of every repository.** Git gets only a hash of it before the first run, and the file after the last one.
+  - **The hash also covers a long random value,** at least 128 bits, which stays in the secret file. The script is public, so otherwise anybody could try short seeds until the hash fits.
+  - **No agent reads this file,** as for the unseen ISA. Beside this rule, a technical block prevents that agents that develop the tool open it by accident.
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
 - **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first.
