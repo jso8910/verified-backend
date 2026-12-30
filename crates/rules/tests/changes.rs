@@ -26,7 +26,7 @@ use rules::{
 };
 
 use common::{
-    Target, both,
+    Target, both, few, print_few,
     results::{Results, commit},
     toyflags, toymin, toyshort,
 };
@@ -250,6 +250,8 @@ struct Outcome {
     times: [Duration; 2],
     /// Of the tester or the prover, not of the rule.
     mistake: Option<String>,
+    /// How well a proved rule was tested, if few random inputs counted.
+    few: Option<String>,
 }
 
 impl Outcome {
@@ -259,6 +261,7 @@ impl Outcome {
             answers,
             times,
             mistake,
+            few: None,
         }
     }
 
@@ -266,19 +269,24 @@ impl Outcome {
     fn line(&self, what: &str) -> String {
         let [tested, proved] = &self.answers;
         let [testing, proving] = self.times.map(|time| time.as_micros());
+        let few = self.few.as_deref().unwrap_or_default();
         let mistake = self.mistake.as_deref().unwrap_or_default();
-        format!("{what}\t{tested}\t{testing}\t{proved}\t{proving}\t{mistake}")
+        format!("{what}\t{tested}\t{testing}\t{proved}\t{proving}\t{few}\t{mistake}")
     }
 
     fn from_line(line: &str, what: &str) -> Self {
-        let parts: Vec<_> = line.splitn(6, '\t').collect();
-        let [saved, tested, testing, proved, proving, mistake] = parts[..] else {
+        let parts: Vec<_> = line.splitn(7, '\t').collect();
+        let [saved, tested, testing, proved, proving, few, mistake] = parts[..] else {
             panic!("{line} is no result");
         };
         assert_eq!(saved, what);
         let time = |text: &str| Duration::from_micros(text.parse().expect(line));
-        let mistake = (!mistake.is_empty()).then(|| mistake.to_owned());
-        Self::new([tested, proved], [time(testing), time(proving)], mistake)
+        let text = |text: &str| (!text.is_empty()).then(|| text.to_owned());
+        let times = [time(testing), time(proving)];
+        Self {
+            few: text(few),
+            ..Self::new([tested, proved], times, text(mistake))
+        }
     }
 }
 
@@ -315,7 +323,10 @@ fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
             "error"
         }
     };
-    Outcome::new([tested, proved], both.times, mistake)
+    Outcome {
+        few: few(&both.counted),
+        ..Outcome::new([tested, proved], both.times, mistake)
+    }
 }
 
 /// Tells the other threads to stop if this one panics.
@@ -433,6 +444,7 @@ fn summary(
 ) -> Vec<String> {
     let mut counts: BTreeMap<_, (usize, [Duration; 2])> = BTreeMap::new();
     let mut proved = vec![];
+    let mut few = vec![];
     let mut mistakes = vec![];
     for (index, outcome) in outcomes {
         let what = &changes[*index].0;
@@ -444,6 +456,8 @@ fn summary(
         if outcome.answers[1] == PROVED {
             proved.push(what.clone());
         }
+        let counted = outcome.few.iter();
+        few.extend(counted.map(|counted| format!("{what}: {counted}")));
         let mistake = outcome.mistake.iter();
         mistakes.extend(mistake.map(|mistake| format!("{what}: {mistake}")));
     }
@@ -451,6 +465,7 @@ fn summary(
     for ([tested, answer], (count, [testing, proving])) in counts {
         println!("{count:6} {tested} ({testing:.0?}), {answer} ({proving:.0?})");
     }
+    print_few(&few);
     assert!(
         mistakes.is_empty(),
         "stop and tell the designer, see docs/prover.md:\n{}",
@@ -465,7 +480,10 @@ fn summary(
 fn saved_results() {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("results.txt");
     let _ = fs::remove_file(&path);
-    let agree = Outcome::new(["example", "wrong"], [Duration::from_micros(3); 2], None);
+    let agree = Outcome {
+        few: Some("3 counted".into()),
+        ..Outcome::new(["example", "wrong"], [Duration::from_micros(3); 2], None)
+    };
     let contradiction = Outcome::new(
         ["contradiction"; 2],
         [Duration::ZERO; 2],
@@ -545,10 +563,8 @@ fn a_panic_stops_all_work() {
     assert!(calculated.into_inner() < count - 1);
 }
 
-macro_rules! rules_of {
-    ($name:literal) => {
-        include_str!(concat!("../../../tests/unproved-rules/", $name, ".rules"))
-    };
+fn rules_of(isa: &str) -> String {
+    std::fs::read_to_string(common::hand_written::rule_file(isa)).unwrap()
 }
 
 /// Shifting to the left and back does the same as rotating first.
@@ -560,7 +576,7 @@ const EXTENSIONS: [&str; 3] = [
 
 #[test]
 fn changed_rules_of_toymin() {
-    let proved = still_proved(toymin(), rules_of!("toymin"), 1);
+    let proved = still_proved(toymin(), &rules_of("toymin"), 1);
     let harmless = [
         // The operand holds only these constants anyway.
         "constant_small: no condition",
@@ -599,7 +615,7 @@ fn changed_rules_of_toymin() {
 
 #[test]
 fn changed_rules_of_toyshort() {
-    let proved = still_proved(toyshort(), rules_of!("toyshort"), 1);
+    let proved = still_proved(toyshort(), &rules_of("toyshort"), 1);
     let harmless = [
         // The comparison is only there to change the flags. Without it, this is
         // the rule `symbol`.
@@ -651,13 +667,15 @@ fn changed_rules_of_toyshort() {
         // `$copy` has the value of `$a`.
         "branch_ne_is_not_0: 1 CMP: rs Virtual(\"a\")",
         "branch_ne_is_not_0: 1 CMP: rs and rb swapped",
+        "branch_sum_is_difference: 0 ADD: rd and rs swapped",
+        "branch_sum_is_difference: 2 CMP: rs and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }
 
 #[test]
 fn changed_rules_of_toyflags() {
-    let proved = still_proved(toyflags(), rules_of!("toyflags"), 1);
+    let proved = still_proved(toyflags(), &rules_of("toyflags"), 1);
     let harmless = [
         // These commute.
         "add: 0 ADD: ra and rb swapped",
@@ -687,14 +705,14 @@ macro_rules! samples {
 
             #[test]
             fn some_changed_rules() {
-                still_proved($target, rules_of!($file), 50);
+                still_proved($target, &rules_of($file), 50);
             }
 
             /// Prints what is still proved, so that it can be checked by hand.
             #[test]
             #[ignore = "takes long, see docs/prover.md"]
             fn all_changed_rules() {
-                for rule in still_proved_of_all($target, rules_of!($file)) {
+                for rule in still_proved_of_all($target, &rules_of($file)) {
                     println!("{rule}");
                 }
             }

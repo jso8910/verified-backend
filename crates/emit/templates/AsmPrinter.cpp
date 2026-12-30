@@ -1,6 +1,7 @@
 #include "ABI.h"
 #include "Idioms.h"
 #include "MCTargetDesc/Forms.h"
+#include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "TargetInfo/TargetInfo.h"
 #include "TargetMachine.h"
@@ -23,7 +24,6 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/Compiler.h"
-#include "llvm/Support/ErrorHandling.h"
 
 using namespace llvm;
 
@@ -39,6 +39,7 @@ public:
   StringRef getPassName() const override { return "@ID@ Assembly Printer"; }
 
   bool doInitialization(Module &M) override;
+  bool doFinalization(Module &M) override;
   void emitInstruction(const MachineInstr *MI) override;
 
 private:
@@ -61,7 +62,8 @@ MCOperand @ID@AsmPrinter::lowerSymbolOperand(const MachineOperand &MO,
   unsigned Specifier = MO.getTargetFlags();
   if (Specifier != 0) {
     if (Specifier > @ID@::operators().size())
-      reportFatalUsageError("unknown relocation operator target flag");
+      @ID@::internalError("unknown relocation operator target flag",
+                          MF->getName());
     Expr = MCSpecifierExpr::create(Expr, Specifier, OutContext);
   }
   return MCOperand::createExpr(Expr);
@@ -105,16 +107,17 @@ bool @ID@AsmPrinter::lowerOperand(const MachineOperand &MO,
   case MachineOperand::MO_DbgInstrRef:
     return false;
   default:
-    reportFatalUsageError("unsupported MachineOperand kind in @ID@AsmPrinter");
+    @ID@::internalError("unsupported kind of operand in @ID@AsmPrinter",
+                        MF->getName());
   }
 }
 
 void @ID@AsmPrinter::lowerMachineInstr(const MachineInstr &MI,
                                        MCInst &OutMI) const {
   if (!@ID@::formOf(MI.getOpcode())) {
-    reportFatalUsageError(
-        "pseudo-instruction reached @ID@AsmPrinter: " +
-        Twine(MF->getSubtarget().getInstrInfo()->getName(MI.getOpcode())));
+    StringRef Name = MF->getSubtarget().getInstrInfo()->getName(MI.getOpcode());
+    @ID@::internalError("pseudo-instruction reached @ID@AsmPrinter: " + Name,
+                        MF->getName());
   }
   // Target.td orders each form's explicit operands identically to Forms.h.
   OutMI.setOpcode(MI.getOpcode());
@@ -138,16 +141,36 @@ void @ID@AsmPrinter::emitWord(const MachineInstr &MI) {
 
 /// Reports what the code would otherwise silently do without.
 bool @ID@AsmPrinter::doInitialization(Module &M) {
-  for (const GlobalVariable &Variable : M.globals())
-    if (Variable.isThreadLocal())
-      reportFatalUsageError("thread-local variables are not supported: " +
-                            Variable.getName());
-  if (any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
+  auto Refuse = [&](bool IsUsed, const Twine &What) {
+    if (IsUsed)
+      M.getContext().diagnose(
+          DiagnosticInfoGeneric(What + " is not supported", DS_Error));
+  };
+  Refuse(static_cast<const @ID@TargetMachine &>(TM).wantsPositionIndependent(),
+         "position-independent code");
+  Refuse(TM.Options.Hotpatch, "-fms-hotpatch");
+  Refuse(M.getOverrideStackAlignment() != 0, "-mstack-alignment");
+  // Clang warns itself, because -Werror would make an error of this warning.
+  if (!M.getNamedMetadata("vb.clang.warns") &&
+      any_of(M.debug_compile_units(), [](const DICompileUnit *Unit) {
         return Unit->getEmissionKind() != DICompileUnit::NoDebug;
       }))
     M.getContext().diagnose(DiagnosticInfoGeneric(
         "debug information is not supported, and left out", DS_Warning));
   return AsmPrinter::doInitialization(M);
+}
+
+/// Reports thread-local variables. Some of LLVM's passes for sanitizers add
+/// them late, so this must come after all functions. They can also declare one
+/// that nothing uses.
+bool @ID@AsmPrinter::doFinalization(Module &M) {
+  for (const GlobalVariable &Variable : M.globals())
+    if (Variable.isThreadLocal() &&
+        !(Variable.isDeclaration() && Variable.use_empty()))
+      M.getContext().diagnose(DiagnosticInfoGeneric(
+          "thread-local variables are not supported: " + Variable.getName(),
+          DS_Error));
+  return AsmPrinter::doFinalization(M);
 }
 
 void @ID@AsmPrinter::emitInstruction(const MachineInstr *MI) {

@@ -44,7 +44,7 @@ fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     if nodes > MAX_NODES {
         return Err(format!(
             "the pattern has {nodes} parts, and at most {MAX_NODES} are allowed. Every operation, \
-             value, constant, symbol and label is a part"
+             value, constant, number, fixed register, symbol and label is a part"
         ));
     }
     let bound = Names::of(&rule.pattern)?;

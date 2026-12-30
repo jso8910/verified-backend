@@ -1,6 +1,6 @@
 # Which registers the compiler may choose
 
-**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)).**
+**State: the description is complete. [A test with every choice of registers](#how-to-test) and [the random tester](#the-random-tester) follow it.**
 
 ## What it does
 
@@ -57,7 +57,11 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    - It cannot be a fixed register that the instruction still reads. For the stack pointer, [only the generator ensures this](#the-result-in-the-stack-pointer), and it allows one case: `$a` is in `sp` already, so that the copy changes nothing.
    - If the register of `$b` is a fixed one, its old value is lost before the instruction reads. An operand that names this register reads `$a`. The rule check refuses such rules.
    - If `$a` is a fixed register, the copy is its last use there, if nothing reads it later. Then the instruction can already have another operand in this register.
-7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that reads it. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
+7. **A fixed register of the rule** holds its value from the start of the rule, or from the instruction that writes it, until the last instruction that needs it there. If it is the result, it holds it until the end. Outside of these times, LLVM can use it for anything, if it can allocate it at all. It cannot allocate the stack pointer, so that always holds its own value. The register that a rule names, but does not change, can be in use after the rule or not.
+
+   An instruction with `rd=r5 -> $b` does not need `r5` there, but only a copy of it. **LLVM can move this copy up, before other instructions of the rule,** and then use `r5` for something else. The scheduler prefers to put a copy from a fixed register next to where the value comes from (`biasPhysReg` in `MachineScheduler.cpp`). `llc` 23.1.7 does this for AArch64 with `-run-pass=twoaddressinstruction,machine-scheduler -mcpu=cortex-a57`: the copy of `$x5` for `%4:gpr64 = MOVKXi killed $x5, 7, 0` moves above an `ADDXrr` and a `MADDXrrr`. If the copy is written out before `machine-scheduler`, it also moves for `cortex-a53`, `cortex-a72` and `apple-m1`. It does not move for the generic processor. Nobody has tried this with our own compilers.
+
+   For `rd=r5 -> r6`, `choices.rs` keeps `r5` in use until this instruction. LLVM could move that copy too, if `r6` is free for so long.
 
 #### The result in the stack pointer
 
@@ -80,13 +84,48 @@ LLVM sees one instruction with all operands of the pattern, and one result for e
 - A choice is possible if each instruction finds each value that it reads in its register. **This holds only if the generator knows every pair that must be apart** (`Registers::overlaps` in `registers.rs`), because after register allocation nothing but `keepsApart` in `Rules.cpp` checks it. If a pair is missing there, the compiler can make a choice that this page calls impossible.
 - An operand that is read and written gets its copy directly before the instruction, as above.
 
+### The random tester
+
+`test.rs` chooses registers with `choices.rs`, and with nothing from the prover or `registers.rs` ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)):
+
+- For half of its inputs, each value has one register for the whole rule.
+- For the other half, it chooses an order of the instructions, and new registers just before each one. It takes registers that hold an equal value more often than chance would. An instruction that reads one value twice can have it in two registers.
+- After half of those inputs, it runs the rule again, with one operand of the pattern equal to another value of the rule. Without this, a calculated value is nearly never equal to an operand.
+
+It tries both ways for every `select` rule, also if today the generator inserts the rule in only one of them ([decision](decisions.md#the-random-tester-and-the-choice-of-registers)). The prover does the same. An example says which way failed: "inserted as separate instructions" or "inserted as one pseudo-instruction".
+
+If too few registers are left after some choices, the input counts as skipped.
+
 ### Which registers there are
 
 - **A value between instructions:** every register that LLVM allocates and that all operands with this value can name. It is never in the stack pointer, but only because the class `GPR` of the generated compiler has no `sp`. Otherwise, LLVM could put a value there whose only use is a copy to `sp` (`RegisterCoalescer::joinReservedPhysReg`). The comment at `becomes` in `InstructionSelector.cpp` says this too.
 - **An operand of the pattern:** also the stack pointer, the frame pointer and the return address, if the program's value is there.
 - **The result `$dst`:** also these, if the program wants it there. The generator can forbid the stack pointer for a rule.
 
-**One choice is missing here, in `choices.rs` and in the prover: an operand in a register that never changes,** such as `zero`. If a rewrite names `zero` in its replacement, the compiler can give this register to an operand of the next rule. An instruction that does something else for the number of this register would then be wrong, and the prover would not notice. None of today's ISAs has such an instruction, as far as a test with random inputs shows. [Trust](trust.md#5-known-gaps-today) lists this gap.
+- **An operand of the pattern can also be in a register that never changes,** such as `zero`, if its value is the same: [see below](#registers-that-never-change).
+
+### Registers that never change
+
+RISC-V's `x0` and Lanai's `r0` and `r1` always hold the same number. If an instruction does something else for the number of such a register, a rule can be wrong only there. This is where the compiler can use one, at the revision in `llvm/revision`:
+
+| Where | Can a rule get one? | Tried with |
+|---|---|---|
+| **A rewrite names it in its replacement.** `replacement` in `Rules.cpp` passes the register on, `match` takes it as an operand of the next rule, and `allows` only asks whether every instruction with this operand can name it. | **Yes, both ways.** This is the only way that is known today. | A compiler for `toymixed` with such rewrites. `(sub zero $a)` became `sub r18, r0, r18`, and `(branch (ne $a zero) @l)` became a pseudo-instruction with `r0`. |
+| **The program has a copy of it.** `RegisterCoalescer` (`joinReservedPhysReg`) replaces the copy by the register. | Not today. It does so only if the class of the value has the register, and copies have the class `GPR`, which leaves these out. | Two functions for `llc -run-pass=register-coalescer` on RV32IM. With `gpr`, the copy stayed. With a class of all registers, the operand became `$r_zero`. |
+| **The same after register allocation.** `MachineCopyPropagation::forwardUses` leaves out reserved registers, but not constant ones (`isConstantPhysReg`). | Not today. It only replaces operands that are `renamable`, and our targets mark none ([Q180](decisions.md#an-instruction-that-reads-the-same-value-twice)). | `llc -run-pass=machine-cp` on RV32IM changed nothing |
+
+In all three, only an operand that is read can get it, and only one whose value was there before the rule:
+
+- **A result is never there.** LLVM does not allocate these registers, and no pass gives a result to one.
+- **An operand that is read and written, `$a -> $b`, is never there.** The instruction uses the register of `$b`. `$a` itself can be in such a register before the copy, and other instructions of the rule can read it there.
+- **A value between instructions is never there,** because an instruction writes it. The passes above replace only copies.
+
+`Registers::constants` in `registers.rs` has these registers for the prover, and `choices.rs` has them for the random tester and for the test of every choice. The two are written independently. `Registers::classes` leaves them out, because the generator gives those classes to LLVM.
+
+**Two problems of the generated compiler,** found with the same programs. No hand-written rewrite names such a register, so nothing shows them today:
+
+- If the operand is `$a -> $b`, LLVM stops with the error "cannot make instruction into two-address form", because it wants a virtual register there.
+- In a pseudo-instruction, LLVM's verifier reports "Illegal physical register for instruction", because the class of the operand leaves the register out.
 
 ## What is trusted
 
@@ -107,6 +146,8 @@ The test uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operan
 1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
 2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. If the generator's list lets the result replace `sp` while an operand reads it, it does so. It calculates with the evaluator of `isa-spec`, and not with the prover. It also runs every choice of one register for each value that the generator's own list (`Registers::conditions`) allows. If this page excludes such a choice, the test fails and names the rule, whether the rule is right with it or not.
 3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
+
+**These numbers are older than the correction of point 7** (a copy of a fixed register can move up). The short list has the same numbers with it.
 
 **The complete list on the prover of 409b657,** on 30 December 2026 with `DOMAINS=0 RIGHT=10`, in two halves of 8 threads and 31 minutes each. **No rule that it proved is wrong,** no proof ended without a decision, and the generator allowed no choice that this page excludes:
 
@@ -138,6 +179,8 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 - Rules that are right in spite of it, such as `IGN_SP rd=$a -> $dst ra=sp`. The test names the choice.
 - Wrong rules that b6b099a proved, such as `IGN_SP rd=sp -> $t ra=sp` before `CMP_SP rd=$a -> $dst ra=sp rb=$t`. They are wrong only if `$dst` is in `sp` and `$t` in `r1`, which has an equal value.
 
+**A register that never changes.** A second list has 549 rules for `toytiny0`. That is `toytiny`, but `r1` is always 0, and `ADD` adds 1 more if `ra` names it. The prover is asked about every right rule there. `an_operand_can_be_in_a_register_that_never_changes` has the rule for this `ADD`. It asks the prover, the random tester and the runs of this test one after the other, and each must find that the rule is wrong.
+
 **Forms with a fixed register,** which is `r1` or `r2`:
 
 - an operand that is read, written, or both, as in `ra=r1`, `rd=r1`, `rd=r1 -> $t`, `rd=$a -> r1` and `rd=r1 -> r1`
@@ -151,7 +194,8 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 
 - rules of three instructions, two odd instructions, or two fixed registers in any other form
 - `sp` as a result, and the question of whether the result may be there
-- memory, branches, flags that an instruction reads, constants, and registers that always hold the same number
+- memory, branches, flags that an instruction reads, and constants
+- rules that name a register which never changes, or an instruction that uses one by itself. [The list for such registers](#every-choice-of-registers) only has operands that the compiler puts there.
 - an operand that reads `sp`, except in `ign_sp`, whose result does not depend on `sp`, and in `cmp_sp`, where it depends on `sp` only if `rb` is `r1`
 - the reviewer's rule that found the gap in b6b099a, because it has three instructions. `cmp_sp` shows the same gap with two.
 - mistakes in this page, in `choices.rs`, or in the evaluator

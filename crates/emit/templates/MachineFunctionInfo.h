@@ -17,6 +17,8 @@ struct @ID@MachineFunctionInfo : MachineFunctionInfo {
 
   /// Stack slots for registers that long jumps need, if there may be any.
   SmallVector<int, 2> JumpSlots;
+  /// Whether an error about long jumps was reported, so that nobody sees the code.
+  bool GaveUpLongJumps = false;
 
   @ID@MachineFunctionInfo(const Function &F, const TargetSubtargetInfo *STI) {}
 

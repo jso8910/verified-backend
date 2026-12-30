@@ -56,15 +56,11 @@ Generated targets use only GlobalISel, because its last pass can be replaced alo
 |---|---|
 | Combining rules of the ISA's own | Slower code in some cases. The LLM [will supply them](decisions.md#combining-). |
 | A model of the CPU's timing | LLVM cannot order instructions for speed. |
-| Inline assembly | An error |
-| `musttail` calls | An error. Other tail calls become normal calls. |
-| Stack objects with more alignment than the stack has | An error |
-| Position-independent code | An error |
-| Thread-local variables | An error |
-| Calculations with vectors | An error. Copies work. |
+| [Some features of C](unsupported.md#c-features) | An error |
+| [Passing large structures in memory](decisions.md#large-structures-passed-by-value) | A structure of many kilobytes that is passed by value makes the compiler use many gigabytes of memory. |
 | Debug information | A warning. `-g` has no other effect. |
 
-[Decisions](decisions.md) lists what version 1 supports, and [unsupported ISAs](unsupported.md) what the generator refuses.
+[Decisions](decisions.md) lists what version 1 supports, and [Unsupported](unsupported.md) the ISAs and the features of C that are refused.
 
 ## What is the same
 

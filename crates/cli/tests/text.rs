@@ -1,16 +1,17 @@
 //! A rule that is written as text and read again must be the same.
-use std::{fs, path::Path};
+use std::fs;
 
 use cli::{targets, with_model};
 use rules::{Action, Node, Rule, RuleSet, number::Number};
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 
 #[test]
 fn hand_written_rules() {
     for (machine, _) in targets() {
         with_model(&machine.name, |model, _| {
-            let file = Path::new(RULES).join(format!("{}.rules", machine.name));
+            let file = hand_written::rule_file(&machine.name);
             let read = RuleSet::parse(model, &fs::read_to_string(file)?).unwrap();
             let texts: Vec<_> = read.rules.iter().map(|rule| rule.text(model)).collect();
             assert_eq!(RuleSet::parse(model, &texts.join("\n")), Ok(read));

@@ -1,0 +1,24 @@
+[package]
+name = "proofs"
+description = "Stored proofs: which rules are proved, and for what"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+model.workspace = true
+prover.workspace = true
+rules.workspace = true
+source-hash.workspace = true
+
+[build-dependencies]
+source-hash.workspace = true
+
+[dev-dependencies]
+isa-abi.workspace = true
+isa-spec.workspace = true
+toy-isas.workspace = true

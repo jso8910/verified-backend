@@ -62,6 +62,7 @@ configure -G Ninja -S "$VB_ROOT/llvm" -B "$build" \
     -DLLVM_USE_LINKER=lld -DLLVM_PARALLEL_LINK_JOBS=1 \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
+    "-DBUG_REPORT_URL=$(cat "$(dirname "$0")/../crates/emit/bug-report-url.txt")" \
     -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF
 if [ "${VB_SMALL-}" ] && ! ninja -C "$build" -n "$@" | grep -q 'no work to do'; then
     echo "building LLVM needs more memory than VB_SMALL allows: run this without it" >&2

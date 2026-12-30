@@ -20,17 +20,18 @@ mod rewrite;
 mod select;
 pub mod whole;
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use model::TargetModel;
 use rules::{
     Action, Rule, RuleSet, check,
-    stack_pointer::{is_open, writes},
+    stack_pointer::{StackPointer, is_in_one_step, is_open},
     test::{self, About, test_within},
 };
 
 use method::Budget;
 use question::Failure;
+pub use question::{End, Search};
 
 pub use method::{Method, Times};
 
@@ -42,20 +43,64 @@ pub enum Answer {
     /// It is wrong for the inputs in this text. The evaluator has confirmed that.
     Wrong(String),
     /// The solver did not decide it in time. It may be correct or wrong.
-    Unknown(String),
+    Unknown(Open),
     /// It uses something that the prover cannot describe.
     Unsupported(String),
+}
+
+impl Answer {
+    /// What an answer of [`stack_pointer()`] means for the compiler.
+    pub fn for_stack_pointer(&self) -> StackPointer {
+        match self {
+            Self::Proved => StackPointer::May,
+            Self::Wrong(_) | Self::Unsupported(_) => StackPointer::MustNot,
+            Self::Unknown(_) => StackPointer::Unknown,
+        }
+    }
+}
+
+/// Why the solver did not decide something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    /// For people, with the time limit and an operation that whole numbers do not know.
+    pub reason: String,
+    /// The same without the limit and the method, which an LLM that writes rules must not
+    /// see.
+    pub for_agents: String,
+}
+
+/// For a reason without a limit and a method.
+impl From<&str> for Open {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            for_agents: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for Open {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
 }
 
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
-/// In every error of [`decide`] that says that random inputs and the solver contradict
-/// each other, and in no other one.
+/// In every error of [`decide`] that says that the solver and the evaluator contradict
+/// each other, and in no other one. The evaluator runs the random inputs, and also each
+/// example of the solver.
 const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
 
-/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
-/// prover any more, and all work must stop.
+/// The error for two answers that cannot both be right.
+fn contradicts(what: &str, answers: &str) -> String {
+    format!("{what}, {CONTRADICTION}. {answers}")
+}
+
+/// Whether an error of [`decide`] is a [`contradiction`], or says that the evaluator finds
+/// nothing wrong for the solver's own example, in the claim or in the rule. Then nobody can trust the prover any more,
+/// and all work must stop.
 pub fn is_contradiction(error: &str) -> bool {
     error.contains(CONTRADICTION)
 }
@@ -68,8 +113,16 @@ pub struct Decision {
     /// Of the solver, for `answer`.
     pub times: Times,
     /// The answer of [`stack_pointer()`], if the rule is proved, and the solver's
-    /// times for it.
-    pub stack_pointer: Option<(Answer, Times)>,
+    /// times for it. The error is always a [`contradiction`], see [`decide_each`].
+    pub stack_pointer: Option<Result<(Answer, Times), String>>,
+}
+
+impl Decision {
+    /// The contradiction that only the question about the stack pointer has.
+    pub fn stack_pointer_contradiction(&self) -> Option<&str> {
+        let about = self.stack_pointer.as_ref()?;
+        about.as_ref().err().map(|error| &**error)
+    }
 }
 
 /// Everything that Z3 reports about its version, for results that depend on it. It is
@@ -77,6 +130,13 @@ pub struct Decision {
 /// without a new build.
 pub fn solver_version() -> &'static str {
     z3::full_version()
+}
+
+/// Lets the program hear Ctrl-C itself during a proof. Otherwise, Z3 replaces its handler
+/// for SIGINT during each question: the program misses the signal, and the question ends
+/// without an answer. This holds for every solver in this program, and changes no answer.
+pub fn leave_interrupts_to_the_program() {
+    z3::set_global_param("ctrl_c", "false");
 }
 
 /// For each rule, to find out whether its result may be in the stack pointer. The same
@@ -98,9 +158,25 @@ pub fn decide(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<Decision, String> {
+    let decision = decide_each(model, rule, method, limit)?;
+    match decision.stack_pointer_contradiction() {
+        Some(error) => Err(error.into()),
+        None => Ok(decision),
+    }
+}
+
+/// Like [`decide`], for whoever stores the answers and reports each contradiction: if only
+/// the question about the stack pointer has one, the rule is still proved, and
+/// [`Decision::stack_pointer`] has the error.
+pub fn decide_each(
+    model: &TargetModel,
+    rule: &Rule,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<Decision, String> {
     let (tested, answer, times) = ask(model, rule, About::Rule, method, limit)?;
     let stack_pointer = match answer {
-        Answer::Proved => stack_pointer(model, rule, method, limit)?,
+        Answer::Proved => keep_contradiction(stack_pointer(model, rule, method, limit))?,
         _ => None,
     };
     Ok(Decision {
@@ -109,6 +185,16 @@ pub fn decide(
         times,
         stack_pointer,
     })
+}
+
+/// Every other error stays one of the whole decision.
+fn keep_contradiction<T>(
+    answer: Result<Option<T>, String>,
+) -> Result<Option<Result<T, String>>, String> {
+    match answer {
+        Err(error) if is_contradiction(&error) => Ok(Some(Err(error))),
+        answer => answer.map(|answer| answer.map(Ok)),
+    }
 }
 
 /// Asks the random tester, and the solver if that shows nothing wrong. This is one of
@@ -161,9 +247,8 @@ fn combine(
             Ok(answer) => format!("{answer:?}"),
             Err(error) => error,
         };
-        return Err(format!(
-            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
-        ));
+        let answers = format!("Random inputs: {shown}. Solver: {answer}");
+        return Err(contradicts(what, &answers));
     }
     // The solver may have an answer of its own, however little the inputs show.
     proved.map_err(|error| match tested {
@@ -256,6 +341,31 @@ fn solve_within(
     }
 }
 
+/// Asks the solver for inputs to which a proved rule applies and for which its pattern
+/// has a defined result: up to `count` that differ, and as many at each edge of what
+/// the rule applies to. `limit` is for each question. Each answer comes with what was
+/// asked for, which is empty for any input.
+///
+/// This is for tests of the prover, when random inputs say next to nothing about a
+/// rule. The solver only proposes the inputs. [`rules::test::Case::judge`] decides
+/// about each, and everything but `Counted` is a contradiction.
+pub fn find_inputs(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    count: usize,
+    limit: Duration,
+) -> Result<Vec<(String, Search)>, String> {
+    let found = match &rule.action {
+        Action::Select(steps) => select::find(model, rule, steps, about, count, limit),
+        Action::Rewrite(_) => rewrite::find(model, rule, count, limit),
+    };
+    found.map_err(|failure| match failure {
+        Failure::Unknown(open) => open.reason,
+        Failure::Wrong(text) | Failure::Unsupported(text) | Failure::Error(text) => text,
+    })
+}
+
 /// Whether the compiler may put the result of a rule in the stack pointer, which is
 /// so if this is proved. See [`rules::stack_pointer`]. `None` if there is nothing to
 /// ask: the result cannot be there, or it gets there in one step.
@@ -278,38 +388,59 @@ pub fn stack_pointer(
     }
 }
 
-/// What the answer of [`stack_pointer()`] means for [`Rule::moves_sp`]. `None` if the
-/// solver had no answer in time.
-pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> Option<bool> {
+/// What the answer of [`stack_pointer()`] means for [`Rule::moves_sp`].
+pub fn moves_sp(model: &TargetModel, rule: &Rule, answer: Option<&Answer>) -> StackPointer {
     match answer {
-        Some(Answer::Proved) => Some(true),
-        Some(Answer::Wrong(_) | Answer::Unsupported(_)) => Some(false),
-        Some(Answer::Unknown(_)) => None,
-        None => Some(writes(model, rule) <= 1),
+        Some(answer) => answer.for_stack_pointer(),
+        None if is_in_one_step(model, rule) => StackPointer::May,
+        None => StackPointer::MustNot,
     }
 }
 
-/// Writes [`Rule::moves_sp`] for each rule, which the generator needs. Asks the solver
-/// only about rules with more than one step to the stack pointer, with `limit`
-/// as in [`solve_with`]. It is an error if that is too short.
+/// Writes [`Rule::moves_sp`] for each rule, which the generator and the work list need.
+/// Asks the solver only about rules with more than one step to the stack pointer, with
+/// `limit` as in [`solve_with`]. An answer that takes longer is [`StackPointer::Unknown`].
 pub fn mark(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
     for rule in &mut set.rules {
-        let answer = stack_pointer(model, rule, None, limit);
-        let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
-        let answer = answer.map(|(answer, _)| answer);
-        if let Some(Answer::Unknown(reason)) = answer {
-            return Err(format!(
-                "{}: it is not known whether its result can be in the stack pointer: {reason}",
-                rule.name
-            ));
-        }
-        rule.moves_sp = moves_sp(model, rule, answer.as_ref());
+        mark_rule(model, rule, limit)?;
     }
     Ok(())
 }
 
+fn mark_rule(model: &TargetModel, rule: &mut Rule, limit: Duration) -> Result<(), String> {
+    // The prover would believe it, also that there is no answer.
+    rule.moves_sp = None;
+    let answer = stack_pointer(model, rule, None, limit);
+    let answer = answer.map_err(|error| format!("{}: {error}", rule.name))?;
+    let answer = answer.map(|(answer, _)| answer);
+    rule.moves_sp = Some(moves_sp(model, rule, answer.as_ref()));
+    Ok(())
+}
+
+/// For tests. Like [`mark`], but asks only about rules without an answer, and names those
+/// that still have none in an error. Otherwise the compiler would never put their results
+/// in the stack pointer, and the tests would check less without saying so.
+pub fn mark_all(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
+    let has_none = |rule: &Rule| matches!(rule.moves_sp, None | Some(StackPointer::Unknown));
+    for rule in set.rules.iter_mut().filter(|rule| has_none(rule)) {
+        mark_rule(model, rule, limit)?;
+    }
+    let missing = set.rules.iter().filter(|rule| has_none(rule));
+    let missing: Vec<_> = missing.map(|rule| &*rule.name).collect();
+    match missing[..] {
+        [] => Ok(()),
+        _ => Err(format!(
+            "it is not known whether these results may be in the stack pointer, because the \
+             solver had no answer within {limit:?}: {}",
+            missing.join(", ")
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use isa_abi::Abi;
     use isa_spec::{
         claim::{self, Claim},
@@ -448,7 +579,7 @@ mod tests {
             let whole = solve_with(&model, rule, about, Some(Method::WholeNumbers), LIMIT);
             let (whole, _) = whole.unwrap();
             let is_expected = match &whole {
-                Answer::Unknown(reason) => reason.contains("do not know"),
+                Answer::Unknown(open) => open.reason.contains("do not know"),
                 Answer::Wrong(reason) => reason.contains(expected),
                 _ => false,
             };
@@ -480,6 +611,114 @@ mod tests {
         }
         let (_, times) = ask(select, About::StackPointer, None, Duration::ZERO);
         assert_eq!(times.whole_numbers, None);
+    }
+
+    thread_local! {
+        /// How many questions [`some_answers`] still answers.
+        static ANSWERS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn some_answers(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
+        let left = ANSWERS.get();
+        if left == 0 {
+            let reason = claim::Reason::TimeLimit(limit);
+            return Ok(claim::Answer::Unknown(claim::Unknown::Conclusion(reason)));
+        }
+        ANSWERS.set(left - 1);
+        bits(claim, limit)
+    }
+
+    /// A proof needs every answer, also the last one: that the pattern can have a result.
+    #[test]
+    fn one_open_question_is_no_proof() {
+        let model = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&model.0, &model.1).unwrap();
+        let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
+        let set = RuleSet::parse(&model, text).unwrap();
+        let answer = |answers| {
+            ANSWERS.set(answers);
+            let budget = Budget::only(some_answers, LIMIT);
+            solve_within(&model, &set.rules[0], About::Rule, &budget).unwrap()
+        };
+        assert_eq!(answer(usize::MAX), Answer::Proved);
+        let questions = usize::MAX - ANSWERS.get();
+        assert!(questions >= 2, "{questions}");
+        for answers in 0..questions {
+            let answer = answer(answers);
+            assert!(
+                matches!(answer, Answer::Unknown(_)),
+                "{answers}: {answer:?}"
+            );
+        }
+    }
+
+    /// The question about the stack pointer uses the method that was chosen.
+    #[test]
+    fn the_stack_pointer_question_has_a_method() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "select add\n (add $a sp)\n CMP_R rn=$a rm=$a\n \
+                    ADD_R_COND rd=$a -> $dst rn=$a rm=sp cond=eq";
+        let set = RuleSet::parse(&model, text).unwrap();
+        let ask = |method| {
+            let answer = stack_pointer(&model, &set.rules[0], Some(method), LIMIT);
+            answer.unwrap().expect("there is a question")
+        };
+        let (answer, times) = ask(Method::Bits);
+        assert_eq!(answer, Answer::Proved);
+        assert!(times.bits.is_some() && times.whole_numbers.is_none());
+        let (answer, times) = ask(Method::WholeNumbers);
+        assert!(matches!(answer, Answer::Unknown(_)), "{answer:?}");
+        assert!(times.bits.is_none(), "{times:?}");
+    }
+
+    /// Usually, the example is checked before the rule runs with it. This must not be a
+    /// normal error, because then a run would go on.
+    #[test]
+    fn a_claim_that_holds_for_the_example_is_a_contradiction() {
+        // A mistake in the translation: the solver gets the opposite.
+        let opposite = |claim: &Claim, limit: Duration| {
+            let translated = Claim {
+                conclusion: &not_expr(claim.conclusion.clone()),
+                ..*claim
+            };
+            whole::check_translated(claim, &translated, limit)
+        };
+        // Whole numbers do not know the registers of instructions.
+        let nothing_wrong =
+            |_: &Claim, _: Duration| Err(whole::Refusal::NothingWrong("text".into()));
+        // For example without a value.
+        let no_value = |_: &Claim, _: Duration| {
+            let error = claim::ClaimError::Disagreement("text".into());
+            Err(whole::Refusal::Error(error))
+        };
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let sum = "rewrite sum\n (add $a $b)\n (add $b $a)";
+        let moved = "select moved\n (add sp #c) -> sp\n ADDI rd=sp ra=sp imm=c\n \
+                     ADDI rd=sp ra=sp imm=0";
+        type Second = fn(&Claim, Duration) -> Result<claim::Answer, whole::Refusal>;
+        let cases: [(&str, About, Second, bool); 5] = [
+            (sum, About::Rule, opposite, true),
+            (sum, About::Rule, whole::check, false),
+            (moved, About::Rule, nothing_wrong, true),
+            (moved, About::StackPointer, nothing_wrong, true),
+            (moved, About::Rule, no_value, false),
+        ];
+        for (text, about, second, is_expected) in cases {
+            let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
+            let answer = solve_within(&model, rule, about, &Budget::only(second, LIMIT));
+            // The random inputs find nothing wrong, and do not hide it.
+            let answer = combine(&Ok(test::Inputs::default()), || answer);
+            let found = matches!(&answer, Err(error) if is_contradiction(error));
+            assert_eq!(found, is_expected, "{answer:?} for {about:?}: {text}");
+            // About the stack pointer, it leaves the rule proved, and is stored.
+            let kept = keep_contradiction(answer.clone().map(Some));
+            assert_eq!(matches!(kept, Ok(Some(Err(_)))), found, "{text}");
+            if found {
+                assert!(answer.unwrap_err().contains("The example: "));
+            }
+        }
     }
 
     #[test]
@@ -550,6 +789,16 @@ mod tests {
             assert!(parts.iter().all(|part| error.contains(part)), "{error}");
             let is_expected = contradiction(tested, &solve()).is_some();
             assert_eq!(is_contradiction(&error), is_expected, "{error}");
+
+            // About the stack pointer, only a contradiction leaves the rule proved.
+            let about = keep_contradiction(Err::<Option<()>, _>(error.clone()));
+            let expected = match is_expected {
+                true => Ok(Some(Err(error))),
+                false => Err(error),
+            };
+            assert_eq!(about, expected);
         }
+        assert_eq!(keep_contradiction(Ok(Some(1))), Ok(Some(Ok(1))));
+        assert_eq!(keep_contradiction(Ok(None::<u8>)), Ok(None));
     }
 }

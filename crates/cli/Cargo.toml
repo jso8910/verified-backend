@@ -24,6 +24,7 @@ isa-or1k.workspace = true
 isa-riscv.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+proofs.workspace = true
 prover.workspace = true
 rules.workspace = true
 runner.workspace = true

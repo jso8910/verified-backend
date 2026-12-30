@@ -21,6 +21,9 @@ constexpr int64_t PushedBytes = @PUSHED_BYTES@;
 constexpr MCPhysReg ProgramCounter = @PROGRAM_COUNTER@;
 
 constexpr unsigned StackAlignment = @STACK_ALIGNMENT@;
+/// How many new values an access to the stack frame can need at the same time.
+/// The work list uses the same number.
+constexpr unsigned MaxFrameValues = @MAX_FRAME_VALUES@;
 constexpr unsigned MaxStackArgAlignment = @MAX_STACK_ARG_ALIGNMENT@;
 constexpr bool HasDelaySlots = @HAS_DELAY_SLOTS@;
 /// Whether every access must be aligned to its size.
@@ -38,7 +41,8 @@ namespace detail {
 @ARRAYS@
 } // namespace detail
 
-/// Registers reserved by the ABI (not allocatable), constant ones included.
+/// Registers reserved by the ABI (not allocatable), constant ones included. Flags that can
+/// change are never here, because LLVM must follow where they are in use.
 constexpr ArrayRef<MCPhysReg> ReservedRegs = @RESERVED_REGS@;
 /// Argument and return-value registers, in ABI order.
 constexpr ArrayRef<MCPhysReg> ArgRegs = @ARG_REGS@;

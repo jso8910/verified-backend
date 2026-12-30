@@ -33,22 +33,35 @@ pub enum Refusal {
     /// The translation does not know this operation. With bits, there can be an
     /// answer.
     Operation(String),
-    /// The claim makes no sense, or Z3 and the evaluator disagree about it.
+    /// Z3 has this example against the claim, and the evaluator says that the claim holds
+    /// for it. So one of them has a mistake, or the translation.
+    NothingWrong(String),
+    /// The claim makes no sense, or Z3's example has no value.
     Error(ClaimError),
 }
 
 /// Answers the same question as [`Claim::check`], with whole numbers.
 pub fn check(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
+    check_translated(claim, claim, limit)
+}
+
+/// The solver gets `translated`, and the evaluator checks its example with `claim`. They are
+/// only different in a test, which makes a mistake in the translation on purpose.
+pub fn check_translated(
+    claim: &Claim,
+    translated: &Claim,
+    limit: Duration,
+) -> Result<Answer, Refusal> {
     let deadline = Instant::now().checked_add(limit);
     with_z3_config(&Config::new(), || {
         let mut numbers = Numbers::default();
-        for definition in claim.definitions {
+        for definition in translated.definitions {
             numbers.define(definition)?;
         }
-        let assumptions = claim.assumptions.iter();
+        let assumptions = translated.assumptions.iter();
         let assumptions = assumptions.map(|assumption| numbers.condition(assumption));
         let assumptions: Vec<_> = assumptions.collect::<Result<_, _>>()?;
-        let is_wrong = numbers.condition(claim.conclusion)?.not();
+        let is_wrong = numbers.condition(translated.conclusion)?.not();
         let query = Query {
             claim,
             numbers: &numbers,
@@ -490,9 +503,12 @@ impl Query<'_> {
         let assumptions = self.claim.assumptions.iter().map(|expr| (expr, true));
         for (expr, expected) in assumptions.chain(conclusion) {
             let value = evaluate_with_endianness(expr, &defined, order);
-            if value != Ok(BitWord::bool(expected)) {
-                return Err(disagreement(format!(
-                    "{expr:?} is {value:?} in {example:?}"
+            let value = value.map_err(|error| disagreement(format!("{error} in {example:?}")))?;
+            // The claim also holds where an assumption is false.
+            if value != BitWord::bool(expected) {
+                let value = value.value;
+                return Err(Refusal::NothingWrong(format!(
+                    "{expr:?} is {value} in {example:?}"
                 )));
             }
         }
@@ -590,6 +606,45 @@ mod tests {
         let value = number.value.simplify().to_string();
         assert_eq!(value, expected.value.to_string(), "{expr:?}");
         assert_eq!(number.width, expected.width, "{expr:?}");
+    }
+
+    /// The evaluator refuses an example of Z3 if the translation was wrong. Here, Z3 gets
+    /// other conditions than the evaluator.
+    #[test]
+    fn examples_run_again() {
+        let below = |limit| unsigned_less_than(register(1, 32), constant(limit, 32));
+        let (assumptions, conclusion) = ([below(5)], below(3));
+        let claim = claim(&[], &assumptions, &conclusion);
+        let mut numbers = Numbers::default();
+        let [five, seven] = [5, 7].map(|limit| numbers.condition(&below(limit)).unwrap());
+        let query = |assumptions| Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions,
+            limit: LIMIT,
+            deadline: None,
+        };
+        let is_refused = |result: Result<Satisfied, Refusal>| match result {
+            Err(Refusal::NothingWrong(_)) => true,
+            Err(error) => panic!("{error:?}"),
+            Ok(Satisfied::Yes(_)) => false,
+            Ok(_) => panic!("there is an example"),
+        };
+        let below_five = [five];
+        assert!(!is_refused(query(&below_five).satisfy(None)));
+        // An assumption is false in each of these, and then only the conclusion is wrong.
+        assert!(is_refused(query(&[]).satisfy(Some(&seven.not()))));
+        assert!(is_refused(query(&[seven.not()]).satisfy(None)));
+        let three = numbers.condition(&conclusion).unwrap();
+        let query = Query {
+            claim: &claim,
+            numbers: &numbers,
+            assumptions: &below_five,
+            limit: LIMIT,
+            deadline: None,
+        };
+        assert!(is_refused(query.satisfy(Some(&three))));
+        assert!(!is_refused(query.satisfy(Some(&three.not()))));
     }
 
     #[test]

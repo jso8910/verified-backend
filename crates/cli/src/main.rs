@@ -5,24 +5,28 @@
 //! operation, and prints the matches as proved rules. The limit is for one proof.
 //! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
 //! cover and what they do not. With a limit, it first does the same search.
-//! `vb prove <isa> <file> --seconds <limit>` decides for each rule whether it is
-//! correct for all inputs. The limit is for the solver and one rule. After bits have
-//! used it up for a `rewrite` rule, whole numbers get it again, so that can take twice
-//! as long.
+//! `vb prove <isa> <file> --seconds <limit> [--again]` decides for each rule whether it
+//! is correct for all inputs, and writes the answers into a file beside the rules, which
+//! ends in `.proofs`. The limit is for the solver and one rule. After bits have used it
+//! up for a `rewrite` rule, whole numbers get it again, so that can take twice as long. A
+//! proof from that file counts if nothing has changed. With `--again`, all proofs are
+//! repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
-//! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
-//! LLVM targets. Only with rules can they compile programs. `--only-required`
-//! leaves out rules that programs can do without, to test the work list.
+//! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
+//! with rules can they compile programs. Each rule must have a valid proof beside the
+//! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
+//! tests. `--only-required` leaves out rules that programs can do without, to test the
+//! work list.
 //!
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs,
+    fs::{self, File},
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -30,18 +34,21 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
-    find_public, targets,
+    find_public,
+    generate::generate,
+    rule_files::{RuleSource, proofs_of, read_proofs},
+    targets,
     unseen::{self, Scope},
-    with_model_within,
+    versions, with_model_within,
 };
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
+use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
-    RuleSet,
-    stack_pointer::is_open,
-    test::{Failure, test},
-    work_list::{Entry, State, WorkList},
+    Rule, RuleSet,
+    stack_pointer::{StackPointer, is_open},
+    test::{Failure, Inputs, test},
 };
 
 mod run;
@@ -52,10 +59,11 @@ const USAGE: &str = "usage: vb list\n       \
     vb check-rules <isa> <file>\n       \
     vb find-operations <isa> [--seconds <limit>]\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
-    vb prove <isa> <file> --seconds <limit>\n       \
+    vb prove <isa> <file> --seconds <limit> [--again]\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
-    vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
+    vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
+    [--only-required]] <isa>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {
@@ -84,10 +92,31 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         ["work-list", isa, file, "--json"] => {
             print_work_list(scope, isa, file, question_limit, None, true)
         }
-        ["prove", isa, file, "--seconds", limit] => {
+        ["prove", isa, file, "--seconds", limit, ref options @ ..] => {
             let limit = seconds(limit)?;
+            let again = match options {
+                [] => false,
+                ["--again"] => true,
+                _ => bail!("{}", usage()),
+            };
             scope.with_model(isa, question_limit, |model, _| {
-                prove(model, &scope.read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
+                // Outside of `explain`, which would hide that a file is protected.
+                let text = scope.read(file)?;
+                let explain = |error| anyhow!("{file}: {error:#}");
+                let set = RuleSet::parse(model, &text).map_err(Error::msg);
+                let set = set.map_err(explain)?;
+                if scope.is_public() {
+                    let file = Path::new(file);
+                    // Before anybody reads the proofs, and until this program ends.
+                    let _lock = lock(file)?;
+                    let old = read_proofs(scope, file).context(
+                        "if the file with the proofs is damaged, remove it. All rules then count \
+                         as hand-written",
+                    )?;
+                    prove(model, &set, file, old.as_ref(), limit, again).map_err(explain)
+                } else {
+                    prove_without_file(model, &set, limit).map_err(explain)
+                }
             })
         }
         _ => {
@@ -160,29 +189,28 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 serve(model, run, limit).map_err(Error::msg)
             })
         }
-        [
-            "generate",
-            directory,
-            "--rules",
-            rules,
-            "--allow-unproved",
-            "--only-required",
-            isas @ ..,
-        ] if are_names(isas) => {
-            generate(scope, directory, Some((rules, true)), isas, question_limit)
-        }
-        [
-            "generate",
-            directory,
-            "--rules",
-            rules,
-            "--allow-unproved",
-            isas @ ..,
-        ] if are_names(isas) => {
-            generate(scope, directory, Some((rules, false)), isas, question_limit)
-        }
-        ["generate", _, "--rules", _, isas @ ..] if are_names(isas) => {
-            bail!("nothing has proved these rules, so using them needs --allow-unproved")
+        ["generate", directory, "--rules", rules, rest @ ..] => {
+            let is_option = |argument: &&&str| argument.starts_with("--");
+            let (options, isas) = rest.split_at(rest.iter().take_while(is_option).count());
+            let known = [
+                "--allow-hand-written",
+                "--allow-unproved",
+                "--only-required",
+            ];
+            if !are_names(isas) || options.iter().any(|option| !known.contains(option)) {
+                bail!("{}", usage());
+            }
+            let [hand_written, unproved, only_required] = known.map(|o| options.contains(&o));
+            let source = RuleSource {
+                directory: Path::new(rules),
+                allowed: Allowed {
+                    hand_written,
+                    unproved,
+                },
+                only_required,
+                ask: None,
+            };
+            generate(scope, directory, Some(source), isas, question_limit)
         }
         ["generate", directory, isas @ ..] if are_names(isas) => {
             generate(scope, directory, None, isas, question_limit)
@@ -256,67 +284,6 @@ fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String>
     served?
 }
 
-/// Writes the targets of ISAs. The rules are a directory, and whether to use only
-/// those for required entries.
-fn generate(
-    scope: &Scope<'_>,
-    directory: &str,
-    rules: Option<(&str, bool)>,
-    isas: &[&str],
-    question_limit: Duration,
-) -> Result<()> {
-    for isa in isas {
-        with_model_within(isa, question_limit, |model, machine_number| {
-            let rules = rules.map(|(directory, only_required)| {
-                read_rules(scope, model, directory, isa, only_required)
-            });
-            let files = emit::emit(model, machine_number, rules.transpose()?.as_ref());
-            let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
-            let directory = Path::new(directory).join(&model.names.id);
-            emit::write(&directory, &files)
-                .with_context(|| format!("cannot write {}", directory.display()))
-        })?;
-    }
-    Ok(())
-}
-
-/// Reads an ISA's rules, which must cover every required entry of its work list.
-fn read_rules(
-    scope: &Scope<'_>,
-    model: &TargetModel,
-    directory: &str,
-    isa: &str,
-    only_required: bool,
-) -> Result<RuleSet> {
-    let path = Path::new(directory).join(format!("{isa}.rules"));
-    let file = path.display().to_string();
-    let explain = |error| anyhow!("{file}: {error}");
-    let mut rules = RuleSet::parse(model, &scope.read(&file)?).map_err(explain)?;
-    prover::mark(model, &mut rules, STACK_POINTER_LIMIT).map_err(explain)?;
-    let mut list = WorkList::new(model, &rules).map_err(explain)?;
-    let missing = missing(&list);
-    if !missing.is_empty() {
-        bail!("{file}: {}", missing.join("\n"));
-    }
-    if only_required {
-        rules = rules.only_required(model).map_err(explain)?;
-        list = WorkList::new(model, &rules).map_err(explain)?;
-    }
-    let is_open = |entry: &&Entry| entry.state == State::Open;
-    let open = list.entries.iter().filter(is_open);
-    let open: Vec<_> = open.map(|entry| &*entry.name).collect();
-    if !open.is_empty() {
-        eprintln!(
-            "{isa}: no rule covers these, which is allowed: {}",
-            open.join(", ")
-        );
-    }
-    for warning in &list.warnings {
-        eprintln!("{isa}: {warning}");
-    }
-    Ok(rules)
-}
-
 /// Tests every rule on random inputs, and lists what the rules do not cover. Also
 /// names the rule that skipped the most inputs, so that nobody mistakes a rule that
 /// was hardly tested for one that passed easily.
@@ -339,6 +306,11 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     for warning in &list.warnings {
         eprintln!("{warning}");
     }
+    for (inputs, name) in &passed {
+        for notice in &inputs.notices {
+            println!("Notice, no error: {name}: {notice}");
+        }
+    }
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
@@ -349,48 +321,159 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     if let Some((inputs, name)) = passed.iter().max_by_key(|(inputs, _)| inputs.skipped()) {
         println!("Most inputs skipped: {name}, {inputs}");
     }
-    let marked = set.rules.iter().zip(open);
-    let never = marked.filter(|(rule, is_open)| *is_open && rule.moves_sp == Some(false));
-    let never: Vec<_> = never.map(|(rule, _)| &*rule.name).collect();
-    if !never.is_empty() {
-        println!(
-            "The compiler never puts these results in the stack pointer: {}",
-            never.join(", ")
-        );
+    let open = set.rules.iter().zip(open).filter(|(_, is_open)| *is_open);
+    let open: Vec<_> = open.map(|(rule, _)| rule).collect();
+    for (answer, what) in [
+        (
+            StackPointer::MustNot,
+            "The compiler never puts these results in the stack pointer",
+        ),
+        (
+            StackPointer::Unknown,
+            "The solver had no answer in time whether these results may be in the stack \
+             pointer, so the compiler never puts them there",
+        ),
+    ] {
+        let rules = open.iter().filter(|rule| rule.moves_sp == Some(answer));
+        let names: Vec<_> = rules.map(|rule| &*rule.name).collect();
+        if !names.is_empty() {
+            println!("{what}: {}", names.join(", "));
+        }
     }
     Ok(())
 }
 
-/// Prints an answer for every rule. It is an error if one is not proved.
-fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String> {
-    let set = RuleSet::parse(model, text)?;
-    let mut counts = [0; 5];
-    let mut undecided = 0;
+/// What random inputs could not show, one line for each. The solver may know that a rule
+/// is right that they hardly tested.
+fn not_shown(tested: &Result<Inputs, Failure>) -> String {
+    let mut lines = String::new();
+    if let Err(failure) = tested
+        && !matches!(failure, Failure::Example(_))
+    {
+        lines += &format!("\n  random inputs: {failure}");
+    }
+    let inputs = tested.as_ref().map_or_else(Failure::inputs, Some);
+    for notice in inputs.iter().flat_map(|inputs| &inputs.notices) {
+        lines += &format!("\n  random inputs, no error: {notice}");
+    }
+    lines
+}
+
+/// Lets only one `vb prove` work on a rule file. Otherwise the last one would replace what
+/// the other one has stored, which could be a contradiction.
+fn lock(rules: &Path) -> Result<File> {
+    let file = File::open(rules)?;
+    let locked = file.try_lock();
+    locked.with_context(|| format!("another `vb prove` may be at work on {}", rules.display()))?;
+    Ok(file)
+}
+
+/// Prints an answer for every rule, and stores all of them. It is an error if one is not
+/// proved. Without `again`, a stored proof counts if nothing has changed.
+fn prove(
+    model: &TargetModel,
+    set: &RuleSet,
+    rules: &Path,
+    old: Option<&ProofFile>,
+    limit: Duration,
+    again: bool,
+) -> Result<()> {
+    let task = Task {
+        set,
+        old,
+        again,
+        // A run stores the origin of its rules itself.
+        origin: &Origin::HandWritten,
+        limit,
+    };
+    let mut counts = Counts::default();
+    let mut start = Instant::now();
+    let report = |proved: Proved| {
+        let Proved {
+            rule,
+            decision,
+            entry,
+            contradicts,
+        } = proved;
+        counts.add(rule, decision.as_ref(), start.elapsed());
+        if let Some(stored) = contradicts {
+            println!("  this contradicts the stored answer: {stored:?}");
+        }
+        if entry.contradicted {
+            counts.contradictions.push(rule.name.clone());
+        }
+        start = Instant::now();
+    };
+    let versions = versions(model)?;
+    let path = proofs_of(rules);
+    let save = |proofs: &ProofFile| {
+        let saved = proofs.save(&path);
+        saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
+    };
+    let proofs = proofs::prove(model, versions, task, save, report);
+    save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
+    // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.
+    counts.finish(limit)
+}
+
+/// For an unseen ISA. Prints the answers, and stores nothing: nobody has decided where a
+/// file with proofs about it may be, and how it gets its warning.
+fn prove_without_file(model: &TargetModel, set: &RuleSet, limit: Duration) -> Result<()> {
+    let mut counts = Counts::default();
     for rule in &set.rules {
         let start = Instant::now();
-        let answer = prover::decide(model, rule, None, limit);
-        // The solver may know that a rule is right that random inputs hardly tested.
-        let untested = match &answer {
-            Ok(Decision {
-                tested: Err(failure),
-                ..
-            }) if !matches!(failure, Failure::Example(_)) => {
-                format!("\n  random inputs: {failure}")
-            }
-            _ => String::new(),
+        let decision = prover::decide_each(model, rule, None, limit);
+        counts.add(rule, Some(&decision), start.elapsed());
+        if contradiction_in(&decision).is_some() {
+            counts.contradictions.push(rule.name.clone());
+        }
+    }
+    counts.finish(limit)
+}
+
+/// What `vb prove` has seen so far.
+#[derive(Default)]
+struct Counts {
+    /// Proved, wrong, unknown, unsupported, errors.
+    answers: [usize; 5],
+    /// Of the proved ones, those with a stored proof.
+    stored: usize,
+    /// Rules without an answer about the stack pointer.
+    undecided: usize,
+    /// Rules with a contradiction, now or in an earlier run.
+    contradictions: Vec<String>,
+    /// Of the rules that ran now.
+    times: Vec<(Duration, String)>,
+}
+
+impl Counts {
+    /// Counts a rule and prints its answer. There is no decision if a stored proof counts.
+    fn add(&mut self, rule: &Rule, decision: Option<&Result<Decision, String>>, time: Duration) {
+        let name = &rule.name;
+        let Some(answer) = decision else {
+            self.answers[0] += 1;
+            self.stored += 1;
+            println!("{name}: proved, and nothing has changed since");
+            return;
         };
+        // The solver may know that a rule is right that random inputs hardly tested.
+        let untested = answer.as_ref().ok();
+        let untested = untested.map_or_else(String::new, |decision| not_shown(&decision.tested));
         let stack_pointer = answer.as_ref().ok();
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some((Answer::Proved, times)) => {
+            Some(Err(error)) => {
+                format!("\n  its result is never put in the stack pointer: {error}")
+            }
+            Some(Ok((Answer::Proved, times))) => {
                 format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+            Some(Ok((Answer::Wrong(reason) | Answer::Unsupported(reason), times))) => {
                 format!("\n  its result is never put in the stack pointer{times}: {reason}")
             }
-            Some((Answer::Unknown(reason), times)) => {
-                undecided += 1;
+            Some(Ok((Answer::Unknown(reason), times))) => {
+                self.undecided += 1;
                 format!(
                     "\n  not known{times} whether its result may be in the stack pointer: {reason}"
                 )
@@ -405,28 +488,97 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
             },
             Err(error) => (4, format!("error: {error}")),
         };
-        counts[kind] += 1;
-        let time = start.elapsed().as_secs_f64();
-        println!(
-            "{} ({time:.2} s): {answer}{untested}{stack_pointer}",
-            rule.name
+        self.answers[kind] += 1;
+        let seconds = time.as_secs_f64();
+        println!("{name} ({seconds:.2} s): {answer}{untested}{stack_pointer}");
+        self.times.push((time, name.clone()));
+    }
+
+    /// Prints the summary, which is an error if a rule cannot be used.
+    fn finish(mut self, limit: Duration) -> Result<()> {
+        self.times.sort_by(|a, b| b.cmp(a));
+        if let Some((median, _)) = self.times.get(self.times.len() / 2) {
+            let show = |time: Duration| format!("{:.2} s", time.as_secs_f64());
+            let total = self.times.iter().map(|(time, _)| *time).sum();
+            let slowest = self.times.iter().take(10);
+            let slowest = slowest.map(|(time, name)| format!("{name} ({})", show(*time)));
+            println!(
+                "{} rules took {}. The median is {}. The slowest: {}",
+                self.times.len(),
+                show(total),
+                show(*median),
+                slowest.collect::<Vec<_>>().join(", ")
+            );
+        }
+        let [proved, wrong, unknown, unsupported, errors] = self.answers;
+        let summary = format!(
+            "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
+             {errors} errors, with a limit of {limit:?} for the solver and each rule. {} of the \
+             proofs were stored before",
+            self.stored
+        );
+        if !self.contradictions.is_empty() {
+            bail!(
+                "{summary}. The prover has a mistake, or somebody has changed the file with the \
+                 proofs by hand, because two answers contradict each other: {}. The file keeps \
+                 `contradicted`, with `wrong` or `not-sp`, until the rule, the prover, the \
+                 specification or Z3 changes",
+                self.contradictions.join(", ")
+            );
+        }
+        if proved < self.answers.iter().sum() {
+            bail!("{summary}");
+        }
+        println!("{summary}");
+        if self.undecided > 0 {
+            println!(
+                "For {} of them, it is not known whether the result may be in the stack pointer, \
+                 so the compiler never puts it there. More time can change that.",
+                self.undecided
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::test::{Notice, Part};
+
+    use super::*;
+
+    #[test]
+    fn says_what_random_inputs_did_not_show() {
+        let late = |part| Notice::NotFinished {
+            part,
+            passed: 3,
+            skipped: 4,
+        };
+        let only_near = Notice::OnlyNearItsNumbers {
+            near: 1000,
+            others: 2,
+            skipped: 9000,
+        };
+        let inputs = |notices| Inputs {
+            notices,
+            ..Default::default()
+        };
+        assert_eq!(not_shown(&Ok(inputs(vec![]))), "");
+        assert_eq!(not_shown(&Err(Failure::Example("wrong".into()))), "");
+        assert_eq!(
+            not_shown(&Ok(inputs(vec![late(Part::Others), only_near]))),
+            "\n  random inputs, no error: the test with other inputs was not finished in time: \
+             3 passed, 4 skipped\
+             \n  random inputs, no error: it passed only near its own numbers: 1000 inputs \
+             passed there, and with other inputs, 2 passed and 9000 were skipped"
+        );
+        assert_eq!(
+            not_shown(&Err(Failure::Timeout(inputs(vec![late(
+                Part::NearItsNumbers
+            )])))),
+            "\n  random inputs: the random tests took too long: 0 passed, 0 skipped\
+             \n  random inputs, no error: the test near its own numbers was not finished in \
+             time: 3 passed, 4 skipped"
         );
     }
-    let [proved, wrong, unknown, unsupported, errors] = counts;
-    let summary = format!(
-        "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
-         {errors} errors, with a limit of {limit:?} for the solver and each rule"
-    );
-    if undecided > 0 {
-        // `vb generate` would stop at these rules.
-        return Err(format!(
-            "{summary}. For {undecided} of them, it is not known whether the result may be in the \
-             stack pointer"
-        ));
-    }
-    if proved < set.rules.len() {
-        return Err(summary);
-    }
-    println!("{summary}");
-    Ok(())
 }

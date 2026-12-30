@@ -1,5 +1,6 @@
 //! One process of Claude Code: how it starts, what it prints and how it stops.
 use std::{
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs,
@@ -9,13 +10,14 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
-    sync::{
-        Arc,
-        mpsc::{Receiver, RecvTimeoutError, channel},
-    },
+    sync::mpsc::{Receiver, RecvTimeoutError, channel},
     thread,
     time::{Duration, Instant},
 };
+
+use serde::{Deserialize, Serialize};
+
+use crate::usage;
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal as Blockable};
 use rustix::process::{
@@ -34,11 +36,15 @@ const ERRORS: usize = 2000;
 /// process group can hold the output open for as long as it wants.
 pub const LAST_OUTPUT: Duration = Duration::from_secs(5);
 
+/// How long Claude Code has to answer `/usage`.
+pub(crate) const USAGE_TIME: Duration = Duration::from_secs(60);
+
 /// What the options of Claude Code depend on. Claude Code saves none of them, so a
 /// session that continues gets all of them again.
 pub struct Options<'a> {
     pub program: &'a Path,
     pub model: &'a str,
+    pub effort: Effort,
     pub system: &'a str,
     pub message: &'a str,
     /// The session to continue.
@@ -48,8 +54,38 @@ pub struct Options<'a> {
     /// Where it runs. Nothing is there.
     pub folder: &'a Path,
     pub cache: CacheTime,
-    /// See [`crate::Settings::process_dollars`].
-    pub dollars: Option<f64>,
+    /// See [`crate::Settings::dollars_for_a_million`].
+    pub dollars: f64,
+}
+
+/// The effort levels accepted by Claude Code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const NAMES: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+}
+
+impl std::str::FromStr for Effort {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max]
+            .into_iter()
+            .find(|effort| effort.name() == value)
+            .ok_or_else(|| format!("--effort must be one of {}", Self::NAMES.join(", ")))
+    }
 }
 
 /// How long the cache keeps what the LLM has read. A longer time costs more.
@@ -93,12 +129,29 @@ fn passed() -> impl Iterator<Item = (OsString, OsString)> {
     })
 }
 
-/// Their names. A value could be secret, such as the password of a proxy.
-pub fn passed_names() -> Vec<String> {
-    let names = passed().map(|(name, _)| name.to_string_lossy().into_owned());
-    let mut names: Vec<_> = names.collect();
-    names.sort();
-    names
+/// The shared environment of agents and the subscription check.
+pub(crate) fn environment(cache: CacheTime) -> BTreeMap<OsString, OsString> {
+    // The key of the server must not go through a proxy.
+    let old = ["NO_PROXY", "no_proxy"].map(|name| env::var(name).unwrap_or_default());
+    let direct = [&old[0], &old[1], "127.0.0.1"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    passed()
+        .chain(
+            [
+                ("NO_PROXY", &*direct),
+                ("no_proxy", &*direct),
+                ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
+                ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+                ("CLAUDE_CODE_PROMPT_CACHE_TTL", cache.name()),
+                ("DISABLE_AUTOUPDATER", "1"),
+                ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+        )
+        .collect()
 }
 
 impl Options<'_> {
@@ -119,35 +172,76 @@ impl Options<'_> {
         command.args(["--verbose", "--include-partial-messages"]);
         // The thinking is otherwise left out. The LLM thinks the same with and without it.
         command.args(["--settings", r#"{"showThinkingSummaries": true}"#]);
-        command.args(["--model", self.model]);
-        if let Some(dollars) = self.dollars {
-            command.args(["--max-budget-usd", &format!("{dollars:.2}")]);
-        }
+        command.args(["--model", self.model, "--effort", self.effort.name()]);
+        // Rounded up to a cent, because 0.00 would stop everything. The small number keeps
+        // 0.07 at 0.07, although 0.07 * 100 is a little more than 7.
+        let cents = (self.dollars * 100.0 - 1e-6).ceil();
+        command.args(["--max-budget-usd", &format!("{:.2}", cents / 100.0)]);
         if let Some(session) = self.session {
             command.args(["--resume", session]);
         }
         command.current_dir(self.folder);
-        // The key of the server must not go through a proxy.
-        let old = ["NO_PROXY", "no_proxy"].map(|name| env::var(name).unwrap_or_default());
-        let direct = [&old[0], &old[1], "127.0.0.1"];
-        let direct: Vec<_> = direct.into_iter().filter(|part| !part.is_empty()).collect();
-        let direct = direct.join(",");
-        command.env_clear().envs(passed()).envs([
-            ("NO_PROXY", &*direct),
-            ("no_proxy", &*direct),
-            // Claude Code waits for a rate limit by itself.
-            ("CLAUDE_CODE_RETRY_WATCHDOG", "1"),
-            // A long call of a tool never moves to the background, where its answer gets
-            // lost. This needs CLAUDE_AUTO_BACKGROUND_TASKS too, which is not passed on.
-            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
-            ("CLAUDE_CODE_PROMPT_CACHE_TTL", self.cache.name()),
-            // A run keeps its version.
-            ("DISABLE_AUTOUPDATER", "1"),
-            // No CLAUDE.md and no automatic memory.
-            ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
-        ]);
+        command.env_clear().envs(environment(self.cache));
         command
     }
+}
+
+/// Checks the subscription before any agent starts. Ends early if `is_interrupted`.
+pub(crate) fn check_usage(
+    program: &Path,
+    cache: CacheTime,
+    limit: Duration,
+    is_interrupted: impl Fn() -> bool,
+) -> Result<(), String> {
+    let mut command = Command::new(SETPRIV);
+    command.args([DEATH_SIGNAL, "KILL", "--"]);
+    command.arg(program).args(["-p", "/usage"]);
+    command.env_clear().envs(environment(cache));
+    let problem = match Process::spawn(command) {
+        Ok(process) => {
+            let start = Instant::now();
+            let mut lines = vec![];
+            let is_in_time = loop {
+                if is_interrupted() {
+                    // Dropping the process kills it.
+                    return Err("stopped by Ctrl-C while Claude Code answered /usage".into());
+                }
+                if start.elapsed() >= limit {
+                    break false;
+                }
+                match process.next(Duration::from_millis(50)) {
+                    Next::Line(line) => lines.push(line),
+                    Next::Nothing => {}
+                    Next::End if process.has_ended() => break true,
+                    Next::End => thread::sleep(Duration::from_millis(10)),
+                }
+            };
+            let (status, errors) = process.finish(Duration::ZERO);
+            let text = lines.join("\n");
+            let problem = if !is_in_time {
+                format!("no complete answer in {} seconds", limit.as_secs_f64())
+            } else if !status.is_some_and(|status| status.success()) {
+                describe_end(status)
+            } else if errors.as_deref() != Some("") {
+                "it printed errors".into()
+            } else if text.contains(char::REPLACEMENT_CHARACTER) {
+                // This stands for bytes that are not text.
+                "the answer is not UTF-8".into()
+            } else if let Err(problem) = usage::check(&text) {
+                problem
+            } else {
+                return Ok(());
+            };
+            let errors = errors.unwrap_or_default();
+            format!("{problem}; stdout {text:?}; stderr {errors:?}")
+        }
+        Err(error) => error,
+    };
+    Err(format!(
+        "Claude Code /usage could not confirm that paid credits are off. The problem: {problem}. \
+         Switch off extra usage in Claude Code and check that /usage shows your subscription \
+         and current session before trying again"
+    ))
 }
 
 /// Makes sure that no agent can go on without its runner.
@@ -170,35 +264,17 @@ fn check_death_signal(program: &str) -> Result<(), String> {
 
 /// Lets `start` start a program that hears SIGINT, and returns what it returns.
 ///
-/// A program inherits which signals are ignored and blocked. A script that starts the
-/// runner in the background makes it ignore SIGINT, for example. Then an agent could miss
-/// that it should stop, and would go on until SIGKILL, without its last message.
+/// A program inherits which signals are blocked, and an agent that does not hear SIGINT
+/// would go on until SIGKILL, without its last message. It would also inherit that SIGINT
+/// is ignored, as in a script that starts the runner in the background. But the runner has
+/// a handler for it before it starts any agent, and then a new program gets the default
+/// action.
 fn hearing_interrupts<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    if is_interrupt_ignored()? {
-        // A new program gets the default action for each signal that has a handler. This
-        // one only sets a value that nobody reads, so the runner still ignores the signal.
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())?;
-    }
     let interrupt = SigSet::from(Blockable::SIGINT);
     let old = interrupt.thread_swap_mask(SigmaskHow::SIG_UNBLOCK)?;
     let result = start();
     old.thread_set_mask()?;
     result
-}
-
-/// Whether this process ignores SIGINT.
-fn is_interrupt_ignored() -> io::Result<bool> {
-    let status = fs::read_to_string("/proc/self/status")?;
-    has_interrupt(&status, "SigIgn:")
-        .ok_or_else(|| io::Error::other("the system does not say which signals are ignored"))
-}
-
-/// Whether SIGINT is in this list of signals, if `/proc/ID/status` has the list.
-fn has_interrupt(status: &str, list: &str) -> Option<bool> {
-    let signals = status.lines().find_map(|line| line.strip_prefix(list))?;
-    let signals = u64::from_str_radix(signals.trim(), 16).ok()?;
-    // The lowest bit is for signal 1.
-    Some(signals & (1 << (signal_hook::consts::SIGINT - 1)) != 0)
 }
 
 /// A process that is killed if nobody waits for it any more.
@@ -225,12 +301,15 @@ pub enum Next {
 
 impl Process {
     pub fn start(options: &Options) -> Result<Self, String> {
-        let mut command = options.command();
+        Self::spawn(options.command())
+    }
+
+    fn spawn(mut command: Command) -> Result<Self, String> {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // Ctrl-C stops the runner, and not the agents in the middle of it.
+            // Ctrl-C goes only to the runner, which then stops its processes itself.
             .process_group(0);
         let child = hearing_interrupts(|| command.spawn());
         let mut child = child.map_err(|error| format!("cannot start Claude Code: {error}"))?;
@@ -320,16 +399,20 @@ impl Process {
 
     /// How it ended, with the last errors that it printed. Kills it if it still runs
     /// after this time.
-    pub fn end(mut self, wait: Duration) -> String {
-        self.wait_for_end(wait);
-        let how = match self.reap() {
-            Some(status) => describe(status),
-            None => "it did not end after SIGKILL".into(),
-        };
-        match self.errors.recv_timeout(LAST_OUTPUT) {
-            Ok(errors) if !errors.is_empty() => format!("{how}: {errors}"),
+    pub fn end(self, wait: Duration) -> String {
+        let (status, errors) = self.finish(wait);
+        let how = describe_end(status);
+        match errors {
+            Some(errors) if !errors.is_empty() => format!("{how}: {errors}"),
             _ => how,
         }
+    }
+
+    /// The same as `end`, in parts. Each is `None` if nobody knows it.
+    fn finish(mut self, wait: Duration) -> (Option<ExitStatus>, Option<String>) {
+        self.wait_for_end(wait);
+        let status = self.reap();
+        (status, self.errors.recv_timeout(LAST_OUTPUT).ok())
     }
 }
 
@@ -341,6 +424,10 @@ impl Drop for Process {
     }
 }
 
+fn describe_end(status: Option<ExitStatus>) -> String {
+    status.map_or("it did not end after SIGKILL".into(), describe)
+}
+
 fn describe(status: ExitStatus) -> String {
     match (status.code(), status.signal()) {
         (Some(code), _) => format!("exit code {code}"),
@@ -350,8 +437,12 @@ fn describe(status: ExitStatus) -> String {
 }
 
 /// The version that `--version` prints.
-pub fn version(program: &Path) -> Result<String, String> {
-    let output = Command::new(program).arg("--version").output();
+pub fn version(program: &Path, cache: CacheTime) -> Result<String, String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .env_clear()
+        .envs(environment(cache))
+        .output();
     let output = output.map_err(|error| format!("cannot start {}: {error}", program.display()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let version = text.split_whitespace().next();
@@ -393,7 +484,8 @@ impl Files {
         let _ = fs::remove_file(self.configuration(agent));
     }
 
-    fn remove(&self) {
+    /// No agent needs them any more.
+    pub fn remove(&self) {
         let _ = fs::remove_dir_all(&self.folder);
     }
 }
@@ -415,13 +507,14 @@ mod tests {
         Options {
             program,
             model: "a-model",
+            effort: Effort::Xhigh,
             system: "the system prompt",
             message: "the message",
             session,
             configuration: Path::new("/configuration.json"),
             folder: Path::new("/"),
             cache: CacheTime::FiveMinutes,
-            dollars: None,
+            dollars: 0.5,
         }
     }
 
@@ -494,13 +587,54 @@ mod tests {
         let Next::Line(line) = process.next(LAST_OUTPUT) else {
             panic!("it prints a line")
         };
-        assert!(!has_interrupt(&line, "SigBlk:").unwrap(), "{line}");
+        let blocked = line.strip_prefix("SigBlk:").unwrap().trim();
+        // The lowest bit is for signal 1.
+        let interrupt = 1 << (signal_hook::consts::SIGINT - 1);
+        assert_eq!(
+            u64::from_str_radix(blocked, 16).unwrap() & interrupt,
+            0,
+            "{line}"
+        );
         // The runner itself is as before.
         assert!(
             SigSet::thread_get_mask()
                 .unwrap()
                 .contains(Blockable::SIGINT)
         );
+    }
+
+    #[test]
+    fn usage_accepts_the_observed_subscription_answer() {
+        let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh"));
+        let result = check_usage(program, CacheTime::FiveMinutes, USAGE_TIME, || false);
+        assert_eq!(result, Ok(()));
+    }
+
+    /// The answer is right, but the program does not end.
+    #[test]
+    fn usage_has_a_time_limit() {
+        let _turn = take_turns();
+        let folder = crate::common::folder("process_usage");
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("claude.sh");
+        let original = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh");
+        fs::copy(original, &program).unwrap();
+        let script = "echo $$ >\"$(dirname \"$0\")/id\"
+            echo 'You are currently using your subscription to power your Claude Code usage'
+            echo 'Current session: 3% used'
+            echo 'Current week (all models): 56% used'
+            sleep 1000";
+        fs::write(folder.join("usage.sh"), script).unwrap();
+        let start = Instant::now();
+        let limit = Duration::from_secs(2);
+        let error = check_usage(&program, CacheTime::FiveMinutes, limit, || false).unwrap_err();
+        assert!(error.contains("no complete answer in 2 seconds"), "{error}");
+        assert!(error.contains("Current session"), "{error}");
+        assert!((limit..USAGE_TIME).contains(&start.elapsed()));
+        let id = fs::read_to_string(folder.join("id")).unwrap();
+        assert!(!is_running(
+            Pid::from_raw(id.trim().parse().unwrap()).unwrap()
+        ));
     }
 
     #[test]
@@ -518,6 +652,7 @@ mod tests {
             ("--mcp-config", "/configuration.json"),
             ("--system-prompt", "the system prompt"),
             ("--model", "a-model"),
+            ("--effort", "xhigh"),
         ] {
             let place = first.iter().position(|part| part == option).unwrap();
             assert_eq!(first[place + 1], value, "{option}");
@@ -536,16 +671,22 @@ mod tests {
     }
 
     #[test]
-    fn a_process_has_a_limit_in_dollars_only_if_it_is_set() {
-        assert!(!arguments(None).contains(&"--max-budget-usd".into()));
-        let mut options = options(Path::new("claude"), None);
-        options.dollars = Some(0.1);
-        let command = options.command();
-        let arguments: Vec<_> = command.get_args().collect();
-        let place = arguments
-            .iter()
-            .position(|part| *part == "--max-budget-usd");
-        assert_eq!(arguments[place.unwrap() + 1], "0.10");
+    fn a_process_has_a_limit_in_dollars() {
+        for (dollars, expected) in [
+            (0.5, "0.50"),
+            (0.07, "0.07"),
+            (0.0302, "0.04"),
+            (1e-5, "0.01"),
+        ] {
+            let mut options = options(Path::new("claude"), None);
+            options.dollars = dollars;
+            let command = options.command();
+            let arguments: Vec<_> = command.get_args().collect();
+            let place = arguments
+                .iter()
+                .position(|part| *part == "--max-budget-usd");
+            assert_eq!(arguments[place.unwrap() + 1], expected);
+        }
     }
 
     /// Something that the program started stays in its group, or leaves it, and keeps its
@@ -657,8 +798,7 @@ mod tests {
             );
         }
         assert!(!text.contains("CLAUDE_AUTO_BACKGROUND_TASKS"));
-        let passed = passed_names();
-        assert!(passed.contains(&"HTTPS_PROXY".into()) && !passed.contains(&"secret".into()));
-        assert!(passed.iter().all(|name| !KEYS.contains(&&**name)));
+        assert!(set.contains(&"HTTPS_PROXY") && !set.contains(&"secret"));
+        assert!(set.iter().all(|name| !KEYS.contains(name)));
     }
 }

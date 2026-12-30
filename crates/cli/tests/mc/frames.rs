@@ -23,9 +23,10 @@ use sim::Program;
 
 use crate::{
     branches::reach,
-    codegen::{assert_error, format_mir, mir_reg_of, return_mir},
+    codegen::{assert_error, assert_internal_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, check_return, compile, library, steps_of},
+    test_rules::{self, THROUGH_REGISTER},
     tools::{ElfFile, Tools, decode, nop},
 };
 
@@ -839,14 +840,7 @@ fn check_copies(tester: &Tester, tools: &Tools) {
         source += &tester.text(&name, &[], 0, false, true, &body);
         names.push(name);
     }
-    let program = compile(
-        tester.model,
-        tools,
-        "copies.mir",
-        &source,
-        &FROM_FRAMES,
-        &[],
-    );
+    let program = compile(tools, "copies.mir", &source, &FROM_FRAMES, &[]);
     for name in &names {
         let results = call(&program, &mut program.caller(), name, &[0x1234_5678]);
         assert_eq!(results[0], 0x1234_5678, "{name}");
@@ -870,7 +864,7 @@ fn check_functions(
     let texts = (0..functions.len())
         .map(|index| tester.function_text(&format!("f{index}"), &functions, index));
     let source: String = texts.collect();
-    let program = compile(tester.model, tools, name, &source, arguments, &[]);
+    let program = compile(tools, name, &source, arguments, &[]);
     tester.compare(rng, &program, &functions);
 }
 
@@ -953,8 +947,8 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
 /// Frames from LLVM IR, with each register allocator. Rules for large constants
 /// must work for the stack pointer, which is the operand and the result. ARM has
 /// two for the smaller ones that must not be used there.
-fn check_large_frames(tester: &Tester, tools: &Tools) {
-    for words in [6_001, 10_001, 25_001] {
+fn check_large_frames(tools: &Tools) {
+    for words in [6_000, 6_001, 10_001, 25_001] {
         let ir = format!(
             "
             define i32 @large(i32 %a, i32 %b) {{
@@ -973,12 +967,40 @@ fn check_large_frames(tester: &Tester, tools: &Tools) {
         for allocator in ALLOCATORS {
             let arguments = [allocator, &["-verify-machineinstrs"]].concat();
             let name = format!("large-{words}.ll");
-            let program = compile(tester.model, tools, &name, &ir, &arguments, &[]);
+            let program = compile(tools, &name, &ir, &arguments, &[]);
             // This also checks that the stack pointer is restored.
             let results = call(&program, &mut program.caller(), "large", &[50, 8]);
             assert_eq!(results[0], 42, "{words} words, {allocator:?}");
         }
     }
+}
+
+/// A large frame while every register is in use, so that only rules without another
+/// register can move the stack pointer. On Lanai, a call pushes 4 bytes, and the stack
+/// is aligned to 8. The simulator checks the alignment after each instruction.
+fn check_steps_without_registers(tester: &Tester, tools: &Tools) {
+    let registers = &tester.allocatable;
+    let used = registers
+        .iter()
+        .map(|register| format!("implicit {register}"));
+    let used = used.collect::<Vec<_>>().join(", ");
+    let text = return_mir(tester.model);
+    let separator = if text.contains(' ') { "," } else { "" };
+    let sizes = [100_000, 100_004, 100_008, 100_012];
+    let mut source = String::new();
+    for size in sizes {
+        let body = format!("    {text}{separator} {used}\n");
+        let mir = tester.text(&format!("full{size}"), &[(size, 4)], 0, false, false, &body);
+        let live = tester.arguments.join(", ");
+        source += &mir.replacen(&live, &registers.join(", "), 1);
+    }
+    let program = compile(tools, "no-registers.mir", &source, &FROM_FRAMES, &[]);
+    for size in sizes {
+        // This also checks that the function restores the stack pointer.
+        let mut caller = program.caller().with_interrupts();
+        call(&program, &mut caller, &format!("full{size}"), &[7]);
+    }
+    println!("large frames work without a free register");
 }
 
 /// The simulator finds a stack pointer that is not aligned. Here it runs functions
@@ -1012,7 +1034,7 @@ fn check_small_frames(tester: &Tester, tools: &Tools) {
     let steps = check_return(tester.model, tools);
     for allocator in ALLOCATORS {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        let program = compile(tester.model, tools, "alignment.ll", &ir, &arguments, &[]);
+        let program = compile(tools, "alignment.ll", &ir, &arguments, &[]);
         let run = |name: &str, argument| {
             let mut caller = program.caller().with_interrupts();
             call(&program, &mut caller, name, &[argument])[0]
@@ -1047,7 +1069,7 @@ fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         stack_pointer::is_open(model, &rule).unwrap()
     };
     let mut checked = vec![];
-    for rule in set.rules.iter().filter(|r| r.moves_sp == Some(false)) {
+    for rule in set.rules.iter().filter(|r| !r.may_move_sp().unwrap()) {
         let Some(name) = far_constant(rule).filter(|_| is_open(rule)) else {
             continue;
         };
@@ -1090,7 +1112,7 @@ fn check_steps_of(
     let run = |kind: &str, source: &str| {
         let name = format!("{kind}-{}{level}.ll", rule.name);
         let arguments = [level, "-verify-machineinstrs", option];
-        let program = compile(model, tools, &name, source, &arguments, &[]);
+        let program = compile(tools, &name, source, &arguments, &[]);
         let object = ElfFile::read(&tools.path(&format!("{name}.o")));
         let uses = rule_files::count_uses(model, rule, constants, &object.text);
         (program, uses)
@@ -1192,7 +1214,7 @@ fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
         for allocator in ALLOCATORS {
             let arguments = [allocator, &["-verify-machineinstrs"]].concat();
             let name = format!("stack_pointer{level}.ll");
-            let program = compile(tester.model, tools, &name, &ir, &arguments, &library);
+            let program = compile(tools, &name, &ir, &arguments, &library);
             let functions: [(&str, fn(u32, u32) -> u32); 3] =
                 [("few", few), ("many", many), ("frame", frame)];
             for (name, expected) in functions {
@@ -1247,7 +1269,7 @@ fn check_no_renaming(tools: &Tools) {
 /// Rules may name the stack pointer, but no value that is copied to or from it may
 /// have a register class with it. LLVM could then use it for that value.
 fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
-    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model)), "").unwrap();
     let mut classes = HashMap::new();
     for definition in files["Target.td"].split("\ndef ").skip(1) {
         if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {
@@ -1290,7 +1312,10 @@ fn check_alignment(tester: &Tester, tools: &Tools) {
     let source = tester.text("aligned", &[(4, alignment)], 0, false, false, &ret);
     let path = tools.write("aligned.mir", &source);
     let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
-    assert_error(&run, "needs more alignment than the stack has, in function");
+    assert_error(
+        &run,
+        "in function 'aligned': a stack object needs more alignment than the stack has",
+    );
     assert!(run.errors.contains("aligned"), "{}", run.errors);
 }
 
@@ -1321,14 +1346,7 @@ fn check_calls(tester: &Tester, tools: &Tools) {
         true,
         &(allocate + body.as_str()),
     );
-    let program = compile(
-        tester.model,
-        tools,
-        "aligned.mir",
-        &source,
-        &FROM_FRAMES,
-        &[],
-    );
+    let program = compile(tools, "aligned.mir", &source, &FROM_FRAMES, &[]);
     for name in ["fixed", "dynamic"] {
         let address = call(&program, &mut program.caller(), name, &[])[0];
         assert!(address.is_multiple_of(alignment), "{name}: {address:#x}");
@@ -1379,7 +1397,7 @@ fn check_long_jumps(tester: &Tester, tools: &Tools) {
         source += &tester.text(&format!("far{index}"), &[(size, 4)], 0, false, false, &body);
     }
     let arguments = [&FROM_FRAMES[..], &["-O0"]].concat();
-    let program = compile(model, tools, "long-jumps.mir", &source, &arguments, &[]);
+    let program = compile(tools, "long-jumps.mir", &source, &arguments, &[]);
     let mut caller = program.caller();
     let mut call = |index| call(&program, &mut caller, &format!("far{index}"), &[])[0];
     let first = call(0);
@@ -1409,8 +1427,8 @@ fn check_early_flags(isa: &str, tester: &Tester, tools: &Tools) {
         let live = tester.arguments.join(", ");
         let mir = mir.replacen(&live, &format!("{live}, {flag}"), 1);
         let path = tools.write("early-flags.mir", &mir);
-        let run = tools.llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
-        assert_error(&run, "an instruction reads ");
+        let run = tools.try_llc(&["-start-before=prolog-epilog", "-o", "-"], &path);
+        assert_internal_error(run, "in function 'early': an instruction reads ");
     }
 }
 
@@ -1445,7 +1463,7 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
             );
             let path = tools.write("changes-of-long-jumps.mir", &mir);
             let own = ["-O0", "-stop-after=branch-relaxation", option, "-o", "-"];
-            let run = tools.llc(
+            let run = tools.try_llc(
                 &[&["-start-before=prolog-epilog"], &own[..]].concat(),
                 &path,
             );
@@ -1455,12 +1473,14 @@ fn check_changes_of_long_jumps(isa: &str, tester: &Tester, tools: &Tools) {
                 let mut flags = flags.iter();
                 flags.any(|flag| text.contains(&format!("implicit-def {flag}")))
             };
-            if !run.success {
-                // No rule of this ISA loads an address without changing flags.
-                assert_error(&run, "without changing others, in function far");
-                assert!(keeps_flags && isa == "toyflags", "{}", run.errors);
+            // No rule of this ISA loads an address without changing flags.
+            if keeps_flags && isa == "toyflags" {
+                let problem = "in function 'far': no rule can load the address of a long jump";
+                assert_internal_error(run, problem);
                 continue;
             }
+            let run = run.unwrap_or_else(|error| panic!("{error}"));
+            run.succeeded();
             // The code before the jump, and the block that restores registers.
             let blocks = run.output.split("\n  bb.").skip(1);
             let blocks = blocks.filter(|b| !["0", "1", "2"].iter().any(|n| b.starts_with(n)));
@@ -1564,7 +1584,7 @@ fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let mut used = vec![];
     let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
         let start = format!("-start-before={pass}");
-        let program = compile(model, tools, "slots.s.mir", &run.output, &[&start], &[]);
+        let program = compile(tools, "slots.s.mir", &run.output, &[&start], &[]);
         let object = ElfFile::read(&tools.path("slots.s.mir.o"));
         used.push(check_slots(model, &object.text));
         let mut rng = StdRng::seed_from_u64(1);
@@ -1615,7 +1635,7 @@ fn check_call_register(tester: &Tester, tools: &Tools) {
     }
     callee += &tester.return_results();
     source += &tester.text("callee", &[], 0, false, false, &callee);
-    let program = compile(model, tools, "register.mir", &source, &FROM_FRAMES, &[]);
+    let program = compile(tools, "register.mir", &source, &FROM_FRAMES, &[]);
     let address = program.symbol("callee").expect("is in the program");
     assert_eq!(
         call(&program, &mut program.caller(), "caller", &[address, 77])[0],
@@ -1698,7 +1718,53 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_distinct(isa, model, tools);
     check_small_frames(&tester, tools);
     check_stack_pointer(isa, &tester, tools);
-    check_large_frames(&tester, tools);
+    check_large_frames(tools);
+    check_steps_without_registers(&tester, tools);
     check_no_renaming(tools);
     check_steps(isa, model, tools);
+}
+
+/// LLVM's scavenger saves registers in slots of its own when none is free. An
+/// access to such a slot must not need another register, even if the first rule
+/// that fits does. LLVM would look for one without knowing which slots are in use.
+pub fn check_scavenger_slots(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rule_files::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let roles = model.abi.registers.roles.iter();
+    let registers: Vec<_> = roles
+        .filter(|role| model.is_allocatable(role.register))
+        .map(|role| format!("${}", names::register(role).to_lowercase()))
+        .collect();
+    // No instruction reaches this far, so the address needs registers. All of
+    // them are in use before and after.
+    let mir = format!(
+        "---\nname: slots\ntracksRegLiveness: true\nselected: true\n\
+         stack:\n  - {{ id: 0, size: 8000, alignment: 4 }}\nbody: |\n\
+         \x20 bb.0:\n    liveins: {}\n\
+         \x20   P_FRAME_STORE32 {}, %stack.0, 6000\n\
+         \x20   RETURN implicit {}\n...\n",
+        registers.join(", "),
+        registers[0],
+        registers.join(", implicit "),
+    );
+    let input = tools.write("scavenger-slots.mir", &mir);
+    let option = format!(
+        "-{}-test-preferred-rule={THROUGH_REGISTER}",
+        model.names.triple
+    );
+    let run = tools.llc(
+        &[
+            "-run-pass=prolog-epilog",
+            "-verify-machineinstrs",
+            &option,
+            "-o",
+            "-",
+        ],
+        &input,
+    );
+    run.succeeded();
+    // Otherwise the scavenger saved nothing, and this tests nothing.
+    assert!(run.output.contains("(store (s32) into %stack.1)"));
 }

@@ -24,12 +24,20 @@ pub fn emit(model: &TargetModel, machine_number: u16, files: &mut Files) -> Resu
         template!("MCTargetDesc/Forms.h"),
         template!("MCTargetDesc/InstPrinter.cpp"),
         template!("MCTargetDesc/InstPrinter.h"),
+        template!("MCTargetDesc/InternalError.h"),
         template!(dummy "TargetInfo/CMakeLists.txt"),
         template!(dummy "TargetInfo/TargetInfo.h"),
     ] {
         template.fill(files, &[id]);
     }
     template!(dummy "TargetInfo/TargetInfo.cpp").fill(files, &[id, name]);
+    // scripts/build-llvm.sh gives the same address to Clang and LLVM.
+    let address = include_str!("../bug-report-url.txt").trim_end();
+    let version = env!("CARGO_PKG_VERSION");
+    template!("MCTargetDesc/InternalError.cpp").fill(
+        files,
+        &[id, name, ("BUG_REPORT_URL", address), ("VERSION", version)],
+    );
 
     let machine = model.machine;
     let sizes = model

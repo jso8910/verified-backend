@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, and only the state of a run uses its answers. No LLM can write rules yet.**
+**State: the deterministic parts are built. The prover decides about single rules, and its answers are stored. The state of a run asks the prover itself. No LLM can write rules yet.**
 
 ## What it does
 
@@ -29,9 +29,10 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
-| Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | The description and a test of the prover. The random tester does not use it yet. |
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
-| Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
+| Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
+| Prover | `crates/prover` | [Prover](prover.md) | Single rules |
+| Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. No file is in the repository yet. |
 | LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
@@ -51,7 +52,7 @@ Pages about the project as a whole:
 - [Next steps](next-steps.md): what to build, in which order
 - [Progress](progress.md): the log of building them, and what is in progress
 - [Deterministic or LLM](deterministic-or-llm.md): who does what
-- [Unsupported ISAs](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
+- [Unsupported ISAs and features of C](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
 - [Attribution](attribution.md)
 
 ## How it works

@@ -18,7 +18,7 @@ let exit = program.run_with_interrupts(max_steps)?;
 
 - **`Simulator::new`** checks the machine and the ABI once, for all programs. For ARM, this takes as long as 100,000 instructions of a program or more. `Program::load` does both steps for a single program. `Simulator::with_syntax` takes the assembly syntax from a caller that has it already. Nothing checks that it is the syntax of this machine. A wrong one only makes the assembly in messages about failures wrong or missing.
 - **`Simulator::load`** checks the ELF file: 32 bits, the byte order of `machine.data_endianness`, the machine number of `abi.elf.machine`, type `ET_EXEC`, no overlapping `PT_LOAD` segments, and the symbols below. Bytes between `p_filesz` and `p_memsz` are 0.
-- **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
+- **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`. `Program::run_with` can also limit the time, and collect the addresses of all instructions that ran.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged. The result lists the address and size of every load and store, in order, so that tests can check `volatile` accesses.
 
@@ -36,7 +36,7 @@ An interrupt of a real system can come after every instruction, and uses the sta
 - **What:** random bytes overwrite 256 bytes below the stack pointer. If the ABI protects an area there (`call.red_zone`), they come below that area. Only OpenRISC has one, of 128 bytes.
 - **An error** if the stack pointer leaves the stack.
 
-A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs run only this way in the simulator. One that fails runs again without interrupts, and the message says if that works.
+A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs that our own compilers made run this way in the simulator. [Google's compiler for Lanai](testing.md#lanai-programs-from-another-backend) reads below the stack pointer, so its programs run without interrupts. A program of ours that fails runs again without interrupts, and the message says if that works.
 
 ### Devices and stack
 

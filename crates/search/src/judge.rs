@@ -107,9 +107,8 @@ fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<J
                 judged.proved.push(rule.clone());
             }
             Answer::Wrong(_) => judged.wrong += 1,
-            Answer::Unknown(reason) | Answer::Unsupported(reason) => {
-                judged.undecided.push((rule.clone(), reason));
-            }
+            Answer::Unknown(open) => judged.undecided.push((rule.clone(), open.reason)),
+            Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
         }
     }
     judged.time = start.elapsed();
@@ -184,4 +183,35 @@ fn has_result(pattern: &Node, constants: &Constants) -> bool {
     };
     // Loads and stores cannot be calculated here.
     operation.calculate(&values).map_or(true, |r| r.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::RuleSet;
+    use toy_isas::toymin;
+
+    use super::*;
+
+    /// Special rules have conditions such as `c == 16`. Random inputs meet it, so they
+    /// sort out the wrong ones without the solver.
+    #[test]
+    fn random_inputs_meet_a_condition_for_one_number() {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = |instruction: &str| {
+            let text = format!("select it\n (add $a #c)\n if c == 16\n {instruction}");
+            RuleSet::parse(&model, &text).unwrap().rules
+        };
+        let wrong = [
+            "XORI rd=$dst ra=$a imm=c",
+            "ADDI rd=$dst ra=$a imm=17",
+            "ADDI rd=$dst ra=$a imm=15",
+        ];
+        let right = "ADDI rd=$dst ra=$a imm=16";
+        let groups = [wrong.map(rule).concat(), rule(right)].into();
+        let judged = judge(&model, groups, Duration::ZERO, 1).unwrap();
+        let counts = |judged: &Judged| (judged.wrong, judged.undecided.len());
+        let counts: Vec<_> = judged.iter().map(counts).collect();
+        assert_eq!(counts, [(wrong.len(), 0), (0, 1)]);
+    }
 }

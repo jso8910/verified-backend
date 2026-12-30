@@ -2,10 +2,12 @@
 
 #include "FrameLowering.h"
 #include "InstrInfo.h"
+#include "MCTargetDesc/InternalError.h"
 #include "MachineFunctionInfo.h"
 #include "RegisterInfo.h"
 #include "Rules.h"
 #include "Subtarget.h"
+#include "Unsupported.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -15,7 +17,6 @@
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
@@ -25,10 +26,6 @@ using namespace llvm;
 using namespace llvm::@ID@;
 
 namespace {
-
-[[noreturn]] void fail(const Twine &Problem, const MachineFunction &MF) {
-  reportFatalUsageError(Problem + ", in function " + MF.getName());
-}
 
 /// More than most instructions take in the end.
 constexpr int64_t MaxExpandedSize = 32;
@@ -59,12 +56,20 @@ void adjustStack(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
   MBB.erase(IsFirst ? MBB.begin() : std::next(Before), I);
   int64_t Sign = Amount < 0 ? -1 : 1;
   int64_t Rest = Sign * Amount;
+  // After a call that pushed something, the first step of the prologue aligns SP,
+  // and the last step of the epilogue undoes this. In between, SP stays aligned.
+  int64_t Unaligned = Rest % StackAlignment;
+  Rest -= Unaligned;
+  auto IsAligning = [&] {
+    return Unaligned == 0 || Adjust(Sign * Unaligned, {});
+  };
+  bool Fits = Sign > 0 || IsAligning();
   for (int64_t Step = PowerOf2Ceil(Rest); Step >= StackAlignment; Step /= 2)
     while (Rest >= Step && Adjust(Sign * Step, {}))
       Rest -= Step;
-  if (Rest != 0)
-    fail("no rule can move the stack pointer without another register",
-         *MBB.getParent());
+  if (!Fits || Rest != 0 || (Sign > 0 && !IsAligning()))
+    internalError("no rule can move the stack pointer without another register",
+                  MBB.getParent()->getName());
 }
 
 void copyRegister(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
@@ -78,9 +83,9 @@ void copyRegister(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
     Selector.useAfterExpansion(LiveRegUnits(TRI));
   if (Selector.select(Selector.value(From), To))
     return;
-  fail(Twine("no rule can copy ") + TRI.getName(From) + " to " +
-           TRI.getName(To) + " without another register",
-       MF);
+  internalError(Twine("no rule can copy ") + TRI.getName(From) + " to " +
+                    TRI.getName(To) + " without another register",
+                MF.getName());
 }
 
 /// A pseudo-instruction that uses the stack frame.
@@ -134,6 +139,22 @@ bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
   return Selector.fits(Access, Result);
 }
 
+/// The slots for saving registers late are right above the arguments of calls.
+/// No rule could access one without another register. Reports an error if a rule
+/// could without these arguments. Returns false if there is another reason, which
+/// is a mistake in this compiler or its rules.
+bool reportManyArguments(RuleSelector &Selector, const MachineFunction &MF,
+                         RuleOp Op, Register Reg, Register Base,
+                         int64_t Offset) {
+  int64_t Arguments = MF.getFrameInfo().getMaxCallFrameSize();
+  if (Base != Register(StackPointer) ||
+      !fits(Selector, Op, Reg, Base, Offset - Arguments))
+    return false;
+  reportUnsupported(MF.getFunction(),
+                    "a call has too many arguments on the stack");
+  return true;
+}
+
 /// Accesses the frame before MI only with the registers that MI names. Returns
 /// false if no rule can.
 bool accessWithoutRegister(MachineInstr &MI, RuleOp Op, Register Base,
@@ -153,6 +174,13 @@ bool needsFrame(const MachineFrameInfo &MFI) {
     if (!MFI.isDeadObjectIndex(Index))
       return true;
   return false;
+}
+
+/// Makes the frame larger if a hidden option for tests says so. The last object
+/// is the closest to SP, so all others move away from it.
+void addTestBytes(MachineFrameInfo &MFI) {
+  if (unsigned Bytes = testConditions().FrameBytes; Bytes && needsFrame(MFI))
+    MFI.CreateStackObject(Bytes, Align(1), /*isSpillSlot=*/false);
 }
 
 /// How far the prologue moves SP before it saves registers, and the epilogue
@@ -253,8 +281,8 @@ llvm::@ID@::freeRegisters(MachineBasicBlock &MBB,
   const MachineFunction &MF = *MBB.getParent();
   LiveRegUnits Live = liveRegisters(MBB, I);
   SmallVector<Register, 32> Free;
-  for (MCPhysReg Reg : GPRRegClass)
-    if (!MF.getRegInfo().isReserved(Reg) && Live.available(Reg))
+  for (MCPhysReg Reg : valueRegisters(MF))
+    if (Live.available(Reg))
       Free.push_back(Reg);
   return Free;
 }
@@ -284,7 +312,9 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
     if (!MFI.isDeadObjectIndex(Index) &&
         !MFI.isVariableSizedObjectIndex(Index) &&
         MFI.getObjectAlign(Index) > getStackAlign())
-      fail("a stack object needs more alignment than the stack has", MF);
+      reportUnsupported(
+          MF.getFunction(),
+          "a stack object needs more alignment than the stack has");
 
   // Rules that pass a value in flags are still pseudo-instructions, which say
   // that they change flags and not that they read them. The code that LLVM
@@ -295,11 +325,12 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
       for (const MachineOperand &Operand : MI.operands())
         if (Operand.isReg() && Operand.readsReg() &&
             RuleSelector::changes(Operand.getReg()))
-          fail(Twine("an instruction reads ") +
-                   TRI.getName(Operand.getReg()) +
-                   ", which other instructions can change before",
-               MF);
+          internalError(Twine("an instruction reads ") +
+                            TRI.getName(Operand.getReg()) +
+                            ", which other instructions can change before",
+                        MF.getName());
 
+  addTestBytes(MFI);
   // The addresses that need no other register are those close to SP, where the
   // last objects are.
   int64_t Size = 0;
@@ -310,10 +341,10 @@ void @ID@FrameLowering::processFunctionBeforeFrameFinalized(
       MF.getInfo<@ID@MachineFunctionInfo>()->JumpSlots.push_back(
           MFI.CreateSpillStackObject(4, Align(4)));
 
-  // With all registers in use, an address takes at most three: the base, the
-  // offset and their sum.
+  // With all registers in use, each new value takes one from the program. The
+  // work list refuses rules that need more of them at the same time.
   if (mayNeedScavenger(MF, MF.front()))
-    for (int I = 0; I < 3; ++I)
+    for (unsigned I = 0; I < MaxFrameValues; ++I)
       RS->addScavengingFrameIndex(MFI.CreateSpillStackObject(4, Align(4)));
 
   // From here on, eliminateFrameIndex may make virtual registers. LLVM's
@@ -392,7 +423,7 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   std::optional<FrameAccess> Access = frameAccessOf(MI.getOpcode());
   if (!Access)
-    fail("an instruction cannot use a stack object", MF);
+    internalError("an instruction cannot use a stack object", MF.getName());
 
   int Index = MI.getOperand(FIOperandNum).getIndex();
   Register Base;
@@ -411,16 +442,23 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   // one, LLVM would look for it in a second pass, which does not know that the
   // slots are in use. It could overwrite them without an error.
   if (RS && RS->isScavengingFrameIndex(Index)) {
-    if (!accessWithoutRegister(MI, Access->Op, Base, Offset))
-      fail("no rule can save a register without another one", MF);
-    MI.eraseFromParent();
-    return true;
+    if (accessWithoutRegister(MI, Access->Op, Base, Offset)) {
+      MI.eraseFromParent();
+      return true;
+    }
+    if (!reportManyArguments(Selector, MF, Access->Op,
+                             MI.getOperand(0).getReg(), Base, Offset))
+      internalError("no rule can save a register without another one",
+                    MF.getName());
+    // LLVM would stop at another virtual register. Nobody sees this code.
+    Selector.useOnly(to_vector_of<Register>(GPRRegClass));
   }
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
                   MI.memoperands());
-  if (!Selector.select(Node, Result))
-    fail("no rule can access a stack object with the free registers", MF);
+  if (!Selector.selectAsTried(Node, Result))
+    internalError("no rule can access a stack object with the free registers",
+                  MF.getName());
   MI.eraseFromParent();
   return true;
 }
@@ -431,7 +469,8 @@ void @ID@InstrInfo::copyPhysReg(MachineBasicBlock &MBB,
                                 Register SrcReg, bool KillSrc,
                                 bool RenamableDest, bool RenamableSrc) const {
   // LLVM calls this while it expands pseudo-instructions, and does not look at
-  // what this inserts. No flag is in use between two of them.
+  // what this inserts. No flag is in use between two of them, and a proved rule
+  // changes no other register besides its result.
   copyRegister(MBB, MBBI, DL, SrcReg, DstReg, /*Flags=*/0,
                /*IsExpanding=*/true);
 }
@@ -468,7 +507,7 @@ Register @ID@InstrInfo::isStoreToStackSlot(const MachineInstr &MI,
   return accessedSlot(MI, P_FRAME_STORE32, FrameIndex);
 }
 
-void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
+bool @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
                                    RuleOp Op, Register Reg,
                                    int FrameIndex,
                                    const std::optional<LiveRegUnits> &InUse)
@@ -480,8 +519,11 @@ void @ID@FrameLowering::accessSlot(MachineBasicBlock &MBB, const DebugLoc &DL,
   Selector.useOnly({});
   Selector.useAfterExpansion(InUse);
   auto [Node, Result] = frameAccess(Selector, Op, Reg, Base, Offset);
-  if (!Selector.select(Node, Result))
-    fail("a long jump needs a register, but no rule can save one without "
-         "changing others",
-         MF);
+  if (Selector.select(Node, Result))
+    return true;
+  if (!reportManyArguments(Selector, MF, Op, Reg, Base, Offset))
+    internalError("a long jump needs a register, but no rule can save one "
+                  "without changing others",
+                  MF.getName());
+  return false;
 }

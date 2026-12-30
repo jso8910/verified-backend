@@ -1,4 +1,5 @@
 #include "InstPrinter.h"
+#include "InternalError.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/MC/MCAsmInfo.h"
@@ -10,8 +11,11 @@ using namespace llvm::@ID@;
 std::pair<const char *, uint64_t>
 @ID@InstPrinter::getMnemonic(const MCInst &MI) const {
   const Form *F = formOf(MI.getOpcode());
-  // The text of every form starts with its mnemonic.
-  return {F ? F->Text.front().Literal : nullptr, 0};
+  if (!F)
+    return {nullptr, 0};
+  // The text of every form starts with its mnemonic. LLVM only checks that the
+  // number is not 0, and TableGen's printers keep bits of the operands there.
+  return {F->Text.front().Literal, 1};
 }
 
 /// Whether the alias can spell this instruction.
@@ -49,8 +53,8 @@ void @ID@InstPrinter::printInst(const MCInst *MI, uint64_t Address,
                                 raw_ostream &OS) {
   const Form *F = formOf(MI->getOpcode());
   if (!F)
-    reportFatalInternalError("printing a pseudo-instruction: " +
-                             Twine(getOpcodeName(MI->getOpcode())));
+    internalError("printing a pseudo-instruction: " +
+                  Twine(getOpcodeName(MI->getOpcode())));
   const FormAlias *Alias = find_if(aliases(), [&](const FormAlias &A) {
     return A.Preferred && PrintAliases && applies(A, *F, *MI);
   });
