@@ -9,15 +9,12 @@ use isa_abi::elf::Formula;
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel, Write};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
-    number::{Number, NumberOperator},
-    pool_address, refusal,
-    select::holds_numbers,
-    unusable,
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number, pool_address,
+    refusal, select::holds_numbers, unusable,
 };
 
 use crate::{
-    numbers::{Template, literals, named_numbers, templates},
+    numbers::{Template, all_of, literals, named_numbers, templates},
     pattern::{CONSTANTS, Kind, LABEL, Pattern, REGISTERS, SYMBOL, Shape},
     trial::Trials,
 };
@@ -225,8 +222,7 @@ pub fn rules(
         count += 1;
         let templates = chosen.iter().filter_map(|c| c.template.as_ref());
         let conditions = templates.filter_map(|(_, template)| template.condition.clone());
-        let condition = conditions
-            .reduce(|a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b)));
+        let condition = all_of(conditions);
         // The assembler and linker fill in addresses, which only the tester does.
         let has_address = chosen
             .iter()
@@ -288,7 +284,7 @@ fn uses_all(shape: Shape, chosen: &[&Choice]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use isa_spec::instruction_semantics::{Effect, constant, derived_value, read_register};
+    use isa_spec::instruction_semantics::{Effect, derived_value, read_register};
     use rules::{
         RuleSet,
         number::Constants,
@@ -378,16 +374,19 @@ mod tests {
         let name = add.instruction.name.clone();
         assert!(all(&model, "ADD", Some(&mut Trials::new(&model))).len() < every.len());
 
-        // The evaluator refuses the first before it runs, and the second while it does.
-        let unknown_register = read_register(constant(99, 32), 32);
-        let broken = [derived_value("missing"), unknown_register].map(|wrong| {
+        // The evaluator refuses the first before it runs. The second reads the register
+        // with the number that it has calculated, and no register has such a number.
+        let broken = [false, true].map(|is_run| {
             let mut machine = machine.clone();
             let mut instructions = machine.isa.instructions.iter_mut();
             let add = instructions.find(|i| i.name == name).unwrap();
             let [Effect::WriteRegister { value, .. }] = &mut add.effects[..] else {
                 panic!("it only writes its result");
             };
-            *value = wrong;
+            *value = match is_run {
+                true => read_register(value.clone(), 32),
+                false => derived_value("missing"),
+            };
             machine
         });
         for machine in &broken {

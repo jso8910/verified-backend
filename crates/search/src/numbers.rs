@@ -122,6 +122,11 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
     all
 }
 
+/// The condition that all of these are true.
+pub fn all_of(conditions: impl Iterator<Item = Number>) -> Option<Number> {
+    conditions.reduce(|a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b)))
+}
+
 /// The numbers that names of an operand stand for, with the values of the operand.
 /// The names of ARM's distances are such numbers.
 pub fn named_numbers<'o>(
@@ -226,5 +231,18 @@ mod tests {
                 assert!(template.condition.iter().all(holds));
             }
         }
+    }
+
+    /// An instruction can have two numbers with a condition each.
+    #[test]
+    fn joins_conditions() {
+        let is_not = |value: i64| {
+            let [c, value] = [Number::Constant("c".into()), Number::Literal(value)].map(Box::new);
+            Number::Binary(NumberOperator::NotEqual, c, value)
+        };
+        let joined = all_of([is_not(1), is_not(2)].into_iter()).unwrap();
+        let holds = |c| joined.evaluate(&Constants::from([("c".into(), c)]));
+        assert_eq!([1, 2, 3].map(holds), [Ok(0), Ok(0), Ok(1)]);
+        assert_eq!(all_of([].into_iter()), None);
     }
 }
