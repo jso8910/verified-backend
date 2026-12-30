@@ -99,6 +99,7 @@ An entry has one of three states:
 
 - **Covered:** the compiler can always do it with these rules.
 - **Open:** it cannot, or not for all constants. For a required entry, this is an error. Without a rule for an optional one, LLVM uses other operations, or the compiler branches.
+- **Undecided:** the list gave up on an optional entry, [see below](#how-it-is-decided). This is no error.
 - **Broken:** the compiler would use a rule for it, but then fails or never finishes. This is an error for optional entries too.
 
 `vb generate` refuses rules with errors and names each entry. It only prints the optional entries that are open, and the warnings.
