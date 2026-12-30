@@ -2,7 +2,11 @@
 //! and the prover must agree about all of them.
 mod common;
 
-use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+    time::Duration,
+};
 
 use isa_abi::{Abi, registers::Preservation};
 use isa_spec::{
@@ -11,9 +15,9 @@ use isa_spec::{
     isa_specification::{ArchitecturalRegister, fields_differ},
     machine::Machine,
     semantic_matching::{BitWord, MachineState},
-    syntax::OperandKind,
+    syntax::{NEGATIVE_ZERO, OperandKind},
 };
-use model::TargetModel;
+use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
@@ -23,7 +27,7 @@ use rules::{
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
     test::{About, Case, Chosen, Failure, Placement, test},
-    work_list::{Entry, State as Coverage, Warning, WorkList},
+    work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
 
 use common::{
@@ -743,6 +747,89 @@ fn rewrites_of_optional_operations_need_rules() {
     );
 }
 
+/// Only what surely never ends. No other rules are there, so nothing covers any entry.
+#[test]
+fn finds_rewrites_that_lead_back_to_themselves() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let found = |text: &str| -> Vec<(String, Option<String>)> {
+        let cycles = cycles(&model, &RuleSet::parse(&model, text).unwrap()).unwrap();
+        let cycles = cycles.into_iter();
+        cycles.map(|c| (c.rules.join(" "), c.values)).collect()
+    };
+    let rule = |name: &str, pattern: &str, replacement: &str| {
+        format!("rewrite {name}\n {pattern}\n {replacement}\n")
+    };
+    let names =
+        |text: &str| -> Vec<_> { found(text).into_iter().map(|(names, _)| names).collect() };
+
+    let rotr = rule("b", "(rotr $a #c)", "(rotl $a #(-c & 31))");
+    for (text, expected) in [
+        // One rule, also with other constants on the way, and with swapped operands.
+        (rule("a", "(rotl $a #c)", "(rotl $a #c)"), "a"),
+        (rule("a", "(rotl $a #c)", "(rotl $a #(c ^ 32))"), "a"),
+        (rule("a", "(rotl $a #c)", "(rotl $a #(c & 31))"), "a"),
+        (rule("a", "(mul $a $b)", "(mul $b $a)"), "a"),
+        (rule("a", "(add $a 0)", "(add $a 0)"), "a"),
+        // Only a part of the replacement leads back.
+        (
+            rule("a", "(rotl $a $b)", "(or (rotl $a $b) 0)")
+                + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n",
+            "a",
+        ),
+        // Two rules, of which each one alone ends.
+        (
+            rule("a", "(rotl $a #c)", "(rotr $a #(-c & 31))") + &*rotr,
+            "a b",
+        ),
+        // Only for one operand.
+        (rule("a", "(mins $a #c)\n if c == 7", "(mins #c $a)"), "a"),
+        // The value that is used twice gets a new register each time.
+        (
+            rule("a", "(fshl $a $b $c)", "(fshr (add $b $b) $b $b)")
+                + &*rule("b", "(fshr $a $b $c)", "(fshl $a $a $b)")
+                + "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+            "b a",
+        ),
+    ] {
+        let names = names(&text);
+        assert_eq!(names, [expected], "{text}");
+    }
+    let seven = found(&rule("a", "(rotl $a #c)\n if c == 7", "(rotl $a #c)"));
+    assert_eq!(seven, [("a".into(), Some("for #c = 0x7".into()))]);
+
+    for text in [
+        // Each one alone.
+        rotr.clone(),
+        rule("a", "(rotl $a #c)", "(rotr $a #(-c & 31))"),
+        // The condition ends it, after one step or many.
+        rule("a", "(rotl $a #c)\n if c > 31", "(rotl $a #(c & 31))"),
+        rule("a", "(rotl $a #c)\n if c > 0", "(rotl $a #(c - 1))"),
+        // The second one has no constants of its own, so it looks the same each time.
+        rule("a", "(rotl $a #c)\n if c > 0", "(rotr $a #(c - 1))")
+            + &*rule("b", "(rotr $a $b)", "(rotl $a $b)"),
+        // It ends at another rule, which is tried first.
+        rule("a", "(rotl $a $b)", "(rotl $a $b)")
+            + "select b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+        // Something else fails first, for all constants or for some of them. The list
+        // refuses such a rewrite later, with the reason.
+        rule("a", "(rotl $a $b)", "(or (mul $a $b) (rotl $a $b))"),
+        rule("a", "(rotl $a #c)", "(or (rotr $a #c) (rotl $a #c))")
+            + &*rule("b", "(rotr $a #c)", "(mul $a #c)")
+            + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n"
+            + "select mul\n (mul $a #c)\n if c == 7\n ADD rd=$dst ra=$a rb=$a\n",
+    ] {
+        assert_eq!(names(&text), [""; 0], "{text}");
+    }
+
+    // Without an answer of the solver, nobody says that there is none.
+    let mut slow = TargetModel::derive(&machine, &abi).unwrap();
+    slow.question_limit = Duration::ZERO;
+    let text = rule("a", "(rotl $a #c)\n if c * 3 == 21", "(rotl $a #c)");
+    let answer = cycles(&slow, &RuleSet::parse(&slow, &text).unwrap());
+    assert!(matches!(answer, Err(NoList::NoAnswer(_))), "{answer:?}");
+}
+
 /// The error says what the question was.
 #[test]
 fn a_question_without_an_answer_is_an_error() {
@@ -1101,9 +1188,10 @@ fn registers_that_must_differ() {
     // The work list says so before anyone writes a rule with it.
     let model = TargetModel::derive(&machine, &abi).unwrap();
     let list = WorkList::new(&model, &RuleSet::parse(&model, "").unwrap()).unwrap();
-    let [add] = &list.instructions[..] else {
-        panic!("{:?}", list.instructions);
-    };
+    // The others are jumps to a register.
+    let names: Vec<_> = list.instructions.iter().map(|i| &*i.name).collect();
+    assert_eq!(names, ["ADD", "JR", "CALLR"]);
+    let add = &list.instructions[0];
     assert_eq!((add.name.as_str(), add.is_usable), ("ADD", true));
     let reason = "it needs two different registers for `ra` and `rb`, which it only reads. A rule \
                   can use it only with two fixed registers. LLVM cannot keep two values apart, \
@@ -1149,6 +1237,56 @@ fn the_work_list_names_lost_accesses() {
     }
     let expected = model::lost_access(load);
     assert_eq!(reason(&model), Some(expected));
+}
+
+/// The list never offers an instruction that no rule can use, and gives the same reason
+/// as the error for a rule that uses it. Jumps to a label stay usable.
+#[test]
+fn the_work_list_names_what_no_rule_can_use() {
+    let label = "it jumps, but not to a label";
+    let lists = "rules cannot use register lists";
+    let toymin = toymin();
+    toymin.with(|model| {
+        check_unusable(
+            model,
+            &[("JR ra=$a", label), ("CALLR ra=$a", label)],
+            &["BEQ", "CALL", "LW"],
+        );
+    });
+    let unusable = [
+        ("BX rn=$a", label),
+        ("LDR_I_PC rn=$a offset=0", label),
+        ("LDM rn=$a list=1", lists),
+        ("STM_WB rn=$a -> $dst list=1", lists),
+    ];
+    check_unusable(arm(), &unusable, &["B", "BL", "BL_COND", "LDR_I", "STR_I"]);
+}
+
+fn check_unusable(model: &TargetModel, unusable: &[(&str, &str)], usable: &[&str]) {
+    let list = WorkList::new(model, &RuleSet::parse(model, "").unwrap()).unwrap();
+    let find = |name: &str| {
+        assert!(
+            model.syntax.forms.iter().any(|f| f.form.name == name),
+            "{name}"
+        );
+        list.instructions.iter().find(|i| i.name == name)
+    };
+    for (step, reason) in unusable {
+        let found = find(step.split(' ').next().unwrap()).unwrap();
+        assert_eq!(
+            (found.is_usable, &*found.reason),
+            (false, *reason),
+            "{step}"
+        );
+        for pattern in ["(add $a $b)", "(branch (eq $a $b) @l)"] {
+            let error = RuleSet::parse(model, &format!("select x\n {pattern}\n {step}"));
+            let error = error.unwrap_err();
+            assert!(error.contains(reason), "{step}: {error}");
+        }
+    }
+    for name in usable {
+        assert!(find(name).is_none_or(|i| i.is_usable), "{name}");
+    }
 }
 
 /// What the compiler can use after LLVM has expanded pseudo-instructions depends on
@@ -1689,6 +1827,282 @@ fn few_inputs_are_no_pass() {
     assert!(matches!(wrong.tested, Err(Failure::Example(_))));
 }
 
+/// The state of a run adds and removes rules by their own text.
+#[test]
+fn splits_a_file_into_its_rules() {
+    let toymin = toymin();
+    toymin.with(|model| {
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let all = RuleSet::parse(model, text).unwrap().rules;
+        let parts = RuleSet::split(model, text).unwrap();
+        assert_eq!(parts.len(), all.len());
+        for ((part, rule), expected) in parts.iter().zip(&all) {
+            let alone = RuleSet::parse(model, part).unwrap().rules;
+            let shown = [rule, expected, &alone[0]].map(|rule| format!("{rule:?}"));
+            assert_eq!((alone.len(), &shown[0]), (1, &shown[2]));
+            assert_eq!((&rule.name, &rule.name), (&expected.name, &alone[0].name));
+            let ends = [
+                part.starts_with(char::is_alphabetic),
+                part.contains("\n\n;"),
+            ];
+            assert_eq!(ends, [true, false], "{part}");
+        }
+        // Nobody can read the first. The second writes no result.
+        let add =
+            |result: &str| format!("select x\n  (add $a $b)\n  ADD rd={result} ra=$a rb=$b\n");
+        for wrong in [
+            "select x\n  (add $a $b)",
+            &add("$c"),
+            &add("$dst").repeat(2),
+        ] {
+            let error = RuleSet::split(model, wrong).unwrap_err();
+            assert!(matches!(error, NoList::Refused(_)), "{error:?}");
+        }
+        assert_eq!(RuleSet::split(model, "; nothing\n").unwrap().len(), 0);
+    });
+}
+
+/// A rule can write what the meaning of an instruction shows for its operands, and the
+/// addresses and names that it does not show are refused.
+#[test]
+fn shown_operands_can_be_written() {
+    let mut targets = toy_isas::all();
+    targets.extend([
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+    ]);
+    let mut shown = 0;
+    for (machine, abi) in &targets {
+        shown += check_operands(&TargetModel::derive(machine, abi).unwrap());
+    }
+    // Only ARM has words near the code.
+    let on_arm = check_operands(arm());
+    assert!(shown > 100 && on_arm > 10, "{shown} {on_arm}");
+}
+
+/// Returns how many addresses are shown.
+fn check_operands(model: &TargetModel) -> usize {
+    let operators = model.abi.elf.relocations.iter().map(|r| match &r.operator {
+        Some(operator) => format!("reloc(\"{operator}\", @s)"),
+        None => "@s".into(),
+    });
+    let mut all: BTreeSet<_> = operators.collect();
+    all.extend(["pool(c)", "pool(@s)", "reloc(\"other\", @s)"].map(String::from));
+    let empty = RuleSet::parse(model, "").unwrap();
+    let instructions = WorkList::new(model, &empty).unwrap().instructions;
+    let is_usable = |name: &String| {
+        let found = instructions.iter().find(|known| known.name == *name);
+        found.is_none_or(|found| found.is_usable)
+    };
+    let forms = 0..model.syntax.forms.len();
+    let texts = forms.map(|form| model::meaning::meaning(model, form).unwrap().operands);
+    let texts: Vec<_> = texts.collect();
+    let mut count = 0;
+    for (form, resolved) in model.syntax.forms.iter().enumerate() {
+        let name = &resolved.form.name;
+        let kinds = resolved
+            .operands
+            .iter()
+            .map(|operand| &operand.operand.kind);
+        if !is_usable(name) {
+            continue;
+        }
+        let is_refused = |operand, value: &str| refused(model, &texts, form, operand, value);
+        for (index, (kind, text)) in kinds.zip(&texts[form]).enumerate() {
+            if *kind == OperandKind::Register {
+                continue;
+            }
+            if let OperandKind::Names(names) = kind {
+                assert!(!text.contains('@'), "{name}: {text}");
+                let shown = shown_names(text);
+                // All of them would take minutes.
+                for (written, value) in [shown[0], shown[shown.len() / 2], shown[shown.len() - 1]] {
+                    let known = names.iter().find(|(number, _)| number.to_string() == value);
+                    assert_eq!(
+                        known.unwrap().1,
+                        written.trim_matches('"'),
+                        "{name}: {text}"
+                    );
+                    assert!(!is_refused(index, written), "{name}: {text}: {written}");
+                }
+                let is_shown =
+                    |value: &u32| shown.iter().any(|(_, known)| *known == value.to_string());
+                if let Some((_, other)) = names.iter().find(|(value, _)| !is_shown(value)) {
+                    assert!(
+                        is_refused(index, &format!("\"{other}\"")),
+                        "{name}: {text}: {other}"
+                    );
+                }
+                continue;
+            }
+            let (text, addresses) = text.split_once(", or ").unwrap_or((text, ""));
+            if let Some((_, others)) = text.split_once(", except ") {
+                for other in others.split(" and ") {
+                    assert!(is_refused(index, other), "{name}: {text}: {other}");
+                }
+            }
+            // The only comma inside of an address is before the symbol.
+            let addresses = addresses.replace("\", @s", "\" @s");
+            let addresses = addresses.split(", ").filter(|address| !address.is_empty());
+            let addresses: BTreeSet<_> = addresses.map(|a| a.replace("\" @s", "\", @s")).collect();
+            assert!(addresses.is_subset(&all), "{name}: {text}");
+            count += addresses.len();
+            for address in &all {
+                let is_shown = addresses.contains(address);
+                assert_eq!(
+                    is_refused(index, address),
+                    !is_shown,
+                    "{name}: {text}: {address}"
+                );
+            }
+        }
+    }
+    count
+}
+
+/// The names in `cond: one of eq (0), ne (1)`, with their numbers.
+fn shown_names(text: &str) -> Vec<(&str, &str)> {
+    let (_, names) = text.split_once(": one of ").unwrap();
+    let names = names.strip_suffix(')').unwrap().split("), ");
+    names.map(|name| name.rsplit_once(" (").unwrap()).collect()
+}
+
+/// Whether a rule cannot use this value for an operand. All other errors come from the
+/// rest of the rule. `texts` has the shown operands of each form.
+fn refused(
+    model: &TargetModel,
+    texts: &[Vec<String>],
+    form: usize,
+    wanted: usize,
+    address: &str,
+) -> bool {
+    let facts = &model.instructions[form];
+    let is_jump = facts.transfer.is_some();
+    // Other instructions first write the flags that this one reads.
+    let changes = |form: usize, flag| {
+        let implicit = &model.instructions[form].implicit;
+        implicit
+            .iter()
+            .any(|(register, access)| *register == flag && access.write == Write::Always)
+    };
+    let reads_no_flag = |form: &usize| {
+        let facts = &model.instructions[*form];
+        facts.transfer.is_none() && !facts.implicit.iter().any(|(_, access)| access.read)
+    };
+    let implicit = facts.implicit.iter();
+    let flags = implicit.filter(|(register, access)| access.read && register.width == 1);
+    let before = flags.map(|(flag, _)| {
+        let mut forms = (0..model.instructions.len()).filter(reads_no_flag);
+        let writer = forms.find(|form| changes(*form, *flag)).unwrap();
+        written(model, texts, writer, None)
+    });
+    // One can write several.
+    let mut steps: Vec<_> = before.collect::<BTreeSet<_>>().into_iter().collect();
+    // `@s` is a label there, and a word near the code has the address of a symbol.
+    let address = if is_jump {
+        address.replace("pool(@s)", "pool(@t)")
+    } else {
+        address.into()
+    };
+    steps.push(written(model, texts, form, Some((wanted, &address))));
+    let inputs = (0..8).fold("#c".to_owned(), |sum, index| {
+        format!("(add {sum} $in{index})")
+    });
+    let pattern = match is_jump {
+        true => format!("(branch (eq {inputs} @t) @s)"),
+        false => format!("(add {inputs} @s)"),
+    };
+    let text = format!("select address\n  {pattern}\n  {}", steps.join("\n  "));
+    let error = RuleSet::parse(model, &text).err().unwrap_or_default();
+    let is_refused = [
+        "has no relocation",
+        "is not the distance from the PC",
+        "it must go to the label of the pattern",
+        "the ISA does not allow it with these numbers",
+    ];
+    let is_refused = is_refused.iter().any(|reason| error.contains(reason));
+    // These come after the check of the address.
+    let changes = format!("`{}`: it changes", model.syntax.forms[form].form.name);
+    let others = ["no instruction writes the result", &changes];
+    let is_other = error.is_empty() || others.iter().any(|other| error.contains(other));
+    assert!(is_refused || is_other, "{text}\n{error}");
+    is_refused
+}
+
+/// An instruction with a value of its own for each operand, except for one.
+fn written(
+    model: &TargetModel,
+    texts: &[Vec<String>],
+    form: usize,
+    special: Option<(usize, &str)>,
+) -> String {
+    let resolved = &model.syntax.forms[form];
+    let facts = &model.instructions[form].operands;
+    let transfer = model.instructions[form].transfer.as_ref();
+    let label = transfer.and_then(|transfer| match transfer.target {
+        Destination::Label(index) | Destination::Absolute(index) => Some(index),
+        _ => None,
+    });
+    let mut text = resolved.form.name.clone();
+    for (index, (operand, facts)) in resolved.operands.iter().zip(facts).enumerate() {
+        let is_register = operand.operand.kind == OperandKind::Register;
+        let kind = &operand.operand.kind;
+        let value = match (special, facts.access.write) {
+            (Some((wanted, value)), _) if index == wanted => value.into(),
+            (_, Write::Never) if is_register => format!("$in{index}"),
+            (_, _) if is_register && facts.access.needs_old_value() => {
+                format!("$in{index} -> $out{form}_{index}")
+            }
+            _ if is_register => format!("$out{form}_{index}"),
+            _ if label == Some(index) => "@s".into(),
+            _ if let OperandKind::Names(_) = kind => shown_names(&texts[form][index])[0].0.into(),
+            _ => {
+                let raw = 0..1u64 << operand.bits.len();
+                let mut values = raw.filter_map(|raw| operand.decode(raw).ok());
+                let shown = &texts[form][index];
+                let others = shown
+                    .split_once(", except ")
+                    .map_or("", |(_, others)| others);
+                let is_other =
+                    |value: &i64| others.split([' ', ',']).any(|v| v == value.to_string());
+                // -0 cannot be written.
+                let value = values.find(|value| !is_other(value) && *value != NEGATIVE_ZERO);
+                value.unwrap().to_string()
+            }
+        };
+        text += &format!(" {}={value}", operand.operand.name);
+    }
+    text
+}
+
+/// Whether an entry and a rule have the same outermost operation.
+#[test]
+fn knows_the_entries_of_a_rule() {
+    let toymin = toymin();
+    toymin.with(|model| {
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let set = RuleSet::parse(model, text).unwrap();
+        let list = WorkList::new(model, &set).unwrap();
+        let entries = |name: &str| -> Vec<_> {
+            let rule = set.rules.iter().find(|rule| rule.name == name).unwrap();
+            let entries = list.entries.iter().filter(|entry| entry.is_for(rule));
+            entries.map(|entry| &*entry.name).collect()
+        };
+        assert_eq!(entries("xor_constant"), ["`xor`"]);
+        assert_eq!(entries("branch_eq"), ["a branch on `eq`"]);
+        assert_eq!(entries("eq"), ["`eq`"]);
+        assert_eq!(entries("copy")[..2], ["`copy`", "a copy of a register"]);
+        let sums = entries("add");
+        assert_eq!(sums.len(), 5, "{sums:?}");
+        assert!(sums.contains(&"adding 8 to `r14`"), "{sums:?}");
+        // Every rule is for at least one entry, so that somebody can submit it.
+        for rule in &set.rules {
+            assert!(!entries(&rule.name).is_empty(), "{}", rule.name);
+        }
+    });
+}
+
 /// The list shares values exactly like `shareValues` in Rules.cpp: only what is used
 /// at least twice and is no constant. If that fails, no other rule is tried.
 #[test]
@@ -1735,4 +2149,330 @@ fn shares_only_what_is_used_twice() {
         &[3, 4],
         false,
     );
+}
+
+/// What the only rule in the text costs.
+fn cost(model: &TargetModel, text: &str) -> Result<u32, String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    rule.cost(model)
+}
+
+/// The numbers are calculated by hand from the table in docs/instruction-costs.md.
+#[test]
+fn costs_of_rules() {
+    for (instructions, expected) in [
+        ("ADD_R rd=$dst rn=$a rm=$b", 1),
+        // A shift by a register.
+        ("LSL_R rd=$dst rm=$a rs=$b", 2),
+        ("MUL rd=$dst rm=$a rs=$b", 3),
+        ("MOV_I rd=$t imm=1\nMLA rd=$dst rm=$a rs=$b rn=$t", 1 + 4),
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 4),
+        (
+            "LDR_I_PCREL rd=$t offset=pool(7)\nADD_R rd=$dst rn=$a rm=$t",
+            3 + 1,
+        ),
+        // Nobody knows the condition, so the higher cost counts.
+        (
+            "CMP_R rn=$a rm=$b\nMUL_COND rd=$a -> $dst rm=$a rs=$b cond=eq",
+            1 + 3,
+        ),
+    ] {
+        let text = format!("select rule\n(sub $a $b)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP_R rn=$a rm=$b\nBEQ target=@l";
+    assert_eq!(cost(arm(), branch), Ok(1 + 3));
+    let rewrite = "rewrite rule\n(sext8 $a)\n(shrs (shl $a 24) 24)";
+    assert_eq!(cost(arm(), rewrite), Ok(0));
+    // The number depends on the program, and this form allows neither 0 nor all ones.
+    let rotated = "select rule\n(add $a #c)\nif c == 4\nADD_IR rd=$dst rn=$a imm=0xefd + c";
+    assert_eq!(cost(arm(), rotated), Ok(1));
+    // The toy ISAs have no processor.
+    let toy = "select rule\n(value @s)\nLUI rd=$high imm=reloc(\"%hi\", @s)\n\
+               ORI rd=$dst ra=$high imm=reloc(\"%lo\", @s)";
+    toymin().with(|model| assert_eq!(cost(model, toy), Ok(2)));
+    // This branch has a delay slot, which does not count.
+    let branch = "select rule\n(branch (eq $a $b) @l)\nCMP ra=$a rb=$b\nBEQ target=@l";
+    toyflags().with(|model| assert_eq!(cost(model, branch), Ok(2)));
+    let all = include_str!("../../../tests/unproved-rules/arm7tdmi.rules");
+    for rule in RuleSet::parse(arm(), all).unwrap().rules {
+        assert!(
+            rule.cost(arm()).is_ok(),
+            "{}: {:?}",
+            rule.name,
+            rule.cost(arm())
+        );
+    }
+}
+
+#[test]
+fn the_cost_of_a_factor_that_the_rule_calculates() {
+    let multiply = "MUL rd=$dst rm=$a rs=$t";
+    let condition = |name| {
+        format!(
+            "MOV_I rd=$s imm=1\nCMP_I rn=$s imm=1\nMOV_I_COND rd=$s -> $t imm=0x10000 cond={name}\n\
+             MUL rd=$u rm=$a rs=$t\nADD_R rd=$dst rn=$u rm=$s"
+        )
+    };
+    for (instructions, expected) in [
+        (format!("MOV_I rd=$t imm=100\n{multiply}"), 1 + 2),
+        // The other factor does not count.
+        ("MOV_I rd=$t imm=100\nMUL rd=$dst rm=$t rs=$a".into(), 1 + 3),
+        (format!("MOV_I rd=$t imm=0x10000\n{multiply}"), 1 + 4),
+        (
+            format!("MOV_I rd=$s imm=1\nLSL_I rd=$t rm=$s amount=24\n{multiply}"),
+            1 + 1 + 5,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(5)\n{multiply}"),
+            3 + 2,
+        ),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(0x12345678)\n{multiply}"),
+            3 + 5,
+        ),
+        // The first one counts ones at the start of the factor, the second does not.
+        (
+            "MVN_I rd=$t imm=0\nSMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 3,
+        ),
+        (
+            "MVN_I rd=$t imm=0\nUMULL rdlo=$low rdhi=$dst rm=$a rs=$t".into(),
+            1 + 6,
+        ),
+        // It depends on `$a`, or on a condition.
+        (
+            format!("MOV_I rd=$s imm=1\nADD_R rd=$t rn=$s rm=$a\n{multiply}"),
+            1 + 1 + 3,
+        ),
+        (
+            format!(
+                "MOV_I rd=$s imm=1\nCMP_I rn=$a imm=0\n\
+                 MOV_I_COND rd=$s -> $t imm=0x10000 cond=eq\n{multiply}"
+            ),
+            1 + 1 + 1 + 3,
+        ),
+        // The compiler knows no constant of the program before it runs.
+        (format!("MOV_I rd=$t imm=c\n{multiply}"), 1 + 3),
+        (
+            format!("LDR_I_PCREL rd=$t offset=pool(c)\n{multiply}"),
+            3 + 3,
+        ),
+        // Here the rule decides the condition too.
+        (condition("eq"), 1 + 1 + 1 + 4 + 1),
+        (condition("ne"), 1 + 1 + 1 + 2 + 1),
+    ] {
+        let text = format!("select rule\n(mul $a #c)\n{instructions}");
+        assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+    }
+}
+
+/// The names of the rules in the order in which the compiler tries them.
+fn order(model: &TargetModel, text: &str) -> Vec<String> {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let order = rules.by_priority(model).unwrap().into_iter();
+    order.map(|rule| rule.name.clone()).collect()
+}
+
+/// For each criterion, the first rule wins only because of it: the next criterion
+/// says the opposite, and so does the order of the file.
+#[test]
+fn each_criterion_goes_before_the_next_one() {
+    let multiply = "MUL rd=$t rm=$a rs=$b\nADD_R rd=$dst rn=$t rm=$b";
+    let long = "UMULL rdlo=$t rdhi=$dst rm=$a rs=$b";
+    for (criterion, first, second) in [
+        (
+            "operations, constants and symbols",
+            "select first\n(add (add $a $b) $c)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$dst rn=$t rm=$c",
+            "select second\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
+        ),
+        (
+            "fixed values and registers",
+            "rewrite first\n(add $a $a)\n(shl $a 1)",
+            "select second\n(add $a $b)\nADD_R rd=$dst rn=$a rm=$b",
+        ),
+        (
+            "no rewrite",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "rewrite second\n(sub $a $b)\n(add $a (sub 0 $b))",
+        ),
+        // 4 cycles and one more register, or 5 cycles.
+        (
+            "cycles",
+            &format!("select first\n(sub $a $b)\n{long}"),
+            &format!(
+                "select second\n(sub $a $b)\n{}\nADD_R rd=$dst rn=$u rm=$b",
+                multiply.replace("$dst", "$u")
+            ),
+        ),
+        // Both need 4 cycles. One has 8 bytes, the other one 4.
+        (
+            "additional registers",
+            &format!("select first\n(sub $a $b)\n{multiply}"),
+            &format!("select second\n(sub $a $b)\n{long}"),
+        ),
+        // Both need 3 cycles and no additional register. One has 8 bytes, the other
+        // one 12.
+        (
+            "bytes",
+            "select first\n(sub $a $b)\nCMP_R rn=$a rm=$b\nLSL_R rd=$dst rm=$a rs=$b",
+            "select second\n(sub $a $b)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$u rn=$t rm=$b\n\
+             ADD_R rd=$dst rn=$u rm=$b",
+        ),
+        (
+            "flags",
+            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
+            "select second\n(sub $a $b)\nSUBS_R rd=$dst rn=$a rm=$b",
+        ),
+    ] {
+        let text = format!("{second}\n\n{first}");
+        assert_eq!(order(arm(), &text), ["first", "second"], "{criterion}");
+    }
+    // Nothing else is different.
+    let [one, other] = ["one", "other"]
+        .map(|name| format!("select {name}\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b"));
+    let both = |a, b| order(arm(), &format!("{a}\n\n{b}"));
+    assert_eq!(both(&one, &other), ["one", "other"]);
+    assert_eq!(both(&other, &one), ["other", "one"]);
+}
+
+/// How many registers the only rule in the text needs besides its operands and its
+/// result.
+fn additional(model: &TargetModel, text: &str) -> usize {
+    let rules = RuleSet::parse(model, text).unwrap();
+    let [rule] = &rules.rules[..] else {
+        panic!("{text} is not one rule");
+    };
+    let registers = Registers::new(model, rule).unwrap();
+    registers.additional(model, rule)
+}
+
+#[test]
+fn additional_registers_are_those_at_the_same_time() {
+    for (instructions, expected) in [
+        ("dst=a+b", 0),
+        // Each value takes the place of the one before, whatever its name is.
+        ("t=a+a; u=t+t; dst=u+b", 0),
+        // Two values, and then three, at the same time.
+        ("t=a+a; u=b+b; dst=t+u", 1),
+        ("t=a+a; u=b+b; v=a+a; w=t+u; dst=w+v", 2),
+        // Never more than two of the five.
+        ("t=a+a; u=b+b; v=t+u; w=a+a; x=w+w; dst=v+x", 1),
+        // The result is there already when `$t` is written.
+        ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 1),
+        // `rd` must not be `rm`, but it can be `rs`.
+        ("t=a+a; MUL rd=$dst rm=$t rs=$b", 1),
+        ("t=a+a; MUL rd=$dst rm=$b rs=$t", 0),
+        // `$v` can only take the place of `$t`, so `$t` must leave the result's to
+        // `$u`.
+        ("t=a+a; u=b+b; v=t+b; MUL rd=$dst rm=$v rs=$u", 1),
+        // In a pseudo-instruction, LLVM reserves one for each value, except if the
+        // result replaces it in the same operand.
+        ("t=a+a; CMP_R rn=$t rm=$b; ADC_R rd=$dst rn=$t rm=$b", 1),
+        (
+            "t=a+a; u=t+t; CMP_R rn=$u rm=$b; ADC_R rd=$dst rn=$u rm=$b",
+            2,
+        ),
+        // The old value is in the register of the result before `$t` is read.
+        (
+            "t=a+a; u=b+b; CMP_R rn=$a rm=$b; ADD_R_COND rd=$u -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$a -> $dst rn=$t rm=$b cond=eq",
+            1,
+        ),
+        (
+            "t=a+a; CMP_R rn=$a rm=$b; ADD_R_COND rd=$t -> $dst rn=$a rm=$b cond=eq",
+            0,
+        ),
+        // Flags do not count.
+        ("SUBS_R rd=$dst rn=$a rm=$b", 0),
+    ] {
+        let mut text = String::from("select rule\n(sub $a $b)");
+        for instruction in instructions.split("; ") {
+            text += "\n";
+            // `t=a+b` is short for an addition of registers.
+            text += &match instruction.split(['=', '+']).collect::<Vec<_>>()[..] {
+                [sum, a, b] if !instruction.contains(' ') => {
+                    format!("ADD_R rd=${sum} rn=${a} rm=${b}")
+                }
+                _ => instruction.into(),
+            };
+        }
+        assert_eq!(additional(arm(), &text), expected, "{text}");
+    }
+    // Without a result, or with one in a fixed register that does not count.
+    let store = "select rule\n(store32 $a $b)\nMOV_R rd=$t rm=$a\nSTR_I rd=$t rn=$b offset=0";
+    assert_eq!(additional(arm(), store), 1);
+    let copy = |into| {
+        format!("select rule\n(copy $a) -> {into}\nMOV_R rd=$t rm=$a\nMOV_R rd={into} rm=$t")
+    };
+    // LLVM gives a value the return address's register, and never the stack pointer.
+    assert_eq!(additional(arm(), &copy("lr")), 0);
+    assert_eq!(additional(arm(), &copy("sp")), 1);
+    // `SETLR` overwrites a register that it does not name. That counts, but only
+    // once, and also if a value needs no additional register.
+    for (instructions, expected) in [
+        ("SETLR rs=$a\nMOV rd=$dst rs=$a", 1),
+        ("SETLR rs=$a\nSETLR rs=$a\nMOVLR rd=$dst", 1),
+        ("MOV rd=$t rs=$a\nSETLR rs=$t\nMOV rd=$dst rs=$t", 1),
+        // Without `SETLR`. `$a` is copied to the register of the result before `$t` is
+        // read, so `$t` cannot be there.
+        ("MOV rd=$t rs=$a\nSUB rd=$a -> $dst rs=$t", 1),
+        ("MOV rd=$t rs=$a\nSUB rd=$t -> $dst rs=$a", 0),
+        (
+            "MOV rd=$t rs=$a\nMOV rd=$u rs=$a\nSETLR rs=$t\nADD rd=$u -> $dst rs=$t",
+            2,
+        ),
+    ] {
+        let text = format!("select rule\n(copy $a)\n{instructions}");
+        toyshort().with(|model| assert_eq!(additional(model, &text), expected, "{text}"));
+    }
+    // Nothing is overwritten.
+    let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let zero = "select rule\n(copy $a)\nADD rd=x0 rs1=$a rs2=$a\nADD rd=$dst rs1=$a rs2=x0";
+    riscv.with(|model| assert_eq!(additional(model, zero), 0));
+}
+
+/// Each value that takes the place of the one before could be in several registers.
+/// Trying all of these ways would take years.
+#[test]
+fn many_values_take_no_time() {
+    let mut text = String::from("select rule\n(sub $a $b)\nADD_R rd=$t0 rn=$a rm=$a\n");
+    for index in 1..30 {
+        let old = index - 1;
+        text += &format!("ADD_R rd=$t{index} rn=$t{old} rm=$t{old}\n");
+    }
+    // Then five at the same time.
+    for index in 0..5 {
+        text += &format!("ADD_R rd=$u{index} rn=$a rm=$t29\n");
+    }
+    text += "ADD_R rd=$v0 rn=$u4 rm=$u0\nADD_R rd=$v1 rn=$v0 rm=$u1\n\
+             ADD_R rd=$v2 rn=$v1 rm=$u2\nADD_R rd=$dst rn=$v2 rm=$u3";
+    assert_eq!(additional(arm(), &text), 4, "{text}");
+}
+
+/// If an instruction replaces two values, the first result can be in the register
+/// of the second old value. The cost must not depend on that random choice, which
+/// more instructions in front change.
+#[test]
+fn the_cost_when_two_results_cross() {
+    for others in 0..40 {
+        let other = |index| format!("MOV_I rd=$other{index} imm=0\n");
+        let others_first: String = (0..others).map(other).collect();
+        // The upper half is large, and the lower one small.
+        let text = format!(
+            "select rule\n(mul $a $b)\n{others_first}MOV_I rd=$one imm=1\nMOV_I rd=$x imm=1\n\
+             MOV_I rd=$y imm=0x1000000\nUMLAL rdlo=$x -> $low rdhi=$y -> $high rm=$one rs=$one\n"
+        );
+        for (factor, expected) in [("low", 1 + 1), ("high", 1 + 4)] {
+            let text = format!("{text}MUL rd=$dst rm=$a rs=${factor}");
+            let expected = others + 3 + 4 + expected;
+            assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+        }
+    }
 }

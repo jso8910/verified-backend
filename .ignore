@@ -1,2 +1,2 @@
 # Searches with ripgrep leave out the unseen test ISA. See AGENTS.md.
-docs/unseen-isa/
+unseen-isa/

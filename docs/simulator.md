@@ -36,7 +36,7 @@ An interrupt of a real system can come after every instruction, and uses the sta
 - **What:** random bytes overwrite 256 bytes below the stack pointer. If the ABI protects an area there (`call.red_zone`), they come below that area. Only OpenRISC has one, of 128 bytes.
 - **An error** if the stack pointer leaves the stack.
 
-A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs run only this way in the simulator. One that fails runs again without interrupts, and the message says if that works.
+A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs that our own compilers made run this way in the simulator. [Google's compiler for Lanai](testing.md#lanai-programs-from-another-backend) reads below the stack pointer, so its programs run without interrupts. A program of ours that fails runs again without interrupts, and the message says if that works.
 
 ### Devices and stack
 

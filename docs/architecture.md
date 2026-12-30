@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, but nothing uses its answers yet. The LLM harnesses are not built.**
+**State: the deterministic parts are built. The prover decides about single rules, and only the state of a run uses its answers. No LLM can write rules yet.**
 
 ## What it does
 
@@ -11,7 +11,7 @@ ISA specification + ABI ──> target model ──> generator ──> LLVM targ
                                  │               ↑
                                  └──> rules ─────┘
                                        ↑
-              LLM harnesses ──> prover ┘          (not built)
+              LLM harnesses ──> prover ┘          (built in part)
 ```
 
 Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.
@@ -28,16 +28,18 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Choosing instructions | `Rules.cpp`, `LegalizerInfo.cpp` and others in `crates/emit/templates` | [Instruction selection](instruction-selection.md) | Built |
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
-| Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built, except for finding out what an ISA can do |
+| Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
+| Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | The description and a test of the prover. The random tester does not use it yet. |
+| Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one instruction can do. Sequences and larger patterns are not built. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
-| LLM harnesses | | [Harnesses](harnesses.md) | Not built |
-| Instruction costs | `isa-spec`, `crates/sim` | [Instruction costs](instruction-costs.md) | Tables and simulator built. Rules do not use them yet. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
+| Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
 | Tests of whole programs | `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
 
-The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A new ISA goes in `targets()` in `crates/cli/src/lib.rs`.
+The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A public ISA goes in `targets()` in `crates/cli/src/lib.rs`. The CLI keeps its unseen registry in [the output guard](testing.md#unseen-isas).
 
 ISA specifications, ABIs, the evaluator and the interface to Z3 are in [isa-spec](https://github.com/jso8910/isa-spec), which has documents of its own.
 

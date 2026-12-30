@@ -10,6 +10,7 @@ mod form;
 mod idioms;
 mod instruction;
 mod limits;
+pub mod meaning;
 mod products;
 mod relocation;
 pub mod sequence;
@@ -25,7 +26,7 @@ pub mod conditions {
 /// Registers and addresses in expressions.
 pub mod places {
     pub use crate::{
-        context::{number, same_number},
+        context::{number, same_number, selector},
         form::offset,
         instruction::is_multiple,
     };
@@ -40,7 +41,7 @@ use isa_spec::{
     syntax::{AsmForm, ResolvedSyntax},
 };
 
-pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use accesses::{find_lost_access, refusal as lost_access};
 pub use context::{QUESTION_LIMIT, no_answer};
 pub use form::encodable;
 pub use relocation::Relocated;
@@ -74,6 +75,20 @@ pub fn refuse_undescribed_effect(form: &AsmForm) -> Result<(), String> {
             form.name
         ))
     })
+}
+
+/// For an operand that is the distance from the PC to a word that the
+/// instruction loads, what the instruction adds to that.
+pub fn pool_address(model: &TargetModel, form: usize, operand: usize) -> Option<i64> {
+    let [memory] = &model.instructions[form].memory[..] else {
+        return None;
+    };
+    let address = memory.address.as_ref()?;
+    let is_pool = !memory.write
+        && memory.bytes == 4
+        && address.base == Base::Fixed(model.machine.isa.pc)
+        && address.offset == Some(operand);
+    is_pool.then_some(address.constant)
 }
 
 pub struct TargetModel<'a> {

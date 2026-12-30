@@ -1,9 +1,6 @@
 //! What both kinds of rules have in common: unknown inputs, assumptions, and the
 //! way from an answer of the solver to an answer about the rule.
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::collections::HashMap;
 
 use isa_spec::{
     claim::Example,
@@ -16,14 +13,20 @@ use model::{
     TargetModel,
     conditions::{all, any, both, choose, either, negate},
     lost_access,
-    places::{is_multiple, number, same_number},
-    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
+    places::{is_multiple, number, same_number, selector},
+    sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict, with_limit},
 };
 use rules::{
     Action, Node, Rule,
     number::{Number, Unknowns},
+    operation::Operation,
     test::{About, Case, Chosen},
     tree::{Access, Side, Source, Tree, describe},
+};
+
+use crate::{
+    division::{self, Fact},
+    method::Budget,
 };
 
 /// Why a rule is not proved.
@@ -57,6 +60,8 @@ pub struct Question<'q> {
     /// Of symbols and labels.
     pub addresses: HashMap<String, Expr>,
     assumptions: Vec<Expr>,
+    /// About the divisions of both sides. They are always true.
+    facts: Vec<Expr>,
     /// Whether the numbers that the rule calculates have a value.
     are_valid: Expr,
     /// The width of each unknown value.
@@ -79,6 +84,7 @@ impl<'q> Question<'q> {
             constants: Unknowns::new(),
             addresses: HashMap::new(),
             assumptions: vec![],
+            facts: vec![],
             are_valid: bool_const(true),
             unknowns: vec![],
         };
@@ -172,22 +178,26 @@ impl<'q> Question<'q> {
         after: Option<Sequence>,
         mut parts: Vec<Expr>,
         has_result: &Expr,
-        deadline: Option<Instant>,
+        budget: &Budget,
         case: impl Fn(Calculate) -> Result<Case, String>,
     ) -> Result<(), Failure> {
         parts.push(self.are_valid.clone());
         let sequences: Vec<_> = [&self.before].into_iter().chain(&after).collect();
         let ask = |conclusion: &Expr| {
-            let left = deadline.map_or(Duration::MAX, |deadline| {
-                deadline.saturating_duration_since(Instant::now())
+            let verdict = budget.bits(|left| {
+                self.semantics.prove_with(
+                    &sequences,
+                    &self.assumptions,
+                    &self.facts,
+                    conclusion,
+                    left,
+                    &|claim| budget.whole_numbers(claim),
+                )
             });
-            let assumptions = &self.assumptions;
-            let verdict = self
-                .semantics
-                .prove(&sequences, assumptions, conclusion, left);
             verdict.map_err(Failure::Error)
         };
         let unknown = |requirement: Option<(usize, Requirement)>, reason| {
+            let reason = with_limit(reason, budget.limit);
             Failure::Unknown(match requirement {
                 Some((
                     _,
@@ -301,6 +311,14 @@ impl Source for Question<'_> {
         Ok(())
     }
 
+    fn operation(&mut self, operation: Operation, operands: &[Expr]) {
+        if let Some(fact) = division::fact(operation, operands).map(Fact::always)
+            && !self.facts.contains(&fact)
+        {
+            self.facts.push(fact);
+        }
+    }
+
     fn shorten(&mut self, value: Expr) -> Result<Expr, Failure> {
         Ok(self.before.name(value))
     }
@@ -331,8 +349,7 @@ impl Filled<'_> {
 
     fn architectural(&self, register: ArchitecturalRegister) -> BitWord {
         let constant = self.question.model.abi.registers.constant(register);
-        let selector = BitWord::new(register.identifier.into(), register.identifier_width.into());
-        let known = self.example.registers.get(&selector).copied();
+        let known = self.example.registers.get(&selector(register)).copied();
         let width = register.width.into();
         match constant {
             Some(value) => BitWord::new(value.into(), width),

@@ -2,8 +2,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use isa_abi::registers::Preservation;
-use isa_spec::isa_specification::ArchitecturalRegister;
-use model::{Base, Destination, TargetModel, Write};
+use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
+pub use model::pool_address;
+use model::{Destination, TargetModel, Transfer, Write};
 
 use crate::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, number::Number,
@@ -14,7 +15,27 @@ use crate::{
 /// for each.
 const MAX_NODES: usize = 32;
 
+/// Why nobody can use a rule, or why that is not known.
 pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
+    refusal(model, rule)?.map_or(Ok(()), Err)
+}
+
+/// Why nobody can use a rule, if there is a reason. An error is no reason: it means
+/// that a question about the target has no answer.
+pub fn refusal(model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
+    if let Err(reason) = check_parts(model, rule) {
+        return Ok(Some(reason));
+    }
+    for step in rule.steps() {
+        if let Some(reason) = lost_access(model, step)? {
+            return Ok(Some(reason));
+        }
+    }
+    Ok(None)
+}
+
+/// Everything that needs no question about the target.
+fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     let Node::Operation(operation, _) = rule.pattern else {
         return Err("a pattern must be an operation".into());
     };
@@ -55,7 +76,7 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
 
 /// The registers that the rule names itself can be hard-wired. The compiler
 /// chooses the others, and never such a one.
-fn check_accesses(model: &TargetModel, step: &Step) -> Result<(), String> {
+fn lost_access(model: &TargetModel, step: &Step) -> Result<Option<String>, String> {
     let known = &model.instructions[step.form].operands;
     let syntax = &model.syntax.forms[step.form].operands;
     let operands = step.operands.iter().zip(known).zip(syntax);
@@ -70,7 +91,7 @@ fn check_accesses(model: &TargetModel, step: &Step) -> Result<(), String> {
             .transpose()
     });
     let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
-    model::refuse_lost_access(model, step.form, &chosen)
+    model::find_lost_access(model, step.form, &chosen)
 }
 
 /// A flag has fewer bits than a value.
@@ -268,7 +289,6 @@ fn check_steps(
             }
         }
         check_distinct(model, step).or_else(error)?;
-        check_accesses(model, step)?;
         // Constants from the pattern are known only when the rule is used.
         match holds_numbers(model, step, None) {
             Ok(true) => {}
@@ -454,13 +474,37 @@ fn check_distinct(model: &TargetModel, step: &Step) -> Result<(), String> {
     Ok(())
 }
 
-/// Why no rule can use a form at all, if there is a reason.
-pub fn unusable(model: &TargetModel, form: usize) -> Option<String> {
+/// Why no rule can use a form at all, if there is a reason. An error means that this
+/// is not known.
+pub fn unusable(model: &TargetModel, form: usize) -> Result<Option<String>, String> {
     let resolved = &model.syntax.forms[form];
-    let effect = model::undescribed_effect(resolved.form).map(|effect| format!("it has {effect}"));
+    if let Some(effect) = model::undescribed_effect(resolved.form) {
+        return Ok(Some(format!("it has {effect}")));
+    }
+    let mut operands = resolved.operands.iter();
+    if operands.any(|o| o.operand.kind == OperandKind::RegisterList) {
+        return Ok(Some(NO_LISTS.into()));
+    }
+    let transfer = model.instructions[form].transfer.as_ref();
+    if let Some(Err(reason)) = transfer.map(label_of) {
+        return Ok(Some(reason));
+    }
     // Without any register that the rule chooses.
     let nothing = vec![None; resolved.operands.len()];
-    effect.or_else(|| model::refuse_lost_access(model, form, &nothing).err())
+    model::find_lost_access(model, form, &nothing)
+}
+
+/// Why no rule can use an instruction with such an operand.
+pub const NO_LISTS: &str = "rules cannot use register lists";
+
+/// The operand with the label of a jump. A rule can jump nowhere else.
+pub fn label_of(transfer: &Transfer) -> Result<usize, String> {
+    match transfer.target {
+        Destination::Label(operand) | Destination::Absolute(operand) => Ok(operand),
+        Destination::Register(_) | Destination::Memory(_) | Destination::Other => {
+            Err("it jumps, but not to a label".into())
+        }
+    }
 }
 
 /// What a rule must take care of if this pair of operands must differ, and the
@@ -521,20 +565,6 @@ fn check_address(
     }
 }
 
-/// For an operand that is the distance from the PC to a word that the
-/// instruction loads, what the instruction adds to that.
-pub fn pool_address(model: &TargetModel, form: usize, operand: usize) -> Option<i64> {
-    let [memory] = &model.instructions[form].memory[..] else {
-        return None;
-    };
-    let address = memory.address.as_ref()?;
-    let is_pool = !memory.write
-        && memory.bytes == 4
-        && address.base == Base::Fixed(model.machine.isa.pc)
-        && address.offset == Some(operand);
-    is_pool.then_some(address.constant)
-}
-
 /// Only the last instruction of a branch may change the PC.
 fn check_transfer(
     model: &TargetModel,
@@ -563,12 +593,10 @@ fn check_transfer(
             false => Ok(()),
         };
     };
+    let target = label_of(transfer)?;
     if !is_branch {
         return Err("it changes the PC".into());
     }
-    let (Destination::Label(target) | Destination::Absolute(target)) = transfer.target else {
-        return Err("it does not go to a label".into());
-    };
     match &step.operands[target] {
         Operand::Symbol {
             operator: None,

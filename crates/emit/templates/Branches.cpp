@@ -79,6 +79,8 @@ unsigned @ID@InstrInfo::insertBranch(MachineBasicBlock &MBB,
                     MachineBasicBlock *Target) {
     MachineInstr *MI =
         BuildMI(&MBB, DL, get(Opcode)).add(Operands).addMBB(Target);
+    if (MI->isConditionalBranch())
+      RuleSelector::markUnread(*MI);
     Bytes += getInstSizeInBytes(*MI);
     ++Count;
   };

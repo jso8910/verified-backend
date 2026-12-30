@@ -19,13 +19,82 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 | `scripts/check-llvm-patch.sh NAME` | Tests [the LLVM patch](../llvm/README.md) alone | An LLVM build |
 | `scripts/check-c-tests.sh` | Checks the C test programs themselves, on the host with Clang's sanitizers | Clang |
 
+### Unseen ISAs
+
+The CLI keeps the mark in `crates/cli/src/unseen.rs`. The test registers an
+invented ISA in its own copy of the CLI. The public target list and normal
+model and machine-code checks leave out marked targets.
+
+The CLI checks the arguments before parsing options or opening files. By default,
+a marked command runs in a child with both output streams connected to the null
+device. It prints a fixed result from the child's exit status, including when the
+child crashes. Its exit code is 0 or 1. For example, a passed work-list command
+means the list was computed. A successful proof establishes that a rule is correct
+in the model. The child reads the same standard input, so rules can come from a
+pipe. `--show-unseen-details` prints the warning and explains it on both streams
+before the command runs.
+
+- **Core dumps** are off for a marked command, with and without details. The limit
+  is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
+  command line.
+- **After Ctrl-C** or another signal that ends the command, Linux ends the child
+  too, so no long proof goes on in the background. This is not certain for a public
+  ISA, or for a marked one with details: the solver handles Ctrl-C itself during a
+  question, and `vb prove` once went on after it. Then end it with `kill`.
+- **Protected files need a marked target.** Otherwise the command prints only
+  `not passed`. A file is protected if its path leads into an `unseen-isa/`
+  directory, also through a link or from inside it, if its text has the warning, or
+  if its name contains the name of an unseen ISA. A copy without the warning and
+  with another name is not found.
+
+Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
+can open a marked target. New commands start in the public dispatcher.
+`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
+`generate` refuses a request that includes a marked target before it writes
+any files. The public end-to-end script builds `vb` and then refuses marked
+targets before it compares models, builds LLVM, or runs tests. Errors of this
+build and mistyped names of public ISAs stay visible. **Known gap:** once an unseen
+specification has a crate of its own, a compiler error could quote it here. That
+must be hidden before such a crate exists. Direct machine-code tests
+also refuse marked targets before constructing a model.
+
+Generating and running a marked target is not built. Its files will go to
+`target/unseen-isa`, as [decided](decisions.md#the-warning).
+
+Keep private material in `unseen-isa/` directories. Start every file with the
+warning, using a comment prefix where the file format requires one. The header
+check reads the first line and reports only filenames for missing warnings. The
+names that a warning may have are in `WARNING_NAMES`, so files can come before the
+specification. It
+checks the fixture directory, and every file that Git has in `docs/unseen-isa`. A
+missing file is a failure. Only if a sparse checkout leaves out the whole folder, as
+on the server, the test prints that these files are not checked. Leaving out some of
+them is a failure.
+
+`.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
+marks their files as binary, so Git prints no content, but still the names of files
+that match. Git and GNU grep need explicit exclusions. From the repository root, use these forms.
+
+```sh
+git grep -e PATTERN -- . ':!docs/unseen-isa' ':(exclude,glob)**/unseen-isa/**'
+grep -r --exclude-dir=unseen-isa -- PATTERN .
+```
+
+Use the same path exclusions for Git history and patch searches. Raw
+`grep -r`, Git with `--text`, explicit file reads, and searches that override
+ignore rules can show private contents. These checks prevent accidental
+disclosure through the supported entry points. They rely on the operating
+system and trusted tools, including `prlimit` and `setpriv` from util-linux for
+marked commands. File permissions and process inspection are outside these checks. A caller such as
+`scripts/quiet.sh` can also display the original command line.
+
 ### Limits for memory and time
 
 A compiler with a mistake can need all memory of the computer, and then Linux may end other programs too. So there are limits for everything heavy:
 
 - **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt) that need more.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
-- `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs.
+- `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs. A rule that stays undecided can take [twice its limit](prover.md#bits-first-then-whole-numbers).
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
 - **`heavy.sh` prints the time twice:** when a command begins to wait, and when it starts.
 - **`scripts/quiet.sh LOG scripts/heavy.sh COMMAND`** writes all output to the file `LOG`, and prints one line with the number of tests if all is well. Otherwise, it also prints the errors.
@@ -83,7 +152,7 @@ The test prints how many programs it leaves out, and the file that names them. I
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
-All programs run in the [simulator](simulator.md), always [with interrupts](simulator.md#interrupts). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+All programs run in the [simulator](simulator.md), [with interrupts](simulator.md#interrupts). Only the programs that [Google's compiler for Lanai](#lanai-programs-from-another-backend) made run without them. RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
 ### Rules in generated C++
 
@@ -96,7 +165,7 @@ These rules are not proved, and exist only for these tests. `scripts/e2e.sh toys
 
 ### Lanai programs from another backend
 
-QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
+QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator, without [interrupts](simulator.md#interrupts): at the end of a function, Google's code reads below the stack pointer. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
 - **It is no check of single instructions.** It prints the forms that ran and those that did not. On 30 December 2026, 90 of 243 forms ran.
 - **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. On 30 December 2026, 52 of 200 needed it.
@@ -138,7 +207,7 @@ Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are le
 
 ### Speed and size
 
-These tests also write `target/tmp/VB<ISA>/*.quality`, with one line for each program: its name, the number of executed instructions, its size in bytes, and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the instructions and sizes of two runs. Executed instructions are not time. The full messages of programs that fail are in `*.problems`.
+For each successful simulator run, the tests write one line to `target/tmp/VB<ISA>/*.quality`: the name of the program, the number of executed instructions, the size of the ELF `.text` section in bytes, the [cycles](instruction-costs.md), and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the first three numbers of two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one. The full messages of programs that fail are in `*.problems`.
 
 ## What is trusted
 
@@ -148,6 +217,14 @@ The simulator and the ISA specification, except where QEMU or another assembler 
 
 The tests of the tests are:
 
+- `cargo test -p cli --test unseen` checks the fixed output and exit status, the
+  detailed warning, failures and crashes, core dumps and signals, the folder rules,
+  links and copies of protected files, and the public end-to-end script's early
+  refusal with a stub instead of a build. With `git check-attr`, it checks that
+  every file below a folder `unseen-isa` has the attribute `binary`. The test
+  that no core dump is possible says little where core dumps are off already, as in
+  `scripts/heavy.sh`. These are
+  tests of the output guard. They prove no property of an ISA or backend.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 

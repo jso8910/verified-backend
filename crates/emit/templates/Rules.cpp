@@ -687,7 +687,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
-  insert(Desc, Operands, M);
+  insert(Desc, Operands, M, R.Changes);
   return true;
 }
 
@@ -733,12 +733,20 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
       break;
     }
   }
-  insert(Desc, Operands, M);
+  insert(Desc, Operands, M, Step.Unread);
+}
+
+/// Tells LLVM that nobody reads what MI writes to these registers. Otherwise it
+/// leaves MI where it is, for example in a loop.
+static void markDead(MachineInstr &MI, ArrayRef<MCPhysReg> Unread) {
+  for (MachineOperand &Operand : MI.all_defs())
+    if (is_contained(Unread, Operand.getReg().id()))
+      Operand.setIsDead();
 }
 
 void RuleSelector::insert(const MCInstrDesc &Desc,
                           SmallVectorImpl<MachineOperand> &Operands,
-                          const Match &M) {
+                          const Match &M, ArrayRef<MCPhysReg> Unread) {
   MachineFunction &MF = *MBB.getParent();
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   // LLVM makes tied operands the same register before register allocation.
@@ -763,6 +771,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   MI.setMIFlags(Flags);
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
+  markDead(*MI, Unread);
   if (Desc.mayLoad() || Desc.mayStore())
     MI.setMemRefs(M.Memory);
   if (!MF.getProperties().hasNoVRegs())
@@ -777,6 +786,10 @@ static const Rule *ruleOf(unsigned Opcode) {
     return R.PseudoOpcode && R.PseudoOpcode == Opcode;
   });
   return R == std::end(Rules) ? nullptr : R;
+}
+
+void RuleSelector::markUnread(MachineInstr &Branch) {
+  markDead(Branch, ruleOf(Branch.getOpcode())->Changes);
 }
 
 unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,

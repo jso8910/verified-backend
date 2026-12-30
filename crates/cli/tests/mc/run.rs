@@ -26,6 +26,7 @@ use crate::{
         ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, run_limited,
         set_machine_number, undefined_values,
     },
+    unread::wrong_marks,
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -188,7 +189,8 @@ fn compile_c(
 
 /// Compiles a C file with Clang. The files that programs include are those of the
 /// small C library. The machine code of our own compiler must have no undefined
-/// values, because rules rely on that. An installed Clang has none of our rules.
+/// values, because rules rely on that, and mark exactly the registers that nobody
+/// reads. An installed Clang has none of our rules.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
@@ -207,16 +209,14 @@ pub fn compile_file(
         return Err(error.unwrap_or("it only compiles without printing".to_owned()));
     };
     // Some programs of others have files with only data.
-    let undefined = match has_code(&object) {
-        true => undefined_values(&printed),
-        false => vec![],
-    };
-    match undefined[..] {
-        [] => Ok(object),
-        [first, ..] => Err(format!(
-            "{} {options:?}: undefined value: {first}",
-            file.display()
-        )),
+    if !has_code(&object) {
+        return Ok(object);
+    }
+    let undefined = undefined_values(&printed).into_iter();
+    let undefined = undefined.map(|line| format!("undefined value: {line}"));
+    match undefined.chain(wrong_marks(&tools.abi, &printed)).next() {
+        None => Ok(object),
+        Some(first) => Err(format!("{} {options:?}: {first}", file.display())),
     }
 }
 
@@ -524,9 +524,10 @@ fn first_line(problem: &str) -> &str {
 type Forms = BTreeSet<usize>;
 
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
-/// how many instructions each one executes, its size in bytes and the seconds
-/// that the simulator needs to a file for `scripts/compare-quality.sh`. Returns
-/// the forms that ran in the simulator, if the installed Clang compiled them.
+/// how many instructions each one executes, its size in bytes, its cycles
+/// and the seconds that the simulator needs, to a file for
+/// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator, if
+/// the installed Clang compiled them.
 pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
     let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
@@ -539,14 +540,15 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
         let library = machine.library(isa, tools, &format!("{kind}-"));
-        let place = match &machine {
-            Machine::Simulator => "the simulator",
-            Machine::Qemu(qemu) => qemu.command,
+        // The simulator's programs stay, so that others can run them again.
+        let (place, prefix) = match &machine {
+            Machine::Simulator => ("the simulator", kind.to_owned()),
+            Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(&tests, |test| {
             let objects = test.objects.as_ref()?;
             // Two sets can have a program with the same name, and run at the same time.
-            let name = format!("{kind}-{}", test.name);
+            let name = format!("{prefix}-{}", test.name);
             let program = try_link(tools, &name, objects, &library, test.options)?;
             let run = |interrupts| {
                 let start = Instant::now();
@@ -559,10 +561,13 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
                     Some(decode(model, bytes)?.0.form)
                 });
                 forms.lock().unwrap().extend(ran);
-                Ok((exit.steps, elf.text.len(), seconds))
+                Ok((exit.steps, elf.text.len(), exit.cycles, seconds))
             };
-            match (run(true), &machine) {
-                (Err(error), Machine::Simulator) => Err(match run(false) {
+            // Google's compiler for Lanai reads below the stack pointer at the end of a
+            // function, which only our own compilers must not do.
+            let interrupts = tools.installed_clang.is_none();
+            match (run(interrupts), &machine) {
+                (Err(error), Machine::Simulator) if interrupts => Err(match run(false) {
                     Ok(_) => format!("only with interrupts: {error}"),
                     Err(same) => format!("{error}\n  without interrupts: {same}"),
                 }),
@@ -571,9 +576,9 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
         });
         if let Machine::Simulator = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
-                let (steps, size, seconds) = result.as_ref().ok()?;
+                let (steps, size, cycles, seconds) = result.as_ref().ok()?;
                 let name = &test.name;
-                Some(format!("{name}\t{steps}\t{size}\t{seconds:.3}\n"))
+                Some(format!("{name}\t{steps}\t{size}\t{cycles}\t{seconds:.3}\n"))
             });
             tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
         }
