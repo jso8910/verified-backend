@@ -3,8 +3,8 @@
 use emit::Refusal;
 use model::TargetModel;
 use rules::{
-    RuleSet,
-    work_list::{Entry, NoList, State, WorkList},
+    Action, Rule, RuleSet,
+    work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
 };
 
 use crate::{log::Reason, tools::EntryChange};
@@ -23,12 +23,77 @@ pub fn review(
     model: &TargetModel,
     rules: &RuleSet,
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
-    let mut list = WorkList::decided(model, rules).map_err(|why| match why {
-        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
-        NoList::Refused(error) => (Reason::RuleSet, error),
-    })?;
+    let mut list = WorkList::decided(model, rules).map_err(no_list)?;
     let reason = ask_generator(model, rules, &mut list);
     Ok((list, reason))
+}
+
+fn no_list(why: NoList) -> (Reason, String) {
+    match why {
+        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::Refused(error) => (Reason::RuleSet, error),
+    }
+}
+
+/// Why the new rules are refused because rewrites surely lead back to each other, also if
+/// nobody covers their entries yet. Otherwise, they would stand in the way of a right
+/// rule later. `rules` has the new ones already, and `number_of` knows the others.
+pub fn endless(
+    model: &TargetModel,
+    rules: &RuleSet,
+    new: &[Rule],
+    number_of: impl Fn(&str) -> Option<u64>,
+) -> Result<Vec<(Reason, String)>, (Reason, String)> {
+    // Without a new one, no cycle is the fault of this change.
+    if !new
+        .iter()
+        .any(|rule| matches!(rule.action, Action::Rewrite(_)))
+    {
+        return Ok(vec![]);
+    }
+    let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
+    let cycles = cycles(model, rules).map_err(no_list)?;
+    let cycles = cycles
+        .into_iter()
+        .filter(|cycle| cycle.rules.iter().any(is_new));
+    let explain = |Cycle {
+                       rules,
+                       start,
+                       values,
+                   }: Cycle| {
+        let quoted = |names: &[String]| {
+            let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+            names.join(", ")
+        };
+        let mut text = match &rules[..] {
+            [name] => format!("the rewrite `{name}` leads back to itself"),
+            _ => format!(
+                "the rewrites {} lead back to each other, in this order",
+                quoted(&rules)
+            ),
+        };
+        if let Some(values) = values {
+            text += &format!(", for example the pattern of `{start}` {values}");
+        }
+        text += ". The compiler would never finish";
+        let others = rules
+            .iter()
+            .filter(|name| !is_new(name))
+            .map(|name| match number_of(name) {
+                Some(number) => format!("`{name}` with the number {number}"),
+                None => format!("`{name}`"),
+            });
+        let others: Vec<_> = others.collect();
+        if !others.is_empty() {
+            text += &format!(
+                ". In the run already: {}. Submit something else, or remove or replace one of \
+                 these first, if it is for one of your entries",
+                others.join(", ")
+            );
+        }
+        (Reason::Breaks, text)
+    };
+    Ok(cycles.map(explain).collect())
 }
 
 fn ask_generator(model: &TargetModel, rules: &RuleSet, list: &mut WorkList) -> Option<Reason> {

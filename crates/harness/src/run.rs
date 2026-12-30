@@ -23,7 +23,7 @@ use crate::{
     proved::{
         NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview, prove,
     },
-    review::{differences, missing, objections, review},
+    review::{differences, endless, missing, objections, review},
     tools::{
         Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
@@ -707,15 +707,25 @@ impl<'m> Run<'m> {
             // The question whether a rule may move the stack pointer belongs here, before
             // the work list, which needs the answer. "Costs before the proof" in
             // docs/decisions.md has the order.
+            let number_of = |name: &str| {
+                let mut views = rules.views();
+                views
+                    .find(|view| view.rule.name == name)
+                    .map(|view| view.number)
+            };
             let mut try_with = |new: Vec<Rule>| -> Result<_, String> {
-                let (after, reason) = match preview(rules.set(), &removed, new) {
-                    Ok(rules) => review(self.model, &rules).map_err(|(reason, error)| {
-                        notes.refused.insert(reason);
-                        format!("{error}. Nothing was changed")
-                    })?,
+                let set = match preview(rules.set(), &removed, new.clone()) {
+                    Ok(set) => set,
                     Err(text) => return Ok(Err(vec![(Reason::Names, text)])),
                 };
-                let reasons = objections(&before, (&after, reason));
+                let mut no_answer = |(reason, error)| {
+                    notes.refused.insert(reason);
+                    format!("{error}. Nothing was changed")
+                };
+                let (after, reason) = review(self.model, &set).map_err(&mut no_answer)?;
+                let endless = endless(self.model, &set, &new, number_of);
+                let mut reasons = endless.map_err(&mut no_answer)?;
+                reasons.extend(objections(&before, (&after, reason)));
                 Ok(match reasons.is_empty() {
                     true => Ok(after),
                     false => Err(reasons),

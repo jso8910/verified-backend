@@ -27,7 +27,7 @@ use rules::{
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
     test::{Case, Failure, Placement, test},
-    work_list::{Entry, State as Coverage, Warning, WorkList},
+    work_list::{Entry, NoList, State as Coverage, Warning, WorkList, cycles},
 };
 
 use common::{
@@ -627,6 +627,84 @@ fn rewrites_of_optional_operations_need_rules() {
         broken.iter().any(|entry| entry.state == Coverage::Broken),
         "{broken:?}"
     );
+}
+
+/// Only what surely never ends. No other rules are there, so nothing covers any entry.
+#[test]
+fn finds_rewrites_that_lead_back_to_themselves() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let found = |text: &str| -> Vec<(String, Option<String>)> {
+        let cycles = cycles(&model, &RuleSet::parse(&model, text).unwrap()).unwrap();
+        let cycles = cycles.into_iter();
+        cycles.map(|c| (c.rules.join(" "), c.values)).collect()
+    };
+    let rule = |name: &str, pattern: &str, replacement: &str| {
+        format!("rewrite {name}\n {pattern}\n {replacement}\n")
+    };
+    let names =
+        |text: &str| -> Vec<_> { found(text).into_iter().map(|(names, _)| names).collect() };
+
+    let rotr = rule("b", "(rotr $a #c)", "(rotl $a #(-c & 31))");
+    for (text, expected) in [
+        // One rule, also with other constants on the way, and with swapped operands.
+        (rule("a", "(rotl $a #c)", "(rotl $a #c)"), "a"),
+        (rule("a", "(rotl $a #c)", "(rotl $a #(c ^ 32))"), "a"),
+        (rule("a", "(rotl $a #c)", "(rotl $a #(c & 31))"), "a"),
+        (rule("a", "(mul $a $b)", "(mul $b $a)"), "a"),
+        (rule("a", "(add $a 0)", "(add $a 0)"), "a"),
+        // Only a part of the replacement leads back.
+        (
+            rule("a", "(rotl $a $b)", "(or (rotl $a $b) 0)")
+                + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n",
+            "a",
+        ),
+        // Two rules, of which each one alone ends.
+        (
+            rule("a", "(rotl $a #c)", "(rotr $a #(-c & 31))") + &*rotr,
+            "a b",
+        ),
+        // Only for one operand.
+        (rule("a", "(mins $a #c)\n if c == 7", "(mins #c $a)"), "a"),
+        // The value that is used twice gets a new register each time.
+        (
+            rule("a", "(fshl $a $b $c)", "(fshr (add $b $b) $b $b)")
+                + &*rule("b", "(fshr $a $b $c)", "(fshl $a $a $b)")
+                + "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+            "a b",
+        ),
+    ] {
+        let names = names(&text);
+        assert_eq!(names, [expected], "{text}");
+    }
+    let seven = found(&rule("a", "(rotl $a #c)\n if c == 7", "(rotl $a #c)"));
+    assert_eq!(seven, [("a".into(), Some("for #c = 0x7".into()))]);
+
+    for text in [
+        // Each one alone.
+        rotr.clone(),
+        rule("a", "(rotl $a #c)", "(rotr $a #(-c & 31))"),
+        // The condition ends it, after one step or many.
+        rule("a", "(rotl $a #c)\n if c > 31", "(rotl $a #(c & 31))"),
+        rule("a", "(rotl $a #c)\n if c > 0", "(rotl $a #(c - 1))"),
+        // The second one has no constants of its own, so it looks the same each time.
+        rule("a", "(rotl $a #c)\n if c > 0", "(rotr $a #(c - 1))")
+            + &*rule("b", "(rotr $a $b)", "(rotl $a $b)"),
+        // It ends at another rule, which is tried first.
+        rule("a", "(rotl $a $b)", "(rotl $a $b)")
+            + "select b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
+        // Nobody knows whether something that fails now would still lead back later.
+        rule("a", "(rotl $a $b)", "(or (mul $a $b) (rotl $a $b))"),
+    ] {
+        assert_eq!(names(&text), [""; 0], "{text}");
+    }
+
+    // Without an answer of the solver, nobody says that there is none.
+    let mut slow = TargetModel::derive(&machine, &abi).unwrap();
+    slow.question_limit = Duration::ZERO;
+    let text = rule("a", "(rotl $a #c)\n if c * 3 == 21", "(rotl $a #c)");
+    let answer = cycles(&slow, &RuleSet::parse(&slow, &text).unwrap());
+    assert!(matches!(answer, Err(NoList::NoAnswer(_))), "{answer:?}");
 }
 
 /// The error says what the question was.

@@ -566,6 +566,57 @@ fn a_covered_entry_stays_decided() {
     assert_eq!(state(), State::Covered);
 }
 
+/// Also for an entry that is open, because such a rule would later stand in the way of a
+/// right one.
+#[test]
+fn rewrites_that_lead_back_are_refused_at_once() {
+    let folder = folder("endless");
+    let run = start_alone(model("toymin"), &folder);
+    let rewrite = |name: &str, pattern: &str, replacement: &str| {
+        format!("rewrite {name}\n  {pattern}\n  {replacement}")
+    };
+    let refused = |changed: Changed, parts: &[&str]| {
+        assert!(!changed.is_done);
+        let [reason] = &changed.refused[..] else {
+            panic!("{changed:?}");
+        };
+        assert!(parts.iter().all(|part| reason.contains(part)), "{reason}");
+        assert_eq!(reasons(&folder), [Reason::Breaks]);
+    };
+    let itself = rewrite("same", "(rotl $a #c)", "(rotl $a #c)");
+    let text = "the rewrite `same` leads back to itself, for example the pattern of `same` for #c";
+    refused(submit(&run, "a", &[&itself]), &[text, "never finish"]);
+    assert_eq!(entry(&run, "`rotl`").entry.state, State::Open);
+
+    // Each one alone ends, but not both.
+    let left = rewrite("left", "(rotl $a #c)", "(rotr $a #(-c & 31))");
+    let right = rewrite("right", "(rotr $a #c)", "(rotl $a #(-c & 31))");
+    let both = submit(&run, "a", &[&left, &right]);
+    refused(both.clone(), &["the rewrites `", "lead back to each other"]);
+    assert!(
+        ["`left`", "`right`"]
+            .iter()
+            .all(|name| both.refused[0].contains(name))
+    );
+    assert!(!both.refused[0].contains("In the run already"), "{both:?}");
+    let first = add(&run, "a", &[&left]);
+    let number = first.number.unwrap();
+    let other = format!("In the run already: `left` with the number {number}. ");
+    refused(submit(&run, "a", &[&right]), &["`right`", &other]);
+    assert_eq!(names(&run), ["left"]);
+    // As the answer says, the other one can go instead.
+    let right = replace(&run, "a", &[&id("left", &first)], &[&right]);
+    assert!(right.is_done, "{right:?}");
+    assert_eq!(names(&run), ["right"]);
+
+    // These end, the last one after millions of steps.
+    let ends = rewrite("ends", "(rotl $a #c)\n  if c > 31", "(rotl $a #(c & 31))");
+    let ends = add(&run, "a", &[&ends]);
+    let slowly = rewrite("slowly", "(rotl $a #c)\n  if c > 31", "(rotl $a #(c - 32))");
+    assert!(replace(&run, "a", &[&id("ends", &ends)], &[&slowly]).is_done);
+    assert_eq!(names(&run), ["right", "slowly"]);
+}
+
 /// It counts what was covered before, not only what was open.
 #[test]
 fn a_covered_entry_does_not_break() {

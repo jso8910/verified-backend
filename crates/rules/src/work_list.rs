@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Action, Node, Rule, RuleSet,
     check::unusable,
-    compiler::{Answer, Compiler, Free, Register, Stage, Tree, Undecided},
+    compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::name as constant_name,
@@ -941,23 +941,7 @@ impl<'a> Review<'a> {
         index: usize,
         mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
     ) -> Result<(), String> {
-        let rule = self.compiler.rules().nth(index).expect("it is in the list");
-        let mut registers = vec![];
-        rule.pattern.visit(&mut |node| {
-            if let Node::Register(name) = node {
-                let name = format!("${name}");
-                if !registers.contains(&name) {
-                    registers.push(name);
-                }
-            }
-        });
-        let mut choices = vec![vec![]];
-        choices.extend(registers.iter().map(|name| vec![name.clone()]));
-        if registers.len() > 1 {
-            choices.push(registers);
-        }
-        for known in choices {
-            let (tree, constants) = self.compiler.program(index, &known)?;
+        for (tree, constants) in programs_of(self.compiler, index)? {
             let answer = self.select(tree, constants.len())?;
             is_decided(&answer, "", &constants)?;
         }
@@ -1005,6 +989,75 @@ impl<'a> Review<'a> {
                 names.join(", ")
             )
         })
+    }
+}
+
+/// The programs that a rule is for, with the names of their constants: any registers as
+/// its operands, or constants instead of one or all of them.
+fn programs_of(compiler: &Compiler, index: usize) -> Result<Vec<(Tree, Vec<String>)>, String> {
+    let rule = compiler.rules().nth(index).expect("it is in the list");
+    let mut registers = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Register(name) = node {
+            let name = format!("${name}");
+            if !registers.contains(&name) {
+                registers.push(name);
+            }
+        }
+    });
+    let mut choices = vec![vec![]];
+    choices.extend(registers.iter().map(|name| vec![name.clone()]));
+    if registers.len() > 1 {
+        choices.push(registers);
+    }
+    let programs = choices.iter().map(|known| compiler.program(index, known));
+    programs.collect()
+}
+
+/// Rewrites that surely lead back to each other, so the compiler never finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    /// The names of the rules, each one once, in the order in which they lead to each
+    /// other.
+    pub rules: Vec<String>,
+    /// An operation for which this happens: the pattern of this rule, and values for its
+    /// constants, if it has some.
+    pub start: String,
+    pub values: Option<String>,
+}
+
+/// Follows every rewrite, also those for operations that nothing covers yet. Rewrites
+/// that may end are not in the answer, however long they take: the list calls such an
+/// entry undecided, and some of them never end either.
+pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+    let mut cycles: Vec<Cycle> = vec![];
+    for (index, rule) in compiler.rules().enumerate() {
+        if !matches!(rule.action, Action::Rewrite(_)) {
+            continue;
+        }
+        for (tree, constants) in programs_of(&compiler, index).map_err(NoList::Refused)? {
+            let Some(Endless { cycle, example }) =
+                compiler.endless(tree, constants.len(), rule.into)
+            else {
+                continue;
+            };
+            let mut seen = BTreeSet::new();
+            let mut rules = cycle;
+            rules.retain(|name| seen.insert(name.clone()));
+            let is_known = |old: &Cycle| old.rules.iter().cloned().collect::<BTreeSet<_>>() == seen;
+            if !cycles.iter().any(is_known) {
+                cycles.push(Cycle {
+                    rules,
+                    start: rule.name.clone(),
+                    values: values_of(&constants, &example),
+                });
+            }
+        }
+    }
+    match compiler.failure() {
+        Some(error) => Err(NoList::NoAnswer(error)),
+        None => Ok(cycles),
     }
 }
 

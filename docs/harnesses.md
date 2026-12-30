@@ -81,7 +81,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
 3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 6 repeats them.
-4. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission.
+4. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
 5. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
 6. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 4 and 5 are repeated, but not the random inputs and the proofs.
 7. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
@@ -135,7 +135,7 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 | `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
 | `rule_set` | `vb generate` refuses the rules together for another reason |
 | `no_answer` | The solver did not say in time what the rules cover together. This says nothing about the rules. |
-| `breaks`, `uncovers` | An entry would break. An entry that was covered would be open or undecided. |
+| `breaks`, `uncovers` | An entry would break, or rewrites would surely lead back to each other. An entry that was covered would be open or undecided. |
 | `names` | The name of a new rule is taken, or a rule is replaced twice |
 | `not_yours` | The rule is for none of the entries of the agent |
 | `no_such_rule`, `outdated` | The replaced or removed rule does not exist, or has changed |

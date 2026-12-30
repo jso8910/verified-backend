@@ -273,7 +273,7 @@ pub enum Reason {
     /// The solver did not say in time what the rules cover together. This says nothing
     /// about them.
     NoAnswer,
-    /// An entry would break.
+    /// An entry would break, or rewrites would surely lead back to each other.
     Breaks,
     /// A covered entry would be open or undecided.
     Uncovers,
