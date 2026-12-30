@@ -472,9 +472,32 @@ fn an_operand_can_be_in_a_register_that_never_changes() {
             let reason = "wrong only because the compiler can put an operand in a register \
                           that never changes, here `$a` in `r1`";
             assert!(example.contains(reason), "{example}");
+            // The first of the two proofs finds it already.
+            assert!(example.contains(rules::test::INSERTED_AS_ONE), "{example}");
         }
         other => panic!("the prover says {other:?}"),
     }
+    // The other instruction reads `$a` too, but cannot name `r1`. So only new registers
+    // for each instruction show the mistake.
+    let text = "select it\n  (and (add $a $b) 3)\n  ADD rd=$t ra=$a rb=$b\n  \
+                IGN_SP rd=$t -> $dst ra=$a";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    let runs = Runs::new(&cpu, &set.rules[0]);
+    let mut values = vec![(place(&model, "$a"), 0), (place(&model, "$b"), 2)];
+    values.extend(zero.clone());
+    assert_eq!(runs.whole(&values, 2), None);
+    assert!(runs.separate(&values, 2).is_some());
+    is_refused_by_tester(&model, &set.rules[0], RUNS).unwrap();
+    let answer = prover::prove(&model, &set.rules[0], LIMIT);
+    let Ok(Answer::Wrong(example)) = &answer else {
+        panic!("the prover says {answer:?}");
+    };
+    assert!(example.contains("here `$a` in `r1`"), "{example}");
+    // A write to `r1` does nothing, so `$a` is still there.
+    let text = "select it\n  (and (add $a $b) 3)\n  MOV rd=r1 ra=$b\n  ADD rd=$dst ra=$a rb=$b";
+    let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
+    let runs = Runs::new(&cpu, &set.rules[0]);
+    assert!(runs.whole(&values, 2).is_some());
     // Not if it is wrong anyway.
     let text = "select it\n  (and (sub $a $b) 3)\n  ADD rd=$dst ra=$a rb=$b";
     let set = RuleSet::parse(&model, text).expect("the rule check accepts it");
