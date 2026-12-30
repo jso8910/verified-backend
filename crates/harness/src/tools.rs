@@ -99,8 +99,9 @@ pub fn descriptions() -> Vec<Description> {
         ),
         tool::<SubmitRuleArguments>(
             "submit_rule",
-            "Checks and proves rules, and then adds all of them, or none. The answer says which \
-             entries changed. Refuses rules that are for none of your entries, unless one of your \
+            "Checks and proves rules, and then adds all of them, or none. If `is_done` is false, \
+             nothing changed, and `refused` and the `problem` of each rule say why. Otherwise, \
+             `entries` has every entry whose state changed. Refuses rules that are for none of your entries, unless one of your \
              rules needs them, and every change after which a covered entry would no longer be \
              covered. There is no need to call `check` with the same rules before. A proof can \
              take minutes.",
@@ -113,8 +114,9 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, and about ideas. Or gives up an entry. A report changes nothing by itself, and nobody \
-             answers it. So go on with your work, except for an entry that you gave up.",
+             small things, and about ideas. Or gives up an entry. A report changes nothing by \
+             itself, and nobody answers it. So go on with your work, except for an entry that you \
+             gave up.",
         ),
     ]
 }
@@ -125,7 +127,7 @@ pub struct WorkListArguments {
     /// Only this part of the list.
     #[serde(default)]
     pub section: Option<Section>,
-    /// Everything about one entry, by its name.
+    /// Everything about one entry, by its exact name, with the backticks that are in it.
     #[serde(default)]
     pub entry: Option<String>,
 }
@@ -177,7 +179,8 @@ pub struct CheckArguments {
 pub struct SubmitRuleArguments {
     /// One or more rules that belong together. All of them are added, or none.
     pub rules: String,
-    /// Every rule that they replace.
+    /// Every rule that they replace. A new rule can have the name of one of these, but not
+    /// of any other rule.
     #[serde(default)]
     pub replaces: Vec<RuleId>,
 }
@@ -203,7 +206,7 @@ pub struct RuleId {
 pub struct ReportProblemArguments {
     /// What the report is about.
     pub kind: ProblemKind,
-    /// The entry that it is about. Giving up needs one.
+    /// The entry that it is about, by its exact name. Giving up needs one.
     #[serde(default)]
     pub entry: Option<String>,
     /// What is wrong, and what would help. For giving up, what you tried and why it

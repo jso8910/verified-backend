@@ -374,22 +374,34 @@ impl<'m> Run<'m> {
 
     /// Refuses a text that is too long. The log does not get it either.
     fn is_short(&self, call: &Call) -> Result<(), String> {
-        let (what, unit, length, most) = match call {
+        let (what, unit, length, most, advice) = match call {
             Call::Check(CheckArguments { rules })
             | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
                 let most = self.settings.submission_bytes;
-                ("submission", "bytes", rules.len(), most)
+                (
+                    "submission",
+                    "bytes",
+                    rules.len(),
+                    most,
+                    "Submit it in parts",
+                )
             }
             Call::ReportProblem(arguments) => {
                 let most = self.settings.report_characters;
                 let length = arguments.text.chars().count();
-                ("report", "characters", length, most)
+                (
+                    "report",
+                    "characters",
+                    length,
+                    most,
+                    "Say it in fewer words",
+                )
             }
             _ => return Ok(()),
         };
         match length > most {
             true => Err(format!(
-                "the {what} has {length} {unit}, and at most {most} are allowed"
+                "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
             )),
             false => Ok(()),
         }
