@@ -107,7 +107,7 @@ select a_value_llvm_shares_rm_rs_both_t
   (mul $a 3)
   ADD_RSI rd=$dst rn=$a rm=$a shift="lsl #2"
 
-; refused: `ADD_R`: `pc` has no known value
+; refused: `ADD_R`: `pc` has another value at each instruction
 select pc_as_operand
   (add $a 8)
   ADD_R rd=$dst rn=$a rm=pc

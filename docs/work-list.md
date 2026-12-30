@@ -111,6 +111,7 @@ An entry has one of four states:
 For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The matcher stops trying rules once it takes a rewrite. The list rejects a broken rewrite even if the compiler can still find another way.
 
 - **Rewrites that never end** are an error, if the same rewrite happens again and again with the same constants.
+- **Rewrites that surely lead back to each other** are also found by `cycles`, for operations that nothing covers yet. [The harness](harnesses.md#the-state-of-a-run) refuses them at once. It is certain if the compiler comes to a rewrite a second time with the same operation, operands, constants and free registers, because it then does the same again. The names of new registers may differ. It is not certain if something failed or was given up before, if the operation grows each time, or if it takes more steps than the list follows.
 - **Rewrites that may end** are followed for 20 steps inside each other, and 40 for one question. After that the list could not decide. A required entry is then open, and its reason shows the chain of rewrites where it gave up. An optional entry is then `undecided`, with the same reason, and `vb generate` accepts the rules. The rule where it gave up also gets a warning. An example is an addition of a large constant that becomes many of small ones. So `vb generate` also refuses rules that are right but need more steps.
 
 If a rule changes an operand in the middle of a pseudo-instruction, the operand must be copied there without changing anything else. This is no entry, because programs in general do not need this copy. But `vb work-list` runs the same check as `vb check-rules` and `vb generate`, and says at the end why they [refuse](rules.md#what-the-tool-works-out-itself) the rules.
@@ -127,10 +128,14 @@ If there are only rules for some operands of an optional operation, such as rota
 The list names those that no rule can use, with the reason:
 
 - **It has an effect that the ISA specification does not describe.** The reason gives this effect, such as "it locks the memory bus between the load and the store".
-- **It needs two different registers for operands that it only reads.** LLVM cannot guarantee that. No known ISA has such an instruction.
+- **It has a list of registers as an operand,** as ARM's `LDM`. Rules cannot write one.
+- **It jumps, but not to a label,** such as a jump to a register. A rule can only jump to the label of its pattern. A call to a label is not in the list: a rule can use it, if the proof succeeds.
 - **It accesses memory, but the specification leaves this out** whatever registers a rule uses, because [a register that never changes](target-model.md#accesses-that-a-specification-leaves-out) is part of its encoding. No known ISA has such an instruction. If only some registers do this, rules can use it with others, and the list does not mention it.
 
-It also names those that rules can only use with care, because the manual leaves some cases undefined, such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
+It also names those that rules can only use with care:
+
+- **It needs two different registers for operands that it only reads.** LLVM cannot keep two values apart, because both can be the same one. So a rule can use it only with two fixed registers ([decision](decisions.md#rule-files-)). No known ISA has such an instruction.
+- **The manual leaves some cases undefined,** such as a division by 0 on OpenRISC. A rule must [avoid these cases](rules.md#what-the-tool-works-out-itself).
 
 `unusable` in `check.rs` gives the reasons of the first kind. If a rule uses such an instruction, the error has the same words.
 

@@ -51,6 +51,8 @@ rewrite sext8
 | `sp` | A register by its name in the ABI |
 | `@s` | The address of a symbol. The label, in `branch` |
 
+A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, symbol and label is a part: `(add $a #c)` has three. A larger pattern is refused.
+
 A rewrite can calculate constants, as in `#(c + 1)`.
 
 ### Operations
@@ -68,7 +70,7 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 
 | Operation | In gMIR | Result | Undefined |
 |---|---|---|---|
-| `(value #c)` | `G_CONSTANT` for a number, `(value #c)`. `G_GLOBAL_VALUE`, `G_BLOCK_ADDR`, `G_JUMP_TABLE` or `G_CONSTANT_POOL` for an address, `(value @s)`. | The number or address, in a register | |
+| `(value #c)`, `(value @s)` | `G_CONSTANT` for a number, `(value #c)`. `G_GLOBAL_VALUE`, `G_BLOCK_ADDR`, `G_JUMP_TABLE` or `G_CONSTANT_POOL` for an address, `(value @s)`. | The number, or the address of a symbol, in a register | |
 | `(copy $a)` | None. Register copies: `COPY`, and generic operations that change no bits, such as `G_INTTOPTR` | `$a`, in another register | |
 | `(add $a $b)` | `G_ADD`. Also `G_PTR_ADD`, and the addresses of stack objects as `(add sp #c)`. | The sum modulo 2^32 | |
 | `(sub $a $b)` | `G_SUB` | The difference modulo 2^32 | |
@@ -131,7 +133,7 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 | `(les $a $b)` | `G_ICMP` with `sle` | 1 if `$a` <= `$b`, signed, else 0 | |
 | `(gts $a $b)` | `G_ICMP` with `sgt` | 1 if `$a` > `$b`, signed, else 0 | |
 | `(ges $a $b)` | `G_ICMP` with `sge` | 1 if `$a` >= `$b`, signed, else 0 | |
-| `(select $c $a $b)` | `G_SELECT`. `$c` must be a comparison. A condition of another kind is compared with 0, by `ne`. | `$a` if the comparison `$c` is true, else `$b` | |
+| `(select $c $a $b)` | `G_SELECT`. A condition of another kind is compared with 0, by `ne`. | `$a` if the comparison `$c` is true, else `$b`. `$c` must be a comparison, such as `(eq $x $y)`. | |
 | `(load8u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with zeros | |
 | `(load8s $a)` | `G_SEXTLOAD` of 8 bits | The 8 bits in memory at the address `$a`, extended with copies of the highest bit | |
 | `(load16u $a)` | `G_ZEXTLOAD` or `G_LOAD` of 16 bits | The 16 bits in memory at the address `$a`, extended with zeros, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
@@ -140,7 +142,7 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 | `(store8 $a $b)` | `G_STORE` of 8 bits | No result. Writes the lowest 8 bits of `$b` to memory at the address `$a` | |
 | `(store16 $a $b)` | `G_STORE` of 16 bits | No result. Writes the lowest 16 bits of `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 2, if the ISA has `strict_alignment` |
 | `(store32 $a $b)` | `G_STORE` of 32 bits | No result. Writes `$b` to memory at the address `$a`, in the byte order of the ISA | Behavior, if the address is not a multiple of 4, if the ISA has `strict_alignment` |
-| `(branch $c @l)` | `G_BRCOND`. `$c` must be a comparison, as for `select`. | No result. Jumps to `@l` if the comparison `$c` is true, else goes on with the next instruction | |
+| `(branch $c @l)` | `G_BRCOND`. A condition of another kind is compared with 0, as for `select`. | No result. Jumps to `@l` if the comparison `$c` is true, else goes on with the next instruction. `$c` must be a comparison, as for `select`. | |
 
 The compiler also makes some of these operations itself. For example, stack frames use `add`, loads and stores, and `G_SEXT_INREG` with other sizes becomes `shl` and `shrs`.
 
@@ -158,7 +160,12 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |
 
-Numbers are 64 bits wide while they are calculated. Constants start sign-extended. An operand receives the result modulo 2^32.
+Numbers are signed and 64 bits wide while they are calculated. Constants start sign-extended, so the constant `0xffffffff` is -1. An operand receives the result modulo 2^32.
+
+- Only patterns write `#c`. Conditions and operands write `c`.
+- Operators, from the loosest: `||`, `&&`, comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`, which give 1 or 0), `|` and `^`, `&`, `<<` and `>>`, `+` and `-`, `*`, and then `-` and `~` before a number. Unlike in C, `&`, `|` and `^` bind more tightly than comparisons.
+- `>>` keeps the sign, so `c >> 16` can be negative. `zext(n, 16)` and `sext(n, 16)` keep the lowest 16 bits of `n`, and extend them with zeros or with copies of the highest one.
+- Another operand can follow a calculation with spaces, as in `imm=c & 0xffff ra=$a`.
 
 ### What the tool works out itself
 
@@ -171,6 +178,8 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
   - If two operands put different values in `r5`, as in `rd=$a -> r5 ra=$b -> r5`, write one of the results to a new value.
 
   `rd=r5 -> r5 ra=r5` is allowed, because all of them are the same value.
+- **Which fixed registers keep their value.** The instructions of a rule and the replacement of a `rewrite` can read the stack pointer, registers that the pattern names, and registers that the hardware never changes. Other code can change any other register in between, so a rule that reads one is refused. The PC is always refused, also if the pattern names it, because it has another value at each instruction ([decision](decisions.md#mistakes-found-by-a-review-of-main)).
+- **Words near the code.** A rule for `branch` cannot use `pool(...)`, because branches become instructions after these words have got their places. Use a register in the pattern, and load the constant or address in a rule of its own, for `(value #c)` or `(value @s)`.
 - **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.
 - **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. For multiplication, division and the special operations, LLVM needs a rule for any registers to keep the operation. Otherwise it expands it, calls a library function or cannot legalize it. This happens before rules are applied. A rewrite that introduces one of these operations needs a rule that fits the operands it supplies.
 
@@ -209,4 +218,4 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## Known gaps
 
 - The random tester uses only values in the stack pointer that it can have between two functions: aligned addresses, and where calls push the return address, as on Lanai, also addresses that are the pushed bytes below one, for half of the inputs. A rule may not rely on that, and the prover refuses one that does.
-- A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
+- A rule can use an instruction that needs two different registers for operands that it only reads only with two different fixed registers. LLVM cannot keep two values apart, because both can be the same one. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

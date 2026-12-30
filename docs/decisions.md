@@ -447,6 +447,8 @@ Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5
 
 **Whole numbers get the same time limit again,** after bits have used it up. So every rule that bits can prove stays proved, and a rule can take twice the limit. The documentation of `--seconds` says so (29 December 2026).
 
+**One test has a higher limit** (Q188, 30 December 2026): `whole_numbers_come_after_bits` gives 20 seconds instead of 2 to the parts where only whole numbers run, because it failed on a busy computer. The part where bits run first keeps 2 seconds, with a simpler rule. This is no general permission to raise limits: the next case is a question again.
+
 The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
 
 An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
@@ -568,7 +570,7 @@ Decided on 29 December 2026. Not built.
 
 ### The check at the end of each compilation
 
-Decided on 29 December 2026. Not built. A trial, whether the marks survive, comes before phase B. The check itself is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
+Decided on 29 December 2026. Not built. A trial showed that [the marks survive](#details-of-the-marks). The check is built beside phase B, and is [finished before the first full run](#order-of-the-work-and-long-tests).
 
 **When it runs:** as the last pass, after delay slots are filled. Only printing comes later. The window that it watches is small: LLVM's passes that change registers are already done when a rule is expanded. After that come the placement of blocks, words near the code, long jumps, conditional branches and delay slots.
 
@@ -592,7 +594,16 @@ It takes what each instruction reads and writes from tables that come from the I
 
 **Always switched on,** if it costs at most 2% of `llc`'s time. If it is more, the designer decides again. Only this protects users, because our tests cannot contain their programs. The cost is also given as a share of the whole time of `clang -O2`. An estimate is 1 to 2% of `llc`'s time, because passes that go through every instruction once need about that much.
 
-**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. The marks must survive when LLVM copies or moves an instruction, which needs a trial first. If they do not, it becomes a question again.
+**If a mark is lost,** the check cannot say anything about this rule. That is an internal error too, so that the safety net has no holes that nobody sees. LLVM keeps the marks when it copies or moves an instruction.
+
+#### Details of the marks
+
+Decided on 30 December 2026 (Q189 to Q192, passed on by vb-advisor). Not built. The trial for them is on the branch `trial-marks`. No mark was lost on toyshort, OpenRISC and ARM, and the compiled code stayed the same.
+
+- **Where the mark is:** in the "CFI type" of the instruction, a number that points into a table with the use, the rule and the position. LLVM uses this field only for calls, in a protection against attacks (KCFI). Our compiler does not support that: a program that asks for it gets a clear error, so a mark and a KCFI type never meet.
+- **Where LLVM merged equal code,** a rule can begin with its own instructions and continue with those of another use. The check follows each path and compares the instructions themselves. The table keeps those of each use, and the next one must be equal to the expected one, whatever its mark says. If this is much more work than expected, it becomes a question again. The check does not simply accept the same position of the same rule.
+- **If nothing is left of a rule,** the check accepts it, because LLVM's merging does this correctly. [The page about trust](trust.md) will say so. In addition, our tests compile some programs with this merging switched off (LLVM's `-enable-tail-merge=false`). There, a rule that is gone without a known reason is an error.
+- **LLVM's scheduler after register allocation stays off,** and a test makes sure of it. If a backend describes later how long instructions take, this becomes a question again, with the measured gain.
 
 **Before it is switched on:**
 
@@ -650,6 +661,8 @@ Decided on 29 December 2026, after an agent compared the assembly of about 780 s
 - **Options that Clang drops before our code sees them,** such as `-pg` and `-fstack-check`, are only documented. This is an approved exception, because Clang does the same for every target, and an error would need a change of `llvm/fixed.patch`.
 - **What Clang ignores with a warning** is documented, such as `-fstack-clash-protection`, unknown attributes and other calling conventions. `interrupt` is named separately and clearly: the function would destroy registers of the program that it interrupts. The documentation recommends `-Werror=unknown-attributes` for such code, and a test shows that this option gives an error.
 - **These may be ignored, with a reason in the documentation:** `-mno-red-zone`, `-mstack-probe-size`, `-mno-stack-arg-probe`, `-mrecip`, `-mrelax-all`, `-fforce-dwarf-frame` without debug information, and hints for loops and prefetching. The reviewer checks each reason against the documentation of Clang and LLVM. If one of them can change the result of a correct program, the designer is asked again.
+  - **Clang makes no vectors out of loops for our targets** (30 December 2026, Q193, passed on by vb-advisor). A loop with a hint that asks for vectors, such as `#pragma clang loop vectorize_width(4)`, is compiled as if the hint were not there. Before, such a hint could change how a sum of `float` values is rounded, or lead to an error. Vectors that a program writes itself still work. The generated code is compared before and after, because this can also affect programs without hints. If this turns out to be a lot of work, only the documentation is corrected: it says that the hint allows different rounding, and lists `vectorize_width` and `simdlen` as refused. `llvm/fixed.patch` does not change for it.
+- **Options after `-Xclang` are not checked,** and the documentation says so (30 December 2026, Q194, passed on by vb-advisor). They go around the checks of Clang's driver.
 - **`-fdenormal-fp-math` is an error for every value except `ieee`,** because LLVM's language reference then wants extremely small numbers to be treated as zero. The setting is checked where it reaches our code, so that it is also found if it comes from something else. The error says that denormal numbers are always kept.
 - **Tests** fail if a new version of LLVM changes any of these behaviors.
 - The documentation says that the list was made by hand and may be incomplete.
@@ -775,6 +788,7 @@ It comes before the content, never beside or after it:
   - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
   - **The option for details** is `--show-unseen-details` (the same question).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
+- **Git treats these files as binary files** (Q195, 30 December 2026). The line `**/unseen-isa/** binary` is in `.gitattributes` of both repositories, so `git grep`, `git diff`, `git show` and `git log -p` do not print their content. The rule for searches stays, because names of files and matches are still visible. The author and the reviewer use `--text`.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
 - **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
 - **No details** in titles and descriptions of pull requests, commit messages, [the progress log](progress.md) and messages between agents. They link to the file with the warning.
@@ -836,7 +850,7 @@ Compiling a program needs the parts that the LLM will supply. Until the prover e
   - A test shows that the prover's condition for a valid encoding includes the pairs, once units 1 and 2 are together.
   - After registers are allocated, `Rules.cpp` skips a rule whose registers would be equal and tries the next one. If none is left, that is an error.
   - Two branches count as opposites only if the same pairs must differ in both.
-  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own. With two different fixed registers, the rule is accepted, because these are always different. The work list then says "only with two fixed registers". The fixed registers of a rule never get LLVM's mark `renamable`, because `MachineCopyPropagation` may replace operands that have it (Q179, 29 December 2026; the work list and a test are not built).
+  - A rule is refused if its instruction needs two different registers for operands that it only reads, because both may be the same value and LLVM cannot keep them apart. The error says this and names the two operands. The output of the work list shows these instructions for each ISA with this reason, like those with [effects that the ISA does not describe](#prover). If an ISA needs such an instruction for a required entry, the designer looks again at the alternative: the generator copies one of the two into a register of its own. With two different fixed registers, the rule is accepted, because these are always different. The work list then says "only with two fixed registers". The fixed registers of a rule never get LLVM's mark `renamable`, because `MachineCopyPropagation` may replace operands that have it (Q179, 29 December 2026, built).
 
 ## Combining †
 
@@ -969,6 +983,7 @@ LLVM's `MachineCopyPropagation` runs after registers are chosen, and replaces ea
 
 - **The prover gives each operand that an instruction reads a register of its own, always with the right value.** They may still be the same one, so a rule must be right in both cases. This does not depend on how exactly LLVM's pass decides.
 - **A register that the rule names itself, such as `sp`, stays that register.** LLVM replaces only operands that are marked `renamable`.
+- **Corrected on 30 December 2026: today, LLVM replaces no operand this way in our compilers.** Their description does not set `AllowRegisterRenaming`, and LLVM then marks no operand as `renamable`. That was found after the decision. The decision stays, and is stricter than needed today: a proof does not depend on this setting. A test will notice if operands are marked.
 - **The random tester gets the same case,** by itself and not from the prover's code: the same value twice in one instruction, once in one register and once in two.
 - **[The test with every choice of registers](#the-random-tester-and-the-choice-of-registers) runs again** on the prover with this correction, and must find all four kinds of mistakes in the older versions.
 - The table in [the document of the prover](prover.md) gets this case. All hand-written rules are proved again, and any rule that is lost is named.
@@ -982,10 +997,11 @@ Three ways to prove a wrong rule were found on that day. The random tester accep
 - **For some of its inputs, the tester chooses new registers before each instruction,** and values that are equal may share one. Equal values are tried often. The tester has to refuse the wrong rules of all three kinds. How much slower it gets is measured first.
 - **The tester decides by itself which registers the compiler may choose.** It must not use the prover's code or its list of registers that are still needed. Otherwise it repeats the prover's mistakes, and finds none of this kind. Code that only runs an instruction with given registers may be shared.
 - **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all known mistakes in the prover as it was before the corrections (first three, and four since Q180). It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
+- **The complete test asks the prover about all wrong rules, but only about every tenth right one** (30 December 2026, passed on by vb-advisor). The same holds for its large variant. A right rule that the prover refuses does no harm if it is rare, a wrong rule that it accepts does. The short list and the sample stay as they are.
 
 ### Mistakes found by a review of main
 
-Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. Not built. First, a test must fail for each mistake.
+Decided on 29 December 2026, after two reviews of main (b9fe9d6) by another model, whose points the designer had checked by reading the code. The first three points and the one about fixed registers are built. The other two are not. First, a test must fail for each mistake.
 
 - **`pool(...)` is refused in branch rules,** with a clear error that says what to do instead: a rule of its own loads the constant. Conditional branches are expanded after the words near the code have got their places, so the constant itself would become the distance.
 - **Opposite branches differ only in the condition of the branch itself.** `RuleSelector::oppositeBranch` flips every comparison in the pattern today, so two rules that are true in the same cases can count as opposites.
@@ -1051,6 +1067,8 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
 - **A fixed table in the tool says which entries go to one agent together,** the same for all ISAs: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together. The highest number of entries in a group is a setting, and larger groups, such as arithmetic, are split. Claude proposes the number after measuring.
 - **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered, or after which the list can no longer decide it (`undecided`, only possible for optional entries; Q172, 29 December 2026). The answer then shows the chain of rewrites. The rules of one submission are judged together: what counts is the state after all of them. An entry that was undecided, open or broken before may be undecided afterwards. An agent that thinks that another one's rule is bad can report it.
+  - **A rewrite that surely leads back to itself is refused at once** (Q187, 30 December 2026), also while its entry is open, and the answer names the chain. An example is `(rotl $a #c)` to `(rotl $a #c)`. If several rules form the chain, the newly submitted one is refused, and the answer names the others, so that the agent can remove one of them instead. If it is not certain that a chain never ends, the rule is not refused for this reason. Before, such a rule was added while its entry was open, and later blocked a correct one.
+  - **The log counts all calls over a limit as one kind, `limit`** (Q186, 30 December 2026). The line also has the name of the limit as a value of its own, so that an analysis does not have to read it out of the text.
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
 
