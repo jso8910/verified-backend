@@ -19,28 +19,25 @@ use rules::Rule;
 
 pub use found::{Compared, Found, LIMIT, Undecided, Versions, find};
 
-use pattern::Pattern;
+use pattern::{Pattern, by_shape};
 
 /// Rules with one instruction for each pattern, in the order of the patterns. They
 /// are right for a few inputs, or could not be tried. Also says how many
-/// instructions with operands were tried.
-pub fn candidates(model: &TargetModel, patterns: &[Pattern]) -> (Vec<Vec<Rule>>, usize) {
+/// instructions with operands were tried. An error means that a question about the
+/// target has no answer.
+pub fn candidates(
+    model: &TargetModel,
+    patterns: &[Pattern],
+) -> Result<(Vec<Vec<Rule>>, usize), String> {
     let mut trials = trial::Trials::new(model);
     let mut found = vec![vec![]; patterns.len()];
     let mut count = 0;
-    let mut shapes = vec![];
-    for pattern in patterns {
-        if !shapes.contains(&pattern.shape) {
-            shapes.push(pattern.shape);
-        }
-    }
+    let shapes = by_shape(patterns);
     for form in 0..model.syntax.forms.len() {
-        for shape in &shapes {
-            let same = patterns.iter().enumerate();
-            let same: Vec<_> = same.filter(|(_, p)| p.shape == *shape).collect();
+        for (shape, same) in &shapes {
             let mut keep = |index: usize, rule| found[index].push(rule);
-            count += instructions::rules(model, form, *shape, &same, Some(&mut trials), &mut keep);
+            count += instructions::rules(model, form, *shape, same, Some(&mut trials), &mut keep)?;
         }
     }
-    (found, count)
+    Ok((found, count))
 }

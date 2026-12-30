@@ -70,10 +70,11 @@ impl Versions {
 /// Compares every instruction with every operation of the catalogue, and proves the
 /// matches. `limit` is for the solver and one candidate. Uses all processors.
 ///
-/// An error means that the prover or the random tester has a mistake.
+/// An error means that a question about the target has no answer, or that the prover or
+/// the random tester has a mistake.
 pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
     let patterns = patterns();
-    let (candidates, _) = candidates(model, &patterns);
+    let (candidates, _) = candidates(model, &patterns)?;
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
     let judged = judge(model, candidates, limit, threads)?;
 

@@ -16,7 +16,7 @@ use model::{
     TargetModel,
     conditions::{all, any, both, choose, either, negate},
     lost_access,
-    places::{is_multiple, number, same_number},
+    places::{is_multiple, number, same_number, selector},
     sequence::{Requirement, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rules::{
@@ -331,8 +331,7 @@ impl Filled<'_> {
 
     fn architectural(&self, register: ArchitecturalRegister) -> BitWord {
         let constant = self.question.model.abi.registers.constant(register);
-        let selector = BitWord::new(register.identifier.into(), register.identifier_width.into());
-        let known = self.example.registers.get(&selector).copied();
+        let known = self.example.registers.get(&selector(register)).copied();
         let width = register.width.into();
         match constant {
             Some(value) => BitWord::new(value.into(), width),

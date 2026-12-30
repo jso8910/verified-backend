@@ -125,7 +125,7 @@ fn comparisons_with_or_equal() {
     for isa in ["rv32im", "toymin", "toymixed"] {
         with_model(isa, |model, _| {
             let patterns = patterns();
-            let (mut candidates, _) = candidates(model, &patterns);
+            let (mut candidates, _) = candidates(model, &patterns).unwrap();
             for (pattern, form, condition) in [
                 ("(leu $a #c)", "SLTIU", Some("c != -1")),
                 ("(les $a #c)", "SLTI", None),
@@ -158,7 +158,7 @@ fn finds_the_instructions_of_hand_written_rules() {
     for (machine, _) in targets() {
         with_model(&machine.name, |model, _| {
             let patterns = patterns();
-            let (candidates, _) = candidates(model, &patterns);
+            let (candidates, _) = candidates(model, &patterns).unwrap();
             let numbered = patterns.iter().enumerate();
             let indexes: BTreeMap<_, _> = numbered.map(|(i, p)| (p.node.text(model), i)).collect();
             let mut compared = 0;
@@ -218,7 +218,7 @@ fn found_rules_are_those_that_programs_use() {
     ] {
         with_model(isa, |model, _| {
             let patterns = patterns();
-            let (candidates, _) = candidates(model, &patterns);
+            let (candidates, _) = candidates(model, &patterns).unwrap();
             for name in names {
                 let rules = hand_written(model).rules.into_iter();
                 let mut rules = rules.filter(|rule| rule.name == *name);

@@ -1014,7 +1014,10 @@ impl WorkList {
         warnings.extend(undecided);
         let forms = model.syntax.forms.iter().enumerate();
         let instructions = forms.filter_map(|(index, form)| {
-            let reason = unusable(model, index);
+            let reason = match unusable(model, index) {
+                Ok(reason) => reason,
+                Err(error) => return Some(Err(format!("{}: {error}", form.form.name))),
+            };
             let pairs = form.distinct.iter();
             let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));
             let mut care = Vec::from_iter(care.next());
@@ -1026,17 +1029,17 @@ impl WorkList {
                     cases.join(", or if ")
                 ));
             }
-            Some(Instruction {
+            Some(Ok(Instruction {
                 name: form.form.name.clone(),
                 is_usable: reason.is_none(),
                 reason: reason.or((!care.is_empty()).then(|| care.join(". Also, ")))?,
-            })
+            }))
         });
         Ok(Self {
             isa: model.machine.name.clone(),
             entries,
             warnings,
-            instructions: instructions.collect(),
+            instructions: instructions.collect::<Result<_, String>>()?,
             refused: None,
         })
     }
