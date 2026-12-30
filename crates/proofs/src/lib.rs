@@ -231,18 +231,19 @@ pub fn prove(
             continue;
         }
         let decision = prover::decide(model, rule, None, limit);
+        let answer = Answer::new(&decision).map_err(|error| format!("{}: {error}", rule.name))?;
+        let stored = known.filter(|_| is_current).map(|known| known.answer);
         let entry = Entry {
             name: rule.name.clone(),
             hash,
-            answer: Answer::new(&decision).map_err(|error| format!("{}: {error}", rule.name))?,
+            answer: Answer::kept(stored, answer),
             origin: known.map_or(origin, |known| &known.origin).clone(),
         };
-        let stored = known.filter(|_| is_current).map(|known| known.answer);
         report(Proved {
             rule,
             decision: Some(decision),
             entry: &entry,
-            contradicts: stored.filter(|stored| stored.contradicts(entry.answer)),
+            contradicts: stored.filter(|stored| stored.contradicts(answer)),
         });
         entries.push(entry);
     }

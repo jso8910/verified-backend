@@ -135,6 +135,16 @@ impl Answer {
             _ => false,
         }
     }
+
+    /// Which answer the file keeps if a rule was proved again. `_stored` was there before,
+    /// if it was for exactly the same question.
+    ///
+    /// **Open, not decided (Q214):** what stays if the two contradict each other. Today,
+    /// the new one always replaces the old one, so the next `vb prove` no longer finds the
+    /// contradiction.
+    pub(crate) fn kept(_stored: Option<Self>, new: Self) -> Self {
+        new
+    }
 }
 
 const METHODS: [(Method, &str); 2] = [
@@ -309,5 +319,64 @@ fn read_origin(word: &str) -> Result<Origin, String> {
         Some(("search", run)) if is_run(run) => Ok(Origin::Search(run.into())),
         Some(("llm", run)) if is_run(run) => Ok(Origin::Llm(run.into())),
         _ => Err(format!("`{word}` is no origin of a rule")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn proved(stack_pointer: Option<StackPointer>) -> Answer {
+        Answer::Proved {
+            method: Method::Bits,
+            stack_pointer,
+        }
+    }
+
+    const ALL: [Answer; 8] = [
+        proved(None),
+        proved(Some(StackPointer::May)),
+        proved(Some(StackPointer::MustNot)),
+        proved(Some(StackPointer::Unknown)),
+        Answer::Wrong,
+        Answer::Unknown,
+        Answer::Unsupported,
+        Answer::Error,
+    ];
+
+    /// Each other pair is compatible, because one of the two is only a missing answer.
+    #[test]
+    fn only_two_answers_contradict_each_other() {
+        let [none, may, must_not, no_answer, wrong, ..] = ALL;
+        let pairs = [
+            (none, wrong),
+            (may, wrong),
+            (must_not, wrong),
+            (no_answer, wrong),
+            (may, must_not),
+        ];
+        for a in ALL {
+            for b in ALL {
+                let expected = pairs.contains(&(a, b)) || pairs.contains(&(b, a));
+                assert_eq!(a.contradicts(b), expected, "{a:?}, then {b:?}");
+            }
+        }
+        // The way does not matter.
+        let whole_numbers = Answer::Proved {
+            method: Method::WholeNumbers,
+            stack_pointer: Some(StackPointer::May),
+        };
+        assert!(must_not.contradicts(whole_numbers) && !may.contradicts(whole_numbers));
+    }
+
+    /// This is what happens today, and not a decision (Q214).
+    #[test]
+    fn the_new_answer_is_kept() {
+        for new in ALL {
+            assert_eq!(Answer::kept(None, new), new);
+            for stored in ALL {
+                assert_eq!(Answer::kept(Some(stored), new), new);
+            }
+        }
     }
 }
