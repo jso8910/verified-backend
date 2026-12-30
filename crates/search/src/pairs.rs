@@ -857,11 +857,11 @@ impl Walk<'_, '_> {
             samples = rest;
             count = LANES;
         }
+        // Also if the group agrees with another pattern: nobody else says that nothing is
+        // known about these.
+        self.not_compared |= left & !compared;
         match left & compared {
-            0 if left != 0 => {
-                self.never_applied += tree.groups[group].1.len();
-                self.not_compared |= left;
-            }
+            0 if left != 0 => self.never_applied += tree.groups[group].1.len(),
             0 => {}
             same => self.found.push((group, same)),
         }
@@ -1623,6 +1623,78 @@ mod tests {
             assert!(isa == "toymin" || kept < count);
             assert_eq!(search(2).candidates, all, "{isa}");
         }
+    }
+
+    /// A pair can be right for one pattern, while it applies to no constant for which the
+    /// other one has a result: `add` with the upper part of a constant, and a shift.
+    #[test]
+    fn names_a_pattern_that_was_not_compared_beside_one_that_was() {
+        let mut targets = cli::targets().into_iter();
+        let (machine, abi) = targets.find(|(m, _)| m.name == "toymin").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let mut both = patterns();
+        both.retain(|p| ["(add $a #c)", "(shl $a #c)"].contains(&&*p.node.text(&model)));
+        let is_shift = both.iter().position(|pattern| pattern.has_distance);
+        let is_shift: Patterns = 1 << is_shift.unwrap();
+        let both: Vec<_> = both.iter().enumerate().collect();
+        assert_eq!(both.len(), 2);
+        let shape = both[0].1.shape;
+        let samples = samples(shape);
+        let wanted = samples.iter().map(|s| Wanted::new(&model, &both, s));
+        let wanted: Vec<_> = wanted.collect();
+        let filled = |position| {
+            let forms = 0..model.syntax.forms.len();
+            let all = forms.filter_map(|form| {
+                let does = kind(&model, form, position).unwrap();
+                Filled::new(&model, &semantics, (form, does), shape, position, &samples).unwrap()
+            });
+            all.collect::<Vec<_>>()
+        };
+        let firsts = filled(Position::FirstOfTwo);
+        let between = Reads {
+            values: Name::Between(0).bit(),
+            registers: vec![],
+        };
+        let trees = trees(&model, &samples, &firsts, &between, &mut BTreeSet::new());
+        let mut runner = Runner::new(&model, &samples);
+        let mut is_named = false;
+        for second in &filled(Position::SecondOfTwo) {
+            for choice in 0..second.count() {
+                let chosen = second.chosen(choice);
+                let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
+                let is_read = names_between(uses) == names_between(between.values);
+                if !is_read || !has_result(shape, &chosen) {
+                    continue;
+                }
+                for tree in trees.values() {
+                    for group in 0..tree.groups.len() {
+                        let mut ready = runner.ready(second, choice, &[]).unwrap();
+                        let applies = ready.applies();
+                        let mut walk = Walk {
+                            model: &model,
+                            kind: shape.kind,
+                            ready,
+                            applies: &applies,
+                            wanted: &wanted,
+                            tree,
+                            runs: 0,
+                            never_applied: 0,
+                            not_compared: 0,
+                            found: vec![],
+                        };
+                        walk.row(group, 0, 0b11, 0);
+                        let add_is_found =
+                            walk.found.iter().any(|(_, same)| *same == !is_shift & 0b11);
+                        is_named |= add_is_found && walk.not_compared == is_shift;
+                    }
+                }
+                if is_named {
+                    return;
+                }
+            }
+        }
+        panic!("no pair is right for one and was not compared with the other");
     }
 
     /// The first rule applies to very few constants, and agrees with the pattern for the
