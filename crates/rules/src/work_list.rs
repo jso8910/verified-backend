@@ -1189,7 +1189,11 @@ mod tests {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let rules = RuleSet::parse(&model, text).unwrap();
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            // All of them write it once, if at all.
+            rule.moves_sp = Some(true);
+        }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();

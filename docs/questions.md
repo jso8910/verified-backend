@@ -8,26 +8,23 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 ## Waiting for an answer
 
-### Q178. What happens with calls of `setjmp`?
+### Q196. How many operations with swappable operands may a pattern have?
 
-**What waits:** the merge of #38 with the clear errors, from about 23:00 on 29 December 2026.
+Nothing waits for this. It belongs to the later corrections after the review of main, and it should be decided before the first full run with an LLM.
 
-**Today, some of these programs are silently wrong, also on main.** A review found it on 29 December. If a function calls `setjmp` of a C library, a value that is still needed after `longjmp` can share its place on the stack with another one, and is then destroyed. In the reviewer's program for RV32IM, only 9 of 24 values are right at `-O1` and `-O2`, and all 24 at `-O0`. LLVM's own compiler for RISC-V gives all 24 at every level.
+For an operation such as `add`, the compiler tries both orders of the operands. With several in one pattern, it tries all combinations, so each one more doubles the work. The rule check allows up to 32 nodes in a pattern, and does not limit these operations. An agent measured the compiler for toyshort at `-O0` (30 December 2026), for each place in a program that has the rule's shape:
 
-**The cause is checked in LLVM's source:** passes such as `StackSlotColoring` leave such functions alone, but only if a mark is set (`setExposesReturnsTwice`). SelectionDAG sets it, and GlobalISel, which we use, does not. LLVM corrected this on its main branch on 24 November 2026, with one line ([#240861](https://github.com/llvm/llvm-project/pull/240861)). Our version does not have it, and neither have 23.1.8, 23.1.9 and the branch `release/23.x`.
+| Such operations in the pattern | Combinations | Time |
+|---|---|---|
+| 8 | 256 | about 0.3 ms |
+| 10 | 1,024 | about 1 ms |
+| 12 | 4,096 | about 4 ms |
+| 15 | 32,768 | about 42 ms |
 
-Clang already refuses `__builtin_setjmp` and `__builtin_longjmp`. This question is only about ordinary calls.
+The coordinator counted them in all our hand-written rules: none has more than 2.
 
-- **a. Set the mark, as LLVM does now, in our own code (recommended).** It is one line in the class that we have around LLVM's `IRTranslator`, and `llvm/fixed.patch` does not change. The tests get programs with `setjmp` that keep many values, at every level. One similar mistake is still open in LLVM ([#235647](https://github.com/llvm/llvm-project/issues/235647)): a pass can merge two places on the stack that belong to different branches after `setjmp`. We list it in [what is not supported](unsupported.md), and check whether our compilers have it too.
-- **b. A clear error for every call of a function that returns twice.** This is certain to be right. But programs that use `setjmp`, such as interpreters and some error handling, do not compile then.
+- **a) No limit.** A rule with 15 such operations can make the compiler slow. An LLM could write one without noticing.
+- **b) At most 10. Recommended.** The rule check refuses more, and says why. At 10, all combinations take about 1 ms.
+- **c) Try the orders at each operation by itself,** so that the work no longer doubles. That changes the code that matches rules in the compiler, and its copy in the tool.
 
-### Q179. May a rule use an instruction that only reads two operands that must differ, if both are fixed registers?
-
-**What waits:** nothing.
-
-[Decided](decisions.md#rule-files-): a rule is refused if its instruction needs two different registers for operands that it only reads, "because both may be the same value and LLVM cannot keep them apart". The code refuses it only if at least one of the two is a register that the compiler chooses (`check_distinct` in `crates/rules/src/check.rs`). With two different fixed registers, such as `r3` and `r4`, it accepts the rule. The work list says that no rule can use the instruction at all. Codex found this difference on 29 December 2026.
-
-- **a. Accept it, as the code does (recommended).** The reason of the decision does not hold there: two different fixed registers are always different. The work list then says "only with two fixed registers" instead of "no rule can use it".
-- **b. Refuse it too.** This is the decision word for word, and the work list stays as it is.
-
-The next one is Q180.
+The next one is Q197.

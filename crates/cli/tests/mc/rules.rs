@@ -1,13 +1,16 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, time::Duration};
 
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
-use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants, select::operand_value};
+use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
-use crate::tools::{Tools, decode};
+use crate::{
+    rule_queries::{Queries, expected_line},
+    tools::{Tools, decode},
+};
 
 const RANDOM_PER_RULE: usize = 200;
 
@@ -17,7 +20,8 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
         .join(format!("../../tests/unproved-rules/{isa}.rules"));
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let set = RuleSet::parse(model, &text).expect("valid rule file");
+    let mut set = RuleSet::parse(model, &text).expect("valid rule file");
+    prover::mark(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
     match only_required() {
         true => set.only_required(model).expect("complete rules"),
         false => set,
@@ -45,8 +49,13 @@ pub fn prefer_flags(isa: &str, model: &TargetModel) -> Vec<(Rule, String)> {
 }
 
 /// How often the code has the instructions of a rule one after the other, with
-/// its constants.
-pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
+/// these values of the pattern's constants.
+pub fn count_uses(
+    model: &TargetModel,
+    rule: &Rule,
+    constants: &Constants,
+    mut code: &[u8],
+) -> usize {
     let mut instructions = vec![];
     while !code.is_empty() {
         let decoded = decode(model, code);
@@ -63,7 +72,7 @@ pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
         let mut operands = step.operands.iter().zip(&found.operands);
         found.form == step.form
             && operands.all(|(operand, found)| match operand {
-                Operand::Number(number) => number.evaluate(&Constants::new()) == Ok(*found),
+                Operand::Number(number) => number.evaluate(constants) == Ok(*found),
                 _ => true,
             })
     };
@@ -75,86 +84,24 @@ pub fn count_uses(model: &TargetModel, rule: &Rule, mut code: &[u8]) -> usize {
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    let unreachable_ll =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/unreachable.ll");
     let set = read(isa, model);
-
     let borders = border_constants();
     let mut rng = StdRng::seed_from_u64(15);
-    let mut queries = String::new();
-    let mut expected = vec![];
-    let mut applied_count = 0usize;
+    let mut queries = Queries::default();
 
     for rule in &set.rules {
         let const_names = pattern_constants(rule);
         let tuples = constant_tuples(const_names.len(), &borders, &mut rng);
         for values in tuples {
-            write!(queries, "{}", rule.name).unwrap();
-            for &v in &values {
-                write!(queries, " {v}").unwrap();
-            }
-            queries.push('\n');
-
             let constants: Constants = const_names
                 .iter()
                 .cloned()
                 .zip(values.iter().copied())
                 .collect();
-            let applies = rule
-                .applies(model, &constants)
-                .unwrap_or_else(|e| panic!("{}: {e}", rule.name));
-            if !applies {
-                expected.push("0".to_string());
-                continue;
-            }
-            applied_count += 1;
-            let mut line = String::from("1");
-            for step in rule.steps() {
-                for (op_idx, operand) in step.operands.iter().enumerate() {
-                    if !matches!(operand, Operand::Number(_) | Operand::Named(_)) {
-                        continue;
-                    }
-                    let val = operand_value(model, step.form, op_idx, operand, &constants)
-                        .unwrap_or_else(|e| panic!("{}: {e}", rule.name))
-                        .unwrap_or_else(|| {
-                            panic!("{}: applied rule missing operand value", rule.name)
-                        });
-                    write!(line, " {val}").unwrap();
-                }
-            }
-            expected.push(line);
+            queries.add(&rule.name, &values, expected_line(model, rule, &constants));
         }
     }
-
-    let query_file = tools.write("eval-rules.txt", &queries);
-    let flag = format!(
-        "-{}-test-rules={}",
-        model.names.triple,
-        query_file.display()
-    );
-    let run = tools.llc(&[&flag, "-o", "-"], &unreachable_ll);
-    run.succeeded();
-
-    let actual: Vec<&str> = run.output.lines().collect();
-    assert_eq!(
-        actual.len(),
-        expected.len(),
-        "line count mismatch between Rules.cpp and crates/rules"
-    );
-    let query_lines: Vec<&str> = queries.lines().collect();
-    for (idx, (&got, want)) in actual.iter().zip(&expected).enumerate() {
-        assert_eq!(
-            got,
-            want,
-            "mismatch on query {}: `{}`",
-            idx + 1,
-            query_lines[idx]
-        );
-    }
-    println!(
-        "{} rule evaluations matched crates/rules ({applied_count} applied)",
-        expected.len()
-    );
+    queries.check(model, tools, "eval-rules.txt");
 }
 
 /// Pattern constant names in `Node::visit` pre-order.

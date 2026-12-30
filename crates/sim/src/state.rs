@@ -7,7 +7,7 @@ use std::{
 use isa_spec::{
     bit::Bit,
     evaluator::{Fault, ReadState, State as WriteState},
-    isa_specification::ArchitecturalRegister,
+    isa_specification::{ArchitecturalRegister, ISA},
     semantic_matching::BitWord,
 };
 use rand::{prelude::*, rngs::StdRng};
@@ -15,7 +15,7 @@ use rand::{prelude::*, rngs::StdRng};
 use crate::{Device, Program, load::Region};
 
 pub struct State<'a> {
-    program: &'a Program,
+    program: &'a Program<'a>,
     /// Indexed by identifier.
     registers: Vec<Option<BitWord>>,
     regions: Vec<Region>,
@@ -31,26 +31,28 @@ pub struct State<'a> {
     pub accesses: Option<RefCell<BTreeSet<(u64, u32, u16)>>>,
 }
 
+/// Fills the stack, and returns the registers by identifier. Both get arbitrary
+/// values that are the same in every run, so that a program which reads them too
+/// early is likely to fail.
+pub fn first_values(isa: &ISA, stack: &mut [u8]) -> Vec<Option<BitWord>> {
+    let mut rng = StdRng::seed_from_u64(0);
+    let mut registers = vec![];
+    for register in isa.registers.iter().chain([&isa.pc]) {
+        let index = usize::from(register.identifier);
+        registers.resize(registers.len().max(index + 1), None);
+        let value = rng.random::<u128>() >> (128 - u32::from(register.width));
+        registers[index] = Some(BitWord::new(value, register.width.into()));
+    }
+    rng.fill(stack);
+    registers
+}
+
 impl<'a> State<'a> {
-    /// Registers and the stack hold arbitrary values that are the same in every
-    /// run, so that a program which reads them too early is likely to fail.
     pub fn new(program: &'a Program) -> Self {
-        let mut rng = StdRng::seed_from_u64(0);
-        let mut registers = vec![];
-        let isa = &program.machine.isa;
-        for register in isa.registers.iter().chain([&isa.pc]) {
-            let index = usize::from(register.identifier);
-            registers.resize(registers.len().max(index + 1), None);
-            let value = rng.random::<u128>() >> (128 - u32::from(register.width));
-            registers[index] = Some(BitWord::new(value, register.width.into()));
-        }
-        let mut regions = program.regions.clone();
-        let stack = regions.last_mut().expect("the stack is the last region");
-        rng.fill(&mut stack.data[..]);
         Self {
             program,
-            registers,
-            regions,
+            registers: program.registers.clone(),
+            regions: program.regions.clone(),
             output: vec![],
             executed: HashSet::new(),
             cycles: 0,
@@ -82,6 +84,13 @@ impl<'a> State<'a> {
     pub fn bytes_at(&self, address: u32) -> &[u8] {
         let region = self.region(address.into());
         region.map_or(&[], |(region, offset)| &region.data[offset..])
+    }
+
+    /// The stack and its first address.
+    pub fn stack(&mut self) -> (u32, &mut [u8]) {
+        let stack = self.regions.last_mut();
+        let stack = stack.expect("the stack is the last region");
+        (stack.start as u32, &mut stack.data)
     }
 
     fn region(&self, address: u128) -> Option<(&Region, usize)> {

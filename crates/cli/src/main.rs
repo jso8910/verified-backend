@@ -28,6 +28,7 @@ use model::{QUESTION_LIMIT, TargetModel};
 use prover::{Answer, Decision};
 use rules::{
     RuleSet,
+    stack_pointer::is_open,
     test::{Failure, test},
     work_list::{Entry, State, WorkList},
 };
@@ -39,6 +40,9 @@ const USAGE: &str = "usage: vb list\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
     all of them also with --question-seconds <limit>";
+
+/// For each rule, to find out whether its result may be in the stack pointer.
+const STACK_POINTER_LIMIT: Duration = Duration::from_secs(60);
 
 pub fn main() -> std::process::ExitCode {
     unseen::run(unseen::TARGETS, dispatch)
@@ -157,7 +161,8 @@ fn print_work_list(
 ) -> Result<()> {
     scope.with_model(isa, question_limit, |model, _| {
         let text = read(file)?;
-        let list = RuleSet::parse(model, &text).and_then(|rules| {
+        let list = RuleSet::parse(model, &text).and_then(|mut rules| {
+            prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
             let mut list = WorkList::new(model, &rules)?;
             list.refused = emit::check_rules(model, &rules).err();
             Ok(list)
@@ -201,6 +206,7 @@ fn read_rules(
     let file = path.display().to_string();
     let explain = |error| anyhow!("{file}: {error}");
     let mut rules = RuleSet::parse(model, &read(&file)?).map_err(explain)?;
+    prover::mark(model, &mut rules, STACK_POINTER_LIMIT).map_err(explain)?;
     let mut list = WorkList::new(model, &rules).map_err(explain)?;
     let missing = missing(&list);
     if !missing.is_empty() {
@@ -242,7 +248,10 @@ fn missing(list: &WorkList) -> Vec<String> {
 /// names the rule that skipped the most inputs, so that nobody mistakes a rule that
 /// was hardly tested for one that passed easily.
 fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
-    let set = RuleSet::parse(model, text)?;
+    let mut set = RuleSet::parse(model, text)?;
+    let open = set.rules.iter().map(|rule| is_open(model, rule));
+    let open: Vec<_> = open.collect::<Result<_, _>>()?;
+    prover::mark(model, &mut set, STACK_POINTER_LIMIT)?;
     let mut problems = vec![];
     let mut passed = vec![];
     for rule in &set.rules {
@@ -267,6 +276,15 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     if let Some((inputs, name)) = passed.iter().max_by_key(|(inputs, _)| inputs.skipped()) {
         println!("Most inputs skipped: {name}, {inputs}");
     }
+    let marked = set.rules.iter().zip(open);
+    let never = marked.filter(|(rule, is_open)| *is_open && rule.moves_sp == Some(false));
+    let never: Vec<_> = never.map(|(rule, _)| &*rule.name).collect();
+    if !never.is_empty() {
+        println!(
+            "The compiler never puts these results in the stack pointer: {}",
+            never.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -274,6 +292,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
 fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String> {
     let set = RuleSet::parse(model, text)?;
     let mut counts = [0; 5];
+    let mut undecided = 0;
     for rule in &set.rules {
         let start = Instant::now();
         let answer = prover::decide(model, rule, limit);
@@ -287,6 +306,19 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
             }
             _ => String::new(),
         };
+        let stack_pointer = answer.as_ref().ok();
+        let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
+        let stack_pointer = match stack_pointer {
+            None => String::new(),
+            Some(Answer::Proved) => "\n  its result may be in the stack pointer".into(),
+            Some(Answer::Wrong(reason) | Answer::Unsupported(reason)) => {
+                format!("\n  its result is never put in the stack pointer: {reason}")
+            }
+            Some(Answer::Unknown(reason)) => {
+                undecided += 1;
+                format!("\n  not known whether its result may be in the stack pointer: {reason}")
+            }
+        };
         let (kind, answer) = match answer.map(|decision| decision.answer) {
             Ok(Answer::Proved) => (0, "proved".into()),
             Ok(Answer::Wrong(example)) => (1, format!("wrong: {example}")),
@@ -296,13 +328,23 @@ fn prove(model: &TargetModel, text: &str, limit: Duration) -> Result<(), String>
         };
         counts[kind] += 1;
         let time = start.elapsed().as_secs_f64();
-        println!("{} ({time:.2} s): {answer}{untested}", rule.name);
+        println!(
+            "{} ({time:.2} s): {answer}{untested}{stack_pointer}",
+            rule.name
+        );
     }
     let [proved, wrong, unknown, unsupported, errors] = counts;
     let summary = format!(
         "{proved} proved, {wrong} wrong, {unknown} unknown, {unsupported} unsupported, \
          {errors} errors, with a limit of {limit:?} for the solver and each rule"
     );
+    if undecided > 0 {
+        // `vb generate` would stop at these rules.
+        return Err(format!(
+            "{summary}. For {undecided} of them, it is not known whether the result may be in the \
+             stack pointer"
+        ));
+    }
     if proved < set.rules.len() {
         return Err(summary);
     }
