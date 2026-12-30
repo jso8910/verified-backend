@@ -31,6 +31,7 @@
 namespace llvm {
 class MachineMemOperand;
 class MCInstrDesc;
+class TargetInstrInfo;
 } // namespace llvm
 
 namespace llvm::@ID@ {
@@ -252,7 +253,7 @@ public:
   static bool covers(RuleOp Op);
 
   /// The branch with the opposite condition that can have these operands, or 0.
-  static unsigned oppositeBranch(unsigned Opcode,
+  static unsigned oppositeBranch(const TargetInstrInfo &TII, unsigned Opcode,
                                  ArrayRef<MachineOperand> Operands);
 
   /// Whether a branch can go this far from its start.

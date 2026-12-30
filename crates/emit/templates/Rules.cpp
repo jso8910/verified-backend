@@ -754,25 +754,25 @@ static const Rule *ruleOf(unsigned Opcode) {
   return R == std::end(Rules) ? nullptr : R;
 }
 
-unsigned RuleSelector::oppositeBranch(unsigned Opcode,
+unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
+                                      unsigned Opcode,
                                       ArrayRef<MachineOperand> Operands) {
   const Rule &R = *ruleOf(Opcode);
-  // The root is the branch, and its first operand is the comparison.
+  // The root is the branch, and its first operand is the condition. A comparison
+  // inside the condition stays the same.
+  const PatternNode &Condition = R.Pattern[R.Pattern[0].FirstChild];
   auto IsOpposite = [&](const Rule &Other) {
     return equal(R.Pattern, Other.Pattern,
                  [&](const PatternNode &A, const PatternNode &B) {
-                   bool IsComparison =
-                       A.Kind == PatternNode::Operation && isComparison(A.Op);
                    return A.Kind == B.Kind && A.FirstChild == B.FirstChild &&
                           A.NumChildren == B.NumChildren &&
                           A.Index == B.Index && A.Value == B.Value &&
-                          B.Op == (IsComparison ? infoOf(A.Op).Opposite : A.Op);
+                          B.Op == (&A == &Condition ? infoOf(A.Op).Opposite
+                                                    : A.Op);
                  });
   };
-  const TargetInstrInfo &TII =
-      *Operands[0].getParent()->getMF()->getSubtarget().getInstrInfo();
-  unsigned FirstConstant =
-      TII.get(Opcode).getNumDefs() + R.NumPatternRegisters;
+  const MCInstrDesc &Old = TII.get(Opcode);
+  unsigned FirstConstant = Old.getNumDefs() + R.NumPatternRegisters;
   SmallVector<int64_t, 2> Constants;
   for (const MachineOperand &Operand :
        Operands.slice(FirstConstant, R.NumConstants))
@@ -782,13 +782,22 @@ unsigned RuleSelector::oppositeBranch(unsigned Opcode,
     const Rule &Other = Rules[Index];
     if (Other.IsRewrite || !IsOpposite(Other) || !applies(Other, Constants))
       continue;
-    const MCInstrDesc &Desc = TII.get(Other.PseudoOpcode);
-    // Both use their operands in the same way.
+    const MCInstrDesc &New = TII.get(Other.PseudoOpcode);
+    // Both use their operands in the same way, and LLVM does not expect that
+    // another register changes.
     bool Fits = Other.PseudoOperands == R.PseudoOperands &&
-                Desc.getNumDefs() == TII.get(Opcode).getNumDefs();
-    for (unsigned I = 0; Fits && I < FirstConstant; ++I)
-      Fits = Desc.getOperandConstraint(I, MCOI::TIED_TO) ==
-             TII.get(Opcode).getOperandConstraint(I, MCOI::TIED_TO);
+                New.getNumDefs() == Old.getNumDefs() &&
+                all_of(Other.Changes, [&](MCPhysReg Reg) {
+                  return is_contained(R.Changes, Reg);
+                });
+    for (unsigned I = 0; Fits && I < FirstConstant; ++I) {
+      Fits = New.getOperandConstraint(I, MCOI::TIED_TO) ==
+             Old.getOperandConstraint(I, MCOI::TIED_TO);
+      // LLVM chooses a virtual register later, and does not look again at which
+      // ones the new instruction can name.
+      if (Operands[I].getReg().isVirtual())
+        Fits &= TII.getRegClass(New, I)->hasSubClassEq(TII.getRegClass(Old, I));
+    }
     SmallVector<Register, 8> Slots;
     for (auto [Slot, Operand] : enumerate(Other.PseudoOperands)) {
       Slots.push_back(Operands[Operand].getReg());

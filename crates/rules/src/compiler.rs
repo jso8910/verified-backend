@@ -722,7 +722,8 @@ impl<'a> Compiler<'a> {
     }
 
     /// Whether `RuleSelector::oppositeBranch` can take the rule. It does when LLVM
-    /// turns around a branch that another rule selected.
+    /// turns around a branch that another rule selected. This leaves out its
+    /// conditions on registers, so it is only good enough for a warning.
     fn can_reverse(&self, index: usize) -> Result<bool, String> {
         let is_select = |rule: &Prepared| matches!(rule.rule.action, Action::Select(_));
         let (tree, Some(path)) = self.own_program(index)? else {
