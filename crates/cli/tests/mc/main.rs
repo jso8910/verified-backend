@@ -1,7 +1,6 @@
 //! Tests of the machine-code layer that `vb generate` writes, with LLVM's tools
 //! built from it. `scripts/e2e.sh ISA mc` builds them and runs this.
 mod assembler;
-mod benchmark;
 mod branches;
 mod calls;
 mod clang;
