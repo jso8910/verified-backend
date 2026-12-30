@@ -1358,9 +1358,16 @@ impl Selector<'_> {
                 ));
             }
         }
-        let tree = replacement_of(replacement, found)?;
         self.rewrites.push((index, found.constants.clone()));
-        let mut outcome = self.select(&tree, result, state)?;
+        let (shared, failed) = self.share_values(index, replacement, found, state)?;
+        let mut outcome = Outcome {
+            done: vec![],
+            failed,
+        };
+        for (state, found) in shared {
+            let tree = replacement_of(replacement, &found)?;
+            outcome.extend(self.select(&tree, result, state)?);
+        }
         self.rewrites.pop();
         // Another branch or comparison can hide that a rewrite does not work. It is
         // a mistake all the same.
@@ -1369,6 +1376,46 @@ impl Selector<'_> {
             self.fail(std::mem::take(&mut outcome.failed));
         }
         Ok(outcome)
+    }
+
+    /// `RuleSelector::shareValues`: a value that the replacement uses more than once
+    /// is calculated first, in a register of its own. Also returns where this fails.
+    fn share_values(
+        &mut self,
+        index: usize,
+        replacement: &Node,
+        found: &Match,
+        state: State,
+    ) -> Result<(Vec<(State, Match)>, Vec<State>), String> {
+        let slots = &self.compiler.rules[index].slots;
+        let (mut cases, mut failed) = (vec![(state, found.clone())], vec![]);
+        for name in &slots.names[..slots.inputs] {
+            let mut uses = 0;
+            replacement.visit(&mut |node| {
+                uses += usize::from(matches!(node, Node::Register(used) if used == name));
+            });
+            let value = &found.values[name];
+            if uses < 2 || !matches!(**value, Tree::Operation(..)) {
+                continue;
+            }
+            let mut next = vec![];
+            for (mut state, found) in cases {
+                let Some(register) = self.new_register(&mut state) else {
+                    failed.push(state);
+                    continue;
+                };
+                let outcome = self.select(value, Some(register), state)?;
+                failed.extend(outcome.failed);
+                next.extend(outcome.done.into_iter().map(|state| {
+                    let mut found = found.clone();
+                    let register = Rc::new(Tree::Value(register));
+                    found.values.insert(name.clone(), register);
+                    (state, found)
+                }));
+            }
+            cases = next;
+        }
+        Ok((cases, failed))
     }
 }
 

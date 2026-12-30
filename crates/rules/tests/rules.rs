@@ -1106,6 +1106,34 @@ fn rules_serve_swapped_comparisons() {
     assert!(!compiles(Comparison::GreaterUnsigned));
 }
 
+/// A value that a replacement uses twice is calculated once, in a register. So no
+/// rule can take it into its own instructions.
+#[test]
+fn rewrites_share_values() {
+    // It is not right, but only the registers matter here.
+    let rewrite = "rewrite sub\n (sub $a $b)\n (xor (and $a $b) (and $a $b))";
+    let and = "select and\n (and $a $b)\n AND_R rd=$dst rn=$a rm=$b";
+    let xor = "select xor\n (xor $a $b)\n EOR_R rd=$dst rn=$a rm=$b";
+    let not = "select not\n (xor $a -1)\n MVN_R rd=$dst rm=$a";
+    let and_not = "select and_not\n (and (xor $a -1) $b)\n BIC_R rd=$dst rn=$b rm=$a";
+    let difference = |[a, b]: [Tree; 2]| {
+        let ones = Tree::constant(Number::Literal(-1)).unwrap();
+        subtraction([
+            Tree::operation(Operation::Binary(Binary::Xor), [a, ones]),
+            b,
+        ])
+    };
+    let compiles =
+        |rules: &[&str], free: &[usize]| compiles_late(arm(), rules, difference, Some(2), free);
+    let without = [rewrite, and_not, not, xor];
+    let all = [rewrite, and_not, not, xor, and];
+    // `and_not` does not fit any more, because its operand is in a register.
+    assert!(!compiles(&without, &[3, 4, 5]));
+    // One for the shared value, and two for the operands of `xor`.
+    assert!(compiles(&all, &[3, 4, 5]));
+    assert!(!compiles(&all, &[3, 4]));
+}
+
 /// Before a pseudo-instruction, LLVM copies a register of the pattern that it
 /// changes. Its own instructions then need no other copy.
 #[test]
