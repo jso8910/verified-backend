@@ -12,13 +12,14 @@ mod found;
 mod instructions;
 pub mod judge;
 mod numbers;
+pub mod pairs;
 pub mod pattern;
 mod trial;
 
 use model::TargetModel;
 use rules::Rule;
 
-pub use found::{Compared, Found, LIMIT, Undecided, Versions, find};
+pub use found::{Compared, Found, LIMIT, Undecided, Versions, Work, Works, find, find_and_measure};
 
 use pattern::Pattern;
 

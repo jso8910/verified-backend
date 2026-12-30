@@ -1,6 +1,12 @@
 //! What a search has found, for people, for the work list and for a run that
 //! continues later.
-use std::{collections::HashMap, fmt, num::NonZero, thread, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt, mem,
+    num::NonZero,
+    thread,
+    time::{Duration, Instant},
+};
 
 use model::TargetModel;
 use rules::{
@@ -9,7 +15,12 @@ use rules::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{candidates, judge::judge, pattern::patterns};
+use crate::{
+    candidates,
+    judge::{Group, judge},
+    pairs::{Pairs, pairs},
+    pattern::patterns,
+};
 
 /// How long the solver may take for one candidate, if nobody says otherwise. With it,
 /// everything was decided on all eight ISAs, also on a very busy computer.
@@ -67,15 +78,74 @@ impl Versions {
     }
 }
 
-/// Compares every instruction with every operation of the catalogue, and proves the
-/// matches. `limit` is for the solver and one candidate. Uses all processors.
+/// What the search did for one pattern. The numbers do not depend on how busy the
+/// computer is, but the time does.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Work {
+    pub candidates: usize,
+    /// Candidates that the solver was asked about.
+    pub questions: usize,
+    /// For all decisions, without looking for candidates.
+    pub time: Duration,
+}
+
+/// What the whole search did.
+#[derive(Clone, Debug, Default)]
+pub struct Works {
+    /// For each pattern, in the order of the catalogue.
+    pub patterns: Vec<Work>,
+    /// For looking for candidates with one and with two instructions.
+    pub looking: [Duration; 2],
+    pub pairs: Pairs,
+}
+
+/// Compares every instruction and every sequence of two with every operation of the
+/// catalogue, and proves the matches. `limit` is for the solver and one candidate.
+/// Uses all processors.
 ///
 /// An error means that the prover or the random tester has a mistake.
 pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
+    find_and_measure(model, limit).map(|(found, _)| found)
+}
+
+pub fn find_and_measure(model: &TargetModel, limit: Duration) -> Result<(Found, Works), String> {
     let patterns = patterns();
-    let (candidates, _) = candidates(model, &patterns);
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
-    let judged = judge(model, candidates, limit, threads)?;
+    let mut works = Works {
+        patterns: vec![Work::default(); patterns.len()],
+        ..Works::default()
+    };
+    let start = Instant::now();
+    let (candidates, _) = candidates(model, &patterns);
+    works.looking[0] = start.elapsed();
+    let groups = candidates.into_iter().map(Group::new);
+    let groups: Vec<_> = groups.collect();
+    let single = judge(model, &groups, limit, threads)?;
+
+    // A longer sequence cannot be better than rules that cover everything.
+    let limits = single.iter().map(|judged| {
+        let bytes = judged.proved.iter().map(|rule| rule.bytes(model)).max();
+        bytes.filter(|_| judged.is_complete).unwrap_or(usize::MAX)
+    });
+    let limits: Vec<_> = limits.collect();
+    let start = Instant::now();
+    works.pairs = pairs(model, &patterns, &limits)?;
+    works.looking[1] = start.elapsed();
+    let candidates = mem::take(&mut works.pairs.candidates).into_iter();
+    let both = candidates.zip(&single).map(|(candidates, single)| Group {
+        proved: single.proved.clone(),
+        candidates,
+    });
+    let both: Vec<_> = both.collect();
+    let mut judged = judge(model, &both, limit, threads)?;
+    for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
+        works.patterns[index] = Work {
+            candidates: groups[index].candidates.len() + both[index].candidates.len(),
+            questions: single.questions + all.questions,
+            time: single.time + all.time,
+        };
+        all.undecided.splice(0..0, single.undecided);
+    }
 
     let mut names = HashMap::new();
     let mut text = |mut rule: Rule| {
@@ -100,12 +170,13 @@ pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
                 .collect(),
         }
     });
-    Ok(Found {
+    let found = Found {
         isa: model.machine.name.clone(),
         versions: Versions::current(),
         limit_seconds: limit.as_secs(),
         compared: compared.collect(),
-    })
+    };
+    Ok((found, works))
 }
 
 impl Found {

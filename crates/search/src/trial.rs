@@ -23,6 +23,7 @@ use rules::{
 };
 
 use crate::{
+    code::{byte, bytes, selector},
     instructions::{Choice, label},
     numbers::named_numbers,
     pattern::{CONSTANTS, Pattern, REGISTERS, Shape},
@@ -30,7 +31,7 @@ use crate::{
 
 /// Values of the pattern's registers. Every operation is defined for most of them.
 /// Addresses are aligned in some, and small second operands are distances.
-const SAMPLES: [[u32; REGISTERS.len()]; 16] = [
+pub const SAMPLES: [[u32; REGISTERS.len()]; 16] = [
     [0x8234_5678, 7, 5, 0x0bad_cafe],
     [0x1234_5678, 0x9abc_def0, 0x7654_3210, 0xfedc_ba98],
     [0x0000_1000, 0xffff_8081, 9, 0x1111_2222],
@@ -78,11 +79,11 @@ const CHOSEN_FIELDS: usize = SAMPLES.len();
 const DISTANCES: u32 = 32;
 
 /// Where the instruction is.
-const ADDRESS: u32 = 0x0010_0000;
+pub const ADDRESS: u32 = 0x0010_0000;
 
 /// What an instruction or a pattern does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Outcome {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Outcome {
     Value(u32),
     /// Every byte with its address, sorted.
     Store(Vec<(u32, u8)>),
@@ -91,7 +92,7 @@ enum Outcome {
 
 /// What a pattern does for one input.
 #[derive(Clone)]
-enum Expected {
+pub enum Expected {
     Outcome(Outcome),
     /// An instruction must not do anything undefined, but can give any result.
     AnyResult,
@@ -101,7 +102,7 @@ enum Expected {
 
 /// Registers with values, and memory with contents that depend only on the address.
 #[derive(Clone, Default)]
-struct World {
+pub struct World {
     registers: Vec<(ArchitecturalRegister, u32)>,
 }
 
@@ -113,15 +114,11 @@ impl World {
         }
     }
 
-    fn find(&self, selector: BitWord) -> Result<(ArchitecturalRegister, u32), Fault> {
+    fn find(&self, name: BitWord) -> Result<(ArchitecturalRegister, u32), Fault> {
         let mut registers = self.registers.iter();
-        let found = registers.find(|(register, _)| self::selector(*register) == selector);
+        let found = registers.find(|(register, _)| selector(*register) == name);
         found.copied().ok_or(Fault::Unmapped)
     }
-}
-
-fn selector(register: ArchitecturalRegister) -> BitWord {
-    BitWord::new(register.identifier.into(), register.identifier_width.into())
 }
 
 impl ReadState for World {
@@ -135,8 +132,7 @@ impl ReadState for World {
     }
 
     fn read_byte(&self, address: u128) -> Result<u8, Fault> {
-        // Neighbours have different bytes, some with the highest bit.
-        Ok(((address as u32).wrapping_mul(0x9e37_79b1) >> 23) as u8)
+        Ok(byte(address as u32))
     }
 
     fn check_store(&self, _address: u128) -> Result<(), Fault> {
@@ -145,10 +141,11 @@ impl ReadState for World {
 }
 
 /// The leaves of a pattern for one input.
-struct Leaves<'t> {
-    model: &'t TargetModel<'t>,
-    registers: &'t [u32],
-    constants: &'t [u32],
+pub struct Leaves<'t> {
+    pub model: &'t TargetModel<'t>,
+    pub registers: &'t [u32],
+    pub constants: &'t [u32],
+    pub symbol: u32,
 }
 
 impl Leaves<'_> {
@@ -173,6 +170,7 @@ impl Source for Leaves<'_> {
             Node::Number(Number::Literal(number)) => *number as u32,
             // Nothing is calculated from the label itself.
             Node::Label(_) => 0,
+            Node::Symbol(_) => self.symbol,
             _ => unreachable!("patterns with other leaves are not run"),
         };
         Ok(constant(value.into(), 32))
@@ -257,6 +255,8 @@ impl<'m> Trials<'m> {
                         model,
                         registers: &values,
                         constants: &key.2,
+                        // Rules with a symbol are not tried here.
+                        symbol: 0,
                     };
                     expected(&pattern.node, leaves)
                 });
@@ -462,7 +462,7 @@ impl<'m> Trials<'m> {
 }
 
 /// The values of the pattern's registers for a sample.
-fn values(sample: usize, constants: &[u32]) -> [u32; REGISTERS.len()] {
+pub fn values(sample: usize, constants: &[u32]) -> [u32; REGISTERS.len()] {
     let mut values = SAMPLES[sample % SAMPLES.len()];
     // Comparisons differ only close to the constant.
     if let Some(constant) = constants.first()
@@ -474,7 +474,7 @@ fn values(sample: usize, constants: &[u32]) -> [u32; REGISTERS.len()] {
 }
 
 /// What a pattern does.
-fn expected(node: &Node, mut leaves: Leaves) -> Expected {
+pub fn expected(node: &Node, mut leaves: Leaves) -> Expected {
     let calculate = |leaves: &Leaves, value: &Expr| {
         leaves
             .calculate(value)
@@ -497,13 +497,7 @@ fn expected(node: &Node, mut leaves: Leaves) -> Expected {
             let address = calculate(&leaves, address) as u32;
             let value = calculate(&leaves, value);
             let endianness = leaves.model.machine.data_endianness;
-            let bytes = (0..count).map(|index| {
-                let position = endianness.byte_position(index, count);
-                (
-                    address.wrapping_add(index as u32),
-                    (value >> (8 * position)) as u8,
-                )
-            });
+            let bytes = bytes(address, value as u64, count, endianness);
             let mut bytes: Vec<_> = bytes.collect();
             bytes.sort_unstable();
             Outcome::Store(bytes)

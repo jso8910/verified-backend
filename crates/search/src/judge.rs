@@ -18,6 +18,7 @@ use prover::{Answer, NEVER, decide};
 use rules::{
     Node, Operand, Rule,
     number::{Constants, Number},
+    test::Failure,
 };
 
 /// What is known about the candidates for one pattern.
@@ -32,16 +33,37 @@ pub struct Judged {
     pub wrong: usize,
     /// Not decided, because a better one is proved for the same constants.
     pub unneeded: usize,
+    /// How many candidates the solver was asked about.
+    pub questions: usize,
+    /// Whether the proved rules apply to all constants that were tried.
+    pub is_complete: bool,
     pub time: Duration,
 }
 
-/// Decides about groups of candidates, several at the same time. All candidates of
-/// a group have the same pattern. `limit` is for the solver and one candidate.
+/// The rules for one pattern.
+#[derive(Clone, Debug, Default)]
+pub struct Group {
+    /// Rules that this has proved before. They are not proved again.
+    pub proved: Vec<Rule>,
+    pub candidates: Vec<Rule>,
+}
+
+impl Group {
+    pub fn new(candidates: Vec<Rule>) -> Self {
+        Self {
+            proved: vec![],
+            candidates,
+        }
+    }
+}
+
+/// Decides about groups of candidates, several at the same time. `limit` is for the
+/// solver and one candidate.
 ///
 /// An error means that the prover or the random tester has a mistake.
 pub fn judge(
     model: &TargetModel,
-    groups: Vec<Vec<Rule>>,
+    groups: &[Group],
     limit: Duration,
     threads: usize,
 ) -> Result<Vec<Judged>, String> {
@@ -68,15 +90,17 @@ pub fn judge(
     results.into_values().collect()
 }
 
-fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<Judged, String> {
+fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Judged, String> {
     let start = Instant::now();
     let mut judged = Judged::default();
-    let mut rules: Vec<_> = group.iter().collect();
-    rules.sort_by_cached_key(|rule| quality(model, rule));
+    let known = group.proved.iter().map(|rule| (rule, true));
+    let candidates = group.candidates.iter().map(|rule| (rule, false));
+    let mut rules: Vec<_> = known.chain(candidates).collect();
+    rules.sort_by_cached_key(|(rule, _)| quality(model, rule));
     let mut missing = rules
         .first()
-        .map_or(vec![], |rule| constants(&rule.pattern));
-    for rule in rules {
+        .map_or(vec![], |(rule, _)| constants(&rule.pattern));
+    for (rule, is_proved) in rules {
         let applies = |constants: &Constants| rule.applies(model, constants);
         // Without any constants, one proved rule is enough.
         let mut is_needed = judged.proved.is_empty();
@@ -87,15 +111,23 @@ fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<J
             judged.unneeded += 1;
             continue;
         }
-        let decision = match decide(model, rule, limit) {
-            Err(error) if error == NEVER => {
-                judged.wrong += 1;
-                continue;
-            }
-            decision => decision,
+        let answer = if is_proved {
+            Answer::Proved
+        } else {
+            let decision = match decide(model, rule, limit) {
+                Err(error) if error == NEVER => {
+                    judged.wrong += 1;
+                    continue;
+                }
+                decision => decision,
+            };
+            let decision =
+                decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
+            // An example from random inputs needs no solver.
+            judged.questions += usize::from(!matches!(decision.tested, Err(Failure::Example(_))));
+            decision.answer
         };
-        let decision = decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-        match decision.answer {
+        match answer {
             Answer::Proved => {
                 let mut left = vec![];
                 for constants in missing {
@@ -112,13 +144,15 @@ fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<J
             }
         }
     }
+    judged.is_complete = !judged.proved.is_empty() && missing.is_empty();
     judged.time = start.elapsed();
     Ok(judged)
 }
 
 /// The least one is tried first. Instructions have no costs yet, so what counts is
-/// the size of the code, then how many registers and flags the rule changes besides
-/// its result, and then how many numbers and other operands its instructions have.
+/// the size of the code, then how many fixed registers and flags the rule changes
+/// besides its result, then how many other registers it writes, and then how many
+/// numbers and other operands its instructions have.
 ///
 /// This is the one place to use costs instead.
 fn quality(model: &TargetModel, rule: &Rule) -> impl Ord + use<> {
@@ -127,6 +161,7 @@ fn quality(model: &TargetModel, rule: &Rule) -> impl Ord + use<> {
     (
         rule.bytes(model),
         rule.changes(model).len(),
+        rule.slots().names.len(),
         operands().filter(is_fixed).count(),
         operands().count(),
     )
@@ -145,6 +180,19 @@ fn constants(pattern: &Node) -> Vec<Constants> {
     if names.is_empty() {
         return vec![];
     }
+    let all = tried(names.len()).into_iter().map(|values| {
+        let named = names.iter().cloned().zip(values);
+        named
+            .map(|(name, value)| (name, i64::from(value as i32)))
+            .collect()
+    });
+    all.filter(|constants| has_result(pattern, constants))
+        .collect()
+}
+
+/// Values for this many constants, about 200 of each. Only the first one gets every
+/// value. The others are small.
+pub fn tried(count: usize) -> Vec<Vec<u32>> {
     let powers = (0..32).map(|bit| 1u32 << bit);
     let near = powers.flat_map(|power| [power - 1, power, power + 1, !power, power.wrapping_neg()]);
     let mut values: Vec<_> = near
@@ -153,20 +201,12 @@ fn constants(pattern: &Node) -> Vec<Constants> {
         .collect();
     values.sort_unstable();
     values.dedup();
-    let all = values.iter().enumerate().map(|(index, value)| {
-        let named = names.iter().enumerate().map(|(place, name)| {
-            // Only the first one gets every value. The others are small.
-            let value = if place == 0 {
-                *value
-            } else {
-                (index % 32) as u32
-            };
-            (name.clone(), i64::from(value as i32))
-        });
-        named.collect()
-    });
-    all.filter(|constants| has_result(pattern, constants))
-        .collect()
+    let all = values.into_iter().enumerate();
+    all.map(|(index, value)| {
+        let others = (1..count).map(|_| (index % 32) as u32);
+        [value].into_iter().chain(others).collect()
+    })
+    .collect()
 }
 
 /// Whether the pattern has a result for these constants and some small registers.

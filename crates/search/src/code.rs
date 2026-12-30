@@ -150,7 +150,10 @@ impl Builder<'_> {
                     return Err("which register it reads depends on a value".into());
                 };
                 let name = BitWord::new(value, width);
-                let value = *self.defined.get(&name).ok_or("it reads something unknown")?;
+                let value = *self
+                    .defined
+                    .get(&name)
+                    .ok_or("it reads something unknown")?;
                 return self.compile(value);
             }
             Expr::ReadMemory { address, width } => (Kind::Load(width / 8), vec![&**address]),
@@ -186,21 +189,29 @@ impl Builder<'_> {
                 }
                 return Ok(slot);
             }
-            Expr::AddCarryOut { lhs, rhs, carry_in, .. } => {
-                (Kind::AddCarry, vec![&**lhs, rhs, carry_in])
-            }
-            Expr::AddOverflow { lhs, rhs, carry_in, .. } => {
-                (Kind::AddOverflow, vec![&**lhs, rhs, carry_in])
-            }
-            Expr::SubCarryOut { lhs, rhs, borrow_in, .. } => {
-                (Kind::SubBorrow, vec![&**lhs, rhs, borrow_in])
-            }
-            Expr::SubOverflow { lhs, rhs, borrow_in, .. } => {
-                (Kind::SubOverflow, vec![&**lhs, rhs, borrow_in])
-            }
-            Expr::Select { condition, when_true, when_false } => {
-                (Kind::Select, vec![&**condition, when_true, when_false])
-            }
+            Expr::AddCarryOut {
+                lhs, rhs, carry_in, ..
+            } => (Kind::AddCarry, vec![&**lhs, rhs, carry_in]),
+            Expr::AddOverflow {
+                lhs, rhs, carry_in, ..
+            } => (Kind::AddOverflow, vec![&**lhs, rhs, carry_in]),
+            Expr::SubCarryOut {
+                lhs,
+                rhs,
+                borrow_in,
+                ..
+            } => (Kind::SubBorrow, vec![&**lhs, rhs, borrow_in]),
+            Expr::SubOverflow {
+                lhs,
+                rhs,
+                borrow_in,
+                ..
+            } => (Kind::SubOverflow, vec![&**lhs, rhs, borrow_in]),
+            Expr::Select {
+                condition,
+                when_true,
+                when_false,
+            } => (Kind::Select, vec![&**condition, when_true, when_false]),
             Expr::Operand(_) | Expr::DerivedValue(_) => {
                 return Err("an expression that is not resolved".into());
             }
@@ -278,7 +289,12 @@ impl Code {
             builder.code.fields.push((index, slot));
         }
         let isa = &model.machine.isa;
-        let all = || isa.registers.iter().filter(|r| **r != isa.pc).chain([&isa.pc]);
+        let all = || {
+            isa.registers
+                .iter()
+                .filter(|r| **r != isa.pc)
+                .chain([&isa.pc])
+        };
         for register in all() {
             let slot = builder.slot(0);
             let read = Definition::read(selector(*register), register.width.into());
@@ -315,17 +331,24 @@ impl Code {
         Ok(builder.code)
     }
 
-    /// Where the raw value of an operand goes. `None` if it is a register.
-    pub fn field(&mut self, operand: usize) -> Option<&mut Lanes> {
-        let (_, slot) = self.fields.iter().find(|(index, _)| *index == operand)?;
-        Some(&mut self.slots[*slot])
+    /// The number of the input with the raw value of an operand. `None` if it is a
+    /// register.
+    pub fn field(&self, operand: usize) -> Option<usize> {
+        let mut fields = self.fields.iter();
+        let found = fields.find(|(index, _)| *index == operand);
+        found.map(|(_, slot)| *slot)
     }
 
-    /// Where the value of a register goes. The PC has the address of the instruction.
-    pub fn register(&mut self, register: ArchitecturalRegister) -> &mut Lanes {
+    /// The number of the input with the value of a register. The PC has the address of
+    /// the instruction.
+    pub fn register(&self, register: ArchitecturalRegister) -> usize {
         let mut registers = self.registers.iter();
         let found = registers.find(|(known, _)| *known == register);
-        &mut self.slots[found.expect("every register has a slot").1]
+        found.expect("every register has a slot").1
+    }
+
+    pub fn input(&mut self, number: usize) -> &mut Lanes {
+        &mut self.slots[number]
     }
 
     /// Calculates the first `count` lanes.
@@ -358,7 +381,12 @@ impl Code {
             let [condition, address, value] =
                 [condition, address, value].map(|slot| self.slots[*slot][lane]);
             if condition == 1 {
-                all.extend(bytes(address as u32, value, (*count).into(), self.endianness));
+                all.extend(bytes(
+                    address as u32,
+                    value,
+                    (*count).into(),
+                    self.endianness,
+                ));
             }
         }
         all.sort_unstable();
@@ -375,7 +403,10 @@ pub fn bytes(
 ) -> impl Iterator<Item = (u32, u8)> {
     (0..count).map(move |index| {
         let position = endianness.byte_position(index, count);
-        (address.wrapping_add(index as u32), (value >> (8 * position)) as u8)
+        (
+            address.wrapping_add(index as u32),
+            (value >> (8 * position)) as u8,
+        )
     })
 }
 
@@ -442,9 +473,9 @@ impl Step {
             Kind::SignExtend => each!(|a, b, c| sign(a) as u64),
             Kind::CountOnes => each!(|a, b, c| u64::from(a.count_ones())),
             Kind::Select => each!(|a, b, c| if a == 1 { b } else { c }),
-            Kind::AddCarry => each!(|a, b, c| {
-                u64::from((wide(a) + wide(b) + wide(c)) >> from != 0)
-            }),
+            Kind::AddCarry => {
+                each!(|a, b, c| { u64::from((wide(a) + wide(b) + wide(c)) >> from != 0) })
+            }
             Kind::AddOverflow => each!(|a, b, c| {
                 let sum = wide(a) + wide(b) + wide(c);
                 u64::from(has_sign(!(wide(a) ^ wide(b)) & (wide(a) ^ sum)))
@@ -557,7 +588,7 @@ mod tests {
                         for (position, operand) in form.operands.iter().enumerate() {
                             let raw = random.random::<u64>() & mask(operand.bits.len() as u32);
                             if let Some(field) = code.field(position) {
-                                field[lane] = raw;
+                                code.input(field)[lane] = raw;
                                 values.push(operand.decode(raw).unwrap_or(0));
                             } else {
                                 let mut named = facts[position].registers.iter();
@@ -590,7 +621,8 @@ mod tests {
                             } else {
                                 state.0.push((*register, read));
                             }
-                            code.register(*register)[lane] = value;
+                            let input = code.register(*register);
+                            code.input(input)[lane] = value;
                         }
                         states.push(state);
                     }
@@ -630,7 +662,11 @@ mod tests {
                         has_run = true;
                         let mut written = writes.registers().to_vec();
                         written.sort_by_key(|(register, _)| register.value);
-                        let all = machine.isa.registers.iter().filter(|r| **r != machine.isa.pc);
+                        let all = machine
+                            .isa
+                            .registers
+                            .iter()
+                            .filter(|r| **r != machine.isa.pc);
                         let all = all.chain([&machine.isa.pc]);
                         let ours = all.filter_map(|register| {
                             let value = code.written(*register, lane)?;

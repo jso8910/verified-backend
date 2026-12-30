@@ -10,7 +10,7 @@ use rules::{
 };
 use search::{
     Found, LIMIT, Undecided, Versions, candidates, find,
-    judge::judge,
+    judge::{Group, judge},
     pattern::{CONSTANTS, REGISTERS, patterns},
 };
 
@@ -195,7 +195,8 @@ fn found_rules_are_those_that_programs_use() {
                     .iter()
                     .position(|p| p.node == rule.pattern)
                     .unwrap();
-                let judged = judge(model, vec![candidates[index].clone()], LIMIT, 1).unwrap();
+                let judged =
+                    judge(model, &[Group::new(candidates[index].clone())], LIMIT, 1).unwrap();
                 let [found] = &judged[0].proved[..] else {
                     panic!("{name}: {judged:?}");
                 };
@@ -229,7 +230,17 @@ fn only_proved_candidates_count() {
             rewrite right\n (sub $a $b)\n (add (xor $b -1) (add $a 1))\n";
         let never = "select never\n (add $a #c)\n if c < 0 && c > 0\n ADDI rd=$dst ra=$a imm=c\n";
         let groups = [nearly, rewrites, never].map(|text| parse(model, text));
-        let judged = judge(model, groups.to_vec(), LIMIT, 2).unwrap();
+        let judged = judge(
+            model,
+            &groups
+                .to_vec()
+                .into_iter()
+                .map(Group::new)
+                .collect::<Vec<_>>(),
+            LIMIT,
+            2,
+        )
+        .unwrap();
         let counts = judged
             .iter()
             .map(|j| (j.proved.len(), j.undecided.len(), j.wrong));
@@ -245,7 +256,7 @@ fn only_proved_candidates_count() {
             model,
             "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
         );
-        let judged = judge(model, vec![sum], Duration::ZERO, 1).unwrap();
+        let judged = judge(model, &[Group::new(sum)], Duration::ZERO, 1).unwrap();
         assert!(judged[0].proved.is_empty() && judged[0].wrong == 0);
         assert_eq!(judged[0].undecided.len(), 1);
         Ok(())
@@ -260,7 +271,7 @@ fn keeps_what_is_needed() {
         let text = "select two\n (add $a #c)\n ADDI rd=$t ra=$a imm=c\n MOV rd=$dst ra=$t\n\
             select small\n (add $a #c)\n if c > 0\n ADDI rd=$dst ra=$a imm=c\n\
             select one\n (add $a #c)\n if c == 8\n ADDI rd=$dst ra=$a imm=8\n";
-        let judged = judge(model, vec![parse(model, text)], LIMIT, 1).unwrap();
+        let judged = judge(model, &[Group::new(parse(model, text))], LIMIT, 1).unwrap();
         let names: Vec<_> = judged[0].proved.iter().map(|rule| &*rule.name).collect();
         // `small` has no number of its own, and then `two` is still needed for 0 and
         // negative numbers.
@@ -455,6 +466,46 @@ fn saved_results() {
         let lock = include_str!("../../../Cargo.lock");
         assert!(lock.contains(&format!("#{}\"", versions.specification.unwrap())));
         assert_eq!(versions.tool.len(), 64);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Prints what each entry took. The designer chooses the limits from this. `VB_ISA`
+/// names the ISA.
+#[test]
+#[ignore = "a measurement"]
+fn measure() {
+    let isa = std::env::var("VB_ISA").expect("VB_ISA names an ISA");
+    with_model(&isa, |model, _| {
+        let (found, works) = search::find_and_measure(model, LIMIT).unwrap();
+        println!("looking: {:?}", works.looking);
+        for (shape, effort) in &works.pairs.effort {
+            println!("{shape:?} {effort:?}");
+        }
+        for reason in &works.pairs.left_out {
+            println!("left out: {reason}");
+        }
+        for (compared, work) in found.compared.iter().zip(&works.patterns) {
+            let count = |steps: usize| {
+                let rules = compared.proved.iter();
+                let rules = rules.map(|text| RuleSet::parse(model, text).unwrap());
+                rules
+                    .filter(|set| set.rules[0].steps().len() == steps)
+                    .count()
+            };
+            println!(
+                "{:40} {} {} {:3} {:6} {:4} {:8.2}",
+                compared.pattern,
+                count(1),
+                count(2),
+                compared.undecided.len(),
+                work.candidates,
+                work.questions,
+                work.time.as_secs_f64()
+            );
+        }
+        println!("{found}");
         Ok(())
     })
     .unwrap();

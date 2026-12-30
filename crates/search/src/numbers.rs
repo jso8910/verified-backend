@@ -113,6 +113,83 @@ pub fn templates(constant: &str, operand: &ResolvedOperand) -> Vec<Template> {
     all
 }
 
+/// More ways to calculate an operand, for one of two instructions: a part of a
+/// constant, so that the other instruction can have the rest, or a number from two
+/// constants. Also says which of the constants each one uses.
+pub fn parts(constants: &[&str], operand: &ResolvedOperand) -> Vec<(Vec<usize>, Number)> {
+    let constant = |index: usize| Box::new(Number::Constant(constants[index].into()));
+    let literal = |value| Box::new(Number::Literal(value));
+    let binary = |operator, a, b| Box::new(Number::Binary(operator, a, b));
+    let is_named = matches!(operand.operand.kind, OperandKind::Names(_));
+    let is_distance = is_named || (1..32).any(|distance| operand.encode(distance).is_ok());
+    let width = operand.bits.len() as u32;
+    let zeros = u32::from(operand.operand.low_zeros);
+    let mut all = vec![];
+    for index in 0..constants.len() {
+        let c = || constant(index);
+        let mut add = |number: Box<Number>| all.push((vec![index], *number));
+        if is_distance {
+            add(binary(
+                NumberOperator::And,
+                Box::new(Number::Not(c())),
+                literal(31),
+            ));
+        }
+        let OperandKind::Immediate { signed } = operand.operand.kind else {
+            continue;
+        };
+        if !(6..32).contains(&width) {
+            continue;
+        }
+        let extend = |bits: u32, number| {
+            Box::new(Number::Extend {
+                signed,
+                bits: bits as u8,
+                number,
+            })
+        };
+        // The lower bits. If the operand has zeros below, the others.
+        add(match zeros {
+            0 => extend(width, c()),
+            _ => binary(NumberOperator::And, c(), literal(-1 << zeros)),
+        });
+        // The upper bits, for an instruction that shifts its number. Also one more if
+        // the other instruction extends the lower ones with their sign.
+        if zeros == 0 {
+            let bits = 32 - width;
+            let rounded = binary(NumberOperator::Add, c(), literal(1 << (bits - 1)));
+            for number in [c(), rounded] {
+                let shifted = binary(NumberOperator::ShiftRight, number, literal(bits.into()));
+                add(extend(width, shifted));
+            }
+        }
+        // The rest, if the other instruction has the largest or smallest number.
+        let raw = match signed {
+            true => [(1 << (width - 1)) - 1, 1 << (width - 1)],
+            false => [(1 << width) - 1, 0],
+        };
+        for limit in raw.map(|raw| operand.decode(raw)) {
+            let limit = limit.unwrap_or(0);
+            if limit != 0 {
+                add(binary(NumberOperator::Subtract, c(), literal(limit)));
+            }
+        }
+    }
+    if is_distance && let [_, _] = constants {
+        let [c, d] = [0, 1].map(|index| move || constant(index));
+        let sum = || binary(NumberOperator::Add, c(), d());
+        let rest = binary(NumberOperator::Subtract, literal(32), sum());
+        let numbers = [
+            sum(),
+            binary(NumberOperator::And, rest, literal(31)),
+            binary(NumberOperator::Subtract, c(), d()),
+            binary(NumberOperator::Subtract, d(), c()),
+        ];
+        all.extend(numbers.map(|number| (vec![0, 1], *number)));
+    }
+    all
+}
+
 /// The numbers that names of an operand stand for, with the values of the operand.
 /// The names of ARM's distances are such numbers.
 pub fn named_numbers<'o>(

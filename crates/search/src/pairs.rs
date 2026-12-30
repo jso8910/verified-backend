@@ -1,0 +1,1155 @@
+//! Makes rules with two instructions, and leaves out those that are wrong for a few
+//! inputs.
+//!
+//! There are far too many pairs to look at each one. So every first instruction runs
+//! once for each input. Those with the same results form a group, and the groups a
+//! tree: one level for each input, and one branch for each result. Every second
+//! instruction then goes down the tree as long as it still does the same as some
+//! pattern. `docs/search.md` has the numbers.
+//!
+//! As with single instructions, nothing here decides that a rule is right, and it
+//! must only never leave out a right one that it can write.
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+    num::NonZero,
+    ops::Range,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+};
+
+use isa_abi::elf::Formula;
+use isa_spec::{
+    evaluator::evaluate, instruction_semantics::constant, isa_specification::ArchitecturalRegister,
+    syntax::OperandKind,
+};
+use model::{Destination, TargetModel, Write, sequence::Semantics};
+use rules::{
+    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step, check,
+    number::{Constants, Number, NumberOperator},
+    select::operand_value,
+};
+
+use crate::{
+    code::{Code, LANES, Lanes, Memory},
+    instructions::{
+        BETWEEN, Choice, Name, Names, Position, choices, has_result, implicit_reads, kind, label,
+        needed, pool,
+    },
+    judge::tried,
+    pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape},
+    trial::{ADDRESS, Expected, Leaves, Outcome, SAMPLES, World, expected, values},
+};
+
+/// One bit for each pattern of a shape.
+type Patterns = u128;
+
+/// What the search did, in numbers that do not depend on the computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effort {
+    /// Ways to fill the operands of a first and of a second instruction.
+    pub first: usize,
+    pub second: usize,
+    /// How often a second instruction ran.
+    pub runs: usize,
+    /// Pairs that apply to none of the constants that are tried.
+    pub never_applied: usize,
+}
+
+/// The values of a pattern's leaves for one input.
+struct Sample {
+    registers: [u32; REGISTERS.len()],
+    constants: Vec<u32>,
+    symbol: u32,
+}
+
+fn samples(shape: Shape) -> Vec<Sample> {
+    if shape.constants == 0 {
+        let all = SAMPLES.iter().map(|registers| Sample {
+            registers: *registers,
+            constants: vec![],
+            symbol: registers[0] ^ registers[3],
+        });
+        return all.collect();
+    }
+    let mut constants = tried(shape.constants);
+    // Nearly every instruction can hold these. The sooner a sample applies, the sooner
+    // it leaves out groups.
+    let early = [8, 3, 17, 1, 31];
+    constants.sort_by_key(|all| {
+        early
+            .iter()
+            .position(|v| *v == all[0])
+            .unwrap_or(early.len())
+    });
+    let all = constants.into_iter().enumerate();
+    all.map(|(index, constants)| Sample {
+        registers: values(index, &constants),
+        constants,
+        symbol: 0,
+    })
+    .collect()
+}
+
+/// What an instruction or a pattern does, as one number. Two different stores could
+/// have the same one, which only keeps a pair that is wrong.
+fn key(outcome: &Outcome) -> u64 {
+    match outcome {
+        Outcome::Value(value) => (*value).into(),
+        Outcome::Branch(is_taken) => (*is_taken).into(),
+        Outcome::Store(_) => {
+            let mut hasher = DefaultHasher::new();
+            outcome.hash(&mut hasher);
+            hasher.finish()
+        }
+    }
+}
+
+/// What all patterns of a shape do for one input.
+#[derive(Default)]
+struct Wanted {
+    outcomes: HashMap<u64, Patterns>,
+    /// A bit for the lowest bits of each outcome, because most are not there.
+    filter: [u64; 16],
+    /// Any result is right, but not undefined behavior.
+    any_result: Patterns,
+    /// Everything is right.
+    anything: Patterns,
+    /// Those for which a right result says something.
+    compared: Patterns,
+}
+
+fn filter_bit(key: u64) -> (usize, u64) {
+    let mixed = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54;
+    (mixed as usize / 64, 1 << (mixed % 64))
+}
+
+impl Wanted {
+    fn new(model: &TargetModel, patterns: &[(usize, &Pattern)], sample: &Sample) -> Self {
+        let mut wanted = Self::default();
+        for (bit, (_, pattern)) in patterns.iter().enumerate() {
+            let bit = 1 << bit;
+            let leaves = Leaves {
+                model,
+                registers: &sample.registers,
+                constants: &sample.constants,
+                symbol: sample.symbol,
+            };
+            match expected(&pattern.node, leaves) {
+                Expected::Outcome(outcome) => {
+                    let key = key(&outcome);
+                    *wanted.outcomes.entry(key).or_default() |= bit;
+                    let (index, filter) = filter_bit(key);
+                    wanted.filter[index] |= filter;
+                    // LLVM leaves out a shift by 0, and nearly every instruction can
+                    // do it.
+                    if !pattern.has_distance || sample.constants[0] != 0 {
+                        wanted.compared |= bit;
+                    }
+                }
+                Expected::AnyResult => wanted.any_result |= bit,
+                Expected::Anything => wanted.anything |= bit,
+            }
+        }
+        wanted
+    }
+
+    /// The patterns for which this is right. `None` is undefined behavior.
+    fn agree(&self, key: Option<u64>) -> Patterns {
+        let Some(key) = key else {
+            return self.anything;
+        };
+        let (index, filter) = filter_bit(key);
+        let same = match self.filter[index] & filter {
+            0 => 0,
+            _ => self.outcomes.get(&key).copied().unwrap_or(0),
+        };
+        same | self.any_result | self.anything
+    }
+}
+
+/// An instruction with one choice for each operand: the form, and the number of the
+/// choice, see [`Filled::chosen`].
+#[derive(Clone, Copy)]
+struct Member {
+    form: u32,
+    choice: u64,
+}
+
+/// All ways to fill the operands of a form.
+struct Filled {
+    form: usize,
+    choices: Vec<Vec<Choice>>,
+    /// The raw value of each choice for each sample, if it is no register. `None` if
+    /// the instruction cannot hold it, or if its condition is false.
+    raw: Vec<Vec<Vec<Option<u64>>>>,
+}
+
+impl Filled {
+    /// Leaves out the form if it does something that these patterns do not.
+    fn new(
+        model: &TargetModel,
+        semantics: &Semantics,
+        form: usize,
+        shape: Shape,
+        position: Position,
+        samples: &[Sample],
+    ) -> Result<Option<Self>, String> {
+        let is_possible = match kind(model, form, position) {
+            None => false,
+            // An address can be calculated first, and a loaded value changed later.
+            Some(Kind::Value) => {
+                position == Position::FirstOfTwo || matches!(shape.kind, Kind::Value | Kind::Load)
+            }
+            Some(kind) => {
+                kind == shape.kind && (position != Position::FirstOfTwo || kind == Kind::Load)
+            }
+        };
+        if !is_possible {
+            return Ok(None);
+        }
+        let operands = 0..model.syntax.forms[form].operands.len();
+        let choices: Vec<_> = operands
+            .map(|index| choices(model, form, index, shape, position))
+            .collect();
+        let raw = choices.iter().enumerate().map(|(index, choices)| {
+            let all = choices.iter().map(|choice| {
+                let raw = samples.iter().enumerate();
+                raw.map(|(number, sample)| {
+                    raw_value(model, semantics, form, index, choice, sample, number)
+                })
+                .collect()
+            });
+            all.collect()
+        });
+        let raw = raw.collect::<Result<_, String>>()?;
+        Ok(Some(Self { form, choices, raw }))
+    }
+
+    /// How many ways there are.
+    fn count(&self) -> u64 {
+        self.choices.iter().map(|all| all.len() as u64).product()
+    }
+
+    /// The index of the choice for each operand.
+    fn indexes(&self, mut choice: u64) -> Vec<usize> {
+        let digits = self.choices.iter().map(|all| {
+            let digit = choice % all.len() as u64;
+            choice /= all.len() as u64;
+            digit as usize
+        });
+        digits.collect()
+    }
+
+    fn chosen(&self, choice: u64) -> Vec<&Choice> {
+        let indexes = self.indexes(choice).into_iter();
+        let chosen = indexes.zip(&self.choices).map(|(index, all)| &all[index]);
+        chosen.collect()
+    }
+
+    fn step(&self, choice: u64) -> Step {
+        let chosen = self.chosen(choice);
+        Step {
+            form: self.form,
+            operands: chosen.iter().map(|c| c.operand.clone()).collect(),
+        }
+    }
+}
+
+/// `Err` if nobody knows what the operand has.
+fn raw_value(
+    model: &TargetModel,
+    semantics: &Semantics,
+    form: usize,
+    index: usize,
+    choice: &Choice,
+    sample: &Sample,
+    number: usize,
+) -> Result<Option<u64>, String> {
+    let operand = &model.syntax.forms[form].operands[index];
+    if label(&model.instructions[form]) == Some(index) {
+        // Far enough to be no address near the instruction.
+        let raw = 0x11 + number as u64 % 16;
+        return Ok(Some(raw & (u64::MAX >> (64 - operand.bits.len()))));
+    }
+    let signed = sample
+        .constants
+        .iter()
+        .map(|value| i64::from(*value as i32));
+    let constants: Constants = CONSTANTS
+        .map(str::to_owned)
+        .into_iter()
+        .zip(signed)
+        .collect();
+    let condition = choice
+        .template
+        .as_ref()
+        .and_then(|(_, t)| t.condition.as_ref());
+    if condition.is_some_and(|condition| condition.evaluate(&constants) == Ok(0)) {
+        return Ok(None);
+    }
+    match &choice.operand {
+        Operand::Register { .. } | Operand::Pool(_) => Ok(Some(0)),
+        Operand::Symbol { operator, .. } => {
+            let all = &model.abi.elf.relocations;
+            let known = model.instructions[form].operands[index].relocations.iter();
+            let mut found = known.filter(|r| all[**r].operator == *operator);
+            let relocation = *found.next().ok_or("no relocation fits")?;
+            let distance = match operand.operand.kind {
+                OperandKind::PcRelative { offset } => i64::from(offset) as u32,
+                _ => 0,
+            };
+            let value = match all[relocation].formula {
+                Formula::Absolute => sample.symbol,
+                Formula::PcRelative => {
+                    let from = ADDRESS.wrapping_add(distance);
+                    sample.symbol.wrapping_sub(from)
+                }
+                Formula::SameAsHighPart => return Err("another instruction's address".into()),
+            };
+            let value = constant(value.into(), 32);
+            let relocated = semantics.relocated(form, index, relocation, &value)?;
+            let calculate = |expr| {
+                let value = evaluate(expr, &World::default());
+                value.map_err(|error| error.to_string())
+            };
+            let fits = calculate(&relocated.fits)?.value == 1;
+            Ok(fits.then_some(calculate(&relocated.bits)?.value as u64))
+        }
+        number => {
+            let value = operand_value(model, form, index, number, &constants)?;
+            Ok(value.map(|value| operand.encode(value)).transpose()?)
+        }
+    }
+}
+
+/// What a second instruction reads of what the first one leaves.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Reads {
+    /// Bits of [`Name::Between`].
+    values: Names,
+    /// Flags and others that no operand names.
+    registers: Vec<ArchitecturalRegister>,
+}
+
+/// Where an input of an instruction comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// A register of the pattern, by its position.
+    Pattern(usize),
+    /// A value of the first instruction, by its position in [`Reads`].
+    Between(usize),
+    /// The raw value of an operand, by its position and choice.
+    Raw(usize, usize),
+}
+
+/// An instruction with an own register for each operand.
+struct Assigned {
+    code: Code,
+    registers: Vec<Option<ArchitecturalRegister>>,
+    /// The operand that points to a word near the code, with a raw value.
+    pool: Option<(usize, u64)>,
+}
+
+impl Assigned {
+    fn new(
+        model: &TargetModel,
+        semantics: &Semantics,
+        form: usize,
+        fixed: &[Option<ArchitecturalRegister>],
+    ) -> Result<Self, String> {
+        let syntax = &model.syntax.forms[form];
+        let mut registers: Vec<Option<ArchitecturalRegister>> = vec![];
+        let operands = model.instructions[form]
+            .operands
+            .iter()
+            .zip(&syntax.operands);
+        for ((facts, operand), fixed) in operands.zip(fixed) {
+            let mut named = facts.registers.iter().map(|(_, register)| *register);
+            registers.push(match fixed {
+                _ if operand.operand.kind != OperandKind::Register => None,
+                Some(register) => Some(*register),
+                None => {
+                    let is_free = |r: &ArchitecturalRegister| {
+                        model.is_allocatable(*r) && !registers.contains(&Some(*r))
+                    };
+                    Some(named.find(is_free).ok_or("too few registers")?)
+                }
+            });
+        }
+        let mut code = Code::new(semantics, model, form, &registers)?;
+        for register in &model.machine.isa.registers {
+            let known = model.abi.registers.constant(*register);
+            // Different everywhere, so that nothing looks right by chance.
+            let other = 0x3000_0001u32.wrapping_mul(u32::from(register.identifier) + 3);
+            let mask = u32::MAX >> (32 - u32::from(register.width.min(32)));
+            let input = code.register(*register);
+            *code.input(input) = [(known.unwrap_or(other) & mask).into(); LANES];
+        }
+        let pc = code.register(model.machine.isa.pc);
+        *code.input(pc) = [ADDRESS.into(); LANES];
+        let mut assigned = Self {
+            code,
+            registers,
+            pool: None,
+        };
+        if let Some(operand) = pool(model, form) {
+            // One that leads to an aligned address.
+            let field = assigned.code.field(operand).ok_or("a word in a register")?;
+            let raw = (0..16).find(|raw| {
+                *assigned.code.input(field) = [*raw; LANES];
+                assigned.code.run(1, Memory::Any);
+                assigned.code.is_defined(0)
+            });
+            assigned.pool = Some((operand, raw.ok_or("no word near the code")?));
+        }
+        Ok(assigned)
+    }
+}
+
+/// Runs instructions of one shape. Each thread has its own.
+struct Runner<'r> {
+    model: &'r TargetModel<'r>,
+    semantics: Semantics<'r>,
+    samples: &'r [Sample],
+    /// Instructions of the last form, by the registers that the operands fix.
+    assigned: HashMap<Vec<Option<ArchitecturalRegister>>, Result<Assigned, String>>,
+    form: usize,
+    runs: usize,
+}
+
+/// One instruction with its operands, ready to run.
+struct Ready<'r> {
+    filled: &'r Filled,
+    indexes: Vec<usize>,
+    assigned: &'r mut Assigned,
+    samples: &'r [Sample],
+    /// Inputs of the code, and what they get.
+    sources: Vec<(usize, Source)>,
+    pool: Option<PoolValue>,
+}
+
+impl<'r> Runner<'r> {
+    fn new(model: &'r TargetModel<'r>, samples: &'r [Sample]) -> Self {
+        Self {
+            model,
+            semantics: Semantics::new(model),
+            samples,
+            assigned: HashMap::new(),
+            form: 0,
+            runs: 0,
+        }
+    }
+
+    /// An error says why the instruction cannot run.
+    fn ready<'s>(
+        &'s mut self,
+        filled: &'s Filled,
+        choice: u64,
+        registers: &[ArchitecturalRegister],
+    ) -> Result<Ready<'s>, String> {
+        let form = filled.form;
+        if form != self.form {
+            self.assigned.clear();
+            self.form = form;
+        }
+        let indexes = filled.indexes(choice);
+        let chosen = || indexes.iter().zip(&filled.choices).map(|(i, all)| &all[*i]);
+        let fixed = chosen().map(|choice| match choice.operand.register() {
+            Some(Place::Fixed(register)) => Some(*register),
+            _ => None,
+        });
+        let fixed: Vec<_> = fixed.collect();
+        let (model, semantics) = (self.model, &self.semantics);
+        let assigned = self.assigned.entry(fixed);
+        let assigned = assigned
+            .or_insert_with_key(|fixed| Assigned::new(model, semantics, form, fixed))
+            .as_mut()
+            .map_err(|reason| reason.clone())?;
+        let mut sources = vec![];
+        let mut pool = None;
+        // In the order of the bits, then the registers without an operand.
+        let values = chosen().fold(0, |all, choice| all | choice.uses);
+        let between = (0..BETWEEN.len()).filter(|i| values & Name::Between(*i).bit() != 0);
+        let between: Vec<_> = between.collect();
+        for (index, choice) in chosen().enumerate() {
+            match &choice.operand {
+                Operand::Register {
+                    input: Some(Place::Virtual(name)),
+                    ..
+                } => {
+                    let register = assigned.registers[index].expect("the operand is a register");
+                    let position = |names: &[&str]| names.iter().position(|known| known == name);
+                    let source = match position(&BETWEEN) {
+                        Some(value) => {
+                            let place = between.iter().position(|known| *known == value);
+                            Source::Between(place.expect("the choice says that it uses it"))
+                        }
+                        None => Source::Pattern(position(&REGISTERS).expect("a known name")),
+                    };
+                    sources.push((assigned.code.register(register), source));
+                }
+                Operand::Register { .. } => {}
+                Operand::Pool(value) => {
+                    let (operand, raw) = assigned.pool.expect("the form has such an operand");
+                    let field = assigned.code.field(operand).expect("it is no register");
+                    *assigned.code.input(field) = [raw; LANES];
+                    pool = Some(value.clone());
+                }
+                _ => {
+                    let field = assigned.code.field(index).expect("it is no register");
+                    sources.push((field, Source::Raw(index, indexes[index])));
+                }
+            }
+        }
+        for (position, register) in registers.iter().enumerate() {
+            let place = Source::Between(between.len() + position);
+            sources.push((assigned.code.register(*register), place));
+        }
+        Ok(Ready {
+            filled,
+            indexes,
+            assigned,
+            samples: self.samples,
+            sources,
+            pool,
+        })
+    }
+}
+
+impl Ready<'_> {
+    /// Whether a rule with this instruction applies to the constants of a sample.
+    fn applies(&self, sample: usize) -> bool {
+        let mut operands = self.indexes.iter().zip(&self.filled.raw);
+        operands.all(|(index, raw)| raw[*index][sample].is_some())
+    }
+
+    /// Runs one lane for each sample, for which it must apply. `between` has the values
+    /// of the first instruction, one after the other.
+    fn run(&mut self, samples: &[usize], between: &[&[u32]]) {
+        let code = &mut self.assigned.code;
+        for (input, source) in &self.sources {
+            let input = code.input(*input);
+            for (lane, sample) in samples.iter().enumerate() {
+                input[lane] = match source {
+                    Source::Pattern(index) => self.samples[*sample].registers[*index].into(),
+                    Source::Between(index) => between[lane][*index].into(),
+                    Source::Raw(operand, choice) => {
+                        let raw = self.filled.raw[*operand][*choice][*sample];
+                        raw.expect("the rule applies")
+                    }
+                };
+            }
+        }
+        let mut word = [0; LANES];
+        let memory = match &self.pool {
+            None => Memory::Any,
+            Some(value) => {
+                for (lane, sample) in samples.iter().enumerate() {
+                    let sample = &self.samples[*sample];
+                    word[lane] = match value {
+                        PoolValue::Symbol(_) => sample.symbol,
+                        // The search uses only the first constant itself.
+                        PoolValue::Number(_) => sample.constants[0],
+                    }
+                    .into();
+                }
+                Memory::Word(&word)
+            }
+        };
+        code.run(samples.len(), memory);
+    }
+
+    /// What the operand with this output has after the instruction.
+    fn output(&mut self, name: &str, lane: usize) -> Option<u32> {
+        let mut chosen = self.indexes.iter().zip(&self.filled.choices);
+        let index = chosen.position(|(index, all)| {
+            matches!(&all[*index].operand, Operand::Register { output: Some(Place::Virtual(n)), .. }
+                if n == name)
+        })?;
+        let register = self.assigned.registers[index]?;
+        let code = &mut self.assigned.code;
+        let written = code.written(register, lane);
+        // Otherwise it keeps what it had.
+        let input = code.register(register);
+        Some(written.unwrap_or(code.input(input)[lane] as u32))
+    }
+
+    /// What the instruction does as the last one of a rule, see [`key`].
+    fn outcome(&mut self, model: &TargetModel, kind: Kind, lane: usize) -> Option<u64> {
+        if !self.assigned.code.is_defined(lane) {
+            return None;
+        }
+        Some(key(&match kind {
+            Kind::Value | Kind::Load => {
+                let value = self.output(RESULT, lane);
+                Outcome::Value(value.expect("one operand has the result"))
+            }
+            Kind::Store => Outcome::Store(self.assigned.code.stored(lane)),
+            Kind::Branch => {
+                let form = self.filled.form;
+                let transfer = model.instructions[form].transfer.as_ref();
+                let target = label(&model.instructions[form]).expect("a branch has a label");
+                let code = &mut self.assigned.code;
+                let field = code.field(target).expect("a label is no register");
+                let raw = code.input(field)[lane];
+                let value = model.syntax.forms[form].operands[target].decode(raw);
+                let value = value.unwrap_or(0) as u32;
+                let goes_to = match transfer.map(|t| &t.target) {
+                    Some(Destination::Label(_)) => ADDRESS.wrapping_add(value),
+                    _ => value,
+                };
+                Outcome::Branch(code.written(model.machine.isa.pc, lane) == Some(goes_to))
+            }
+        }))
+    }
+}
+
+/// How a first instruction ends for one input. In a row of [`Tree`], this stands in
+/// front of its values.
+const DOES_NOT_APPLY: u32 = 0;
+const IS_UNDEFINED: u32 = 1;
+const HAS_VALUES: u32 = 2;
+
+/// First instructions with the same results for all samples.
+type Groups = HashMap<Box<[u32]>, Vec<Member>>;
+
+/// What all first instructions of a tree have in common.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Kept {
+    /// What they use of the pattern.
+    uses: Names,
+    bytes: u8,
+}
+
+/// Groups of first instructions by their results.
+struct Tree {
+    /// How many numbers a row has for each sample.
+    width: usize,
+    /// Sorted.
+    groups: Vec<(Box<[u32]>, Vec<Member>)>,
+    nodes: Vec<Branch>,
+    roots: Range<usize>,
+}
+
+/// Groups with the same results for all samples up to a level.
+struct Branch {
+    groups: Range<usize>,
+    /// Empty if there is only one group.
+    children: Range<usize>,
+}
+
+impl Tree {
+    fn new(groups: Groups, width: usize) -> Self {
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        for (_, members) in &mut groups {
+            members.sort_by_key(|member| (member.form, member.choice));
+        }
+        groups.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut tree = Self {
+            width,
+            groups,
+            nodes: vec![],
+            roots: 0..0,
+        };
+        tree.roots = tree.split(0..tree.groups.len(), 0);
+        tree
+    }
+
+    /// The part of a row for one sample.
+    fn part(&self, group: usize, sample: usize) -> &[u32] {
+        &self.groups[group].0[sample * self.width..][..self.width]
+    }
+
+    fn split(&mut self, groups: Range<usize>, level: usize) -> Range<usize> {
+        let first = self.nodes.len();
+        let mut start = groups.start;
+        while start < groups.end {
+            let part = self.part(start, level);
+            let mut end = start + 1;
+            while end < groups.end && self.part(end, level) == part {
+                end += 1;
+            }
+            self.nodes.push(Branch {
+                groups: start..end,
+                children: 0..0,
+            });
+            start = end;
+        }
+        let all = first..self.nodes.len();
+        for node in all.clone() {
+            let groups = self.nodes[node].groups.clone();
+            if groups.len() > 1 {
+                // Rows differ, so there is another level.
+                self.nodes[node].children = self.split(groups, level + 1);
+            }
+        }
+        all
+    }
+}
+
+/// A second instruction on its way down a tree.
+struct Walk<'w, 'r> {
+    model: &'w TargetModel<'w>,
+    kind: Kind,
+    ready: Ready<'r>,
+    applies: Vec<bool>,
+    wanted: &'w [Wanted],
+    tree: &'w Tree,
+    runs: usize,
+    never_applied: usize,
+    /// Groups that do the same as these patterns for every sample.
+    found: Vec<(usize, Patterns)>,
+}
+
+impl Walk<'_, '_> {
+    /// `left` are the patterns that agree so far, and `compared` those for which this
+    /// says something.
+    fn nodes(&mut self, nodes: Range<usize>, level: usize, left: Patterns, compared: Patterns) {
+        let tree = self.tree;
+        let mut waiting: Vec<usize> = vec![];
+        for index in nodes.clone() {
+            let part = tree.part(tree.nodes[index].groups.start, level);
+            if !self.applies[level] || part[0] == DOES_NOT_APPLY {
+                self.next(index, level, left, compared);
+            } else if part[0] == IS_UNDEFINED {
+                let left = left & self.wanted[level].anything;
+                self.next(index, level, left, compared | self.wanted[level].compared);
+            } else {
+                waiting.push(index);
+            }
+        }
+        for some in waiting.chunks(LANES) {
+            let rows = some.iter().map(|index| {
+                let part = tree.part(tree.nodes[*index].groups.start, level);
+                &part[1..]
+            });
+            let rows: Vec<_> = rows.collect();
+            self.ready.run(&[level; LANES][..some.len()], &rows);
+            self.runs += some.len();
+            let results = (0..some.len()).map(|lane| {
+                let outcome = self.ready.outcome(self.model, self.kind, lane);
+                left & self.wanted[level].agree(outcome)
+            });
+            let results: Vec<_> = results.collect();
+            for (index, left) in some.iter().zip(results) {
+                self.next(*index, level, left, compared | self.wanted[level].compared);
+            }
+        }
+    }
+
+    fn next(&mut self, node: usize, level: usize, left: Patterns, compared: Patterns) {
+        if left == 0 {
+            return;
+        }
+        let node = &self.tree.nodes[node];
+        match node.children.is_empty() {
+            true => self.row(node.groups.start, level + 1, left, compared),
+            false => self.nodes(node.children.clone(), level + 1, left, compared),
+        }
+    }
+
+    /// The remaining samples of a single group.
+    fn row(&mut self, group: usize, level: usize, mut left: Patterns, mut compared: Patterns) {
+        let tree = self.tree;
+        let mut samples = vec![];
+        for sample in level..self.wanted.len() {
+            let status = tree.part(group, sample)[0];
+            if self.applies[sample] && status != DOES_NOT_APPLY {
+                compared |= self.wanted[sample].compared;
+                match status {
+                    IS_UNDEFINED => left &= self.wanted[sample].anything,
+                    _ => samples.push(sample),
+                }
+            }
+        }
+        // Most are wrong soon.
+        let mut count = 4;
+        while left != 0 && !samples.is_empty() {
+            let rest = samples.split_off(count.min(samples.len()));
+            let rows: Vec<_> = samples.iter().map(|s| &tree.part(group, *s)[1..]).collect();
+            self.ready.run(&samples, &rows);
+            self.runs += samples.len();
+            for (lane, sample) in samples.iter().enumerate() {
+                let outcome = self.ready.outcome(self.model, self.kind, lane);
+                left &= self.wanted[*sample].agree(outcome);
+            }
+            samples = rest;
+            count = LANES;
+        }
+        match left & compared {
+            0 if left != 0 => self.never_applied += tree.groups[group].1.len(),
+            0 => {}
+            same => self.found.push((group, same)),
+        }
+    }
+}
+
+/// Calls `action` with each number below `count`, on several threads. Each one has a
+/// state of its own, and all states come back.
+fn in_parallel<T: Send>(
+    count: usize,
+    state: impl Fn() -> T + Sync,
+    action: impl Fn(&mut T, usize) + Sync,
+) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    thread::scope(|scope| {
+        let run = || {
+            let mut state = state();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                if index >= count {
+                    return state;
+                }
+                action(&mut state, index);
+            }
+        };
+        let all: Vec<_> = (0..threads).map(|_| scope.spawn(run)).collect();
+        let all = all.into_iter().map(|thread| thread.join());
+        all.map(|state| state.expect("no thread crashes")).collect()
+    })
+}
+
+/// Rules with two instructions, and what it took to find them.
+#[derive(Clone, Debug, Default)]
+pub struct Pairs {
+    /// For each pattern, in the order of the patterns.
+    pub candidates: Vec<Vec<Rule>>,
+    /// For each shape that was searched.
+    pub effort: Vec<(Shape, Effort)>,
+    /// Instructions that could not run, with the reason.
+    pub left_out: BTreeSet<String>,
+}
+
+/// Compares every sequence of two instructions with the patterns. `limits` has the
+/// largest number of bytes for each pattern, or 0 if it needs none.
+pub fn pairs(model: &TargetModel, patterns: &[Pattern], limits: &[usize]) -> Result<Pairs, String> {
+    let mut result = Pairs {
+        candidates: vec![vec![]; patterns.len()],
+        ..Pairs::default()
+    };
+    let mut shapes: Vec<Shape> = vec![];
+    let mut by_shape: BTreeMap<usize, Vec<(usize, &Pattern)>> = BTreeMap::new();
+    for (index, pattern) in patterns.iter().enumerate() {
+        if limits[index] == 0 {
+            continue;
+        }
+        let shape = shapes.iter().position(|shape| *shape == pattern.shape);
+        let shape = shape.unwrap_or_else(|| {
+            shapes.push(pattern.shape);
+            shapes.len() - 1
+        });
+        by_shape.entry(shape).or_default().push((index, pattern));
+    }
+    for (shape, patterns) in by_shape {
+        let shape = shapes[shape];
+        for patterns in patterns.chunks(Patterns::BITS as usize) {
+            one_shape(model, shape, patterns, limits, &mut result)?;
+        }
+    }
+    Ok(result)
+}
+
+fn one_shape(
+    model: &TargetModel,
+    shape: Shape,
+    patterns: &[(usize, &Pattern)],
+    limits: &[usize],
+    result: &mut Pairs,
+) -> Result<(), String> {
+    let samples = samples(shape);
+    let wanted = samples
+        .iter()
+        .map(|sample| Wanted::new(model, patterns, sample));
+    let wanted: Vec<_> = wanted.collect();
+    let semantics = Semantics::new(model);
+    let mut filled = |position| {
+        let mut all = vec![];
+        for form in 0..model.syntax.forms.len() {
+            match Filled::new(model, &semantics, form, shape, position, &samples) {
+                Ok(filled) => all.extend(filled),
+                Err(reason) => {
+                    let name = &model.syntax.forms[form].form.name;
+                    result.left_out.insert(format!("{name}: {reason}"));
+                }
+            }
+        }
+        all
+    };
+    let firsts = filled(Position::FirstOfTwo);
+    let seconds = filled(Position::SecondOfTwo);
+    let count = |all: &[Filled]| all.iter().map(Filled::count).sum::<u64>() as usize;
+    let mut effort = Effort {
+        first: count(&firsts),
+        second: count(&seconds),
+        ..Effort::default()
+    };
+    let between = (0..BETWEEN.len()).map(|index| Name::Between(index).bit());
+    let between = between.fold(0, |all, bit| all | bit);
+
+    // Second instructions that read the same parts share their trees.
+    let mut all_reads: Vec<Reads> = vec![];
+    for second in &seconds {
+        let mut sets = BTreeSet::from([0]);
+        for choices in &second.choices {
+            let uses: BTreeSet<Names> = choices.iter().map(|c| c.uses & between).collect();
+            let sums = sets
+                .iter()
+                .flat_map(|set| uses.iter().map(move |uses| set | uses));
+            sets = sums.collect();
+        }
+        for values in sets {
+            let reads = reads(model, second.form, values);
+            let is_empty = values == 0 && reads.registers.is_empty();
+            if !is_empty && !all_reads.contains(&reads) {
+                all_reads.push(reads);
+            }
+        }
+    }
+
+    let mut found: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
+    for reads in &all_reads {
+        let trees = trees(model, &samples, &firsts, reads, &mut result.left_out);
+        let search = |(runner, state): &mut (Runner, Walked), index: usize| {
+            let second = &seconds[index];
+            if self::reads(model, second.form, reads.values) != *reads {
+                return;
+            }
+            for choice in 0..second.count() {
+                let chosen = second.chosen(choice);
+                let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
+                if uses & between != reads.values || !has_result(shape, &chosen) {
+                    continue;
+                }
+                let uses = uses | loads(model, second.form);
+                for (kept, tree) in &trees {
+                    if (kept.uses | uses) & needed(shape) != needed(shape) {
+                        continue;
+                    }
+                    let bytes =
+                        usize::from(kept.bytes) + usize::from(model.instructions[second.form].size);
+                    let mut left = 0;
+                    for (bit, (index, _)) in patterns.iter().enumerate() {
+                        left |= Patterns::from(limits[*index] >= bytes) << bit;
+                    }
+                    if left == 0 {
+                        continue;
+                    }
+                    let ready = match runner.ready(second, choice, &reads.registers) {
+                        Ok(ready) => ready,
+                        Err(reason) => {
+                            let name = &model.syntax.forms[second.form].form.name;
+                            state.left_out.insert(format!("{name}: {reason}"));
+                            break;
+                        }
+                    };
+                    let applies = (0..samples.len()).map(|sample| ready.applies(sample));
+                    let mut walk = Walk {
+                        model,
+                        kind: shape.kind,
+                        applies: applies.collect(),
+                        ready,
+                        wanted: &wanted,
+                        tree,
+                        runs: 0,
+                        never_applied: 0,
+                        found: vec![],
+                    };
+                    walk.nodes(tree.roots.clone(), 0, left, 0);
+                    state.runs += walk.runs;
+                    state.never_applied += walk.never_applied;
+                    for (group, same) in walk.found {
+                        for member in &tree.groups[group].1 {
+                            let member = (member.form, member.choice);
+                            for (bit, (pattern, _)) in patterns.iter().enumerate() {
+                                if same >> bit & 1 == 1 {
+                                    let second = (index as u32, choice);
+                                    state.found.push((*pattern, second, member));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        let new = || (Runner::new(model, &samples), Walked::default());
+        for (_, state) in in_parallel(seconds.len(), new, search) {
+            effort.runs += state.runs;
+            effort.never_applied += state.never_applied;
+            found.extend(state.found);
+            result.left_out.extend(state.left_out);
+        }
+    }
+    // Threads finish in any order.
+    found.sort_unstable();
+    for (pattern, second, first) in found {
+        let steps = [(&firsts, first), (&seconds, second)];
+        let steps = steps.map(|(all, (form, choice))| (&all[form as usize], choice));
+        let (_, node) = patterns
+            .iter()
+            .find(|(index, _)| *index == pattern)
+            .expect("known");
+        if let Some(rule) = rule(model, &node.node, steps) {
+            result.candidates[pattern].push(rule);
+        }
+    }
+    result.effort.push((shape, effort));
+    Ok(())
+}
+
+/// What a thread has found.
+#[derive(Default)]
+struct Walked {
+    runs: usize,
+    never_applied: usize,
+    /// The pattern, the second instruction and the first one.
+    found: Vec<(usize, (u32, u64), (u32, u64))>,
+    left_out: BTreeSet<String>,
+}
+
+fn reads(model: &TargetModel, form: usize, values: Names) -> Reads {
+    Reads {
+        values,
+        registers: implicit_reads(model, form).collect(),
+    }
+}
+
+/// [`Name::Memory`] if it loads something besides a word near the code.
+fn loads(model: &TargetModel, form: usize) -> Names {
+    let mut memory = model.instructions[form].memory.iter();
+    let is_load = memory.any(|access| !access.write) && pool(model, form).is_none();
+    if is_load { Name::Memory.bit() } else { 0 }
+}
+
+/// Runs every first instruction that leaves what `reads` needs.
+fn trees(
+    model: &TargetModel,
+    samples: &[Sample],
+    firsts: &[Filled],
+    reads: &Reads,
+    left_out: &mut BTreeSet<String>,
+) -> BTreeMap<Kept, Tree> {
+    let names = BETWEEN.iter().enumerate();
+    let names = names.filter(|(index, _)| reads.values & Name::Between(*index).bit() != 0);
+    let names: Vec<_> = names.map(|(_, name)| *name).collect();
+    let width = 1 + names.len() + reads.registers.len();
+    let all: Mutex<HashMap<Kept, Groups>> = Mutex::default();
+    let run = |(runner, reasons): &mut (Runner, BTreeSet<String>), index: usize| {
+        let first = &firsts[index];
+        let facts = &model.instructions[first.form];
+        let is_written = |register: &ArchitecturalRegister| {
+            let mut implicit = facts.implicit.iter();
+            implicit.any(|(r, access)| r == register && access.write == Write::Always)
+        };
+        if !reads.registers.iter().all(is_written) {
+            return;
+        }
+        let mut own: HashMap<Kept, Groups> = HashMap::new();
+        for choice in 0..first.count() {
+            let chosen = first.chosen(choice);
+            let writes = |name: &&str| {
+                let mut outputs = chosen.iter();
+                outputs.any(|choice| {
+                    matches!(&choice.operand, Operand::Register {
+                        output: Some(Place::Virtual(known)), ..
+                    } if known == name)
+                })
+            };
+            if !names.iter().all(writes) {
+                continue;
+            }
+            let mut ready = match runner.ready(first, choice, &[]) {
+                Ok(ready) => ready,
+                Err(reason) => {
+                    let name = &model.syntax.forms[first.form].form.name;
+                    reasons.insert(format!("{name}: {reason}"));
+                    continue;
+                }
+            };
+            let mut row = vec![0; samples.len() * width];
+            let applies: Vec<_> = (0..samples.len()).filter(|s| ready.applies(*s)).collect();
+            for some in applies.chunks(LANES) {
+                ready.run(some, &[]);
+                for (lane, sample) in some.iter().enumerate() {
+                    let part = &mut row[sample * width..][..width];
+                    if !ready.assigned.code.is_defined(lane) {
+                        part[0] = IS_UNDEFINED;
+                        continue;
+                    }
+                    part[0] = HAS_VALUES;
+                    let (values, registers) = part[1..].split_at_mut(names.len());
+                    for (value, name) in values.iter_mut().zip(&names) {
+                        *value = ready.output(name, lane).expect("it writes this");
+                    }
+                    for (value, register) in registers.iter_mut().zip(&reads.registers) {
+                        let written = ready.assigned.code.written(*register, lane);
+                        *value = written.expect("it always writes this");
+                    }
+                }
+            }
+            let is_load = facts
+                .memory
+                .iter()
+                .any(|_| pool(model, first.form).is_none());
+            let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
+            let kept = Kept {
+                uses: uses | loads(model, first.form),
+                bytes: facts.size,
+            };
+            let groups = own.entry(kept).or_default();
+            let member = Member {
+                form: index as u32,
+                choice,
+            };
+            groups.entry(row.into()).or_default().push(member);
+        }
+        let mut all = all.lock().expect("no other thread has crashed");
+        for (kept, groups) in own {
+            let known = all.entry(kept).or_default();
+            for (row, members) in groups {
+                known.entry(row).or_default().extend(members);
+            }
+        }
+    };
+    let new = || (Runner::new(model, samples), BTreeSet::new());
+    for (_, reasons) in in_parallel(firsts.len(), new, run) {
+        left_out.extend(reasons);
+    }
+    let all = all.into_inner().expect("no thread has crashed");
+    let trees = all.into_iter();
+    trees
+        .map(|(kept, groups)| (kept, Tree::new(groups, width)))
+        .collect()
+}
+
+/// `None` if it is no rule, for example because the ISA refuses an operand.
+fn rule(model: &TargetModel, pattern: &Node, steps: [(&Filled, u64); 2]) -> Option<Rule> {
+    let Node::Operation(operation, _) = pattern else {
+        unreachable!("every pattern is an operation");
+    };
+    let chosen = steps
+        .iter()
+        .flat_map(|(filled, choice)| filled.chosen(*choice));
+    let mut conditions: Vec<Number> = vec![];
+    for choice in chosen {
+        let condition = choice
+            .template
+            .as_ref()
+            .and_then(|(_, t)| t.condition.clone());
+        conditions.extend(condition.filter(|condition| !conditions.contains(condition)));
+    }
+    let both = |a, b| Number::Binary(NumberOperator::Both, Box::new(a), Box::new(b));
+    let names = steps.map(|(filled, _)| model.syntax.forms[filled.form].form.name.to_lowercase());
+    let rule = Rule {
+        name: format!("{}_{}", operation.name(), names.join("_")),
+        pattern: pattern.clone(),
+        into: None,
+        condition: conditions.into_iter().reduce(both),
+        action: Action::Select(steps.map(|(filled, choice)| filled.step(choice)).into()),
+    };
+    check(model, &rule).is_ok().then_some(rule)
+}
