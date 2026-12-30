@@ -79,9 +79,10 @@ LLVM has operations of its own for some functions, for example `-ffast-math` mak
 | Operation | Function | Why it is the same |
 |---|---|---|
 | `sin`, `cos`, `tan`, their inverse and hyperbolic functions, `exp`, `exp2`, `exp10`, `log`, `log2`, `log10`, `pow`, `atan2` | The same name | LangRef: the same values as the function of libm, without setting `errno` |
-| `lround`, `llround`, `lrint`, `llrint`, `ldexp`, `frexp`, `modf` | The same name | The same |
-| `__builtin_powi` | `__powidf2` and `__powisf2` of compiler-rt | Clang's documents leave the order of the multiplications open. These functions exist for this operation. |
-| `__builtin_elementwise_minimum` and `maximum` | `fminimum` and `fmaximum` of C23, never `fmin` and `fmax` | Both are `minimum` and `maximum` of IEEE 754-2019: NaN if an operand is NaN, and -0 is less than 0 |
+| `lround`, `llround`, `lrint`, `llrint`, `modf` | The same name | The same |
+| `ldexp`, `frexp` | The same name | LangRef: they "perform the ldexp function" and "the frexp function". Neither LLVM nor C says which exponent `frexp` gives for infinity and NaN. |
+| `__builtin_powi` | `__powidf2` and `__powisf2` of compiler-rt | LangRef leaves the order of the multiplications open. These functions exist for this operation. |
+| `__builtin_elementwise_minimum` and `maximum` | `fminimum` and `fmaximum` of C23, never `fmin` and `fmax` | LangRef: `minimum` and `maximum` of IEEE 754-2019, which C23 names for these functions. NaN if an operand is NaN, and -0 is less than 0. Only for a signaling NaN, LangRef allows more results. |
 | `__builtin_canonicalize` | `canonicalize` of C23 | Both are the same number, and turn a signaling NaN into a quiet one |
 
 Not every C library has the functions of C23. Then the linker reports a missing symbol.
