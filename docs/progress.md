@@ -9,15 +9,14 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *30 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
-- **At most five agents write code, and three review,** until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). Phase A goes first, and [ends with one joint test](decisions.md#order-of-the-work-and-long-tests). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
+- **At most five agents write code, and three review,** until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). Phase A goes first, and [ends with one joint test](decisions.md#order-of-the-work-and-long-tests).
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Another run needs the designer's own message. Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
-- **Waiting for a merge:**
-  - #38 with the clear errors gets its last step (Q197 and Q199 are answered).
-  - #51 and #52, the leftovers of the review of main, have their last corrections and wait for tests.
-  - #54 corrects [slots of the stack that need another register](trust.md#5-known-gaps-today), and waits for `mc`.
-  - The stored proofs get corrections after their review.
+- **Waiting for a merge,** first the two changes that the practice run needs:
+  - `runner-settings` ([#58](https://github.com/jso8910/verified-backend/pull/58)) and `harness-answers`: reviewed, last corrections. **[The practice run with Haiku](next-steps.md) may start** as soon as both are merged (designer's own message, Q224). It also needs the answer to Q239.
+  - **The joint version for the end of phase A** (branch `joint-a`): #51 and #52, #38 with the clear errors, [random mixes](https://github.com/jso8910/verified-backend/pull/57), the random tester, registers that never change, narrow conditions, [the count of values in frames](https://github.com/jso8910/verified-backend/pull/55) and the stored proofs. All are built, and are being reviewed or corrected. Then one test on all eight ISAs.
+- **Being built for phase B:** the search with ARM and larger patterns (`pair-search`), whole numbers for [the steps in proofs](harnesses.md#intermediate-steps) ([#59](https://github.com/jso8910/verified-backend/pull/59)), and the first attacks on the harness (`harness-attacks`). B1 starts after the joint version.
 - **`mc` passed on main** for Lanai, RV32IM, toymin, toymixed and toyflags, with everything merged until #49 (30 December 2026).
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -45,15 +44,15 @@ The most important rules in short. Each link has the designer's own words.
 | 3 | [Undefined values](decisions.md#undefined-values), [#36](https://github.com/jso8910/verified-backend/pull/36) | **Merged,** with the fixes for [values that are used twice](decisions.md#one-value-one-calculation) and for [undefined indexes of vectors](decisions.md#an-undefined-index-of-a-vector). `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
 | 4 | Work list, [#29](https://github.com/jso8910/verified-backend/pull/29) | **Merged.** `mc` passed on OpenRISC, ARM, toyshort and Lanai. On main, it passed on the other four too, and so did the other 16 random sets of rules | – |
 | 5 | [Exact check of the stack pointer](decisions.md#the-stack-pointer-inside-a-rule), [#44](https://github.com/jso8910/verified-backend/pull/44) | **Merged,** with the corrections of the prover. `mc` passes on OpenRISC, ARM and toyshort, and runs on main for the other five ISAs | – |
-| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built,** joined with main and reviewed (`narrow-conditions`) | Small corrections (Q207 is answered) |
-| 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Being joined** (`stored-proofs`) with 5, 8 and whole numbers | 8 |
+| 6 | [Inputs for narrow conditions](decisions.md#random-inputs-for-narrow-conditions) | **Built,** joined with main and reviewed (`narrow-conditions`) | Small corrections, then the joint version |
+| 7 | [Stored proofs](decisions.md#stored-proofs), then a proposal for the default time limit | **Built** and reviewed twice (`stored-proofs`), joined with 5, 8 and whole numbers | Q237, Q238 and Q245, then the joint version |
 | 8 | Finding operations, [#39](https://github.com/jso8910/verified-backend/pull/39) | **Merged.** [B3a](#plan-for-phase-b) continues it (`pair-search`) | – |
 | 9 | [Costs of instructions](decisions.md#costs-of-instructions), and preferring [rules that change less](decisions.md#rules-that-change-less) | **The specifications and the simulator are done,** [isa-spec #20](https://github.com/jso8910/isa-spec/pull/20) and [#37](https://github.com/jso8910/verified-backend/pull/37). The cost of a rule and [the new order](decisions.md#rules-that-change-less) are merged, [#50](https://github.com/jso8910/verified-backend/pull/50), and so are the marks for [registers that nobody reads](decisions.md#registers-that-nobody-reads), [#48](https://github.com/jso8910/verified-backend/pull/48). **Done,** except `mc` on five ISAs | – |
 | 10 | Known crashes, [#33](https://github.com/jso8910/verified-backend/pull/33) | **Done.** `mc` passes on all eight ISAs | – |
-| 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built,** and joined with 3, 4 and 9. Its last step is being reviewed. It is merged together with 12 | The review |
+| 11 | GCC's tests and TACLeBench, [#38](https://github.com/jso8910/verified-backend/pull/38) | **Built,** and joined with 3, 4 and 9. Its last step is being reviewed. It is merged together with 12 | The review, then the joint version |
 | 12 | [Clear errors](decisions.md#c-features-that-are-refused), with the calls of mathematics functions such as `modf`, and [internal errors](decisions.md#internal-errors-of-the-compiler) | **Built** (`clear-errors`), joined with 11, and being reviewed. The review found that [calls of `setjmp`](decisions.md#calls-of-setjmp) can be silently wrong, also on main. The correction is decided | The review, then the final tests with 11 |
 | 14 | Trial for the marks of [the check at the end](decisions.md#the-check-at-the-end-of-each-compilation) | **Done** (branch `trial-marks`): the marks survive | – |
-| 15 | [Random mixes of rules](decisions.md#rules-together) | Not started | 5, 9 |
+| 15 | [Random mixes of rules](decisions.md#rules-together), [#57](https://github.com/jso8910/verified-backend/pull/57) | **Built,** and being reviewed | The joint version |
 
 13 and 16 moved [beside phase B](#beside-phase-b) on the same day. Then all tests on all ISAs run once, and the phase gets its summary. Phase B goes on without a stop.
 
@@ -72,7 +71,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
 | [LLVM's wrong rule for saturating shifts](decisions.md#a-wrong-combining-rule-in-llvm) | Any time | Started on a branch, paused |
-| 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, may be after the first full run | Being built (`large-structures`) |
+| 13. [Large structures](decisions.md#large-structures-passed-by-value), and [calls with very many arguments](decisions.md#calls-with-very-many-arguments) | After 10, may be after the first full run | The first part is built, [#56](https://github.com/jso8910/verified-backend/pull/56), and waits for its review |
 | 16. [Csmith](decisions.md#test-programs) | After 12, may be after the first full run | Not started |
 | Longer versions of GCC's tests, random mixes and Csmith | Any time | |
 | [The cost](decisions.md#what-the-manuals-leave-open) of the strict choices on Lanai and OpenRISC, [the known limits](decisions.md#details-of-proofs) of Q49 and Q50 in the documentation, and tests for seven mistakes in unit 1 | Any time | Not started |
@@ -1123,6 +1122,7 @@ Committed directly to main:
   - **cargo-mutants:** 47 deliberate mistakes that compile, 5 not noticed. Four of these can only change the time or make a proof harder. The fifth is a check of examples that never fails while the translation is right, and gets a test.
   - **Left:** the long test with changed rules runs on main. Three small tests are missing.
 - 30 December 2026: [#53](https://github.com/jso8910/verified-backend/pull/53), `deb2adf`. [The test with every choice of registers](register-choices.md#every-choice-of-registers) asks the prover about short rules of a tiny ISA, and compares each answer with every choice that the compiler could make.
+- 30 December 2026: [#54](https://github.com/jso8910/verified-backend/pull/54), `ec730c2`. LLVM's register scavenger can use a place on the stack twice if the rule for the access needs a register itself. Now only rules that need no other register apply there, or the compiler stops with an error. `mc` passed on toyshort, OpenRISC and ARM.
   - **Result:** 363,185 rules, and none is proved although it is wrong. Of the 86,653 right ones, it asked about 8,657: 8,023 are proved, 610 are refused, and 24 got no answer in time.
   - **Tests:** `cargo test` (521). One review, whose points are corrected. 8 deliberate mistakes and the five old ones of the prover are all found.
   - **Left:** the complete list runs once more with the prover of #49.
