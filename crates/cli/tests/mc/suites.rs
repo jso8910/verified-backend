@@ -9,6 +9,7 @@ use isa_spec::machine::Endianness;
 use model::TargetModel;
 
 use crate::{
+    benchmark,
     run::{
         Test, USUAL_STEPS, c_files, compile_file, entries, host_output, in_parallel, run_all, stem,
     },
@@ -17,7 +18,7 @@ use crate::{
 
 const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
 
-const LEFT_OUT: &str = "Left out";
+pub const LEFT_OUT: &str = "Left out";
 
 /// A program that needs many instructions.
 struct Large<'a> {
@@ -151,7 +152,7 @@ fn repository(name: &str) -> PathBuf {
 }
 
 /// Programs that do not count, for one reason.
-struct Group {
+pub struct Group {
     /// The name of the list with the reason, and how the programs fail.
     excuse: Excuse,
     levels: Vec<&'static str>,
@@ -301,17 +302,15 @@ fn downloaded_programs_are_noticed() {
     );
 }
 
-/// Compiles programs and runs them. Each list of programs that do not count has a name.
-/// Another list names large programs.
-fn check(
+/// Reads the lists of programs that do not count on an ISA, and prints them. Each list
+/// has a name.
+pub fn read_lists(
     isa: &str,
     model: &TargetModel,
-    tools: &Tools,
     kind: &str,
     lists: &[(&str, &str)],
-    large: &str,
-    programs: &[Program],
-) {
+    present: &[&str],
+) -> Vec<Group> {
     let call = &model.abi.call;
     let by_reference = call.by_reference_above.is_some()
         || call.aggregates_by_reference
@@ -328,15 +327,39 @@ fn check(
         name if isas.iter().any(|known| known == name) => name == isa,
         _ => panic!("unknown condition {condition}"),
     };
-    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
-    let read = |(name, list): &(&str, &str)| read_groups(name, list, applies, &names);
+    let read = |(name, list): &(&str, &str)| read_groups(name, list, applies, present);
     let groups: Vec<_> = lists.iter().flat_map(read).collect();
     for group in &groups {
         let (levels, names) = (group.levels.join(" "), group.programs.join(" "));
         println!("{kind} at {levels}: {}: {names}", group.excuse.why);
     }
     check_listed_once(&groups);
-    let group_of = |program: &Program, level| groups.iter().find(|g| g.has(&program.name, level));
+    groups
+}
+
+fn group_of<'a>(groups: &'a [Group], program: &str, level: &str) -> Option<&'a Group> {
+    groups.iter().find(|group| group.has(program, level))
+}
+
+/// Why a program does not count, if a list has it.
+pub fn excuse_of(groups: &[Group], program: &str, level: &str) -> Option<Excuse> {
+    group_of(groups, program, level).map(|group| group.excuse.clone())
+}
+
+/// Compiles programs and runs them, except for `lists` of programs that do not count.
+/// Another list names large programs.
+fn check(
+    isa: &str,
+    model: &TargetModel,
+    tools: &Tools,
+    kind: &str,
+    lists: &[(&str, &str)],
+    large: &str,
+    programs: &[Program],
+) {
+    let isas = isa_names();
+    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
+    let groups = read_lists(isa, model, kind, lists, &names);
     let expected = in_parallel(programs, |program| {
         let options: Vec<_> = program.options.iter().map(|option| &**option).collect();
         let output = || host_output(tools, &program.name, &program.files, &options);
@@ -370,7 +393,7 @@ fn check(
     }
     let little_time = tools.with_little_time();
     let tests = in_parallel(&runs, |(program, expected, level)| {
-        let group = group_of(program, level);
+        let group = group_of(&groups, &program.name, level);
         let compiler = match group {
             Some(group) if group.slow => &little_time,
             _ => tools,
@@ -533,11 +556,8 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     });
     let programs: Vec<_> = programs.collect();
-    assert_eq!(
-        programs.len(),
-        55,
-        "some of TACLeBench's programs are missing"
-    );
+    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
+    benchmark::check_programs("TACLeBench", &names);
     let with_result = programs.iter().filter(|program| program.prints_result);
     assert_eq!(
         with_result.count(),

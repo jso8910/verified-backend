@@ -24,15 +24,27 @@ pub struct Group<'a> {
 pub struct Program<'a> {
     pub suite: &'a str,
     pub name: &'a str,
-    /// Whether it gives wrong results on a big-endian machine.
-    pub only_little_endian: bool,
 }
 
-/// The programs of a suite in the list.
-pub fn programs(suite: &str) -> Vec<Program<'static>> {
+/// The programs of a suite in the list, sorted.
+fn programs(suite: &str) -> Vec<&'static str> {
     let groups = read(LIST).unwrap_or_else(|error| panic!("{error}"));
     let programs = groups.into_iter().flat_map(|group| group.programs);
-    programs.filter(|program| program.suite == suite).collect()
+    let programs = programs.filter(|program| program.suite == suite);
+    let mut names: Vec<_> = programs.map(|program| program.name).collect();
+    names.sort();
+    names
+}
+
+/// Checks that the list has exactly the programs of a suite that were downloaded.
+pub fn check_programs(suite: &str, present: &[&str]) {
+    let mut present = present.to_vec();
+    present.sort();
+    let listed = programs(suite);
+    assert_eq!(
+        listed, present,
+        "tests/benchmark.txt has other programs of {suite}"
+    );
 }
 
 /// The list explains its format.
@@ -45,10 +57,8 @@ fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
         let error = |problem: &str| Err(format!("{problem}: {line}"));
         if line.starts_with(' ') {
             let words: Vec<_> = line.split_whitespace().collect();
-            let (suite, name, only_little_endian) = match words[..] {
-                [suite, name] => (suite, name, false),
-                [suite, name, "little-endian"] => (suite, name, true),
-                _ => return error("not a program"),
+            let [suite, name] = words[..] else {
+                return error("not a program");
             };
             if !SUITES.contains(&suite) {
                 return error("unknown suite");
@@ -60,17 +70,16 @@ fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
             let Some(group) = groups.last_mut() else {
                 return error("no group");
             };
-            group.programs.push(Program {
-                suite,
-                name,
-                only_little_endian,
-            });
+            group.programs.push(Program { suite, name });
         } else {
             let (arithmetic, name) = match line.split_once(": ") {
                 Some(("integer", name)) => (Arithmetic::Integer, name),
                 Some(("floating point", name)) => (Arithmetic::FloatingPoint, name),
                 _ => return error("not a group"),
             };
+            if name.is_empty() || name != name.trim() {
+                return error("not a group");
+            }
             if !group_names.insert(name) {
                 return error("listed twice");
             }
@@ -97,26 +106,19 @@ fn the_list_is_right() {
 
 #[test]
 fn groups_are_read() {
-    let list = "# a comment\n\ninteger: AES, twice\n  Embench a\n  TACLeBench a little-endian\n\
+    let list = "# a comment\n\ninteger: AES, twice\n  Embench a\n  TACLeBench a\n\
                 \nfloating point: b\n  TACLeBench b\n";
-    let program = |suite, name, only_little_endian| Program {
-        suite,
-        name,
-        only_little_endian,
-    };
+    let program = |suite, name| Program { suite, name };
     let expected = [
         Group {
             name: "AES, twice",
             arithmetic: Arithmetic::Integer,
-            programs: vec![
-                program("Embench", "a", false),
-                program("TACLeBench", "a", true),
-            ],
+            programs: vec![program("Embench", "a"), program("TACLeBench", "a")],
         },
         Group {
             name: "b",
             arithmetic: Arithmetic::FloatingPoint,
-            programs: vec![program("TACLeBench", "b", false)],
+            programs: vec![program("TACLeBench", "b")],
         },
     ];
     assert_eq!(read(list).unwrap(), expected);
@@ -129,6 +131,8 @@ fn wrong_lists_are_errors() {
         ("integer: a\n", "no programs: a"),
         ("integer: a\ninteger: b\n  Embench b\n", "no programs: a"),
         ("vector: a\n  Embench a\n", "not a group: vector: a"),
+        ("integer: \n  Embench a\n", "not a group: integer: "),
+        ("integer:  a\n  Embench a\n", "not a group: integer:  a"),
         ("integer: a\n  Embench\n", "not a program:   Embench"),
         (
             "integer: a\n  Embench a big-endian\n",
@@ -146,4 +150,13 @@ fn wrong_lists_are_errors() {
     ] {
         assert_eq!(read(list), Err(expected.to_owned()));
     }
+}
+
+#[test]
+#[should_panic(expected = "tests/benchmark.txt has other programs of TACLeBench")]
+fn other_names_are_noticed() {
+    let mut present = programs("TACLeBench");
+    let mpeg2 = present.iter_mut().find(|name| **name == "mpeg2");
+    *mpeg2.unwrap() = "mpeg3";
+    check_programs("TACLeBench", &present);
 }

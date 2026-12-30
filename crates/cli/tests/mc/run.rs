@@ -15,7 +15,6 @@ use std::{
 use isa_spec::{
     instruction_semantics::{Effect, constant, register_field, select},
     isa_specification::Undefined,
-    machine::Endianness,
 };
 use model::TargetModel;
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
@@ -23,6 +22,7 @@ use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 use crate::{
     benchmark,
     codegen::return_mir,
+    suites::{LEFT_OUT, excuse_of, read_lists},
     tools::{
         ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, run_limited,
         set_machine_number, undefined_values,
@@ -911,24 +911,12 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let [support, sources] = ["support", "src"].map(|name| embench.join(name));
     let own = Path::new(PROGRAMS).with_file_name("embench");
     let include = format!("-I{}", support.display());
-    let mut programs = benchmark::programs("Embench");
-    let mut listed: Vec<_> = programs.iter().map(|program| program.name).collect();
-    listed.sort();
-    let mut present = entries(&sources);
-    present.retain(|path| path.is_dir());
-    let present: Vec<_> = present.iter().map(|path| stem(path)).collect();
-    assert_eq!(listed, present, "tests/benchmark.txt has other programs");
-    if model.machine.data_endianness == Endianness::Big {
-        programs.retain(|program| {
-            if program.only_little_endian {
-                println!(
-                    "skipped {}, which is only for little-endian machines",
-                    program.name
-                );
-            }
-            !program.only_little_endian
-        });
-    }
+    let mut programs = entries(&sources);
+    programs.retain(|path| path.is_dir());
+    let names: Vec<_> = programs.iter().map(|path| stem(path)).collect();
+    benchmark::check_programs("Embench", &names);
+    let list = include_str!("../../../../tests/embench/left-out.txt");
+    let left_out = read_lists(isa, model, "Embench", &[(LEFT_OUT, list)], &names);
     let common = [
         own.join("board.c"),
         support.join("main.c"),
@@ -950,11 +938,12 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         };
         let common = compile("", &common).unwrap();
         for program in &programs {
-            let name = program.name;
-            let objects = compile(&format!("{name}-"), &c_files(&sources.join(name)));
-            let name = format!("{name}{level}");
+            let program_name = stem(program);
+            let objects = compile(&format!("{program_name}-"), &c_files(program));
+            let name = format!("{program_name}{level}");
+            let excuse = excuse_of(&left_out, program_name, level);
             tests.push(Test {
-                excuse: tools.excuse(&name),
+                excuse: excuse.or_else(|| tools.excuse(&name)),
                 name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),

@@ -1,11 +1,11 @@
 # The benchmark programs, in groups that do nearly the same thing. A whole group is
-# either visible to the agents or hidden, and counts once in the geometric mean.
-# docs/testing.md explains how the groups were made.
+# either visible to the agents or hidden. docs/testing.md explains how the groups were
+# made, and which programs do not count because they are too short or too long.
 #
 # A line that is not indented starts a group. It says whether most of the executed
 # instructions belong to the floating-point library functions, and then the name.
-# Each program follows with its suite. `little-endian` means that it gives wrong
-# results on a big-endian machine, because of the program itself.
+# Each program follows with its suite. The lists tests/*/left-out.txt say which ones
+# cannot work on some ISAs.
 
 integer: State machine from the same generator
   Embench statemate
@@ -17,11 +17,11 @@ integer: Petri net
 
 integer: AES
   Embench nettle-aes
-  TACLeBench rijndael_enc little-endian
-  TACLeBench rijndael_dec little-endian
+  TACLeBench rijndael_enc
+  TACLeBench rijndael_dec
 
 integer: Cryptographic hashes
-  Embench md5sum little-endian
+  Embench md5sum
   Embench nettle-sha256
   TACLeBench md5
   TACLeBench sha
@@ -60,7 +60,7 @@ integer: Sorting
 floating point: The same mathematics library
   TACLeBench cosf
   TACLeBench cubic
-  TACLeBench isqrt little-endian
+  TACLeBench isqrt
 
 floating point: Degrees and radians
   TACLeBench deg2rad

@@ -132,10 +132,10 @@ In the machine code of all these programs, no instruction may read or make an un
 
 **Programs that do not count.** There are [two kinds](decisions.md#test-programs):
 
-- **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
+- **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one each for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
-The tests compile and run these programs too, and print both lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. A program that fails while it runs must have a listed error both with and without [interrupts](simulator.md#interrupts), because one that fails only with them shows a mistake of ours. So the lists stay true. A text can be as general as `exit status 134`, which means that the program called `abort`. Then a new mistake of ours stays hidden if it also ends in `abort`. At each level, a program can be in only one group. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
+The tests compile and run these programs too, and print the lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. A program that fails while it runs must have a listed error both with and without [interrupts](simulator.md#interrupts), because one that fails only with them shows a mistake of ours. So the lists stay true. A text can be as general as `exit status 134`, which means that the program called `abort`. Then a new mistake of ours stays hidden if it also ends in `abort`. At each level, a program can be in only one group. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
 
 ### Short and complete versions
 
@@ -210,21 +210,25 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The test `embench` checks that the list has all programs of Embench.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The tests `embench` and `tacle_bench` check that the list has exactly the programs of each suite.
 
 - **74 programs in 42 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
 - **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
-- **Four programs run only on little-endian ISAs,** because they read several bytes as one number: `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`.
-- **Integer or floating point:** 8 groups are marked as floating point, because more than half of their executed instructions belong to the floating-point library functions. This includes integer functions that these call, such as `__mulsi3`. The share of a group is the average of its programs, over all ISAs and both levels. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
+- **Four programs work only on little-endian ISAs:** `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`. The lists for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt) give the reasons, and the tests fail if such a program works on a big-endian ISA.
+- **Integer or floating point:** a group is mostly floating point if more than half of its executed instructions are in the functions of the floating-point library. Integer functions such as `__mulsi3` count when this library calls them. The share of a group is the average of its programs, over all ISAs and both levels. This holds for 8 groups. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
 
 **Measured** on 30 December 2026, with the compiler and simulator of main, at `-O2` and `-Os`, on all eight ISAs:
 
 - All programs compile, and give the right results. The four above were wrong on the three big-endian ISAs, or were not tried there.
 - At these two levels, they execute between 30 instructions (`cover`) and 1,106 million (`ammunition` on toyshort).
-- 13 programs need fewer than 10,000 instructions on at least one ISA. Three need more than 300 million: `ammunition`, `pm` and `mpeg2`.
 - The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 58 to 70% of the time in the simulator.
 
-Which programs are too short or too slow is not decided, and the hidden half is not chosen.
+**Not all of them count** ([decided](decisions.md#test-programs) on 30 December 2026):
+
+- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
+- **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
+
+The hidden half is not chosen yet.
 
 ### Speed and size
 
