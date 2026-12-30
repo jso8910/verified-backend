@@ -22,7 +22,7 @@ It handles everything about a function that is not a calculation: arguments and 
 
 The order of these passes matters:
 
-1. **Frames.** Offsets in the stack frame become known. An access to the frame is a pseudo-instruction until then, because the offset decides which rule applies. If a large offset needs a register, LLVM's register scavenger finds one.
+1. **Frames.** Offsets in the stack frame become known. An access to the frame is a pseudo-instruction until then, because the offset decides which rule applies. If a large offset needs a register, LLVM's register scavenger finds one. If none is free, it saves one in a slot close to the stack pointer. That access uses only rules that need no other register, and otherwise the compiler stops with an error. LLVM would look for a register again without knowing which slots are in use, and could overwrite a saved value.
 2. **Words near the code** are placed. The pass assumes that every branch grows as much as it can, so later passes cannot move a word out of reach.
 3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. If none is free, it saves two and restores them before the target.
 4. **Branches expand** into their instructions.
