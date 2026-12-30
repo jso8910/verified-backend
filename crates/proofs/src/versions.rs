@@ -80,11 +80,11 @@ mod tests {
         let hash = hash_of(&[env!("VB_PROVER"), "with debug assertions"]);
         assert_eq!(versions.prover, hash);
         assert_ne!(versions.prover, hash_of(&["", "with debug assertions"]));
-        assert!(
-            versions
-                .z3
-                .starts_with(|first: char| first.is_ascii_digit())
-        );
+        // All of it, in one word.
+        let z3: Vec<_> = versions.z3.split('-').collect();
+        let now: Vec<_> = prover::solver_version().split([' ', '-']).collect();
+        assert_eq!(z3, now);
+        assert!(!versions.z3.is_empty());
     }
 
     /// `docs/prover.md` says why each of them counts, or does not.

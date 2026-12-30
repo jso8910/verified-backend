@@ -504,6 +504,36 @@ select one_step
     });
 }
 
+/// The word comes from what the prover did, and the proof counts like any other.
+#[test]
+fn the_file_says_that_whole_numbers_worked() {
+    let rules = "\
+rewrite again
+  (divu $a $b)
+  (divu (sub $a (remu $a $b)) $b)
+
+rewrite swapped
+  (add $a $b)
+  (add $b $a)
+";
+    with(&toymin(), |model, versions| {
+        // Bits use up this time for the first rule.
+        let file = prove_all(model, &versions, rules, Duration::from_secs(5));
+        let text = file.to_string();
+        let [_, again, swapped] = text.lines().collect::<Vec<_>>()[..] else {
+            panic!("{text}");
+        };
+        assert!(
+            again.ends_with(" proved whole-numbers hand-written"),
+            "{again}"
+        );
+        assert!(swapped.ends_with(" proved bits hand-written"), "{swapped}");
+        let read = ProofFile::read(&text).unwrap();
+        assert_eq!(read, file);
+        assert!(allow(&read, model, &versions, rules, HAND_WRITTEN).is_ok());
+    });
+}
+
 #[test]
 fn only_what_changed_is_proved_again() {
     with(&toymin(), |model, versions| {
