@@ -22,8 +22,9 @@ pub enum Message {
     Results(Vec<String>),
     /// The API refused a request because of a rate limit.
     RateLimit(RateLimit),
-    /// The account may go on with paid credits when its usage limit is reached.
-    CreditsAreOn,
+    /// The account pays for usage, or may do so when its usage limit is reached. With the
+    /// field that says so.
+    MayPay(String),
     /// The end of a process.
     Ended(Ended),
     /// A message that only shows that the process is alive.
@@ -77,6 +78,31 @@ pub struct Ended {
     /// The tokens of all models. Whether earlier processes of the session are included
     /// depends on how they ended: see [`crate::tokens::Counter`].
     pub tokens: Tokens,
+}
+
+/// The first field that says that paid usage is on or in use, or that has a value whose
+/// meaning is not known. "Budget, rate limits and context" in `docs/harnesses.md` says
+/// where the values come from.
+fn paid_usage(limit: &Value) -> Option<String> {
+    let is_harmless = |name: &str| {
+        let value = &limit[name];
+        value.is_null()
+            || match name {
+                "overageStatus" => value == "rejected",
+                // The limit that applies. If the request is allowed, it is a paid one.
+                "rateLimitType" => value != "overage" || limit["status"] == "rejected",
+                _ => value == false,
+            }
+    };
+    let names = [
+        "overageEnabled",
+        "overageInUse",
+        "isUsingOverage",
+        "overageStatus",
+        "rateLimitType",
+    ];
+    let name = names.into_iter().find(|name| !is_harmless(name))?;
+    Some(format!("{name}: {}", start(&limit[name].to_string())))
 }
 
 /// Why the runner cannot use a message.
@@ -282,15 +308,16 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                 needs_credits: false,
             })
         }
-        ("rate_limit_event", _) if message["rate_limit_info"]["overageEnabled"] == true => {
-            Message::CreditsAreOn
-        }
-        ("rate_limit_event", _) if message["rate_limit_info"]["status"] == "rejected" => {
+        ("rate_limit_event", _) => {
             let limit = &message["rate_limit_info"];
-            Message::RateLimit(RateLimit {
-                resets_at: limit["resetsAt"].as_u64(),
-                needs_credits: limit["errorCode"] == "credits_required",
-            })
+            match paid_usage(limit) {
+                Some(field) => Message::MayPay(field),
+                None if limit["status"] == "rejected" => Message::RateLimit(RateLimit {
+                    resets_at: limit["resetsAt"].as_u64(),
+                    needs_credits: limit["errorCode"] == "credits_required",
+                }),
+                None => Message::Other,
+            }
         }
         ("stream_event", _) if is_main => {
             let event = &message["event"];
@@ -302,8 +329,12 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                         let why = "`input_tokens` is missing";
                         return Err(uncounted(message, &answer["usage"], why));
                     }
+                    let Some(id) = answer["id"].as_str() else {
+                        // Its output could not be counted either.
+                        return Err(uncounted(message, &answer["usage"], "`id` is missing"));
+                    };
                     Message::Begun {
-                        id: String::deserialize(&answer["id"]).map_err(explain)?,
+                        id: id.into(),
                         tokens: usage.into(),
                     }
                 }
@@ -331,9 +362,13 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                 let why = "`input_tokens` is missing";
                 return Err(uncounted(message, &answer["usage"], why));
             }
+            let tokens = Tokens::from(usage);
+            if answer["id"].as_str().is_none() && tokens != Tokens::default() {
+                return Err(uncounted(message, &answer["usage"], "`id` is missing"));
+            }
             Message::Answer(Answer {
                 id: String::deserialize(&answer["id"]).map_err(explain)?,
-                tokens: usage.into(),
+                tokens,
                 text: parts(answer, "text", "text").concat(),
                 calls: parts(answer, "tool_use", "id"),
                 error: message["error"].as_str().map(str::to_owned),
@@ -350,10 +385,16 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
             let models = Option::<serde_json::Map<String, Value>>::deserialize(usage);
             let models = models.map_err(|error| uncounted(&error.to_string()))?;
             let models = models.unwrap_or_default();
-            // After an error, only the answers count.
             if models.is_empty() && !is_error {
                 return Err(uncounted("`modelUsage` is missing"));
             }
+            // After an error, the only numbers can be those of the process. They have no
+            // helper requests, but can have more than the answers that arrived.
+            let all = &message["usage"];
+            let of_process = match models.is_empty() && !all.is_null() {
+                true => usage_of(message, all)?.into(),
+                false => Tokens::default(),
+            };
             let models = models.values().map(|usage| {
                 if let Some(field) = unknown_field(usage, &OF_MODELS) {
                     return Err(uncounted(&format!("`{field}` is unknown")));
@@ -372,7 +413,7 @@ pub fn read(message: &Value) -> Result<Message, Problem> {
                 error: is_error.then(|| error.collect::<Vec<_>>().join(": ")),
                 status: status.and_then(|status| status.try_into().ok()),
                 text: result.into(),
-                tokens: models.into_iter().sum(),
+                tokens: models.into_iter().sum::<Tokens>() + of_process,
             })
         }
         _ => Message::Other,
@@ -507,7 +548,10 @@ mod tests {
             json!({"type": "stream_event", "event": {
                 "type": "message_start", "message": {"id": "msg_7", "usage": usage}}})
         };
-        let part = |usage: Value| json!({"type": "assistant", "message": {"id": "msg_7", "usage": usage, "content": []}});
+        let part = |usage: Value| {
+            json!({"type": "assistant", "message": {
+                "id": "msg_7", "usage": usage, "content": []}})
+        };
         let end = |usage: Value| json!({"type": "stream_event", "event": {"type": "message_delta", "usage": usage}});
         let result = |usage: Value| {
             json!({"type": "result", "subtype": "success", "is_error": false, "result": "done",
@@ -582,6 +626,21 @@ mod tests {
         failed["is_error"] = json!(true);
         uncounted(failed, &["`newTokens`"]);
 
+        let mut failed = result(json!({}));
+        failed["is_error"] = json!(true);
+        failed["usage"] = json!({"input_tokens": 1, "new_tokens": 5});
+        uncounted(failed, &["`result`", "`new_tokens`"]);
+        // Nobody could say later which answer the tokens belong to.
+        let tokens = json!({"input_tokens": 50_000});
+        for (mut nameless, place) in [
+            (begun(tokens.clone()), "/event/message"),
+            (part(tokens), "/message"),
+        ] {
+            let answer = nameless.pointer_mut(place).unwrap();
+            answer.as_object_mut().unwrap().remove("id");
+            uncounted(nameless, &["50000", "`id` is missing"]);
+        }
+
         // What Claude Code 2.1.358 writes, and new fields that say 0 or are no tokens.
         let usage = json!({
             "input_tokens": 2, "output_tokens": 7, "cache_read_input_tokens": 3,
@@ -623,6 +682,17 @@ mod tests {
             "errors": ["one", "two"],
         }));
         assert_eq!(crash.error.unwrap(), "error_during_execution: one; two");
+        // Without numbers for each model, those of the process count.
+        let cut_off = ended(json!({
+            "type": "result", "subtype": "error_during_execution", "is_error": true,
+            "modelUsage": {}, "usage": {"input_tokens": 90_000, "output_tokens": 7},
+        }));
+        let tokens = Tokens {
+            input: 90_000,
+            output: 7,
+            ..Tokens::default()
+        };
+        assert_eq!(cut_off.tokens, tokens);
         let login = message(json!({
             "type": "assistant", "error": "authentication_failed",
             "message": {"id": "m", "usage": {}, "content": []},
@@ -644,12 +714,6 @@ mod tests {
             let event = event(json!({"status": status, "resetsAt": 9}));
             assert_eq!(message(event), Message::Other);
         }
-        let off = event(json!({"status": "allowed_warning", "overageEnabled": false}));
-        assert_eq!(message(off), Message::Other);
-        for status in ["allowed_warning", "allowed", "rejected"] {
-            let on = event(json!({"status": status, "resetsAt": 9, "overageEnabled": true}));
-            assert_eq!(message(on), Message::CreditsAreOn);
-        }
         let refused = event(json!({"status": "rejected", "resetsAt": 9}));
         assert_eq!(message(refused), limit(Some(9), false));
         let credits = event(json!({"status": "rejected", "errorCode": "credits_required"}));
@@ -658,6 +722,50 @@ mod tests {
         assert_eq!(message(retry.clone()), Message::Other);
         retry["usage_limit"] = json!({"resets_at": 5});
         assert_eq!(message(retry), limit(Some(5), false));
+    }
+
+    #[test]
+    fn every_sign_of_paid_usage_is_noticed() {
+        let event = |status: &str, field: &str, value: &Value| {
+            message(json!({"type": "rate_limit_event", "rate_limit_info": {
+                "status": status, "resetsAt": 9, field: value}}))
+        };
+        let (yes, no) = (json!(true), json!(false));
+        let unknown = [json!("new"), json!(1), json!({})];
+        for status in ["allowed", "allowed_warning", "rejected"] {
+            for field in [
+                "overageEnabled",
+                "overageInUse",
+                "isUsingOverage",
+                "overageStatus",
+            ] {
+                let is_status = field == "overageStatus";
+                let (paid, free) = match is_status {
+                    true => (
+                        vec![json!("allowed"), json!("allowed_warning"), yes.clone()],
+                        json!("rejected"),
+                    ),
+                    false => (vec![yes.clone()], no.clone()),
+                };
+                for value in paid.iter().chain(&unknown) {
+                    let expected = Message::MayPay(format!("{field}: {value}"));
+                    assert_eq!(event(status, field, value), expected, "{status}");
+                }
+                for value in [free, json!(null)] {
+                    let is_limit = matches!(event(status, field, &value), Message::RateLimit(_));
+                    let is_other = event(status, field, &value) == Message::Other;
+                    let expected = (status == "rejected", status != "rejected");
+                    assert_eq!((is_limit, is_other), expected, "{status}, {field}: {value}");
+                }
+            }
+            let of_paid_usage = event(status, "rateLimitType", &json!("overage"));
+            match status {
+                "rejected" => assert!(matches!(of_paid_usage, Message::RateLimit(_))),
+                _ => assert!(matches!(of_paid_usage, Message::MayPay(_)), "{status}"),
+            }
+            let of_plan = event(status, "rateLimitType", &json!("five_hour"));
+            assert!(!matches!(of_plan, Message::MayPay(_)), "{status}");
+        }
     }
 
     #[test]

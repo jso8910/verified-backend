@@ -44,8 +44,10 @@ wait_for() {
 # Calls a tool of the server: its name and its arguments as JSON.
 call() {
     VB_TEST_CONFIGURATION=$configuration VB_TEST_TOOL=$1 VB_TEST_ARGUMENTS=$2 \
-        "$(cat "$steps/tests")" --exact agent_that_calls_a_tool --ignored >"$seen/$1" 2>&1 ||
+        "$(cat "$steps/tests")" --exact agent_that_calls_a_tool --ignored >"$seen/$1" 2>&1 || {
+        cat "$seen/$1" >&2
         exit 98
+    }
 }
 
 if [ -e "$seen.sh" ]; then

@@ -655,10 +655,11 @@ impl Watcher<'_, '_> {
                     return Ok(Some(End::RateLimit));
                 }
             }
-            Message::CreditsAreOn => {
-                let reason = "the account has usage credits switched on, and the runner never \
-                              buys anything. Switch them off before you continue the run";
-                return Err(Stop::Everyone(reason.into()));
+            Message::MayPay(field) => {
+                return Err(Stop::Everyone(format!(
+                    "the account may pay for usage ({field}), and the runner never buys \
+                     anything. Switch usage credits off before you continue the run"
+                )));
             }
             Message::Ended(ended) => {
                 let Comparison {

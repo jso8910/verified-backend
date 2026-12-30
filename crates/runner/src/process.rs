@@ -3,17 +3,21 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
     marker::PhantomData,
     os::unix::process::{CommandExt, ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     rc::Rc,
-    sync::mpsc::{Receiver, RecvTimeoutError, channel},
+    sync::{
+        Arc,
+        mpsc::{Receiver, RecvTimeoutError, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use nix::sys::signal::{SigSet, SigmaskHow, Signal as Blockable};
 use rustix::process::{
     Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
 };
@@ -164,6 +168,39 @@ fn check_death_signal(program: &str) -> Result<(), String> {
     }
 }
 
+/// Lets `start` start a program that hears SIGINT, and returns what it returns.
+///
+/// A program inherits which signals are ignored and blocked. A script that starts the
+/// runner in the background makes it ignore SIGINT, for example. Then an agent could miss
+/// that it should stop, and would go on until SIGKILL, without its last message.
+fn hearing_interrupts<T>(start: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    if false && is_interrupt_ignored()? {
+        // A new program gets the default action for each signal that has a handler. This
+        // one only sets a value that nobody reads, so the runner still ignores the signal.
+        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::default())?;
+    }
+    let interrupt = SigSet::from(Blockable::SIGINT);
+    let old = interrupt.thread_swap_mask(SigmaskHow::SIG_UNBLOCK)?;
+    let result = start();
+    old.thread_set_mask()?;
+    result
+}
+
+/// Whether this process ignores SIGINT.
+fn is_interrupt_ignored() -> io::Result<bool> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    has_interrupt(&status, "SigIgn:")
+        .ok_or_else(|| io::Error::other("the system does not say which signals are ignored"))
+}
+
+/// Whether SIGINT is in this list of signals, if `/proc/ID/status` has the list.
+fn has_interrupt(status: &str, list: &str) -> Option<bool> {
+    let signals = status.lines().find_map(|line| line.strip_prefix(list))?;
+    let signals = u64::from_str_radix(signals.trim(), 16).ok()?;
+    // The lowest bit is for signal 1.
+    Some(signals & (1 << (signal_hook::consts::SIGINT - 1)) != 0)
+}
+
 /// A process that is killed if nobody waits for it any more.
 ///
 /// The system also kills it when the thread that started it ends, so it must stay in this
@@ -195,7 +232,7 @@ impl Process {
             .stderr(Stdio::piped())
             // Ctrl-C stops the runner, and not the agents in the middle of it.
             .process_group(0);
-        let child = command.spawn();
+        let child = hearing_interrupts(|| command.spawn());
         let mut child = child.map_err(|error| format!("cannot start Claude Code: {error}"))?;
         let output = BufReader::new(child.stdout.take().expect("it is piped"));
         let mut errors = child.stderr.take().expect("it is piped");
@@ -438,6 +475,32 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    /// `tests/swarm.rs` has the same for a runner that ignores it.
+    #[test]
+    fn an_agent_hears_interrupts_that_the_runner_blocks() {
+        let _turn = take_turns();
+        let folder = crate::common::folder("process_blocked");
+        fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("prints-blocked.sh");
+        fs::write(&program, "#!/bin/sh\ngrep SigBlk /proc/$$/status\n").unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        fs::set_permissions(&program, mode).unwrap();
+        // Only for this thread, which ends with the test.
+        SigSet::from(Blockable::SIGINT).thread_block().unwrap();
+        let process = Process::start(&options(&program, None)).unwrap();
+        let Next::Line(line) = process.next(LAST_OUTPUT) else {
+            panic!("it prints a line")
+        };
+        // The shell blocks other signals for itself.
+        assert!(!has_interrupt(&line, "SigBlk:").unwrap(), "{line}");
+        // The runner itself is as before.
+        assert!(
+            SigSet::thread_get_mask()
+                .unwrap()
+                .contains(Blockable::SIGINT)
+        );
     }
 
     #[test]

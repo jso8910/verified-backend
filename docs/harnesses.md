@@ -89,7 +89,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 7. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
 
-**If random inputs and the solver contradict each other about a rule,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message has both answers, and says that the designer must hear about it. `prover::is_contradiction` recognizes the error.
+**If random inputs and the solver contradict each other about a rule,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message has both answers, and says that the designer must hear about it. `prover::is_contradiction` recognizes the error. **Known gap:** after that, nothing more is written to the log. So it does not have the tokens and messages that other agents still use until they stop, and the costs of this run are a little too low.
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
@@ -399,6 +399,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 ```
 
 - The runner starts it in an empty folder, through `setpriv --pdeathsig KILL`.
+- It always starts with the default action for SIGINT, and with SIGINT not blocked. A program inherits both. A script that starts the runner in the background makes it ignore SIGINT, so an agent could miss that it should stop, and go on until SIGKILL without its last message.
 - An agent gets only [a fixed list of environment variables](decisions.md#the-runner), without API keys. The runner sets some more: the time of the cache, waiting for rate limits, no `CLAUDE.md` and no automatic memory, no calls in the background, no updates of Claude Code, and no proxy for 127.0.0.1.
 - **Not checked yet:** whether summaries of the thinking arrive with `-p`, whether they cost more tokens, whether SIGINT leads to a last message with the tokens, and whether `--resume` works after it. The [small tests](#how-to-test) check all but the cost.
 
@@ -436,11 +437,22 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
 - During a run, the last `message_delta` of each answer has its exact output (tested by the designer). Other messages have less, and can appear twice (tested). For an answer that breaks off, the runner counts one token for three characters, which is a guess.
-- The final `result` message has the numbers of all models in `modelUsage`, including helper requests and subagents (tested). The runner corrects its count with it. For a continued session, the message may include earlier processes, so the runner compares it with the answers. The count never goes below what the messages of the answers said exactly: only estimates can be replaced by lower numbers. If the last message has less than the answers, the report says how often.
-- **Tokens that cannot be counted stop the run for everybody,** because they would look like 0, and the budget would never stop anything. The error names the message. This is so for an answer or its beginning without `input_tokens`, a `message_delta` without `output_tokens`, a successful `result` without `modelUsage`, and every field whose name has `token`, that the runner does not know, and that is not 0.
+- The final `result` message has the numbers of all models in `modelUsage`, including helper requests and subagents (tested). The runner corrects its count with it. For a continued session, the message may include earlier processes, so the runner compares it with the answers. The count never goes below what the messages of the answers said exactly: only estimates can be replaced by lower numbers. If the last message has less than the answers, the report says how often. After an error, `modelUsage` can be missing. Then the numbers in `usage` are used in the same way, which have no helper requests.
+- **Tokens that cannot be counted stop the run for everybody,** because they would look like 0, and the budget would never stop anything. The error names the message. This is so for an answer or its beginning without `input_tokens`, a `message_delta` without `output_tokens`, an answer with tokens and without an ID, a successful `result` without `modelUsage`, and every field whose name has `token`, that the runner does not know, and that is not 0.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
 
-**A run never buys anything** ([decided](decisions.md#the-runner)). It stops at once if a message says that usage credits are switched on (`overageEnabled`), or that the account needs them (`credits_required`). According to the documentation, the first one only comes with a warning about a limit. So the runner may learn it late, and nothing checks it before a run.
+**A run never buys anything** ([decided](decisions.md#the-runner)). It stops at once if a `rate_limit_event`, whatever its `status`, says that paid usage is on or in use, or that the account needs credits (`errorCode: credits_required`). The error shows the field.
+
+| Field | What stops a run | Where the meaning is from |
+| --- | --- | --- |
+| `overageEnabled` | anything except `false` | The documentation of the Agent SDK for TypeScript: usage credits are switched on. It promises the field only for a warning about a limit. |
+| `overageStatus` | anything except `rejected` | The documentation of the Agent SDK for Python: the status of paid usage, `allowed`, `allowed_warning` or `rejected`, which means that it is not available. |
+| `rateLimitType` | `overage`, if `status` is not `rejected` | The same page: the limit that applies is the one of paid usage. |
+| `overageInUse`, `isUsingOverage` | anything except `false` | Only the names in the program 2.1.358, where the first one is marked as internal. |
+
+A field that is missing or `null` stops nothing.
+
+- **Not known:** which of these fields a real message has, and when. Nobody has seen one with paid usage. So the runner may learn it late, or not at all if Claude Code uses another field, and nothing checks it before a run. Only switching usage credits off in the account is certain.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.
 

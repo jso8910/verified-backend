@@ -639,7 +639,9 @@ mod tests {
             assert_eq!(marked.is_late(), is_late);
             let shown = marked.stack_pointer();
             assert_eq!(shown.is_some(), start.is_some(), "{shown:?}");
-            assert!(shown.is_none_or(|shown| shown.starts_with(start.unwrap()) && shown.contains("text")));
+            if let Some(shown) = shown {
+                assert!(shown.starts_with(start.unwrap()) && shown.contains("text"));
+            }
             // The proof does not depend on any of these answers.
             let (proved, _) = prove_with(&marked, |rule| {
                 assert_eq!(rule, &RuleSet::parse(model, TWICE).unwrap().rules[0]);

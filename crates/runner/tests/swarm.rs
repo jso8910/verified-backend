@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::log::{Event, Line, Reason, RunnerEvent, now};
+use harness::log::{Event, Line, Reason, RunnerEvent, Tokens, now};
 use rules::work_list::WorkList;
 use runner::{Conversation, Job, Open, Outcome, Settings, process::CacheTime, tokens::Weights};
 use serde_json::{Value, json};
@@ -199,7 +199,7 @@ impl Test {
         })
     }
 
-    fn pick<T>(&self, pick: impl Fn(RunnerEvent) -> Option<T>) -> Vec<T> {
+    fn pick<T>(&self, pick: impl FnMut(RunnerEvent) -> Option<T>) -> Vec<T> {
         self.events().into_iter().filter_map(pick).collect()
     }
 }
@@ -776,9 +776,14 @@ fn errors_that_hit_everybody_stop_the_run() {
     no_tools["tools"] = json!([]);
     let credits = json!({"type": "rate_limit_event", "rate_limit_info": {
         "status": "rejected", "resetsAt": seconds() + 1, "errorCode": "credits_required"}});
-    // Only a warning, but the account would pay when the limit comes.
-    let paid = json!({"type": "rate_limit_event", "rate_limit_info": {
-        "status": "allowed_warning", "overageEnabled": true}});
+    // Not refused, but the account pays or would pay when the limit comes.
+    let paid = |field: &str, value: Value| {
+        let info = json!({"status": "allowed", field: value});
+        vec![
+            begun("s"),
+            json!({"type": "rate_limit_event", "rate_limit_info": info}),
+        ]
+    };
     let login = json!({"type": "assistant", "error": "authentication_failed",
                        "message": {"id": "m", "usage": {}, "content": []}});
     for (name, messages, expected) in [
@@ -788,7 +793,31 @@ fn errors_that_hit_everybody_stop_the_run() {
         ("server", vec![no_server], "cannot use our tools"),
         ("tools", vec![no_tools], "cannot use our tools"),
         ("credits", vec![begun("s"), credits], "never buys credits"),
-        ("paid", vec![begun("s"), paid], "never buys anything"),
+        (
+            "paid_1",
+            paid("overageEnabled", json!(true)),
+            "overageEnabled: true",
+        ),
+        (
+            "paid_2",
+            paid("overageInUse", json!(true)),
+            "overageInUse: true",
+        ),
+        (
+            "paid_3",
+            paid("isUsingOverage", json!(true)),
+            "isUsingOverage: true",
+        ),
+        (
+            "paid_4",
+            paid("overageStatus", json!("allowed")),
+            "overageStatus: \"allowed\"",
+        ),
+        (
+            "paid_5",
+            paid("overageStatus", json!("new")),
+            "overageStatus: \"new\"",
+        ),
         ("login", vec![begun("s"), login], "authentication_failed"),
         ("status", vec![begun("s"), refused(401)], "error 401"),
         ("no_start", vec![], "does not start"),
@@ -814,6 +843,38 @@ fn errors_that_hit_everybody_stop_the_run() {
         test.default_step(&finished("done"));
         test.resume().unwrap();
     }
+}
+
+/// What an account without credits gets, according to the documentation.
+#[test]
+fn normal_messages_about_limits_do_not_stop_a_run() {
+    let test = Test::new("normal_limits", 1);
+    let mut messages = vec![begun("session")];
+    for status in ["allowed", "allowed_warning"] {
+        messages.push(json!({"type": "rate_limit_event", "rate_limit_info": {
+            "status": status, "resetsAt": seconds() + 1000, "rateLimitType": "five_hour",
+            "overageEnabled": false, "overageInUse": false, "isUsingOverage": false,
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled"}}));
+    }
+    messages.extend(answer("a", 100, 10));
+    messages.push(ended("done", 100, 10));
+    test.default_step(&print(&messages));
+    let outcome = test.start().unwrap();
+    assert_eq!((outcome.spent, test.failures()), (300.0, vec![]));
+}
+
+/// The process failed, and only its own sum has what the last answer cost.
+#[test]
+fn tokens_of_a_failed_process_count() {
+    let test = Test::new("failed_with_usage", 1);
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 10));
+    let mut end = refused(500);
+    end["usage"] = json!({"input_tokens": 90_000, "output_tokens": 20});
+    messages.push(end);
+    test.step(FIRST, 0, &print(&messages));
+    // Two processes without problems.
+    assert_eq!(test.start().unwrap().spent, 90_100.0 + 2.0 * 150.0);
 }
 
 #[test]
@@ -1117,6 +1178,44 @@ fn a_killed_runner_takes_its_agents_with_it() {
     let new_key = test.seen(FIRST, 1, "configuration").unwrap();
     assert!(new_key.contains("Bearer") && new_key != old_key);
     assert!(!configuration.exists());
+}
+
+/// A script that starts the runner in the background makes it ignore SIGINT.
+#[test]
+fn a_runner_that_ignores_interrupts_can_still_interrupt_its_agents() {
+    let test = Test::new("ignores", 1);
+    let hears = "trap 'touch \"$seen/heard\"' INT\nkill -INT $$\n";
+    test.step(FIRST, 0, &[hears, &*finished("done")].concat());
+    let runner = in_another_process("ignores");
+    // A shell cannot trap a signal that was ignored when it started, so this shows both.
+    let mut shell = Command::new("sh");
+    shell.args([
+        "-c",
+        "trap '' INT; grep SigIgn /proc/$$/status; exec \"$@\"",
+        "sh",
+    ]);
+    shell.arg(runner.get_program()).args(runner.get_args());
+    shell.envs(
+        runner
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    let output = shell.output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    let ignored = text
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("SigIgn:")
+        .unwrap();
+    let ignored = u64::from_str_radix(ignored.trim(), 16).unwrap();
+    assert_ne!(
+        ignored & 2,
+        0,
+        "the runner must ignore signal 2 at its start"
+    );
+    assert!(test.seen(FIRST, 0, "heard").is_some());
 }
 
 #[test]
@@ -1435,6 +1534,108 @@ fn a_small_run_with_haiku() {
     println!("{}", fs::read_to_string(rules).unwrap());
 }
 
+/// The first agent was interrupted, went on in its session and left a note. After SIGINT,
+/// it says how many tokens it used, unless its next answer began first: then the runner
+/// kills it, so that it does not pay for that answer.
+fn check_note_after_interrupt(test: &Test) -> Result<(), String> {
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        Start,
+        /// An answer begins. The log has it as more input.
+        Answer,
+        /// The last message, with the tokens.
+        End,
+        Lost,
+        Replaced {
+            has_note: bool,
+        },
+    }
+    let mut input = 0;
+    let steps = test.pick(|event| match event {
+        RunnerEvent::Session { agent, .. } if agent == FIRST => Some(Step::Start),
+        RunnerEvent::Tokens { agent, count } if agent == FIRST => {
+            let old = input;
+            let Tokens {
+                output: _,
+                input: new,
+                cache_read,
+                cache_write_5_minutes,
+                cache_write_1_hour,
+            } = count.total;
+            input = new + cache_read + cache_write_5_minutes + cache_write_1_hour;
+            (input > old).then_some(Step::Answer)
+        }
+        RunnerEvent::Compared { agent, .. } if agent == FIRST => Some(Step::End),
+        RunnerEvent::Lost { agent, .. } if agent == FIRST => Some(Step::Lost),
+        RunnerEvent::Replaced { agent, note } if agent == FIRST => {
+            println!("note: {note:?}");
+            Some(Step::Replaced {
+                has_note: note.is_some(),
+            })
+        }
+        _ => None,
+    });
+    let processes: Vec<_> = steps.split(|step| *step == Step::Start).collect();
+    let [[], first, second] = processes[..] else {
+        return Err(format!("not two processes: {steps:?}"));
+    };
+    let is_right = match first {
+        [Step::Answer, Step::End] => true,
+        [Step::Answer, Step::Answer] => {
+            println!("the next answer began before SIGINT, so the last message is missing");
+            true
+        }
+        _ => false,
+    };
+    let left_a_note = matches!(
+        second,
+        [
+            Step::Answer,
+            ..,
+            Step::End,
+            Step::Replaced { has_note: true }
+        ]
+    );
+    match is_right && left_a_note {
+        true => Ok(()),
+        false => Err(format!("not interrupted and continued: {steps:?}")),
+    }
+}
+
+#[test]
+fn an_interrupted_agent_can_have_begun_its_next_answer() {
+    let mut next = answer("b", 200, 10);
+    next.truncate(1);
+    // The signal arrives, but only after the request for the next answer.
+    let begins = long(100);
+    let begins = [
+        "trap 'touch \"$steps/stopped\"' INT\n",
+        begins.strip_suffix("hang\n").unwrap(),
+        "wait_for stopped\n",
+        &print(&next),
+        "hang\n",
+    ];
+    let silent = long(100).replace(&ended("interrupted", 100, 0).to_string(), "");
+    for (name, first, is_right) in [
+        ("in_time", long(100), true),
+        ("begins", begins.concat(), true),
+        ("silent", silent, false),
+    ] {
+        let mut test = Test::new(&format!("interrupted_{name}"), 1);
+        // Every agent is replaced after its note, until the budget ends the run.
+        test.settings.budget = 1000.0;
+        test.settings.conversation = Some(Conversation {
+            note_at: 1,
+            end_at: 90_000,
+        });
+        test.step(FIRST, 0, &first);
+        test.step(FIRST, 1, &finished("a note"));
+        test.start().unwrap();
+        let result = check_note_after_interrupt(&test);
+        assert_eq!(result.is_ok(), is_right, "{name}: {result:?}");
+    }
+}
+
 /// Every agent is stopped after its first calls, writes a note, and is replaced, until the
 /// budget stops the run. Costs about 2 cents at most, and one answer more.
 #[test]
@@ -1447,18 +1648,7 @@ fn haiku_continues_after_it_was_stopped() {
     });
     let outcome = go_on(&test);
     check_real(&test, &outcome);
-    let of_first = |event: &RunnerEvent| match event {
-        RunnerEvent::Session { agent, .. } if agent == FIRST => Some("start"),
-        // Only a last message leads to this, here after SIGINT.
-        RunnerEvent::Compared { agent, .. } if agent == FIRST => Some("end with its tokens"),
-        RunnerEvent::Lost { agent, .. } if agent == FIRST => Some("lost"),
-        RunnerEvent::Replaced { agent, note } if agent == FIRST => {
-            println!("note: {note:?}");
-            Some(note.as_ref().map_or("no note", |_| "note"))
-        }
-        _ => None,
-    };
-    let steps: Vec<_> = test.events().iter().filter_map(of_first).collect();
-    let process = ["start", "end with its tokens"];
-    assert_eq!(steps, [&process[..], &process, &["note"]].concat());
+    if let Err(error) = check_note_after_interrupt(&test) {
+        panic!("{error}");
+    }
 }
