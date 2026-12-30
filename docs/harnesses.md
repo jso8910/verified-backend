@@ -330,7 +330,7 @@ claude -p "PROMPT" --mcp-config vb.json --strict-mcp-config \
 
 - These options limit what the LLM can reach. They do not make a rule correct, so the server refuses unproved rules, whoever calls it.
 - They do not limit the server itself. Its tools must not accept paths of files.
-- By default, Claude Code stops a call after 30 minutes without an answer or a progress message, according to its documentation. The server must report progress during long proofs.
+- According to its documentation, Claude Code stops a call to a server over HTTP after 5 minutes without an answer or a progress message, and expects that the answer begins within 60 seconds. The server must begin at once, and report progress during long proofs.
 
 Claude Code also runs the measurements (decided on 28 December 2026). Our own loop that calls an LLM's API would give full control of budget and logs, but is more code and paid API use. It can be considered later. The tools have one implementation without any LLM in it, so a script that submits rules can test them at no cost.
 
@@ -353,7 +353,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 
 **The budget is a number of tokens** (decided on 28 December 2026). Claude Code has no such limit, only one in dollars, so the runner counts.
 
-- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the count during a run is an estimate, and the runner corrects it at the end.
+- The final `result` message has the exact numbers in `modelUsage`, including subagents (tested). Messages during a run have usage too, but their output tokens are incomplete, and a message can appear twice (tested). So the runner asks for [partial messages](decisions.md#the-runner), which have the real number at the end of each answer, and compares its count with the final result.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all four numbers.
 
 **A rate limit only pauses a run** (decided on 28 December 2026). The runner saves its state, waits until the limit resets, and continues every agent.

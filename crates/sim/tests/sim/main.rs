@@ -43,6 +43,9 @@ fn a_linked_c_program_runs() {
     let output = String::from_utf8(exit.output).unwrap();
     assert_eq!(output, include_str!("../data/program.out"));
     assert_eq!(exit.status, 42);
+    // Added up separately from the text of each instruction that ran and the table
+    // in docs/instruction-costs.md.
+    assert_eq!((exit.steps, exit.cycles), (395, 644));
 
     // The program is unchanged by the first run.
     assert_eq!(program.run(exit.steps).unwrap().steps, exit.steps);
@@ -53,6 +56,63 @@ fn a_linked_c_program_runs() {
     assert_eq!(call("factorial", &[5]), 120);
     assert_eq!(call("mix", &[100, 7]), (100 ^ 7) / 3 + 100 % 7);
     assert_eq!(program.symbol("missing"), None);
+}
+
+/// The cycles are counted by hand from the disassembly and Ibex's table.
+#[test]
+fn calls_count_cycles() {
+    let machine = isa_riscv::machine();
+    let file = include_bytes!("../data/program.elf");
+    let program = Program::load(&machine, &isa_riscv::abi::ilp32(), file).unwrap();
+    let mut caller = program.caller();
+    let mut call = |name, arguments: &[u32]| {
+        let address = program.symbol(name).unwrap();
+        let call = caller.call(address, arguments, 1000).unwrap();
+        (call.steps, call.cycles)
+    };
+    // Three instructions, a branch that is taken, and the return.
+    assert_eq!(call("factorial", &[1]), (5, 3 + 3 + 2));
+    // Now that branch is not taken. Four times: `mul`, `addi` and a branch, which is
+    // not taken the last time.
+    let rounds = 4 * (3 + 1) + 3 * 3 + 1;
+    assert_eq!(call("factorial", &[5]), (17, 3 + 1 + rounds + 2));
+    // Among calculations, `remu` and `mulhu`.
+    assert_eq!(call("mix", &[100, 7]), (9, 6 + 38 + 4 + 2));
+}
+
+/// The costs that depend on a factor, a condition and a list of registers. The
+/// cycles are counted by hand from the table of the ARM7TDMI.
+#[test]
+fn calls_count_varying_cycles() {
+    let toy = Toy::new(isa_arm::machine());
+    let [equal, not_equal] = [0, 1];
+    let program = [
+        // Saves r4, r5 and lr.
+        Inst("STMDB_WB", &[Value(13), Value(0x4030)]),
+        Inst("MUL", &[Value(2), Value(0), Value(1)]),
+        Inst("UMLAL", &[Value(4), Value(5), Value(0), Value(1)]),
+        Label("loop"),
+        Inst("SUBS_I", &[Value(0), Value(0), Value(1)]),
+        Inst("MUL_COND", &[Value(3), Value(0), Value(1), Value(equal)]),
+        Inst("BNE", &[To("loop")]),
+        // Only the second one runs. It restores r4 and r5, and returns.
+        Inst(
+            "LDM_WB_PC_COND",
+            &[Value(13), Value(0x8030), Value(not_equal)],
+        ),
+        Inst("LDM_WB_PC", &[Value(13), Value(0x8030)]),
+    ];
+    let program = load(&toy, &isa_arm::abi::aapcs32(), &program);
+    let mut caller = program.caller();
+    // The sizes of the last factor in bytes, for `mul` and for `umlal`. Only `mul`
+    // leaves out leading ones.
+    for (factor, signed, unsigned) in [(0xffff_ff00, 1, 4), (0x1234_5678, 4, 4)] {
+        let call = caller.call(CODE, &[3, factor], 100).unwrap();
+        // Three rounds. The multiplication runs in the last one, without the branch.
+        let rounds = 2 * (1 + 1 + 3) + 1 + (1 + signed) + 1;
+        let cycles = 4 + (1 + signed) + (3 + unsigned) + rounds + 1 + (5 + 2);
+        assert_eq!((call.steps, call.cycles), (14, cycles));
+    }
 }
 
 /// Output, initialized and zeroed data, and both byte orders.
@@ -87,7 +147,8 @@ fn toy_programs_run() {
             Endianness::Big => u32::from_be_bytes(word),
         };
         assert_eq!((exit.status, &exit.output[..]), (status, &[2, 0][..]));
-        assert_eq!(exit.steps, 11);
+        // The toy ISAs have no costs, so each instruction takes one cycle.
+        assert_eq!((exit.steps, exit.cycles), (11, 11));
     }
 }
 

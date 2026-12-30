@@ -8,6 +8,9 @@
 //! `vb generate <directory> [--rules <directory> --allow-unproved] <isa>...` writes
 //! LLVM targets. Only with rules can they compile programs. `--only-required`
 //! leaves out rules that programs can do without, to test the work list.
+//!
+//! `--question-seconds <limit>` works with every command. It bounds each question to
+//! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
     fs,
     io::Write,
@@ -16,9 +19,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use cli::{targets, with_model};
+use cli::{targets, with_model_within};
 use harness::{missing, work_list};
-use model::TargetModel;
+use model::{QUESTION_LIMIT, TargetModel};
 use prover::{Answer, Decision};
 use rules::{
     RuleSet,
@@ -31,11 +34,18 @@ const USAGE: &str = "usage: vb list\n       \
     vb check-rules <isa> <file>\n       \
     vb work-list <isa> <file> [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
-    vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...";
+    vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...\n\
+    all of them also with --question-seconds <limit>";
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let mut arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let mut question_limit = QUESTION_LIMIT;
+    if let Some(index) = arguments.iter().position(|a| *a == "--question-seconds") {
+        let end = arguments.len().min(index + 2);
+        let limit = arguments.drain(index..end).nth(1);
+        question_limit = seconds(limit.unwrap_or_default())?;
+    }
     match arguments[..] {
         ["list"] => {
             for (machine, _) in targets() {
@@ -43,22 +53,23 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["model", isa] => with_model(isa, |model, _| {
+        ["model", isa] => with_model_within(isa, question_limit, |model, _| {
             write!(std::io::stdout(), "{model}")?;
             Ok(())
         }),
-        ["check-rules", isa, file] => with_model(isa, |model, _| {
+        ["check-rules", isa, file] => with_model_within(isa, question_limit, |model, _| {
             check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
         }),
-        ["work-list", isa, file] => print_work_list(isa, file, |list| Ok(list.to_string())),
-        ["work-list", isa, file, "--json"] => print_work_list(isa, file, |list| {
+        ["work-list", isa, file] => {
+            print_work_list(isa, file, question_limit, |list| Ok(list.to_string()))
+        }
+        ["work-list", isa, file, "--json"] => print_work_list(isa, file, question_limit, |list| {
             Ok(serde_json::to_string_pretty(list)? + "\n")
         }),
         ["prove", isa, file, "--seconds", limit] => {
-            let limit = limit.parse().context("the limit must be whole seconds")?;
-            with_model(isa, |model, _| {
-                prove(model, &read(file)?, Duration::from_secs(limit))
-                    .map_err(|error| anyhow!("{file}: {error}"))
+            let limit = seconds(limit)?;
+            with_model_within(isa, question_limit, |model, _| {
+                prove(model, &read(file)?, limit).map_err(|error| anyhow!("{file}: {error}"))
             })
         }
         [
@@ -69,7 +80,7 @@ fn main() -> Result<()> {
             "--allow-unproved",
             "--only-required",
             ref isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, true)), isas),
+        ] if are_names(isas) => generate(directory, Some((rules, true)), isas, question_limit),
         [
             "generate",
             directory,
@@ -77,15 +88,20 @@ fn main() -> Result<()> {
             rules,
             "--allow-unproved",
             ref isas @ ..,
-        ] if are_names(isas) => generate(directory, Some((rules, false)), isas),
+        ] if are_names(isas) => generate(directory, Some((rules, false)), isas, question_limit),
         ["generate", _, "--rules", _, ref isas @ ..] if are_names(isas) => {
             bail!("nothing has proved these rules, so using them needs --allow-unproved")
         }
         ["generate", directory, ref isas @ ..] if are_names(isas) => {
-            generate(directory, None, isas)
+            generate(directory, None, isas, question_limit)
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+fn seconds(limit: &str) -> Result<Duration> {
+    let limit = limit.parse().context("the limit must be whole seconds")?;
+    Ok(Duration::from_secs(limit))
 }
 
 /// Whether there is at least one argument and none is an option.
@@ -100,9 +116,10 @@ fn read(file: &str) -> Result<String> {
 fn print_work_list(
     isa: &str,
     file: &str,
+    question_limit: Duration,
     print: impl Fn(&WorkList) -> Result<String>,
 ) -> Result<()> {
-    with_model(isa, |model, _| {
+    with_model_within(isa, question_limit, |model, _| {
         let text = read(file)?;
         let list = RuleSet::parse(model, &text).and_then(|rules| work_list(model, &rules));
         let list = list.map_err(|error| anyhow!("{file}: {error}"))?;
@@ -113,9 +130,14 @@ fn print_work_list(
 
 /// Writes the targets of ISAs. The rules are a directory, and whether to use only
 /// those for required entries.
-fn generate(directory: &str, rules: Option<(&str, bool)>, isas: &[&str]) -> Result<()> {
+fn generate(
+    directory: &str,
+    rules: Option<(&str, bool)>,
+    isas: &[&str],
+    question_limit: Duration,
+) -> Result<()> {
     for isa in isas {
-        with_model(isa, |model, machine_number| {
+        with_model_within(isa, question_limit, |model, machine_number| {
             let rules = rules
                 .map(|(directory, only_required)| read_rules(model, directory, isa, only_required));
             let files = emit::emit(model, machine_number, rules.transpose()?.as_ref());

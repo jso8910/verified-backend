@@ -32,6 +32,8 @@ pub mod places {
     };
 }
 
+use std::time::Duration;
+
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister,
@@ -40,6 +42,7 @@ use isa_spec::{
 };
 
 pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use context::{QUESTION_LIMIT, no_answer};
 pub use form::encodable;
 pub use relocation::Relocated;
 
@@ -96,6 +99,8 @@ pub struct TargetModel<'a> {
     /// One for each assembly form, in the order of `syntax.forms`.
     pub instructions: Vec<InstructionModel>,
     pub idioms: Idioms,
+    /// Bounds each question to the solver about the target or the work list.
+    pub question_limit: Duration,
 }
 
 /// Names derived from [`Machine::name`]. `llvm/README.md` has the rules.
@@ -287,11 +292,20 @@ impl TargetNames {
 impl<'a> TargetModel<'a> {
     /// Fails with the reason if the generators cannot handle the target.
     pub fn derive(machine: &'a Machine, abi: &'a Abi) -> Result<Self, String> {
+        Self::derive_within(machine, abi, QUESTION_LIMIT)
+    }
+
+    /// With another limit for each question to the solver.
+    pub fn derive_within(
+        machine: &'a Machine,
+        abi: &'a Abi,
+        question_limit: Duration,
+    ) -> Result<Self, String> {
         limits::check_machine(machine, abi)?;
         machine.validate()?;
         abi.validate(&machine.isa)?;
         let syntax = machine.syntax.resolve(&machine.isa)?;
-        let (instructions, idioms) = derive_instructions(machine, abi, &syntax)?;
+        let (instructions, idioms) = derive_instructions(machine, abi, &syntax, question_limit)?;
         Ok(Self {
             machine,
             abi,
@@ -299,6 +313,7 @@ impl<'a> TargetModel<'a> {
             syntax,
             instructions,
             idioms,
+            question_limit,
         })
     }
 
@@ -313,8 +328,9 @@ fn derive_instructions(
     machine: &Machine,
     abi: &Abi,
     syntax: &ResolvedSyntax,
+    question_limit: Duration,
 ) -> Result<(Vec<InstructionModel>, Idioms), String> {
-    let context = Context::new(machine, abi);
+    let context = Context::new(machine, abi, question_limit);
     let mut facts = vec![];
     for form in &syntax.forms {
         let derived = Form::new(&context, form).and_then(Facts::new);

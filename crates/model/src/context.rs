@@ -6,7 +6,6 @@
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap},
-    fmt,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -23,8 +22,31 @@ use isa_spec::{
     semantic_matching::BitWord,
 };
 
-/// Bounds one solver query. Exceeding it is an error, never an answer.
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// Bounds one question to the solver while a target is generated, if nothing else
+/// is chosen. It is not for proofs of rules. No answer in time is an error, never an
+/// answer.
+pub const QUESTION_LIMIT: Duration = Duration::from_secs(60);
+
+/// How much of an expression an error shows. Some would fill many pages.
+const SHOWN: usize = 2000;
+
+/// The error for a question to the solver that has no answer.
+pub fn no_answer(isa: &str, reason: &Reason, question: &str, expression: &Expr) -> String {
+    let why = match reason {
+        Reason::TimeLimit(limit) => format!(
+            "the solver has no answer, because the time for one question ran out after {} seconds",
+            limit.as_secs_f64()
+        ),
+        reason => format!("the solver has no answer: {reason}"),
+    };
+    let expression = format!("{expression:?}");
+    let shown: String = expression.chars().take(SHOWN).collect();
+    let rest = match shown.len() < expression.len() {
+        true => " ...",
+        false => "",
+    };
+    format!("{isa}: {why}. The question was {question}: {shown}{rest}")
+}
 
 /// Number of the next [name](Context::new_name). It is shared by everything in
 /// the process, because an expression does not say which sequence it belongs to.
@@ -43,7 +65,7 @@ pub(crate) struct Context<'a> {
     unknown_width: u16,
     /// Those of the [names for values](Self::new_name) that a sequence calculates.
     name_width: u16,
-    timeout: Duration,
+    limit: Duration,
     proved: RefCell<HashMap<Expr, bool>>,
 }
 
@@ -195,7 +217,7 @@ fn is_known(expr: &Expr, facts: &[Expr]) -> bool {
 }
 
 impl<'a> Context<'a> {
-    pub fn new(machine: &'a Machine, abi: &'a Abi) -> Self {
+    pub fn new(machine: &'a Machine, abi: &'a Abi, limit: Duration) -> Self {
         let isa = &machine.isa;
         let mut registers = isa.registers.clone();
         if !registers.contains(&isa.pc) {
@@ -214,7 +236,7 @@ impl<'a> Context<'a> {
             abi,
             operand_width,
             registers,
-            timeout: TIMEOUT,
+            limit,
             proved: RefCell::default(),
         }
     }
@@ -358,9 +380,11 @@ impl<'a> Context<'a> {
 
     /// Whether the premises imply the conclusion for all states and all operand
     /// values in `allowed`, which has a condition for each operand. The samples
-    /// have such values. They can only refute. A timeout is an error.
+    /// have such values. They can only refute. A timeout is an error, which names
+    /// the instruction that the question is about.
     pub fn implies(
         &self,
+        instruction: &str,
         premises: &[Expr],
         allowed: &[Expr],
         conclusion: &Expr,
@@ -385,29 +409,35 @@ impl<'a> Context<'a> {
         // Most claims hold without the limits on operands, which are the slow
         // part. If that is false or has no answer, ask with them. Without them,
         // an operand can also name registers of another width, for example.
-        match self.valid(claim.clone()) {
+        match self.valid(&claim) {
             Ok(true) => return Ok(true),
-            Err(error @ NoAnswer::Error(ClaimError::Disagreement(_))) => {
+            Err(NoAnswer::Error(error @ ClaimError::Disagreement(_))) => {
                 return Err(error.to_string());
             }
             _ => {}
         }
-        let limited = self.valid(either(negate(allowed), claim));
-        limited.map_err(|error| error.to_string())
+        let limited = either(negate(allowed), claim);
+        self.valid(&limited).map_err(|error| match error {
+            NoAnswer::Undecided(reason) => {
+                let question = format!("whether this always holds for `{instruction}`");
+                no_answer(&self.machine.name, &reason, &question, &limited)
+            }
+            NoAnswer::Error(error) => error.to_string(),
+        })
     }
 
     /// Asks Z3 whether a one-bit expression is always 1.
-    fn valid(&self, claim: Expr) -> Result<bool, NoAnswer> {
-        if let Some(&known) = self.proved.borrow().get(&claim) {
+    fn valid(&self, claim: &Expr) -> Result<bool, NoAnswer> {
+        if let Some(&known) = self.proved.borrow().get(claim) {
             return Ok(known);
         }
         let question = Claim {
             definitions: &[],
             assumptions: &[],
-            conclusion: &claim,
+            conclusion: claim,
             data_endianness: self.machine.data_endianness,
         };
-        let known = match question.check(self.timeout).map_err(NoAnswer::Error)? {
+        let known = match question.check(self.limit).map_err(NoAnswer::Error)? {
             Answer::AlwaysTrue => true,
             Answer::Counterexample(_) => false,
             Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
@@ -415,7 +445,7 @@ impl<'a> Context<'a> {
             }
             Answer::Contradiction => unreachable!("there are no assumptions"),
         };
-        self.proved.borrow_mut().insert(claim, known);
+        self.proved.borrow_mut().insert(claim.clone(), known);
         Ok(known)
     }
 }
@@ -425,18 +455,6 @@ impl<'a> Context<'a> {
 enum NoAnswer {
     Undecided(Reason),
     Error(ClaimError),
-}
-
-impl fmt::Display for NoAnswer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Undecided(Reason::TimeLimit(_)) => {
-                write!(f, "Z3 did not decide a claim in time")
-            }
-            Self::Undecided(reason) => write!(f, "Z3 did not decide a claim: {reason}"),
-            Self::Error(error) => write!(f, "{error}"),
-        }
-    }
 }
 
 /// A register's number as a constant.
@@ -452,17 +470,18 @@ mod tests {
     #[test]
     fn a_timeout_is_not_an_answer() {
         let (machine, abi) = (isa_or1k::machine(), isa_or1k::abi::abi());
-        let mut context = Context::new(&machine, &abi);
-        context.timeout = Duration::from_millis(20);
+        let context = Context::new(&machine, &abi, Duration::from_millis(20));
         // Finding the factors is slow.
         let [a, b] = [0, 1].map(|index| zero_extend(context.operand(index, 32), 64));
         let product = constant(2_147_483_647 * 2_147_483_629, 64);
         let claim = not_expr(equal(mul(a, b), product));
-        let error = context.implies(&[], &[], &claim, &[]).unwrap_err();
-        assert!(error.contains("in time"), "{error}");
-        let other = NoAnswer::Undecided(Reason::Solver("incomplete".into()));
-        assert!(!other.to_string().contains("in time"), "{other}");
-        assert!(other.to_string().contains("incomplete"), "{other}");
+        let error = context.implies("l.mul", &[], &[], &claim, &[]).unwrap_err();
+        let start = "or1k: the solver has no answer, because the time for one question ran out \
+             after 0.02 seconds. The question was whether this always holds for `l.mul`: Not(";
+        assert!(error.starts_with(start), "{error}");
+        let other = no_answer("or1k", &Reason::Solver("incomplete".into()), "it", &claim);
+        assert!(!other.contains("time"), "{other}");
+        assert!(other.contains("incomplete"), "{other}");
     }
 
     /// Without the limits, the operand can name a flag, which has one bit.
@@ -480,16 +499,19 @@ mod tests {
             .registers
             .retain(|r| (r.identifier, r.identifier_width) != (31, width));
         machine.isa.registers.push(flag);
-        let context = Context::new(&machine, &abi);
+        let context = Context::new(&machine, &abi, QUESTION_LIMIT);
         let operand = context.operand(0, width.into());
         let word = read_register(operand.clone(), 32);
         let set = read_register(number(flag), 1);
         let is_flag = equal(operand, number(flag));
         let is_5 = equal(word, constant(5, 32));
         let claim = negate(all([is_flag.clone(), set, is_5]));
-        let error = context.implies(&[], &[], &claim, &[]).unwrap_err();
+        let error = context.implies("l.add", &[], &[], &claim, &[]).unwrap_err();
         assert!(error.contains("1 and 32 bits") || error.contains("32 and 1 bits"));
         let limits = [negate(is_flag)];
-        assert_eq!(context.implies(&[], &limits, &claim, &[]), Ok(true));
+        assert_eq!(
+            context.implies("l.add", &[], &limits, &claim, &[]),
+            Ok(true)
+        );
     }
 }
