@@ -37,4 +37,28 @@ The facts are from the code of #70. A reviewer ran the example of point 1.
    - b) The old text stays, and pairs are mentioned separately.
    - **Recommendation:** a. The purpose is the same: an agent knows that it is worth trying more.
 
-The next one is Q273.
+### Q273: what counts as floating point? A correction of Q271
+
+**Waits for it:** the merge of [the benchmark list](https://github.com/jso8910/verified-backend/pull/74), so `compile`, the hidden half and the first full run, from about 31 December. The run with only the search does not wait for it.
+
+You decided in Q271 that a group is mostly floating point if more than half of its instructions are in the functions of the floating-point library. **My question left out an important fact:** the numbers in it also counted integer functions that this library calls, such as `__mulsi3`, which multiplies on ISAs without an instruction for it. I calculated both from the measurements:
+
+| Group | With these functions | Without them |
+|---|---|---|
+| Degrees and radians | 99% | 36% |
+| `pm` | 96% | 45% |
+| `audiobeam` | 93% | 41% |
+| `st` | 91% | 49% |
+| Signal filters | 69% | 33% |
+| Linear equations | 64% | 23% |
+| Mathematics library | 64% | 27% |
+| `fft` | 54% | 26% |
+
+All other groups are at 12% or below. The number of a group is the average of its programs, so that a long program does not decide alone. This matters for one group: if its instructions are added up instead, linear equations has only 6%, because one large program in it uses only integers.
+
+- **a) As the list has it:** these functions count when the floating-point library calls them, and a group's number is the average of its programs. Eight groups are floating point.
+- b) Only the library's own functions count, still with the limit of one half. Then no group is floating point.
+- c) The instructions of a group are added up. Then linear equations counts as integer, and seven groups are floating point.
+- **Recommendation:** a. A program that calculates with floating-point numbers needs these functions for that and for nothing else.
+
+The next one is Q274.
