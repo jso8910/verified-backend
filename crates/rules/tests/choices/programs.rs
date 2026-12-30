@@ -215,6 +215,8 @@ pub struct Program {
 
 /// Which programs there are.
 pub struct Size {
+    /// The instructions of programs with one of them, and of those with two.
+    pub only: Vec<&'static str>,
     pub first: Vec<&'static str>,
     pub second: Vec<&'static str>,
     /// How many instructions with an odd case, besides others.
@@ -256,6 +258,7 @@ impl Size {
     pub fn all() -> Self {
         let odd: Vec<_> = ODD.iter().map(|(name, ..)| *name).collect();
         Self {
+            only: [&["mov"], &odd[..]].concat(),
             first: [&["mov"], &odd[..]].concat(),
             second: [&["mov"], &odd[..]].concat(),
             odd: 1,
@@ -277,7 +280,7 @@ impl Size {
             all.filter(|(name, ..)| names.contains(name)).collect()
         };
         for (line, _) in lines(
-            &named(&self.second),
+            &named(&self.only),
             &FIXED,
             &[&["$dst"], &FIXED[..]].concat(),
         ) {

@@ -134,8 +134,9 @@ impl Report {
     }
 
     fn check(&self) {
-        assert_eq!(self.count(MISTAKE), 0);
-        assert_eq!(self.count(NO_CHOICE), 0);
+        for mistake in [MISTAKE, KNOWN_MISTAKE, KNOWN_FOR_SP, NO_CHOICE] {
+            assert_eq!(self.count(mistake), 0, "{mistake}");
+        }
         assert!(self.count("proved, and right") > 0 && self.count("wrong for both") > 0);
     }
 
