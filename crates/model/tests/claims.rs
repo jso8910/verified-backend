@@ -620,14 +620,35 @@ fn another_solver_gets_the_same_questions() {
     let aligned = is_aligned(start.clone());
     let impossible = [aligned.clone(), equal(start, constant(1, 32))];
 
+    // The address of the load is only aligned because of what is placed later. That must
+    // not help to show it.
+    let mut placed_later = semantics.sequence();
+    let [first, address] = [6, 9].map(|number| value(&mut placed_later, &x(number)));
+    push(
+        &model,
+        &mut placed_later,
+        "LW",
+        &[x(7), constant(0, 12), x(6)],
+    );
+    let placed = [(x(8), first.clone()), (x(8), constant(8, 32))];
+    placed_later.place(&address, &placed).unwrap();
+    let is_8 = equal(first, constant(8, 32));
+
     let mut counts = vec![];
-    for (assumptions, conclusion) in [
-        (&impossible[..1], square.clone()),
-        (&impossible[..1], and_expr(square.clone(), is_zero)),
-        (&[], square.clone()),
-        (&impossible, square.clone()),
+    for (sequence, assumptions, conclusion) in [
+        (&sequence, &impossible[..1], square.clone()),
+        (
+            &sequence,
+            &impossible[..1],
+            and_expr(square.clone(), is_zero),
+        ),
+        (&sequence, &[], square.clone()),
+        (&sequence, &impossible, square.clone()),
+        (&placed_later, &[], is_8),
     ] {
-        let expected = prove(&semantics, &[&sequence], assumptions, &conclusion);
+        let expected = prove(&semantics, &[sequence], assumptions, &conclusion);
+        let is_broken = matches!(expected, Verdict::Broken { .. });
+        assert_eq!(is_broken, assumptions.is_empty(), "{expected:?}");
         let count = Cell::new(0);
         let ask = |answer: &dyn Fn(&Claim) -> Option<Answer>| {
             let answer = |claim: &Claim| {
@@ -635,7 +656,7 @@ fn another_solver_gets_the_same_questions() {
                 Ok(answer(claim))
             };
             let zero = Duration::ZERO;
-            let sequences = [&sequence];
+            let sequences = [sequence];
             semantics.prove_with(&sequences, assumptions, &[], &conclusion, zero, &answer)
         };
         let verdict = ask(&|claim| Some(claim.check(LIMIT).unwrap())).unwrap();
@@ -649,7 +670,7 @@ fn another_solver_gets_the_same_questions() {
         assert_eq!(count.get(), 1);
     }
     // Two requirements, and then each part of the conclusion, until one fails.
-    assert_eq!(counts, [3, 4, 1, 1]);
+    assert_eq!(counts, [3, 4, 1, 1, 1]);
 }
 
 /// Requirements of a sequence that is not in the list are not shown. This must
