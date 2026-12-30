@@ -142,6 +142,7 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 | Question | Blocks |
 |---|---|
+| [Q270](questions.md#q270-six-details-of-the-search-inside-a-run) | Points 1 and 2: the run with only the search. Points 3 to 5: the first full run |
 | [Q268](questions.md#q268-may-a-run-keep-the-solvers-answers-about-the-work-list) | Nothing, but it should be answered before the first full run |
 | [Q269](questions.md#q269-may-vb-work-list-read-the-stored-proofs) | Nothing |
 
