@@ -989,30 +989,15 @@ impl<'m> Run<'m> {
             for (index, rule) in new.iter().enumerate().filter(|(_, rule)| !is_own(rule)) {
                 let mut without = marked.clone();
                 without.remove(index);
-                let is_unneeded = match try_with(without) {
+                match try_with(without) {
                     // Without it, nothing else is wrong.
-                    Ok((_, reasons)) => reasons.iter().all(|reason| objections.contains(reason)),
+                    Ok((_, reasons)) if reasons.iter().all(|one| objections.contains(one)) => {
+                        unneeded.push((index, reasons));
+                    }
+                    Ok(_) => {}
                     // The submission is refused in any case.
-                    Err(_) if !names.is_empty() || !objections.is_empty() => false,
+                    Err(_) if !names.is_empty() || !objections.is_empty() => {}
                     Err(error) => return Err(no_list(notes, error)),
-                };
-                if is_unneeded {
-                    let what = match names.remove(&rule.name) {
-                        // Another name would not help.
-                        Some(_) => {
-                            notes.refused.insert(Reason::Names);
-                            format!(
-                                "there is already a rule named `{}`, and yours is for none of your \
-                                 entries",
-                                rule.name
-                            )
-                        }
-                        None => format!("the rule `{}` is for none of your entries", rule.name),
-                    };
-                    let text = format!(
-                        "{what}, and the rest of the submission does not need it. Leave it out"
-                    );
-                    unneeded.push((Reason::NotYours, text));
                 }
                 let filled = before.entries.iter().zip(&after.entries);
                 let filled = filled.filter(|(before, after)| {
@@ -1025,8 +1010,66 @@ impl<'m> Run<'m> {
                     filled: filled.map(|(entry, _)| entry.name.clone()).collect(),
                 });
             }
+            // Which of them can go together, so that nothing is wrong any more. Two rules for
+            // one operation can each look unneeded, although the rest needs one of them.
+            let is_unneeded = |name: &String| unneeded.iter().any(|(at, _)| new[*at].name == *name);
+            // Otherwise, a name or an objection stays, and nobody has to try.
+            let can_be_right = names.keys().all(|name| is_unneeded(name))
+                && (objections.is_empty()
+                    || unneeded.iter().any(|(_, without)| *without != objections));
+            let mut left_out = vec![];
+            let mut still_wrong = objections.clone();
+            if can_be_right {
+                for (index, without) in &unneeded {
+                    let reasons = match left_out.is_empty() {
+                        true => without.clone(),
+                        false => {
+                            let kept = marked.iter().enumerate();
+                            let kept = kept.filter(|(at, _)| at != index && !left_out.contains(at));
+                            match try_with(kept.map(|(_, rule)| rule.clone()).collect()) {
+                                Ok((_, reasons)) => reasons,
+                                // Not certain, so the answer does not say it.
+                                Err(_) => continue,
+                            }
+                        }
+                    };
+                    if reasons.iter().all(|reason| still_wrong.contains(reason)) {
+                        left_out.push(*index);
+                        still_wrong = reasons;
+                    }
+                }
+            }
+            let is_right_without = can_be_right && still_wrong.is_empty();
+            // Says only what is certain (Q272).
+            let mut not_yours = vec![];
+            for (index, without) in &unneeded {
+                if is_right_without && !left_out.contains(index) {
+                    continue;
+                }
+                let name = &new[*index].name;
+                let is_taken = names.remove(name).is_some();
+                let what = match (is_taken, is_right_without) {
+                    // Another name would not help.
+                    (true, _) => {
+                        notes.refused.insert(Reason::Names);
+                        format!("there is already a rule named `{name}`, and yours")
+                    }
+                    (false, true) => format!("the rule `{name}`"),
+                    (false, false) => format!("`{name}`"),
+                };
+                let without_it = if is_right_without {
+                    ", and the rest of the submission does not need it. Leave it out"
+                } else if !is_taken && *without == objections {
+                    ". The submission is refused for the same reasons without it."
+                } else {
+                    // Some of the reasons are about this rule or its name.
+                    "."
+                };
+                let text = format!("{what} is for none of your entries{without_it}");
+                not_yours.push((Reason::NotYours, text));
+            }
             let names = names.into_values().map(|text| (Reason::Names, text));
-            let reasons: Vec<_> = names.chain(unneeded).chain(objections).collect();
+            let reasons: Vec<_> = names.chain(not_yours).chain(objections).collect();
             if !reasons.is_empty() {
                 return refuse(notes, reasons);
             }

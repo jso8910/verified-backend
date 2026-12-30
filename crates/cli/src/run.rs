@@ -21,9 +21,9 @@ pub fn usage() -> String {
 }
 
 /// The options after the name of the run. Each one is needed, except `--continue`,
-/// `--raise-budget-to`, `--only-required` and `--entries`: the designer has not decided some of the values, and nobody should
-/// start an LLM with a value that they did not see. Everything after `--entries` is an
-/// entry.
+/// `--raise-budget-to`, `--only-required` and `--entries`: the designer has not decided some
+/// of the values, and nobody should start an LLM with a value that they did not see.
+/// Everything after `--entries` is an entry.
 pub struct Options {
     is_continued: bool,
     raise_budget_to: Option<f64>,

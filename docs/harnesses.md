@@ -99,7 +99,7 @@ Steps 5 and 6 ask the solver for which constants the rules apply. Each question 
 **[A refusal names all problems](decisions.md#details-of-the-selection-harness), as far as they are known then:**
 
 - All new names that exist already, whichever step fails. If the old rule is for entries of other agents, the answer does not propose to replace it.
-- All rules for entries of others that the submission does not need, together with everything that step 5 found. For this, the tool looks at the rules as if every name were free. If a replaced rule is not right, or random inputs show a wrong rule, nobody knows yet whether the others are needed, and the answer does not say it.
+- All rules for entries of others that the submission does not need, or without which the other problems stay, together with everything that step 5 found. The answer says "Leave it out" only if nothing is wrong without them. Otherwise, a missing part can be the reason that they look unneeded, so the answer says only what is certain. For this, the tool looks at the rules as if every name were free. If a replaced rule is not right, or random inputs show a wrong rule, nobody knows yet whether the others are needed, and the answer does not say it.
 - Not yet: if nobody can read the rules, the answer has only the first error.
 
 **`all_yours_are_covered`** is in every answer of `submit_rule`, `remove_rule` and `work_list`, unless the answer is only an error. It is true if rules cover all entries of the agent, also if the call changed nothing. **A warning has the name and the number of its rule,** in the form that `remove_rule` needs.

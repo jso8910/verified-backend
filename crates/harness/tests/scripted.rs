@@ -1703,7 +1703,8 @@ fn a_refusal_names_all_problems() {
              name the old one in `replaces`. Otherwise, give yours another name"
         )
     };
-    let not_needed = "and the rest of the submission does not need it. Leave it out";
+    let same = "is for none of your entries. The submission is refused for the same reasons \
+                without it.";
     // Two names, a rule of somebody else with a name that is taken, and one with a free name.
     let or = WRONG.replace("XOR", "OR");
     let refused = submit(&run, "a", &[ADD, CONSTANT, &or, SUB]);
@@ -1712,11 +1713,9 @@ fn a_refusal_names_all_problems() {
         [
             own("add"),
             own("sub"),
-            format!(
-                "there is already a rule named `constant`, and yours is for none of your entries, \
-                 {not_needed}"
-            ),
-            format!("the rule `or` is for none of your entries, {not_needed}"),
+            "there is already a rule named `constant`, and yours is for none of your entries."
+                .into(),
+            format!("`or` {same}"),
         ]
     );
     let last = reasons(&folder);
@@ -1726,7 +1725,7 @@ fn a_refusal_names_all_problems() {
     let breaks = submit(&run, "a", &[EQ, &or, ADD]);
     let has = |part: &str| breaks.refused.iter().any(|text| text.contains(part));
     assert_eq!(breaks.refused.len(), 3, "{breaks:?}");
-    assert!(has("`ne` would break") && has("rule `or` is") && has("named `add`"));
+    assert!(has("`ne` would break") && has(&format!("`or` {same}")) && has("named `add`"));
     let needed = submit(&run, "a", &[EQ, XOR, ADD]);
     assert_eq!(needed.refused, [own("add")]);
 
@@ -1744,6 +1743,69 @@ fn a_refusal_names_all_problems() {
         ["there is no rule named `nothing`".into(), own("add")]
     );
     assert_eq!(names(&run), ["add", "sub", "constant"]);
+}
+
+/// An agent that leaves out what its submission needs gets further away from the solution.
+#[test]
+fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
+    let run = start(model("toymin"), &folder("partly_needed"));
+    run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
+    run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
+        .unwrap();
+    run.assign("c", &["a constant".into()]).unwrap();
+    let rewrite = "rewrite xor\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
+    let or = WRONG.replace("XOR", "OR");
+    let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
+    let old = id("xor", &add(&run, "a", &[XOR]));
+    let refused = |rules: &[&str]| {
+        let answer = replace(&run, "a", &[&old], rules);
+        assert!(!answer.is_done, "{answer:?}");
+        answer.refused
+    };
+    let has = |refused: &[String], part: &str| refused.iter().any(|text| text.contains(part));
+    let same = |name: &str| {
+        format!(
+            "`{name}` is for none of your entries. The submission is refused for the same \
+             reasons without it."
+        )
+    };
+    let leave_out = |name: &str| {
+        format!(
+            "the rule `{name}` is for none of your entries, and the rest of the submission does \
+             not need it. Leave it out"
+        )
+    };
+
+    // The rewrite needs all three, and one is missing.
+    let two = refused(&[rewrite, SUB, &or]);
+    assert_eq!(two[..2], [same("sub"), same("or")]);
+    assert!(two.len() == 3 && has(&two, "`xor` would"), "{two:?}");
+    assert!(!has(&two, "Leave it out"));
+    assert!(!has(
+        &refused(&[rewrite, SUB, &or, and]),
+        "none of your entries"
+    ));
+
+    // The submission is right without these, also without both together.
+    let better = XOR.replace("select xor", "select better");
+    assert_eq!(
+        refused(&[&better, SUB, &or]),
+        [leave_out("sub"), leave_out("or")]
+    );
+    // This one is what is wrong, and then it is not alone.
+    let endless = "rewrite swap\n  (or $a $b)\n  (or $b $a)";
+    let alone = refused(&[&better, endless]);
+    assert_eq!(alone[0], leave_out("swap"));
+    assert!(alone.len() == 2 && has(&alone, "leads back to itself"));
+    let more = refused(&[endless, EQ]);
+    assert_eq!(more[0], "`swap` is for none of your entries.");
+    assert!(has(&more, "`xor` would no longer"), "{more:?}");
+
+    // The rewrite needs one of two that do the same, so only one of them can go.
+    add(&run, "b", &[&or, and]);
+    add(&run, "c", &[CONSTANT]);
+    let twice = SUB.replace("select sub", "select twice");
+    assert_eq!(refused(&[rewrite, SUB, &twice]), [leave_out("sub")]);
 }
 
 /// Without this, an agent whose rules were accepted did not know that it was finished: the
