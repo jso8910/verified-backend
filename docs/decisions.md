@@ -99,6 +99,17 @@ Approved on 29 December 2026:
 - **`G_CLMUL`, `G_ABDS` and `G_ABDU` stay,** although LLVM's own code never makes them from a program. The documentation says so, and a work list never asks for them. A `rewrite` or `combine` rule could make them later.
 - **`bfxu` and `bfxs` outside their range have an undefined result,** not undefined behavior.
 
+### Operations that one instruction can do
+
+Decided on 29 December 2026. Being built. The tool compares every instruction with every operation, and proves the matches.
+
+- **It searches only when asked,** because this takes time. `vb find-operations ISA --seconds LIMIT` prints the matches as rules, and `vb work-list ISA FILE --seconds LIMIT` searches first. `LIMIT` is the time for each proof. A run of the harness searches once at its start, and uses the result for every list.
+- **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
+- **"Nothing fits" only means that no single instruction does the same.** The text says so, so that an agent still tries sequences.
+- **The run saves the result in its folder,** with the versions of the specification and the tool. If it continues with the same versions, it does not search again. Matches that are used as rules are proved like all others.
+- **A test** finds the rotation of OpenRISC, and that Lanai counts ones and zeros, without help.
+- The time is measured for all eight ISAs, and the designer hears it before the limit is chosen.
+
 ## Version 1
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
@@ -347,7 +358,7 @@ Decided on 29 December 2026.
 
 ### Independent checks of the ISA specifications
 
-Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. The comparison of Lanai's forms with the manual by another agent is not done yet.
+Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. [Another model compared Lanai's forms](trust.md#lanai-forms-that-are-not-checked-independently) with the manual, and found no new mistake.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
 - **Lanai gets two checks:**
@@ -719,6 +730,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 29 December 2026, 8:45 | The agent for GCC's tests | A search showed one line of a GCC test program with a condition for MicroBlaze. The coordinator saw this line again during the check above, and did not look at the lines around it. | No |
 | 29 December 2026, reported at about 15:00 | The designer's adviser chat | Named a feature of MicroBlaze as the reason to build an effect in `isa-spec` before its specification | Not yet. The effect is not built, and would be built anyway because of other ISAs. |
 | 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
+| 29 December 2026, reported at 17:46 | The agent for the work list | It confirms the row about 14:50 to 15:00: a copied message showed it one detail. It says that it ignored it and used it nowhere. | No |
 
 ## Stand-in rules †
 
@@ -883,6 +895,9 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
 - **One server for all agents of a run.** The runner starts it, and agents connect over HTTP on this computer only, with a random key for each run. It uses `rmcp`, the official Rust library for MCP.
+  - **`hyper` and `hyper-util` accept the connections** (29 December 2026), with a few lines of our own. If these grow to more than about 60 lines, the designer hears about it, and we look at `axum` again. `crates/server` also names `tokio`, `tokio-util`, `http` and `http-body-util`, which rmcp needs anyway. `schemars` in `crates/harness` describes the arguments of the tools from the comments in the code.
+  - The server listens only on 127.0.0.1, on a free port that the system chooses. It refuses requests without the right key, and those with a foreign `Host` or `Origin` header. Tests cover all three.
+  - All new libraries are in [the attribution](attribution.md), with exact versions in `Cargo.lock`.
 - **The search adds proved rules at once**, the cheapest for each entry. LLMs work only on what is left. The optimization harness can still change these rules, but its agents are told that they are probably good already. The search tries every single instruction and every sequence of two, then three while time is left. The time for each entry is proposed after measuring. It may find the same rules in every run.
 - **All eight tools** are built with the selection harness.
 - **Dividing the work of the selection harness**, all as settings: four agents at once, and a limit on tokens for each entry. If budget is left at the end, a new agent tries each unsolved entry once more and sees the earlier attempts. Required entries come first. Agents get an optional entry only if the search finds a related instruction. For the others, LLVM's expansion stays.
@@ -934,6 +949,31 @@ Decided on 29 December 2026. Not built.
   - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.
 - **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
 - **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
+
+### The runner
+
+Decided on 29 December 2026. Being built. The runner starts the agents and counts their tokens.
+
+- **Tokens during a run** come from partial messages (`--include-partial-messages`): the last `message_delta` of each answer has the final number. The designer tested this with version 2.1.358 and Haiku 5.5: without the option, 2 was shown instead of 221, and input and cache are the same with and without it.
+  - Partial messages are not in the log. If an answer breaks off, an estimate from the received text counts, until the final result corrects it.
+  - At the end, the sum is compared with `modelUsage`, which includes helper requests.
+- **The cache of an agent lasts 5 minutes by default,** not 1 hour (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`). In the designer's test, writing to it then cost 37% less.
+  - This is a setting of the run, and in its log. Runs that are compared use the same.
+  - The weight for writing comes from the usage, 1.25 for 5 minutes and 2 for 1 hour, and is never assumed.
+  - The report counts waits of more than 5 minutes, and calculates what the run would have cost with 1 hour. If that is cheaper, Claude proposes to change the default, separately for the optimization harness, whose measurements may take longer.
+  - This holds only for the agents that `vb` starts. The agents that develop the tool keep 1 hour, because they wait for long tests.
+- **The second attempt** gives unsolved entries to new agents in groups again, by the same table, with a new limit of the same size and within the budget of the run. Required entries come first, and optional ones only with what is left. The report says how many second attempts succeeded and what they cost.
+- **A rate limit without a time of reset:** one agent tries again after a time that is a setting, 15 minutes at first. The others continue when it succeeds. After 6 hours without success, the run stops, can be continued, and tells the designer. If the included usage is used up and credits are required, the run stops at once, and never buys anything.
+- **The log has everything that an agent writes,** without the results of tools, which it has already.
+  - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
+  - Nothing from these logs goes into git before somebody has looked at it. Logs of the unseen ISA fall under [its protection](#the-isa-that-nobody-used).
+- **An agent gets only a fixed list of environment variables:** `HOME`, `PATH`, the language, the proxy and `CLAUDE_CONFIG_DIR`, besides what the runner sets. No `CLAUDE.md` and no automatic memory reach it. API keys are not passed on, so agents use the subscription. The log has the names of the variables, and never a value that could be secret. A test sets a false `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and checks that neither reaches the agent.
+- **No agent goes on without its runner.** Agents start through `setpriv --pdeathsig KILL` from util-linux, so Linux ends them if the runner is killed.
+  - Before a run starts, the runner checks that `setpriv` exists and knows this option. Otherwise it stops with a clear error, and never starts an agent without it.
+  - Linux ends an agent when the thread that started it ends, and not only the whole runner. A test or an assertion makes sure that this thread lives as long as its agent.
+  - A test kills the runner with SIGKILL, and checks that the program that pretends to be Claude Code ends too.
+  - Runs with LLMs need Linux and util-linux. The documentation and [the attribution](attribution.md) say so.
+- **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
 
 ### Facts and the proof helper
 

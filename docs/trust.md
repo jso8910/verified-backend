@@ -45,7 +45,11 @@ The [comparison with QEMU](https://github.com/jso8910/isa-spec/blob/main/docs/ev
 
 #### Lanai forms that are not checked independently
 
-The programs from Google's backend never run these 154 of the 243 forms. An agent that did not write the specification compares them with the manual again. **This is not done yet.**
+The programs from Google's backend never run these 154 of the 243 forms. On 29 December 2026, a model that did not write the specification compared them with the manual again (Gemini, through `agy`). It got only the manual and the definitions, without their comments, and **found no new mistake.**
+
+- Five mistakes were hidden in its copy as a test. It found all five, and named the right forms.
+- Three more differences are choices that are documented: unaligned addresses are not masked, because the ISA has strict alignment, and two kinds of loads and stores that update their base are forbidden, because the manual leaves open which value counts.
+- It is still a reader and not a test, and it did not see the shared code that evaluates the definitions.
 
 **The other 89 are not all checked in full.** A form that ran is only checked as far as the program uses its results. For example, a wrong carry flag of `SHS_RI` or `SHAS_RI` is not noticed.
 
