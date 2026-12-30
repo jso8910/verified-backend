@@ -9,7 +9,7 @@ use harness::{
     log::{Event, Line, Reason, RunnerEvent, Tokens},
     tools::ProblemKind,
 };
-use rules::{Rule, work_list::Entry};
+use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -103,15 +103,21 @@ impl<'a> Text<'a> {
 
     /// A text from the log that a person, an agent or another program wrote, in one line.
     fn quote(&self, line: u64, text: &str) -> String {
-        if !(self.options.may_show)(text) {
-            return format!("(withheld, see line {} of the log)", line + 1);
+        let may_show = self.options.may_show;
+        let withheld = format!("(withheld, see line {} of the log)", line + 1);
+        if !may_show(text) {
+            return withheld;
         }
         let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some((end, _)) = words.char_indices().nth(SHOWN) {
             words.truncate(end);
             write!(words, " ... (cut, see line {} of the log)", line + 1).unwrap();
         }
-        cell(&words)
+        // The cut can make another word out of the last one.
+        match may_show(&words) {
+            true => cell(&words),
+            false => withheld,
+        }
     }
 
     fn head(&mut self) {
@@ -140,16 +146,19 @@ impl<'a> Text<'a> {
         self.title("Setup");
         let versions = self.settings().map(|options| &options["versions"]);
         let version = |name: &str| versions.and_then(|all| all[name].as_str());
-        let tool = match version("tool") {
-            Some(hash) => {
-                format!("{hash} (a hash of what the search depends on, not of the harness)")
-            }
+        // The settings are in the same line as the versions.
+        let first = self.starts.first().map_or(0, |(line, _)| *line);
+        let or_not = |text: Option<&str>| match text {
+            Some(text) => self.quote(first, text),
             None => NOT_IN_LOG.into(),
         };
-        let or_not = |text: Option<&str>| text.unwrap_or(NOT_IN_LOG).to_owned();
+        let mut tool = or_not(version("tool"));
+        if version("tool").is_some() {
+            tool += " (a hash of what the search depends on, not of the harness)";
+        }
         let began = self.run.progress.began.clone();
         let began = began.as_ref();
-        for (what, value) in [
+        let all = [
             ("Tool", tool),
             ("Specification", or_not(version("specification"))),
             ("Z3", or_not(version("z3"))),
@@ -159,7 +168,8 @@ impl<'a> Text<'a> {
                 or_not(began.and_then(|began| began.effort.as_deref())),
             ),
             ("Claude Code", or_not(began.map(|began| &*began.version))),
-        ] {
+        ];
+        for (what, value) in all {
             self.say(&format!("- {what}: {value}"));
         }
         for line in self.lines {
@@ -435,7 +445,7 @@ impl<'a> Text<'a> {
                 .rules
                 .iter()
                 .chain(self.hand_written.unwrap_or_default());
-            let known: Vec<_> = known.filter(|rule| entry.is_for(rule)).collect();
+            let known: Vec<_> = known.filter(|rule| solves(rule, entry)).collect();
             let shortest = known.iter().filter_map(|rule| length(rule)).min();
             let key = (known.is_empty(), shortest);
             lengths.entry(key).or_default().push(entry);
@@ -476,13 +486,27 @@ impl<'a> Text<'a> {
             "\nKnown are {known}. The shortest rule for an entry can be one that only works for \
              some numbers."
         ));
+        let is_strange = |entry: &&Entry| {
+            self.run.is_covered(&entry.name) && !self.rules.iter().any(|rule| solves(rule, entry))
+        };
+        let strange = entries.iter().filter(is_strange);
+        let strange: Vec<_> = strange.map(|entry| cell(&entry.name)).collect();
+        if !strange.is_empty() {
+            self.say(&format!(
+                "\nCovered without a rule of their own, because rules for other entries do it \
+                 together: {}.",
+                strange.join(", ")
+            ));
+        }
     }
 
     fn entries(&mut self) {
         self.title("All entries");
         self.say(
             "The lengths are the numbers of instructions of each rule for the entry. A rewrite has \
-             none.\n",
+             none. A comparison such as `gtu` also has the rules for the same one with swapped \
+             operands, `ltu`, because the compiler uses them for both. So it can be covered \
+             without a submission of its own.\n",
         );
         self.say(
             "| Entry | Kind | Required | State | Submissions | Refused | Lengths | Hand-written \
@@ -682,9 +706,16 @@ impl<'a> Text<'a> {
     }
 }
 
+/// Whether the compiler can use the rule for this entry. A rule for `ltu` also covers `gtu`,
+/// which is the same with its operands swapped, although nobody submitted a rule for it.
+fn solves(rule: &Rule, entry: &Entry) -> bool {
+    let operation = entry.operation();
+    entry.is_for(rule) || matches!(operation, Operation::Compare(_)) && rule.serves(operation)
+}
+
 /// The lengths of all rules for an entry, each once.
 fn lengths(entry: &Entry, rules: &[Rule]) -> String {
-    let rules: Vec<_> = rules.iter().filter(|rule| entry.is_for(rule)).collect();
+    let rules: Vec<_> = rules.iter().filter(|rule| solves(rule, entry)).collect();
     let lengths: BTreeSet<_> = rules.iter().map(|rule| length(rule)).collect();
     let lengths = lengths
         .into_iter()

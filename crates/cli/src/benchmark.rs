@@ -36,16 +36,26 @@ pub struct Instructions {
     pub mean: u64,
 }
 
-/// Whether a text has the name of a suite or of a program in it, as a word. Nobody may know
-/// which programs are hidden, so this makes no difference between them.
+/// Whether a text has the name of a suite or of a program in it. Nobody may know which
+/// programs are hidden, so this makes no difference between them.
+///
+/// Capitals and the characters between words do not matter, so that `CRC32_loop` and
+/// `aha mont64` count too. A name inside a longer word does not count, such as the one in
+/// "covered".
 pub fn names_program(text: &str) -> Result<bool, String> {
+    let words = |text: &str| {
+        let text = text.to_lowercase();
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+        format!(" {} ", words.join(" "))
+    };
+    let text = words(text);
     let groups = read(LIST)?;
-    let programs = groups.iter().flat_map(|group| &group.programs);
-    let names = programs.flat_map(|program| [program.suite, program.name]);
-    let names: HashSet<_> = names.map(str::to_lowercase).collect();
-    let text = text.to_lowercase();
-    let mut words = text.split(|c: char| !(c.is_alphanumeric() || "_-".contains(c)));
-    Ok(words.any(|word| names.contains(word)))
+    let mut programs = groups.iter().flat_map(|group| &group.programs);
+    Ok(programs.any(|program| {
+        let names = [program.suite, program.name];
+        names.iter().any(|name| text.contains(&words(name)))
+    }))
 }
 
 /// The programs of a suite in the list, sorted.

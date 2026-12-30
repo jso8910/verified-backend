@@ -47,8 +47,8 @@ pub fn breakdown_in(
     // Before anything else, because an error about a line can quote it.
     require_public_text(log.lines().next().unwrap_or_default())?;
     let whole = complete(log.as_bytes());
-    let lines = parse(whole).map_err(Error::msg)?;
-    let isa = breakdown::isa(&lines).map_err(Error::msg)?;
+    let lines = parse(whole).map_err(showable)?;
+    let isa = breakdown::isa(&lines).map_err(showable)?;
     let options = Options {
         name,
         hand_written: hand_written.as_deref(),
@@ -56,11 +56,24 @@ pub fn breakdown_in(
         may_show: &|text| may_show(text).unwrap_or(false),
     };
     let text = with_model(isa, |model, _| {
-        breakdown::breakdown(model, &lines, whole.len() < log.len(), &options).map_err(Error::msg)
+        breakdown::breakdown(model, &lines, whole.len() < log.len(), &options).map_err(showable)
     })?;
     // In case that one got in at a place where nobody expected it.
     require_public_text(&text)?;
+    if !may_show(&text)? {
+        bail!("the breakdown would have something that it may not show");
+    }
     Ok(text)
+}
+
+/// An error about a log can quote it, so it follows the same rules.
+fn showable(error: String) -> Error {
+    match may_show(&error) {
+        Ok(true) => Error::msg(error),
+        _ => {
+            Error::msg("the log or the rule file has a mistake, and the text about it is withheld")
+        }
+    }
 }
 
 /// Also withholds paths in the home folder, because the breakdown becomes public.

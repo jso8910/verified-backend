@@ -2,17 +2,25 @@
 use std::{fs, path::PathBuf, process::Command, time::Duration};
 
 use cli::{benchmark, targets, unseen::WARNING_NAMES};
-use harness::{Run, Settings};
+use harness::{
+    Run, Settings,
+    log::{RunnerEvent, RunnerSettings},
+};
 use model::TargetModel;
 use serde_json::json;
+
+fn toymin() -> TargetModel<'static> {
+    let mut all = targets().into_iter();
+    let (machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
+    let (machine, abi) = Box::leak(Box::new((machine, abi)));
+    TargetModel::derive(machine, abi).unwrap()
+}
 
 /// Writes the log of a run with these reports of an agent, and returns the folder with it.
 fn run_with(name: &str, reports: &[String]) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("breakdown-{name}"));
     let _ = fs::remove_dir_all(&folder);
-    let mut all = targets().into_iter();
-    let (machine, abi) = all.find(|(machine, _)| machine.name == "toymin").unwrap();
-    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let model = toymin();
     let settings = Settings::new(Duration::from_secs(60));
     let run = Run::start(&model, &folder, "run", settings).unwrap();
     for text in reports {
@@ -67,6 +75,148 @@ fn a_breakdown_has_nothing_about_hidden_programs_or_an_unseen_isa() {
     assert_eq!(withheld, reports.len() - 1);
     for name in WARNING_NAMES {
         assert!(!text.to_lowercase().contains(&name.to_lowercase()));
+    }
+}
+
+/// The text is in every place of a log where an agent, a program or an option can put it.
+#[test]
+fn a_program_is_named_in_no_part_of_a_breakdown() {
+    let groups = benchmark::read(benchmark::LIST).unwrap();
+    // One with a separator in its name, one with a number, and one that is a normal word.
+    for name in ["aha-mont64", "crc32", "cover"] {
+        let is_listed = |group: &benchmark::Group| group.programs.iter().any(|p| p.name == name);
+        assert!(groups.iter().any(is_listed), "{name}");
+        // Names of rules have no `-`, and are often longer than the program's name.
+        let rule = format!("{}_loop", name.replace('-', "_").to_uppercase());
+        let folder = run_with(&format!("everywhere-{name}"), &[]);
+        let log = folder.join("run/log.jsonl");
+        write_everywhere(&folder, name, &rule);
+        let (text, is_done) = breakdown(&folder, &["run"]);
+        assert!(is_done, "{name}");
+        let is_named = |text: &str| {
+            let text = text.to_lowercase();
+            text.contains(name) && name != "cover"
+                || text.contains(&rule.to_lowercase())
+                || text.contains(&format!("in {name}"))
+        };
+        assert!(!is_named(&text), "{text}");
+        assert!(!benchmark::names_program(&text).unwrap(), "{text}");
+        // They were in the log, and are counted.
+        assert!(text.matches("(withheld, see line ").count() >= 9, "{text}");
+        assert!(text.contains("and 1 of them were accepted"), "{text}");
+        assert!(text.contains("| `not_yours` | 1 |"), "{text}");
+
+        // Errors about a damaged log quote it.
+        let whole = fs::read_to_string(&log).unwrap();
+        for (what, damaged) in [
+            (
+                "a line",
+                whole.replacen("\"answered\"", &format!("\"{rule}\""), 1),
+            ),
+            (
+                "a rule",
+                whole.replacen("ADD rd=$dst", &format!("{rule} rd=$dst"), 9),
+            ),
+        ] {
+            assert_ne!(damaged, whole);
+            fs::write(&log, damaged).unwrap();
+            let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+            command.args(["breakdown", "run"]).env("VB_RUNS", &folder);
+            let output = command.output().unwrap();
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                !output.status.success() && output.stdout.is_empty(),
+                "{what}"
+            );
+            assert!(error.contains("is withheld"), "{what}: {error}");
+            assert!(!is_named(&error), "{what}: {error}");
+        }
+        // And neither can the run itself have such a name.
+        let (text, is_done) = breakdown(&folder, &[&rule]);
+        assert!(!is_done && text.is_empty());
+    }
+}
+
+/// Adds lines to the log that all have this name, in texts and as the name of a rule.
+fn write_everywhere(folder: &std::path::Path, name: &str, rule: &str) {
+    let model = toymin();
+    let settings = Settings::new(Duration::from_secs(60));
+    let run = Run::resume(&model, folder, "run", settings).unwrap();
+    let words = format!("this is slow in {name}, {rule}");
+    let add = |operation: &str, instruction: &str| {
+        let text =
+            format!("select {rule}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b");
+        json!({ "rules": text })
+    };
+    run.assign("agent", &["`add`".into(), "`sub`".into()])
+        .unwrap();
+    // Wrong, for another agent, in no format, and right.
+    let submit = |rules| {
+        // A refusal is an error here. The test looks at the counts.
+        let _ = run.call_json("agent", "submit_rule", &rules);
+    };
+    submit(add("add", "SUB"));
+    submit(add("and", "AND"));
+    submit(json!({ "rules": format!("select {rule} {name}") }));
+    submit(json!({ rule: words }));
+    submit(add("add", "ADD"));
+    let _ = run.call_json("agent", "check", &add("sub", "ADD"));
+    let _ = run.call_json("agent", rule, &json!({}));
+    for (kind, entry) in [("general", "`add`"), ("giving_up", "`sub`")] {
+        let report = json!({ "kind": kind, "entry": entry, "text": words });
+        let _ = run.call_json("agent", "report_problem", &report).unwrap();
+    }
+    let agent = || "agent".to_owned();
+    let text = || words.clone();
+    let settings = RunnerSettings {
+        budget: 1000.0,
+        previous_budget: None,
+        options: json!({
+            "effort": text(),
+            "option": text(),
+            "versions": { "tool": text(), "z3": text(), "specification": text() },
+        }),
+    };
+    for event in [
+        RunnerEvent::Began {
+            version: text(),
+            model: text(),
+            cache: "5m".into(),
+            variables: vec![text()],
+            settings: Some(settings),
+        },
+        RunnerEvent::Agent {
+            agent: agent(),
+            round: 0,
+            group: 0,
+            system: text(),
+            first_message: text(),
+            tools: text(),
+        },
+        RunnerEvent::Message {
+            agent: agent(),
+            message: text(),
+        },
+        RunnerEvent::Replaced {
+            agent: agent(),
+            note: Some(text()),
+        },
+        RunnerEvent::Failed {
+            agent: agent(),
+            reason: text(),
+        },
+        RunnerEvent::Lost {
+            agent: agent(),
+            reason: text(),
+        },
+        RunnerEvent::GroupEnded {
+            round: 0,
+            group: 0,
+            reason: text(),
+        },
+        RunnerEvent::Stopped { reason: text() },
+    ] {
+        run.record_runner(event).unwrap();
     }
 }
 

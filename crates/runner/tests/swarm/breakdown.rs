@@ -328,6 +328,60 @@ fn a_breakdown_says_what_an_old_log_does_not_have() {
     assert!(!text.contains("- Used:"));
 }
 
+/// The log of a run that began before the settings had versions.
+#[test]
+fn an_old_run_without_versions_continues_and_has_a_breakdown() {
+    let test = Test::new("breakdown_old_continued", 1);
+    let stop = [submit("add"), print(&[begun("session"), refused(401)])].concat();
+    test.step(FIRST, 0, &stop);
+    test.start().unwrap_err();
+    let log = test.log();
+    let old = log.lines().map(|line| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        let options = "/event/runner/began/settings/options";
+        if let Some(options) = line.pointer_mut(options) {
+            options.as_object_mut().unwrap().remove("versions").unwrap();
+        }
+        format!("{line}\n")
+    });
+    let old: String = old.collect();
+    assert!(!old.contains("versions"));
+    fs::write(test.folder.join(RUN).join("log.jsonl"), old).unwrap();
+
+    test.resume().unwrap();
+    let text = of(&test.log()).unwrap();
+    // The first part had an unknown version, and the second one has this one.
+    has(
+        &text,
+        &[
+            "- Tool: the log does not say",
+            "Times that it was continued: 1.",
+            "- `versions`, from line ",
+            &search::Versions::current().z3,
+            "The run ended. Agents worked on all entries.",
+        ],
+    );
+    assert_eq!(row(&text, "`add`")[3], "covered");
+}
+
+/// A rule for `ltu` covers `gtu` too, so the table does not say that no rule is known.
+#[test]
+fn a_comparison_with_swapped_operands_has_the_rules_of_the_other_one() {
+    let mut test = Test::new("breakdown_swapped", 1);
+    test.entries = vec!["`ltu`".into()];
+    test.step(FIRST, 0, &[submit_text(LESS), finished("done")].concat());
+    test.start().unwrap();
+    let text = of(&test.log()).unwrap();
+    for entry in ["`ltu`", "`gtu`"] {
+        let cells = row(&text, entry);
+        assert_eq!((cells[3], cells[6]), ("covered", "1"), "{entry}");
+    }
+    let lengths = &text[text.find("### By the shortest known rule").unwrap()..];
+    assert!(row(lengths, "no known rule")[2].starts_with("0 of "));
+}
+
+const LESS: &str = "select less\n  (ltu $a $b)\n  SLTU rd=$dst ra=$a rb=$b";
+
 /// Everything that an agent can write is asked about, wherever it would be.
 #[test]
 fn a_breakdown_withholds_what_may_not_be_shown() {
