@@ -123,14 +123,14 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - A word that the compiler places near the code is in reach, aligned, and holds its value.
 - A program never does what LLVM's documentation calls undefined.
 
-**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
+**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, except that the stack pointer must be safe [between two instructions of a rule](prover.md#the-stack-pointer-between-two-instructions). There are no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
 
 **The check of the stack pointer** assumes more:
 
 - The first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
 - Both are aligned to the number of the ABI. The compiler keeps this in every function. The simulator [checks it after every instruction](simulator.md#the-stack-pointer) in the tests. Hand-written assembly must keep the stack pointer aligned too, also between two instructions.
 - On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
-- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance, and the simulator tests it after every instruction. It is not proved.
+- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance. This is tested and not proved: the simulator refuses a change from one unaligned value to another, but accepts one between an aligned and an unaligned value from every instruction, also where it is wrong.
 
 ### Why proved rules also work together
 
@@ -177,7 +177,6 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **There is a second way to prove a wrong rule** (found on 29 December 2026 during the correction of the first one). One instruction puts a changed value in a fixed register, and also reads this register, such as `ADD rd=$a -> r5 ra=r5 rb=$b`. What happens to such rules is [an open question](questions.md#waiting-for-an-answer). The example uses the same changed toy ISA. No hand-written rule has this form.
 - **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
   - a branch rule with `pool(...)`
   - two branch rules with several comparisons that wrongly count as opposites

@@ -299,13 +299,13 @@ Decided on 29 December 2026. Not built. The solver does not find out by itself t
 
 ### The stack pointer inside a rule
 
-Decided on 29 December 2026. Not built. An interrupt can come after every instruction and use the memory below the stack pointer.
+Decided on 29 December 2026. Built. An interrupt can come after every instruction and use the memory below the stack pointer.
 
 - **After every instruction of a rule, the stack pointer must be between its first and its last value, and aligned as the ABI requires.** Too high would expose data that is still needed. Far too low, an interrupt would write to memory outside the stack.
 - **This holds for every register that the compiler can choose,** also if a rule only writes `$dst` and the compiler puts that in the stack pointer. A copy that the compiler inserts itself counts too. A rule that is wrong only then stays, but the compiler never puts its result in the stack pointer. `vb generate` gets this from the prover.
 - **The work list** counts only rules that may be used for the stack pointer in its entries for moving it. Otherwise an ISA could look complete without a safe way to do it.
 - **When:** directly after the merge of the prover, and finished before the search and the harness of phase B, so before anything but the tool's developers writes rules.
-- Until this is built, a rule that names the stack pointer may write it only once. The gap is documented: the check misses a result that the compiler puts there.
+- Until this was built, a rule that names the stack pointer could write it only once. The gap was documented: the check missed a result that the compiler puts there.
 - **A permanent test** is the ARM rule from the review, which moves the stack pointer 1024 bytes too high for a moment. It is accepted for ordinary values, and never used for the stack pointer, also with interrupts at `-O0` and `-O2`.
 - Tests: rules that go too high, too low, and to an unaligned value.
 - **Whole programs are tested too.** An option of the simulator acts like an interrupt: at random moments, with a fixed seed, it overwrites the memory below the stack pointer. If an ABI protects an area there, that area is left alone. All C programs run with it on all eight ISAs. This also covers the code for stack frames, which no proof covers.
@@ -852,7 +852,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 Decided on 29 December 2026. Not built. Until then, only proved rules were to wait because of their cost.
 
-**The order for a submission:** format and rule checks, random tests, costs, proof, and then the measurement in the optimization harness. The random tests refuse a wrong rule, whatever it costs.
+**The order for a submission:** format and rule checks, random tests, [the question whether the rule may move the stack pointer](#the-stack-pointer-inside-a-rule), the work list and the checks of `vb generate`, costs, proof, and then the measurement in the optimization harness. The question about the stack pointer goes to the solver, and still comes before the costs, because the work list needs the answer (Q173, 29 December 2026). If the solver has no answer within its limit, the submission is refused, because `vb generate` would stop there too. The answer says so, names the limit, and says that a rule that reaches its result in one step does not need this question. The random tests refuse a wrong rule, whatever it costs.
 
 - **Optimization harness:** if the right side is not cheaper with the current selection rules for any constants that the rule allows, the rule waits without a proof. It is not rejected. The agent hears both costs, and that nothing is proved yet. If the rule becomes worthwhile later, it is proved then, and everything else goes on as decided.
 - **Selection harness:** if an entry has no rule yet, cost never stops a proof. If accepted rules already cover every case of the new one and cost at most as much, it waits too.
@@ -905,6 +905,27 @@ Approved on 29 December 2026, and built:
   - RISC-V's ABI says the same as our rule. OpenRISC's says 8 for vectors of 8 bytes, but its stack is only aligned to 4, so this difference is documented. For Lanai, no ABI document is known.
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
+
+### An instruction that overwrites a fixed register and reads it
+
+Decided on 29 December 2026 (Q170, passed on by vb-advisor). Built.
+
+A rule is refused when it is checked if one of its instructions overwrites a fixed register with another value and also reads this register, such as `ADD rd=$a -> r5 ra=r5 rb=$b`. `r5` would need two values at the same time. This holds for registers that an operand names, and for those that the instruction reads by itself.
+
+- **The error names the way out that works.** If an operand names the register, the old value is copied in an instruction before. If the instruction reads it by itself, this does not help, because it always reads that register. Then the result goes into a new value, which an instruction after copies to the register.
+- `rd=r5 -> r5 ra=r5` stays allowed, because all of them are the same value.
+- **The prover also refuses the form itself** if it ever sees one. So a mistake in the check cannot lead to a wrong proof.
+- Tests: one refused rule for each of the two cases, and both ways out as rules that are accepted and proved.
+
+### The random tester and the choice of registers
+
+Decided on 29 December 2026 (Q171, passed on by vb-advisor). Not built. It follows after the corrections of the prover.
+
+Three ways to prove a wrong rule were found on that day. The random tester accepted the wrong rules of the first two kinds, because it keeps each value in one register for the whole rule.
+
+- **For some of its inputs, the tester chooses new registers before each instruction,** and values that are equal may share one. Equal values are tried often. The tester has to refuse the wrong rules of all three kinds. How much slower it gets is measured first.
+- **The tester decides by itself which registers the compiler may choose.** It must not use the prover's code or its list of registers that are still needed. Otherwise it repeats the prover's mistakes, and finds none of this kind. Code that only runs an instruction with given registers may be shared.
+- **A test of the prover, not of each rule:** a toy ISA with very few registers, where an instruction does something else for one certain register and for two equal ones. The test goes through all short rules of one and two instructions, also those that name a fixed register or overwrite an input, and tries every choice of registers that the compiler could make. Whatever the prover calls proved must be right for all of them. It must find all three known mistakes in the prover as it was before the corrections. It runs in `cargo test` if it takes less than about a minute, and otherwise on the list of long tests.
 
 ### Mistakes found by a review of main
 
@@ -973,7 +994,7 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
 - **A fixed table in the tool says which entries go to one agent together,** the same for all ISAs: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together. The highest number of entries in a group is a setting, and larger groups, such as arithmetic, are split. Claude proposes the number after measuring.
-- **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered. An agent that thinks that another one's rule is bad can report it.
+- **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered, or after which the list can no longer decide it (`undecided`, only possible for optional entries; Q172, 29 December 2026). The answer then shows the chain of rewrites. The rules of one submission are judged together: what counts is the state after all of them. An entry that was undecided, open or broken before may be undecided afterwards. An agent that thinks that another one's rule is bad can report it.
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
 

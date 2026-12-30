@@ -194,7 +194,7 @@ A rule that was hardly tested must not look like one that passed. So there are t
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 for each one that passed ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 582 hand-written rules, 241 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 622 hand-written rules, 257 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
 
 ## What is trusted
 
@@ -208,5 +208,5 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 ## Known gaps
 
-- The random tester uses only aligned addresses in the stack pointer. A rule may not rely on that, and the prover refuses one that does.
+- The random tester uses only values in the stack pointer that it can have between two functions: aligned addresses, and where calls push the return address, as on Lanai, also addresses that are the pushed bytes below one, for half of the inputs. A rule may not rely on that, and the prover refuses one that does.
 - A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).

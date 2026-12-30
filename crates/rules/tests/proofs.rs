@@ -642,6 +642,25 @@ fn a_mark_needs_an_answer() {
     assert_eq!(mark(&both, LIMIT), Ok(vec![Some(true); 2]));
     let error = mark(&both, Duration::ZERO).unwrap_err();
     assert!(error.contains("is_equal: it is not known"), "{error}");
+
+    // If the prover cannot describe the rule, its result is never there.
+    let (mut machine, abi) = toymin();
+    let [old, a, b] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+    let sum = sub(add(old, a), b);
+    let changed = Effect::write_register(fixed_register(Register(3), 4), constant(0, 32));
+    instruction(&mut machine, "add").effects =
+        vec![Effect::write_register(register_field("rd"), sum), changed];
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let text = "select copy\n (copy $a)\n ORI rd=$t ra=$a imm=0\n \
+                ADD rd=$t -> $dst ra=$a rb=$a\n";
+    let mut set = RuleSet::parse(&model, text).unwrap();
+    let there = prover::stack_pointer(&model, &set.rules[0], LIMIT);
+    assert!(
+        matches!(there, Ok(Some(Answer::Unsupported(_)))),
+        "{there:?}"
+    );
+    prover::mark(&model, &mut set, LIMIT).unwrap();
+    assert_eq!(set.rules[0].moves_sp, Some(false));
 }
 
 /// The compiler never puts a result in the stack pointer that gets there in unsafe

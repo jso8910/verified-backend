@@ -23,7 +23,7 @@ The most important rules in short. Each link has the designer's own words.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
 - **Nothing runs twice:** [one ISA first](#no-runs-that-show-nothing-new), and no test again that passed on the same code (`passed.sh`). It also says [which `mc` tests a change needs](decisions.md#order-of-the-work-and-long-tests). Finished branches are tested together. [Long tests](#long-tests-run-day-and-night) are on one list that runs day and night. Before that, check whether a merge waits for them.
-- **[Usage](#the-usage-limit):** checked about once an hour. Once a day, the designer gets one short message.
+- **[Usage](#the-usage-limit):** checked about once an hour. For the night of 29 to 30 December, [other limits hold](#the-night-of-29-to-30-december), and `night-plan.md` in `target/agent-tasks` says what starts next. Once a day, the designer gets one short message.
 - **What waits for something else** is in `target/agent-tasks/waiting-messages.md`, and the rules for all agents are in `common.md` and `review-common.md` beside it.
 
 ### Before phase B
@@ -133,9 +133,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-| Question | Blocks |
-|---|---|
-| [Q170](questions.md#waiting-for-an-answer), an instruction that overwrites a fixed register with another value and also reads it | The final tests of 5, from about 22:15 on 29 December, and so 6, 7, #35 and the corrections from the review of main |
+None at the moment.
 
 ## 3. Instructions
 
@@ -777,6 +775,25 @@ Given on 29 December 2026 at about 20:50, word for word:
 > - Keep writing open questions to docs/questions.md as before, and push them at once. Say there what waits for the answer, and from when. That chat watches the file and asks me.
 > - Don't send it progress reports. It reads them itself.
 
+### The night of 29 to 30 December
+
+The coordinator wanted to start only one more agent that night, because of the usage. The designer answered at about 21:30, passed on by vb-advisor:
+
+> this seems concerning! there's no reason to only start one more agent overnight. I do want to get significant work done overnight....
+
+So the limit of 40% of the weekly limit per day does not hold for this night. That chat added, as [advice on resources](decisions.md#the-chat-that-may-pass-on-decisions):
+
+- All three writers' places and both reviewers' places stay filled whenever something is ready. Phase A goes first, then B2, B4 and B5.
+- What starts next is written down for the whole night: `target/agent-tasks/night-plan.md` of the main checkout.
+- If a part needs an answer, the question goes to [questions](questions.md), and the next part starts.
+- Work slows down only if the week reaches 70% before 8:00, or the 5-hour limit 90%. Then running work is finished, and nothing new starts until the reset.
+
+A wish of the designer from the same evening, word for word:
+
+> at some point make it clear to build it should go beyond the plan if it finishes more, and it should always look for ways to finish work more quickly
+
+How vb-advisor understands it, as advice: the plan for the night is no upper limit. When its work is done or cannot go on, the next approved units of phase B start. The coordinator looks regularly for ways to finish sooner, such as work on top of a branch instead of after its merge, tests that run together, and waiting that nobody needs, and records what helped. Open questions, required tests and reviews, the number of agents, and the rule about runs with a real LLM stay as they are. Whether the coordinator still stops after the summary of phase A, the designer will be asked. Until then, it stops.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -917,6 +934,8 @@ In the order in which the designer made them, since this work began:
 - 29 December 2026, Q164 to Q168, passed on by vb-advisor: [the order of rules that fit](decisions.md#rules-that-change-less)
 - 29 December 2026, Q169, passed on by vb-advisor: [registers that nobody reads are marked as dead](decisions.md#registers-that-nobody-reads)
 - 29 December 2026, passed on by vb-advisor: [finished branches are tested together, and `mc` runs only as far as a change can affect it](decisions.md#order-of-the-work-and-long-tests). [That chat may correct the coordinator on resources](decisions.md#the-chat-that-may-pass-on-decisions). The unit with the [mistakes from the review of main](decisions.md#mistakes-found-by-a-review-of-main) starts before the merge of the stack pointer check.
+- 29 December 2026, Q170, passed on by vb-advisor: [an instruction that overwrites a fixed register and reads it](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it) is refused
+- 29 December 2026, Q171 to Q173, passed on by vb-advisor: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers), [entries that can no longer be decided](decisions.md#harnesses-for-the-llm), and [when the tool asks about the stack pointer](decisions.md#costs-before-the-proof)
 
 ## 5. Merged pull requests
 
@@ -1099,7 +1118,8 @@ Committed directly to main:
 - 29 December 2026: **another model found [mistakes in merged code](#a-review-of-main),** by reading it. In three cases, proved rules give wrong programs on ISAs that we have. No test had found them, because none of the hand-written rules has such a form. Our reviews of the pull requests had missed them too.
 - 29 December 2026: a second review of main found two more such cases, a `rewrite` of a `select` and fixed registers in a `rewrite`, and perhaps a third. The first is a gap in [the correction of #36](decisions.md#one-value-one-calculation), which looked only at values with two uses.
 - 29 December 2026, about 20:50: **the review of the stack pointer check found that the prover can prove a wrong rule,** also on main ([known gaps](trust.md#5-known-gaps-today)). `Run::is_needed` in `crates/prover/src/select.rs` says that the old value of the register that a rule writes is needed before every step, also the one that overwrites it. If that step changes a value in place, two values are placed in one register, and the proof then assumes that they are equal. So it covers too few cases. The same mistake makes the prover stop at some correct ARM rules that move `sp` in steps. The coordinator confirmed it by reading the code. Until it is corrected, no other change of the prover is merged.
-- 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked [Q170](questions.md#waiting-for-an-answer). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
+- 29 December 2026, about 21:20: **a second way to prove a wrong rule,** found by the agent that corrects the first one. One instruction overwrites a fixed register with another value and also reads it. The prover, the random tester and LLVM treat this differently. The coordinator confirmed it by reading the code, and asked Q170. [Such rules will be refused](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it). The prover on main says "proved" for three rules of this form. None of the 621 hand-written rules on main has it, checked with the model.
+- 29 December 2026, about 21:35: **a third way to prove a wrong rule,** found by the reviewer of the first correction, also on main ([known gaps](trust.md#5-known-gaps-today)). The prover takes a fixed register as still in use after the compiler has copied it. The coordinator confirmed it by reading the code. No hand-written rule has this form. All three mistakes come from the same part of the prover, which says where values are before an instruction. So that part is now described completely first, and then compared with the code.
 
 ## 7. Summaries
 
