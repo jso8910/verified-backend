@@ -1,6 +1,6 @@
 # Instruction selection
 
-**State: built**, except for combining rules of the LLM and choosing by cost. The C++ is in `crates/emit/templates`.
+**State: built**, except for combining rules of the LLM and comparing the cost of whole expressions. Between rules that cover the same, [the cycles count](#applying-rules). The C++ is in `crates/emit/templates`.
 
 ## What it does
 
