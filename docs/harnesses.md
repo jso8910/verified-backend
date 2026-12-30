@@ -69,6 +69,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
 | `answered` | The agent gets this answer. It also has the time of the call and of each proof, and the [reasons](#reasons-for-refusals) if the call was refused, which the agent does not see. |
 | `contradicted` | Random inputs and the solver contradict each other about a rule, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
+| `ending` | All rules are proved again, and are written next. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.

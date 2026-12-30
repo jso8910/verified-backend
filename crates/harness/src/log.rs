@@ -79,6 +79,10 @@ pub enum Event {
     /// The prover or the random tester has a mistake: they contradict each other, or a
     /// proved rule turned out to be wrong. The run never continues after this.
     Contradicted(Contradiction),
+    /// All rules are proved again, and are about to be written to the folder of finished
+    /// runs. From here on, they do not change any more, even if the program is killed
+    /// before the next line. Only if they cannot be written, another change can follow.
+    Ending,
     /// The rules are in the folder of finished runs, and do not change any more.
     Finished,
     Answered {

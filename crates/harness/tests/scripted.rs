@@ -709,6 +709,90 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     assert_eq!(fs::read_to_string(file).unwrap(), WRONG);
 }
 
+/// Otherwise, a change could follow after the restart, and the run could never end,
+/// because the folder has other rules.
+#[test]
+fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
+    let model = model("toymin");
+    for is_written in [true, false] {
+        let folder = folder(&format!("ending-{is_written}"));
+        let rules = folder.join("rules");
+        let run = start_alone(model, &folder);
+        add(&run, "a", &[ADD]);
+        run.finish(&rules).unwrap();
+        let text = run.rules().unwrap();
+        drop(run);
+        let all = fs::read_to_string(log(&folder)).unwrap();
+        let (before, last) = all.trim_end().rsplit_once('\n').unwrap();
+        assert!(last.contains("\"finished\""), "{last}");
+        fs::write(log(&folder), before.to_owned() + "\n").unwrap();
+        if !is_written {
+            fs::remove_dir_all(&rules).unwrap();
+        }
+
+        let run = resume(model, &folder);
+        let late = submit(&run, "a", &[SUB]);
+        assert!(!late.is_done && late.refused[0].starts_with("the run has ended"));
+        assert_eq!(reasons(&folder), [Reason::Ended]);
+        run.finish(&rules).unwrap();
+        let file = rules.join("toymin").join(RUN).join("toymin.rules");
+        assert_eq!(fs::read_to_string(file).unwrap(), text);
+        assert!(matches!(
+            lines(&folder).pop().unwrap().event,
+            Event::Finished
+        ));
+        // Once more is allowed, and changes nothing.
+        let count = lines(&folder).len();
+        run.finish(&rules).unwrap();
+        assert_eq!(lines(&folder).len(), count);
+    }
+
+    // If the rules cannot be written, the run goes on, also after a restart.
+    let folder = folder("ending-blocked");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD]);
+    let blocked = folder.join("blocked");
+    fs::write(&blocked, "").unwrap();
+    assert!(run.finish(&blocked).is_err());
+    add(&run, "a", &[SUB]);
+    drop(run);
+    let run = resume(model, &folder);
+    add(&run, "a", &[XOR]);
+    run.finish(&folder.join("rules")).unwrap();
+}
+
+/// Only another version of the tool, or somebody who changes the log, can cause this.
+#[test]
+fn a_run_with_refused_rules_does_not_continue() {
+    let model = model("toyshort");
+    let folder = folder("refused-rules");
+    let run = start_alone(model, &folder);
+    let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
+    let sum = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+               ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l";
+    add(&run, "a", &[copy, sum]);
+    drop(run);
+    let good = fs::read_to_string(log(&folder)).unwrap();
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    // The submission has both in one text, so this is only in the line of the change.
+    let without = good.replace(&(quoted(copy) + ","), "");
+    assert_ne!(good, without);
+    fs::write(log(&folder), &without).unwrap();
+    let error = Run::resume(model, &folder, RUN, settings()).err().unwrap();
+    assert!(
+        error.starts_with("`vb generate` refuses the rules of this run"),
+        "{error}"
+    );
+    assert!(error.contains("no rule copies"), "{error}");
+    // The log keeps everything, and only says that somebody tried.
+    let after = fs::read_to_string(log(&folder)).unwrap();
+    let added = after.strip_prefix(&without).expect("nothing is lost");
+    assert_eq!(added.lines().count(), 1, "{added}");
+    assert!(added.contains("\"continued\""), "{added}");
+    fs::write(log(&folder), good).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["copy", "branch_sum"]);
+}
+
 #[test]
 fn a_changed_log_proves_nothing() {
     let model = model("toymin");

@@ -110,6 +110,8 @@ struct State<'m> {
 
 /// Why a run accepts nothing more.
 enum End {
+    /// See [`Event::Ending`].
+    Ending,
     /// Its rules are fixed. Everybody can still look at them.
     Finished,
     /// See [`Event::Contradicted`]. With its reason.
@@ -522,8 +524,18 @@ impl<'m> Run<'m> {
             let text = format!("{title}\n\n{}\n", missing.join("\n"));
             files.insert("INCOMPLETE.txt".into(), text);
         }
-        write_once(&folder.join(isa).join(&self.name), &files)?;
-        if state.history.end.is_none() {
+        let is_new = state.history.end.is_none();
+        if is_new {
+            state.record(self.model, Event::Ending)?;
+        }
+        if let Err(error) = write_once(&folder.join(isa).join(&self.name), &files) {
+            // Nothing is written, so the run can go on.
+            if is_new {
+                state.history.end = None;
+            }
+            return Err(error);
+        }
+        if !matches!(state.history.end, Some(End::Finished)) {
             state.record(self.model, Event::Finished)?;
         }
         Ok(missing)
@@ -988,7 +1000,7 @@ impl State<'_> {
     /// Why the rules cannot change any more, if they cannot.
     fn why_ended(&self) -> Option<String> {
         self.history.end.as_ref().map(|end| match end {
-            End::Finished => HAS_ENDED.into(),
+            End::Ending | End::Finished => HAS_ENDED.into(),
             End::Contradicted(reason) => reason.clone(),
         })
     }
@@ -1042,6 +1054,9 @@ impl History {
                 }
                 _ => {}
             },
+            Event::Ending => self.end = Some(End::Ending),
+            // The rules could not be written then, and the run went on.
+            Event::Changed(_) => self.end = None,
             Event::Finished => self.end = Some(End::Finished),
             // Nobody reads these again during a run, and they are long.
             Event::Runner(RunnerEvent::Message { .. }) => {}
