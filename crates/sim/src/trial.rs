@@ -1307,3 +1307,57 @@ pub fn compare_instructions(
     }
     (worked, refused)
 }
+
+/// Compares [`calculate`] with isa-spec for all operands of up to 4 bits, and for
+/// special ones of 32 and 64 bits. Returns how many cases there were.
+pub fn compare_operations() -> u64 {
+    use isa_spec::instruction_semantics as s;
+    type Build = fn(Expr, Expr, Expr, u16) -> Expr;
+    let operations: [(&str, Build); 22] = [
+        ("add", |a, b, _, _| s::add(a, b)),
+        ("sub", |a, b, _, _| s::sub(a, b)),
+        ("mul", |a, b, _, _| s::mul(a, b)),
+        ("divide", |a, b, _, _| s::unsigned_divide(a, b)),
+        ("remainder", |a, b, _, _| s::unsigned_remainder(a, b)),
+        ("and", |a, b, _, _| s::and_expr(a, b)),
+        ("or", |a, b, _, _| s::or_expr(a, b)),
+        ("xor", |a, b, _, _| s::xor_expr(a, b)),
+        ("left", |a, b, _, _| s::shift_left(a, b)),
+        ("right", |a, b, _, _| s::logical_shift_right(a, b)),
+        ("signed right", |a, b, _, _| s::arithmetic_shift_right(a, b)),
+        ("rotate", |a, b, _, _| s::rotate_right(a, b)),
+        ("equal", |a, b, _, _| s::equal(a, b)),
+        ("less", |a, b, _, _| s::unsigned_less_than(a, b)),
+        ("signed less", |a, b, _, _| s::signed_less_than(a, b)),
+        ("not", |a, _, _, _| s::not_expr(a)),
+        ("ones", |a, _, _, _| s::count_ones(a)),
+        ("sign extend", |a, _, _, w| s::sign_extend(a, (2 * w).min(64))),
+        ("add carry", s::add_carry_out),
+        ("add overflow", s::add_overflow),
+        ("sub carry", s::sub_carry_out),
+        ("sub overflow", s::sub_overflow),
+    ];
+    let mut cases = 0;
+    for bits in [1, 2, 3, 4, 32, 64] {
+        let top = 1u128 << (bits - 1);
+        let all = (top << 1) - 1;
+        let values: Vec<_> = match bits {
+            32 | 64 => [0, 1, 2, 31, 32, 33, 63, top - 1, top, top + 1, all - 1, all].into(),
+            _ => (0..=all).collect(),
+        };
+        for (name, build) in operations {
+            for (&a, &b) in values.iter().flat_map(|a| values.iter().map(move |b| (a, b))) {
+                for c in 0..2 {
+                    let expr = build(constant(a, bits), constant(b, bits), constant(c, 1), bits);
+                    let expected = evaluate(&expr, &MachineState::default()).unwrap().value;
+                    let (op, width, operands, number) = operation(&expr).unwrap();
+                    let c = if operands.len() == 1 { number } else { c as u64 };
+                    let found = calculate(op, width, a as u64, b as u64, c);
+                    assert_eq!(found, expected as u64, "{name} of {a:#x} {b:#x} {c}, {bits} bits");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    cases
+}

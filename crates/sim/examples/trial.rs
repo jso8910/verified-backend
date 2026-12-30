@@ -27,6 +27,10 @@ fn main() {
     if mode == "nothing" {
         return;
     }
+    if mode == "operations" {
+        println!("same: {} operations", sim::trial::compare_operations());
+        return;
+    }
     if mode == "instructions" {
         let variant = Variant {
             by_address: file == "address",

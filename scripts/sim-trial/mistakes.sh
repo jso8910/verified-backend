@@ -16,10 +16,13 @@ P
     [[ $o == same* ]] || { found="${x%/*} $p: $(grep -v '^$\|^thread\|^note' <<<"$o" | head -1 | cut -c1-90)"; break 2; }
   done; done
   single=
-  for isa in rv32im or1k arm7tdmi toyflags; do
-    o=$(target/debug/examples/trial $isa address instructions 10 2>&1)
+  for isa in rv32im or1k arm7tdmi toyflags lanai toyshort; do
+    o=$(target/debug/examples/trial $isa address instructions 10 2>&1 | grep -v "^no instr")
     [[ $o == same* ]] || { single="$isa: $(grep -v '^$\|^thread\|^note\|^no instr' <<<"$o" | head -1 | cut -c1-110)"; break; }
   done
+  o=$(target/debug/examples/trial rv32im - operations 2>&1)
+  [[ $o == same* ]] && o="NOT FOUND" || o=$(grep "left == right" <<<"$o" | cut -c1-120)
+  echo "$1 | operations: $o" >>target/mistakes-operations.txt
   echo "$1 | programs: ${found:-NOT FOUND} | single instructions: ${single:-NOT FOUND}"
 }
 try "carry without the carry in" "u128::from(a) + u128::from(b) + u128::from(c) > mask" "u128::from(a) + u128::from(b) > mask"
