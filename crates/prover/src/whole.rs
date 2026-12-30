@@ -4,11 +4,11 @@
 //! numbers, which Z3 calls `Int`, it knows the laws of arithmetic.
 //!
 //! The translation is trusted: a mistake here could prove something wrong. It
-//! is exact, because SMT-LIB defines these operations on bits by whole numbers. A
-//! value with `w` bits is the number from 0 to `2^w - 1` that these bits stand
-//! for, and a result that does not fit wraps around, so it is taken `mod 2^w`.
-//! Nothing assumes that a result fits. An operation without an exact translation
-//! here is refused.
+//! is exact, because SMT-LIB defines these operations on bits by whole numbers, and
+//! subtraction by two of them. A value with `w` bits is the number from 0 to
+//! `2^w - 1` that these bits stand for, and a result that does not fit wraps
+//! around, so it is taken `mod 2^w`. Nothing assumes that a result fits. An
+//! operation without an exact translation here is refused.
 use std::{
     collections::{HashMap, hash_map::Entry},
     str::FromStr,
@@ -671,13 +671,16 @@ mod tests {
         let cases = [
             // Operands or a condition with a wrong width
             (vec![], add(register(0, 8), register(1, 9))),
+            (vec![], equal(register(0, 9), register(1, 8))),
             (vec![], equal(register(0, 8), register(1, 9))),
             (vec![], register(0, 8)),
             (vec![define(0, constant(0, 0))], holds.clone()),
             (vec![define(0, register(0, 129))], holds.clone()),
             // One register with two widths
-            (vec![define(0, wide)], is_zero(register(0, 8))),
+            (vec![define(0, wide.clone())], is_zero(register(0, 8))),
             (vec![define(0, constant(0, 9))], is_zero(read(0))),
+            // The operands have the same width, so only the read itself shows it.
+            (vec![define(0, wide)], equal(register(0, 8), register(0, 8))),
             // Two definitions, and one that is used too early
             (
                 vec![define(0, constant(0, 8)), define(0, constant(1, 8))],
