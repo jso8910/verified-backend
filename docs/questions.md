@@ -54,4 +54,23 @@ Since [Q255](decisions.md#attacks-on-the-harness), long answers about outdated r
 
 **Recommendation:** a, so that every answer has a limit.
 
-The next one is Q263.
+### Q263: three details of the build for trials
+
+**Waits for it:** the merge of the second half of B1 (`trial-build`), perhaps today. It is built in the recommended way, and easy to change.
+
+[Decided](decisions.md#harnesses-for-the-llm): a separate build of LLVM reads the rules of a trial from a small library, and refuses one that does not fit.
+
+1. **What does this build do without a file of rules?** The target asks for the rules as soon as it is created (`Subtarget.cpp`, `LegalizerInfo.cpp`), so its Clang needs the file too. Compilers of other builds do not.
+   - **a) It stops with an error** that says what to do.
+   - b) It uses the rules that it was built with.
+   - **Recommendation:** a. With b, a forgotten option would measure the wrong rules, and nobody would notice.
+2. **A rule with a new description needs a new build of LLVM. Do the descriptions from before stay in it?**
+   - **a) Yes,** and new ones are added at the end.
+   - b) No, only those of the current rules.
+   - **Recommendation:** a. With b, the libraries of other workers would need yet another build. The risk is that unused descriptions change what LLVM's register allocator does. This is not checked yet. The test that compares this build with the final compiler tries exactly that case, and I report every difference.
+3. **What decides whether a library fits?** The plan has a hash of all generated files except the rules, of `llvm/revision` and of `llvm/fixed.patch`.
+   - **a) Also `scripts/build-llvm.sh`,** which has the options of the build, such as assertions. Each change of this script then needs a new build for trials.
+   - b) Only what the plan has.
+   - **Recommendation:** a.
+
+The next one is Q264.
