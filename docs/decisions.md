@@ -323,7 +323,10 @@ Details, decided later on 29 December 2026:
 - **If calls push the return address, as on Lanai,** the stack pointer is off by the pushed bytes until the called function has made its frame, and again before it returns. On Lanai, these are 4 bytes, with an alignment of 8. Google's backend does the same (29 December 2026):
   - **The simulator** accepts an aligned value, or one that is exactly the pushed bytes below an aligned address. It never accepts a change from one such unaligned value to another, so it still finds a frame of a wrong size.
   - **The proof** promises as much as before. If the first and the last value are both aligned, every step in between must be aligned too, also on Lanai. A step may be the pushed bytes below an aligned address only if the first or the last value is. Every step still lies between the two.
-  - A test has a wrong rule that goes from one aligned value to another, with an unaligned step.
+  - **The proof also refuses a step from one unaligned value to another,** as the simulator does. This holds in both directions: at the start of a rule, before it reaches an aligned value, and at its end, after it has left one.
+  - It refuses only wrong steps inside a rule. A rule that writes the stack pointer only once, such as `(add sp #c)`, stays accepted, although some constants lead from one unaligned value to another. The simulator checks that the size is right.
+  - **If the first and the last value are both unaligned, the proof allows the rule,** for example one that adds 16 in two steps of 8. There, the whole distance is wrong, and not a step. The proof does not check that the compiler asks for a distance that fits the start: the frame code ensures it, and the simulator tests it. [What a proof depends on](trust.md) must say so.
+  - Tests have a wrong rule that goes from one aligned value to another with an unaligned step, and one for each direction. All our rules for Lanai must still be proved. The rule with two steps of 8 must be accepted.
   - Nothing changes on the other ISAs.
 - **Until [proofs are stored](#stored-proofs), `vb generate` asks the prover itself,** but only about rules with more than one step that can write the result: 22 of the hand-written rules on ARM, 12 on toymixed and none on the others. Without an answer in time it stops with an error, so the generated code never depends on the speed of the computer.
 - **The random tester checks the stack pointer too.** `vb check-rules` and `vb prove` answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
@@ -870,6 +873,16 @@ Approved on 29 December 2026, and built:
   - **Vectors of `_Bool` are a clear error,** also if nothing uses the type. Only Clang has them, and Clang and LLVM do not agree about their size.
 - **LLVM prefers the alignment of the stack for parts of structures,** if that is below 8 bytes. The required alignment, the layout of structures and calls stay the same.
 
+### Mistakes found by a review of main
+
+Decided on 29 December 2026, after another model had reviewed main (b9fe9d6) and the designer had checked its points by reading the code. Not built. First, a test must fail for each mistake.
+
+- **`pool(...)` is refused in branch rules,** with a clear error that says what to do instead: a rule of its own loads the constant. Conditional branches are expanded after the words near the code have got their places, so the constant itself would become the distance.
+- **Opposite branches differ only in the condition of the branch itself.** `RuleSelector::oppositeBranch` flips every comparison in the pattern today, so two rules that are true in the same cases can count as opposites.
+- **A pattern has at most 32 nodes.** A larger one is refused with a clear error when the rule is checked, and `rules.md` says so. `Rules.cpp` keeps the operations whose operands are swapped in 32 bits.
+- **A return address on the stack with a negative offset is refused by the generator,** with a clear error, for now. [Unsupported features](unsupported.md) lists it. Local variables could overwrite it, because the generator only knows how many bytes a call pushes.
+- **Lists of registers:** which bit stands for which register comes from the effects of the instruction, or a list where bit and register number do not match is refused.
+
 ## Harnesses for the LLM
 
 Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the details.
@@ -999,6 +1012,16 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
 - **The questions are repeated after changes to the prompt,** and `vb prove` checks the rules in the answers. Three Haiku 5.5 are enough after smaller changes. Opus joins only after large ones, because it is almost the whole cost: 0.17 of 0.19 dollars.
+- **The prompt stays complete, and there is no tool for looking up documentation.** After the first small test, not before, it is decided whether the entries for stack frames and for addresses need a short example beside them, from another ISA.
+
+### Refused submissions in the reports
+
+Decided on 29 December 2026. Not built. The reports of the selection harness count:
+
+- the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
+- the accepted rules for each million tokens
+
+If one reason is frequent, the prompt or an error message is probably unclear there. Then Claude proposes a correction.
 
 ### Facts and the proof helper
 
