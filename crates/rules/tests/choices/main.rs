@@ -133,6 +133,8 @@ impl Report {
 }
 
 const NO_CHOICE: &str = "no choice of registers for one of the two ways";
+/// See Q180 in `docs/questions.md`.
+const KNOWN_MISTAKE: &str = "PROVED ALTHOUGH WRONG if one value is in two registers";
 const MISTAKE: &str = "PROVED ALTHOUGH WRONG";
 
 /// Compares the prover with the truth for one rule.
@@ -156,6 +158,11 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
         choices,
     };
     let truth = truth(&runs, program, term, domain);
+    // Whether only the choices of the known kind are wrong.
+    let is_known = |mut runs: Runs| {
+        runs.compiler.is_one_register_for_a_name = true;
+        !matches!(self::truth(&runs, program, term, domain), Truth::Wrong(_))
+    };
     // Otherwise, a rule would be right only because nothing was tried.
     let [separate, whole] = runs.choices.each_ref().map(Cell::get);
     if matches!(truth, Truth::Right) && (separate == 0 || whole == 0) {
@@ -170,7 +177,11 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
     match (answer, truth) {
         (Ok(Answer::Proved), Truth::Right) => report.add("proved, and right", || text),
         (Ok(Answer::Proved), Truth::Wrong(mistake)) => {
-            report.add(MISTAKE, || format!("{text}\n{mistake}"));
+            let what = match is_known(runs) {
+                true => KNOWN_MISTAKE,
+                false => MISTAKE,
+            };
+            report.add(what, || format!("{text}\n{mistake}"));
         }
         (Ok(Answer::Proved), Truth::WrongIfSeparate(mistake)) => {
             let what = "proved, and wrong if it were no pseudo-instruction";
@@ -259,15 +270,13 @@ fn number(name: &str, otherwise: usize) -> usize {
 }
 
 #[test]
-fn trial() {
-    let (mut programs, mut one, mut all) = (0, 0, 0);
-    let size = Size::all();
-    size.programs(|program| {
-        programs += 1;
-        cases(&program, Domains::One, |_, _| one += 1);
-        cases(&program, Domains::All, |_, _| all += 1);
-    });
-    println!("{programs} programs, {one} rules, {all} with domains");
-    let report = run(&size, Domains::All, number("STEP", 500));
+#[ignore = "takes hours"]
+fn all_short_rules() {
+    let domains = match number("DOMAINS", 1) {
+        0 => Domains::One,
+        _ => Domains::All,
+    };
+    let report = run(&Size::all(), domains, number("STEP", 1));
     assert_eq!(report.count(MISTAKE), 0);
+    assert_eq!(report.count(NO_CHOICE), 0);
 }

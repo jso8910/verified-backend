@@ -43,6 +43,10 @@ pub struct Compiler<'r> {
     stack_pointer: ArchitecturalRegister,
     /// Those that the rule names or that an instruction uses without an operand.
     fixed: Vec<ArchitecturalRegister>,
+    /// Leaves out the choices with one value in two registers, for two operands that
+    /// are only read and have different classes. The prover does not know them yet
+    /// (Q180).
+    pub is_one_register_for_a_name: bool,
 }
 
 struct Instruction<'r> {
@@ -231,6 +235,7 @@ impl<'r> Compiler<'r> {
             special,
             stack_pointer: abi.stack_pointer,
             fixed,
+            is_one_register_for_a_name: false,
         }
     }
 
@@ -363,7 +368,13 @@ impl<'r> Compiler<'r> {
                             Some(other) => other == value(input),
                             None => self.allocated.contains(r),
                         };
-                        is_right && step.allows(&chosen, index, *r)
+                        let mut others = step
+                            .registers()
+                            .filter(|(_, o)| o.output.is_none() && o.input == Some(input));
+                        is_right
+                            && step.allows(&chosen, index, *r)
+                            && (!self.is_one_register_for_a_name
+                                || others.all(|(_, o)| o.class.contains(r)))
                     });
                     match same {
                         // Otherwise the classes differ, and copy propagation can

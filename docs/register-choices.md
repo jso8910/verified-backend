@@ -35,7 +35,12 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    - one that holds an equal value already. This can be the register of another operand, a fixed register such as `sp` that is still in use, or the register of a result that replaces an equal value. LLVM removes copies and calculates equal things once (`RegisterCoalescer`, `MachineCopyPropagation::forwardUses`, `MachineCSE`, and "Replace other (un-tied) uses" in `TwoAddressInstructionPass`).
 
    So two operands with different names can be one register if their values are equal, and must be different ones otherwise.
-4. **The same name twice in one instruction** is one register. There is one exception: if the two operands have different classes, copy propagation can replace the register of only one of them (`isForwardableRegClassCopy`).
+4. **The same name twice in one instruction** is one register when LLVM allocates registers. Afterwards, `MachineCopyPropagation::forwardUses` looks at each operand by itself, and can replace the register of only one of them by another one with the same value:
+   - One operand is read and written, and the other is only read. It never replaces the first.
+   - The operands have different classes. It replaces only an operand whose class has the new register (`isForwardableRegClassCopy`). LLVM 23.1.7 does this: on AArch64, `$q1 = COPY $q20` and `MULv8i16_indexed $q1, $q1, 0` become `MULv8i16_indexed $q20, $q1, 0` with `llc -run-pass=machine-cp`.
+   - Only one of them is `renamable`. No way is known for this to happen: the register allocator marks all operands with values alike, and what our C++ inserts later is not marked at all.
+
+   An implicit operand is never replaced either, and `hasImplicitOverlap` keeps an operand in the register of an implicit one. So it makes no difference between two operands that are only read. An implicit operand itself is a fixed register, and a value beside it can be there or in another register, as in point 3.
 5. **A register that is written** can be any of the operand's class, except
    - one that another result of the instruction uses, also a result without an operand,
    - a fixed register whose value is needed after the instruction,
