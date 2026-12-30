@@ -1501,6 +1501,11 @@ fn values_of(constants: &[String], example: &Constants) -> Option<String> {
     (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
 }
 
+// Stored proofs depend on this file. It must not change when the rules move.
+#[cfg(test)]
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1525,8 +1530,8 @@ mod tests {
     fn needed_rules_do_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
             rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
@@ -1559,8 +1564,8 @@ mod tests {
     fn a_decided_list_does_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
             rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
