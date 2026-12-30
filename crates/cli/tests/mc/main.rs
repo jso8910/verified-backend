@@ -68,7 +68,7 @@ checks! {
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     calls_of_setjmp: |t| setjmp::check(t.model, t.tools);
-    single_function: |t| run::check(t.model, t.tools);
+    single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, t.tools);
@@ -76,6 +76,7 @@ checks! {
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.model, t.tools);
+    opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.model, t.tools);

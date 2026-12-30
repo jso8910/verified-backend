@@ -1,5 +1,5 @@
 //! The work list must name exactly what is missing, for every kind of entry.
-use std::{fs, path::Path, process::Command, sync::Mutex};
+use std::{fs, path::Path, process::Command, sync::Mutex, time::Duration};
 
 use cli::{targets, with_model};
 use model::TargetModel;
@@ -14,8 +14,14 @@ fn text(isa: &str) -> String {
     fs::read_to_string(Path::new(RULES).join(format!("{isa}.rules"))).unwrap()
 }
 
+fn marked(model: &TargetModel, text: &str) -> RuleSet {
+    let mut rules = RuleSet::parse(model, text).unwrap();
+    prover::mark(model, &mut rules, Duration::from_secs(60)).unwrap();
+    rules
+}
+
 fn list(model: &TargetModel, text: &str) -> WorkList {
-    WorkList::new(model, &RuleSet::parse(model, text).unwrap()).unwrap()
+    WorkList::new(model, &marked(model, text)).unwrap()
 }
 
 fn errors(list: &WorkList) -> Vec<&str> {
@@ -101,6 +107,37 @@ fn core_entries() {
             ),
         ],
     );
+}
+
+/// A rule that is correct for values, but exposes the stack for a moment if its result
+/// is the stack pointer, is no way to move it.
+#[test]
+fn a_rule_must_be_safe_for_the_stack_pointer() {
+    let lower = |steps| format!("select lower\n (add $a #c)\n if c < 0\n {steps}");
+    // The compiler copies `$a` to the result first, wherever `$a` is.
+    let copied = "CMP_R rn=$a rm=$a\n SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
+    let direct = "SUB_I rd=$dst rn=$a imm=-c";
+    let missing: &[_] = &["adding -8 to `sp`"];
+    let left_out: &[_] = &["select add_negative"];
+    check(
+        "arm7tdmi",
+        &[
+            (left_out, "", missing),
+            (left_out, &lower(copied), missing),
+            (left_out, &lower(direct), &[]),
+        ],
+    );
+    with_model("arm7tdmi", |model, _| {
+        let rules = format!(
+            "{}\n\n{}",
+            without(&text("arm7tdmi"), left_out),
+            lower(copied)
+        );
+        let list = list(model, &rules).to_string();
+        assert!(list.contains("adding -8 to `sp`"), "{list}");
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]
@@ -248,6 +285,9 @@ fn entries_after_expansion() {
          LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
          ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t";
     let reads_again = format!("{reads_again}\n\n{adds}");
+    // For distances from the stack pointer, these two together come before it.
+    let from_sp = ["select add_sp_overwritten", "select add_sp_multiplied"];
+    let with_one_of_them = [late, from_sp[0]];
     check(
         "arm7tdmi",
         &[
@@ -259,6 +299,19 @@ fn entries_after_expansion() {
             (&clean, adds, &[]),
             (
                 &and(&[late]),
+                &reads_again,
+                &["`add` at any distance from `r11`"],
+            ),
+            (
+                &and(&with_one_of_them),
+                &reads_again,
+                &[
+                    "`add` at any distance from `sp`",
+                    "`add` at any distance from `r11`",
+                ],
+            ),
+            (
+                &and(&[&[late], &from_sp[..]].concat()),
                 &reads_again,
                 &[
                     "`add` at any distance from `sp`",
@@ -418,7 +471,7 @@ fn only_required_rules() {
             let counts = &counts;
             scope.spawn(move || {
                 with_model(&machine.name, |model, _| {
-                    let rules = RuleSet::parse(model, &text(&machine.name)).unwrap();
+                    let rules = marked(model, &text(&machine.name));
                     let small = rules.only_required(model).unwrap();
                     let list = WorkList::new(model, &small).unwrap();
                     assert_eq!(errors(&list), [""; 0], "{}", machine.name);

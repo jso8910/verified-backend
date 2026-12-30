@@ -131,6 +131,16 @@ bool fits(RuleSelector &Selector, RuleOp Op, Register Reg, Register Base,
   return Selector.fits(Access, Result);
 }
 
+/// Whether the function has something on the stack, or calls another one.
+bool needsFrame(const MachineFrameInfo &MFI) {
+  if (MFI.hasCalls() || MFI.adjustsStack())
+    return true;
+  for (int Index = 0; Index < MFI.getObjectIndexEnd(); ++Index)
+    if (!MFI.isDeadObjectIndex(Index))
+      return true;
+  return false;
+}
+
 /// How far the prologue moves SP before it saves registers, and the epilogue
 /// after it restores them. That is the whole frame if no rule then needs another
 /// register. Otherwise it is just enough for the saved registers.
@@ -152,7 +162,10 @@ int64_t outerSize(MachineFunction &MF) {
     for (RuleOp Op : {RuleOp::Load32, RuleOp::Store32})
       Fits &= fits(Selector, Op, Any, StackPointer, Size + Offset);
   }
-  return Fits || Needed == 0 ? Size : alignTo(Needed, StackAlignment);
+  // SP must be aligned in between, too. It was before the call pushed anything.
+  return Fits || Needed == 0
+             ? Size
+             : alignTo(Needed + PushedBytes, StackAlignment) - PushedBytes;
 }
 
 /// Whether an access to the frame can need a register besides its own.
@@ -322,7 +335,10 @@ StackOffset
 
 void @ID@FrameLowering::emitPrologue(MachineFunction &MF,
                                      MachineBasicBlock &MBB) const {
-  const MachineFrameInfo &MFI = MF.getFrameInfo();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  // The rest that LLVM adds to the bytes that a call pushed is of no use here.
+  if (!needsFrame(MFI))
+    MFI.setStackSize(0);
   int64_t Outer = outerSize(MF);
   MachineBasicBlock::iterator I = MBB.begin();
   DebugLoc DL;

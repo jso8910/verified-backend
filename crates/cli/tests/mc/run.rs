@@ -125,13 +125,24 @@ pub fn call(program: &Program, caller: &mut Caller, function: &str, arguments: &
     }
 }
 
-/// Calls a function that only returns.
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// How many instructions a function without arguments takes.
+pub fn steps_of(program: &Program, function: &str) -> u64 {
+    let address = program.symbol(function).expect("is in the program");
+    let call = program
+        .caller()
+        .with_interrupts()
+        .call(address, &[], 1_000_000);
+    call.unwrap_or_else(|failure| panic!("{function}: {failure}"))
+        .steps
+}
+
+/// Calls a function that only returns, and says how many instructions that takes.
+pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
     let text = return_mir(model);
     let source = format!("---\nname: nothing\nbody: |\n  bb.0:\n    {text}\n...\n");
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
     let program = compile(model, tools, "run.mir", &source, &[&pass], &[]);
-    call(&program, &mut program.caller(), "nothing", &[]);
+    steps_of(&program, "nothing")
 }
 
 /// Runs `work` for each item on a few threads, and returns the results in order.
@@ -292,6 +303,7 @@ const LARGE: Options = Options {
     max_steps: 4_000_000_000,
     max_time: Duration::from_secs(45 * 60),
     records_executed: false,
+    has_interrupts: false,
 };
 
 struct Qemu {
@@ -339,7 +351,14 @@ impl Machine {
         library
     }
 
-    fn run(&self, tools: &Tools, program: &Path, is_large: bool) -> Result<Exit, String> {
+    /// Only the simulator can act like interrupts.
+    fn run(
+        &self,
+        tools: &Tools,
+        program: &Path,
+        is_large: bool,
+        interrupts: bool,
+    ) -> Result<Exit, String> {
         match self {
             Self::Simulator => {
                 let mut options = match is_large {
@@ -347,6 +366,7 @@ impl Machine {
                     false => Options::steps(USUAL_STEPS),
                 };
                 options.records_executed = tools.installed_clang.is_some();
+                options.has_interrupts = interrupts;
                 let run = |simulator| load(simulator, program).run_with(options);
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
@@ -528,17 +548,26 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             // Two sets can have a program with the same name, and run at the same time.
             let name = format!("{kind}-{}", test.name);
             let program = try_link(tools, &name, objects, &library, test.options)?;
-            let start = Instant::now();
-            let exit = machine.run(tools, &program, test.is_large)?;
-            let seconds = start.elapsed().as_secs_f64();
-            test.check(&exit)?;
-            let elf = ElfFile::read(&program);
-            let ran = exit.executed.iter().flatten().filter_map(|address| {
-                let bytes = &elf.text[(address - elf.text_address) as usize..];
-                Some(decode(model, bytes)?.0.form)
-            });
-            forms.lock().unwrap().extend(ran);
-            Ok((exit.steps, elf.text.len(), seconds))
+            let run = |interrupts| {
+                let start = Instant::now();
+                let exit = machine.run(tools, &program, test.is_large, interrupts)?;
+                let seconds = start.elapsed().as_secs_f64();
+                test.check(&exit)?;
+                let elf = ElfFile::read(&program);
+                let ran = exit.executed.iter().flatten().filter_map(|address| {
+                    let bytes = &elf.text[(address - elf.text_address) as usize..];
+                    Some(decode(model, bytes)?.0.form)
+                });
+                forms.lock().unwrap().extend(ran);
+                Ok((exit.steps, elf.text.len(), seconds))
+            };
+            match (run(true), &machine) {
+                (Err(error), Machine::Simulator) => Err(match run(false) {
+                    Ok(_) => format!("only with interrupts: {error}"),
+                    Err(same) => format!("{error}\n  without interrupts: {same}"),
+                }),
+                (result, _) => result,
+            }
         });
         if let Machine::Simulator = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {

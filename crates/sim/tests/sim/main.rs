@@ -87,20 +87,20 @@ fn calls_count_varying_cycles() {
     let toy = Toy::new(isa_arm::machine());
     let [equal, not_equal] = [0, 1];
     let program = [
-        // Saves r4, r5 and lr.
-        Inst("STMDB_WB", &[Value(13), Value(0x4030)]),
+        // Saves r4, r5 and lr, and r6 to keep the stack pointer aligned.
+        Inst("STMDB_WB", &[Value(13), Value(0x4070)]),
         Inst("MUL", &[Value(2), Value(0), Value(1)]),
         Inst("UMLAL", &[Value(4), Value(5), Value(0), Value(1)]),
         Label("loop"),
         Inst("SUBS_I", &[Value(0), Value(0), Value(1)]),
         Inst("MUL_COND", &[Value(3), Value(0), Value(1), Value(equal)]),
         Inst("BNE", &[To("loop")]),
-        // Only the second one runs. It restores r4 and r5, and returns.
+        // Only the second one runs. It restores r4 to r6, and returns.
         Inst(
             "LDM_WB_PC_COND",
-            &[Value(13), Value(0x8030), Value(not_equal)],
+            &[Value(13), Value(0x8070), Value(not_equal)],
         ),
-        Inst("LDM_WB_PC", &[Value(13), Value(0x8030)]),
+        Inst("LDM_WB_PC", &[Value(13), Value(0x8070)]),
     ];
     let program = load(&toy, &isa_arm::abi::aapcs32(), &program);
     let mut caller = program.caller();
@@ -110,7 +110,7 @@ fn calls_count_varying_cycles() {
         let call = caller.call(CODE, &[3, factor], 100).unwrap();
         // Three rounds. The multiplication runs in the last one, without the branch.
         let rounds = 2 * (1 + 1 + 3) + 1 + (1 + signed) + 1;
-        let cycles = 4 + (1 + signed) + (3 + unsigned) + rounds + 1 + (5 + 2);
+        let cycles = 5 + (1 + signed) + (3 + unsigned) + rounds + 1 + (6 + 2);
         assert_eq!((call.steps, call.cycles), (14, cycles));
     }
 }
@@ -150,6 +150,87 @@ fn toy_programs_run() {
         // The toy ISAs have no costs, so each instruction takes one cycle.
         assert_eq!((exit.steps, exit.cycles), (11, 11));
     }
+}
+
+/// Whether a program finds its word again that is `below` the stack pointer. It moves
+/// the stack pointer `up` for a moment, and then runs `others` before it looks.
+fn keeps_a_word(abi: &Abi, below: i64, up: i64, others: usize) -> Result<bool, Failure> {
+    let toy = Toy::new(toymin::machine());
+    let store = [Value(1), Value(-below), Value(14)];
+    let load_again = [Value(2), Value(-below), Value(14)];
+    let [move_up, move_back] = [up, -up].map(|bytes| [Value(14), Value(14), Value(bytes)]);
+    let exit = [Value(2), Value(at(EXIT)), Value(13)];
+    let mut program = vec![
+        ZERO,
+        Inst("ADDI", &[Value(1), Value(13), Value(77)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-64)]),
+        Inst("SW", &store),
+        Inst("ADDI", &move_up),
+        Inst("ADDI", &move_back),
+    ];
+    program.extend((0..others).map(|_| Inst("NOP", &[])));
+    program.extend([Inst("LW", &load_again), Inst("SW", &exit)]);
+    let program = load(&toy, abi, &program);
+    // Nothing is wrong without interrupts.
+    assert_eq!(program.run(1000).unwrap().status, 77);
+    let exit = program.run_with_interrupts(1000)?;
+    assert_eq!(program.run_with_interrupts(1000).unwrap(), exit);
+    Ok(exit.status == 77)
+}
+
+/// The memory below the stack pointer can change after every instruction.
+#[test]
+fn interrupts() {
+    let mut abi = toymin::abi();
+    let keeps = |abi: &Abi, below, up, others| keeps_a_word(abi, below, up, others).unwrap();
+    // On the stack, and then above the stack pointer for a moment, and 4 bytes above.
+    assert!(keeps(&abi, 0, 0, 0));
+    assert!(!keeps(&abi, 0, 16, 0));
+    assert!(!keeps(&abi, -12, 16, 0));
+    assert!(keeps(&abi, -16, 16, 0));
+    // An interrupt overwrites 256 bytes.
+    assert!(!keeps(&abi, 240, 16, 0));
+    assert!(!keeps(&abi, 256, 16, 0));
+    assert!(keeps(&abi, 260, 16, 0));
+    // Nothing moves the stack pointer here, so only a random one comes, and only if
+    // the program takes long enough.
+    assert!(keeps(&abi, 4, 0, 0));
+    assert!(!keeps(&abi, 4, 0, 200));
+    // The ABI can protect an area.
+    abi.call.red_zone = 128;
+    for (below, is_kept) in [
+        (4, true),
+        (128, true),
+        (132, false),
+        (384, false),
+        (388, true),
+    ] {
+        assert_eq!(keeps(&abi, below, 0, 200), is_kept, "{below}");
+    }
+    // The stack pointer may be at the first address above the stack, but not higher.
+    assert!(!keeps(&toymin::abi(), 0, 64, 0));
+    let failure = keeps_a_word(&toymin::abi(), 0, 72, 0).unwrap_err();
+    assert_eq!(failure.reason, Reason::OutsideStack(STACK_TOP + 8));
+    // The stack has 1 MiB.
+    let toy = Toy::new(toymin::machine());
+    let run = |more: i64| {
+        let more = [Value(14), Value(14), Value(-more)];
+        let program = [
+            ZERO,
+            Inst("LUI", &[Value(1), Value(1 << 4)]),
+            Inst("SUB", &[Value(14), Value(14), Value(1)]),
+            Inst("ADDI", &more),
+            Inst("SW", &[Value(13), Value(at(EXIT)), Value(13)]),
+        ];
+        load(&toy, &toymin::abi(), &program).run_with_interrupts(1000)
+    };
+    assert_eq!(run(0).unwrap().status, 0);
+    let failure = run(8).unwrap_err();
+    assert_eq!(
+        failure.reason,
+        Reason::OutsideStack(STACK_TOP - (1 << 20) - 8)
+    );
+    assert_eq!((failure.pc, failure.steps), (CODE + 12, 3));
 }
 
 #[test]
@@ -393,25 +474,60 @@ fn uninitialized_state_is_not_zero() {
     }
 }
 
+/// After every instruction, also between two that together keep the alignment.
+#[test]
+fn the_stack_pointer_stays_aligned() {
+    let toy = Toy::new(toymin::machine());
+    let mut abi = toymin::abi();
+    assert_eq!(abi.stack_alignment, 8);
+    let run = |abi: &Abi, first: i64, second: i64| {
+        let moves = [first, second].map(|bytes| [Value(14), Value(14), Value(bytes)]);
+        let mut program = vec![ZERO];
+        program.extend(moves.iter().map(|operands| Inst("ADDI", operands)));
+        let exit = [Value(13), Value(at(EXIT)), Value(13)];
+        program.push(Inst("SW", &exit));
+        let program = load(&toy, abi, &program);
+        let results = [program.run(100), program.run_with_interrupts(100)];
+        let [plain, interrupted] = results.map(|result| result.map(|exit| exit.status));
+        assert_eq!(plain, interrupted);
+        plain.map_err(|failure| (failure.reason, failure.pc))
+    };
+    let unaligned = |below, pc| Err((Reason::UnalignedStack(STACK_TOP - below), pc));
+    let [first, second] = [CODE + 4, CODE + 8];
+    assert_eq!(run(&abi, -16, 8), Ok(0));
+    assert_eq!(run(&abi, -12, -4), unaligned(12, first));
+    assert_eq!(run(&abi, -8, -1), unaligned(9, second));
+
+    // A call pushes 4 bytes, so the program starts 4 bytes below an aligned address.
+    abi.registers.return_address = ReturnAddress::Stack { offset: 0 };
+    assert_eq!(run(&abi, 0, 0), Ok(0));
+    // A frame, and the next call. Then the end of a function and the next call.
+    assert_eq!(run(&abi, -12, -4), Ok(0));
+    assert_eq!(run(&abi, 4, -4), Ok(0));
+    // From one unaligned value to another: a frame of a wrong size.
+    assert_eq!(run(&abi, -8, 0), unaligned(12, first));
+    assert_eq!(run(&abi, -12, -1), unaligned(17, second));
+}
+
 /// On the toy with a delay slot, so that a call ends after the slot.
 #[test]
 fn calls_must_follow_the_abi() {
     let toy = Toy::new(toyflags::machine());
     let program = [
         Label("sum"),
-        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-8)]),
         Inst("SW", &[Value(7), Value(0), Value(14)]),
         Inst("ADD", &[Value(7), Value(0), Value(1)]),
         Inst("MOV", &[Value(0), Value(7)]),
         Inst("LW", &[Value(7), Value(0), Value(14)]),
         Inst("JR", &[Value(15)]),
-        Inst("ADDI", &[Value(14), Value(14), Value(4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(8)]),
         Label("saved_register"),
         Inst("JR", &[Value(15)]),
         Inst("ADDI", &[Value(7), Value(7), Value(1)]),
         Label("stack_pointer"),
         Inst("JR", &[Value(15)]),
-        Inst("ADDI", &[Value(14), Value(14), Value(-4)]),
+        Inst("ADDI", &[Value(14), Value(14), Value(-8)]),
         Label("callers_stack"),
         Inst("LBU", &[Value(1), Value(5), Value(14)]),
         Inst("ADDI", &[Value(1), Value(1), Value(1)]),
@@ -440,7 +556,7 @@ fn calls_must_follow_the_abi() {
         [(place, 1), (place, 1)]
     );
     // It saves a register and restores it.
-    assert_eq!(sum.accesses, [(STACK_TOP - 260, 4); 2]);
+    assert_eq!(sum.accesses, [(STACK_TOP - 264, 4); 2]);
 
     let reason = |name| call(name, &[9]).unwrap_err().reason;
     assert_eq!(reason("saved_register"), Reason::Register("r7".into()));
@@ -467,7 +583,7 @@ fn return_addresses_can_be_on_the_stack() {
     };
     assert_eq!(call(0, 4), Ok(42));
     assert_eq!(call(-4, 0), Ok(42));
-    for (offset, pop) in [(0, 0), (-4, 4)] {
+    for (offset, pop) in [(0, 0), (-4, 8)] {
         let failure = call(offset, pop).unwrap_err();
         assert_eq!(failure.reason, Reason::Register("r14".into()));
     }

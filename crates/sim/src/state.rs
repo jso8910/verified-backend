@@ -87,6 +87,13 @@ impl<'a> State<'a> {
         region.map_or(&[], |(region, offset)| &region.data[offset..])
     }
 
+    /// The stack and its first address.
+    pub fn stack(&mut self) -> (u32, &mut [u8]) {
+        let stack = self.regions.last_mut();
+        let stack = stack.expect("the stack is the last region");
+        (stack.start as u32, &mut stack.data)
+    }
+
     fn region(&self, address: u128) -> Option<(&Region, usize)> {
         let address = u64::try_from(address).ok()?;
         let region = self.regions.iter().find(|r| r.range().contains(&address))?;
