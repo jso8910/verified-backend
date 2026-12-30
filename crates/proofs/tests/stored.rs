@@ -277,6 +277,9 @@ fn damaged_files_are_refused() {
             twice.insert(index, lines[index]);
             assert!(check(&(twice.join("\n") + "\n")).is_err());
         }
+        // The last word is whole here, but nobody could know that.
+        let error = ProofFile::read(text.trim_end()).unwrap_err();
+        assert!(error.contains("cut off"), "{error}");
         let error = ProofFile::read(&(text.clone() + lines[1] + "\n")).unwrap_err();
         assert_eq!(error, "line 5: add is there twice");
         assert!(check(&text.replace('\n', "\r\n")).is_err());
@@ -519,6 +522,16 @@ fn only_what_changed_is_proved_again() {
         assert_eq!(different.count(), 1);
         assert_eq!(other.entries[1].origin, hand);
         assert_eq!(other.entries[0].origin, run);
+
+        // That holds before it is proved again, too.
+        let only_unproved = Allowed {
+            hand_written: false,
+            unproved: true,
+        };
+        assert!(allow(&file, model, &versions, RULES, only_unproved).is_ok());
+        let error = allow(&file, model, &versions, &changed, only_unproved).unwrap_err();
+        let reason = "not from a run, so using it needs --allow-hand-written";
+        assert_eq!(error, format!("add_constant: {reason}"));
 
         // Another prover repeats everything, and the rules are still from the run.
         let mut newer = versions.clone();
