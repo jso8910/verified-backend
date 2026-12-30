@@ -87,20 +87,20 @@ fn calls_count_varying_cycles() {
     let toy = Toy::new(isa_arm::machine());
     let [equal, not_equal] = [0, 1];
     let program = [
-        // Saves r4, r5 and lr.
-        Inst("STMDB_WB", &[Value(13), Value(0x4030)]),
+        // Saves r4, r5 and lr, and r6 to keep the stack pointer aligned.
+        Inst("STMDB_WB", &[Value(13), Value(0x4070)]),
         Inst("MUL", &[Value(2), Value(0), Value(1)]),
         Inst("UMLAL", &[Value(4), Value(5), Value(0), Value(1)]),
         Label("loop"),
         Inst("SUBS_I", &[Value(0), Value(0), Value(1)]),
         Inst("MUL_COND", &[Value(3), Value(0), Value(1), Value(equal)]),
         Inst("BNE", &[To("loop")]),
-        // Only the second one runs. It restores r4 and r5, and returns.
+        // Only the second one runs. It restores r4 to r6, and returns.
         Inst(
             "LDM_WB_PC_COND",
-            &[Value(13), Value(0x8030), Value(not_equal)],
+            &[Value(13), Value(0x8070), Value(not_equal)],
         ),
-        Inst("LDM_WB_PC", &[Value(13), Value(0x8030)]),
+        Inst("LDM_WB_PC", &[Value(13), Value(0x8070)]),
     ];
     let program = load(&toy, &isa_arm::abi::aapcs32(), &program);
     let mut caller = program.caller();
@@ -110,7 +110,7 @@ fn calls_count_varying_cycles() {
         let call = caller.call(CODE, &[3, factor], 100).unwrap();
         // Three rounds. The multiplication runs in the last one, without the branch.
         let rounds = 2 * (1 + 1 + 3) + 1 + (1 + signed) + 1;
-        let cycles = 4 + (1 + signed) + (3 + unsigned) + rounds + 1 + (5 + 2);
+        let cycles = 5 + (1 + signed) + (3 + unsigned) + rounds + 1 + (6 + 2);
         assert_eq!((call.steps, call.cycles), (14, cycles));
     }
 }
