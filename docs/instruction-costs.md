@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The rules do not use the costs yet, so for them every instruction still costs 1. The real sizes of ARM's factors are not measured yet, and there is no comparison with published numbers of cycles. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool can calculate the cost of a rule, but [the order of the rules](decisions.md#rules-that-change-less) does not use it yet. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -19,6 +19,7 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 
 - **Running a program:** the simulator adds up the exact cost of each instruction, with its real operands and its real condition, and returns it as [`cycles`](simulator.md).
 - **Comparing two sides of a rule:** `PreparedInstruction::expected_cycles` answers for one instruction. It uses the higher cost if there is a condition, and ARM's typical m, or the real one if the factor is known.
+- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost yet.
 
 ### RV32IM
 
@@ -108,4 +109,4 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
 
-Not built: if there are published numbers of cycles for a real processor, such as Ibex, the simulator's cycles are compared with them once, and the difference is logged.
+- `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.

@@ -32,7 +32,7 @@ use crate::{
     number::{Constants, Number},
     operation::Meaning,
     registers::{Assignment, Registers},
-    select::{allows, operand_value},
+    select::{operand_value, placeholder},
     tree::{Access, Side, Source, describe},
 };
 
@@ -699,7 +699,7 @@ impl Run<'_> {
                 Operand::Symbol { operator, symbol } => {
                     let address = self.case.addresses[symbol];
                     relocated.push((operand_index, operator.as_deref(), address));
-                    self.placeholder(step, operand_index)?
+                    placeholder(self.model, step, operand_index)?
                 }
                 Operand::Pool(value) => {
                     let value = match value {
@@ -720,19 +720,6 @@ impl Run<'_> {
                 self.relocate(step.form, index, operator, address, own, word)
             })?;
         Ok(word)
-    }
-
-    /// A value for an operand that a relocation will replace. Some forms do not
-    /// allow 0.
-    fn placeholder(&self, step: &Step, operand: usize) -> Result<i64, String> {
-        let resolved = &self.model.syntax.forms[step.form].operands[operand];
-        let ones = (1 << resolved.bits.len()) - 1;
-        let values = [resolved.decode(0)?, resolved.decode(ones)?];
-        let mut values = values.into_iter();
-        let allowed = |value: &i64| allows(self.model, step.form, &[(operand, *value)]) == Ok(true);
-        values
-            .find(allowed)
-            .ok_or_else(|| "no placeholder for a symbol".into())
     }
 
     /// Fills an operand with an address as the assembler or linker does.
@@ -935,7 +922,7 @@ fn memory(model: &TargetModel, state: &MachineState, address: u32, bytes: u16) -
     value.expect("the bytes exist").value as u32
 }
 
-fn register(registers: &Assignment, place: &Place) -> ArchitecturalRegister {
+pub(crate) fn register(registers: &Assignment, place: &Place) -> ArchitecturalRegister {
     match place {
         Place::Virtual(name) => registers[name],
         Place::Fixed(register) => *register,
@@ -991,7 +978,7 @@ impl Display for Outcome {
     }
 }
 
-fn selector(register: ArchitecturalRegister) -> BitWord {
+pub(crate) fn selector(register: ArchitecturalRegister) -> BitWord {
     BitWord::new(register.identifier.into(), register.identifier_width.into())
 }
 

@@ -67,6 +67,20 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
     Ok(!form.distinct.iter().any(are_equal) && form.incomplete_patterns().iter().any(agrees))
 }
 
+/// Some value for an operand whose own one is not known, such as a symbol before
+/// its relocation. Some forms do not allow 0.
+pub(crate) fn placeholder(model: &TargetModel, step: &Step, operand: usize) -> Result<i64, String> {
+    let resolved = &model.syntax.forms[step.form].operands[operand];
+    let ones = (1 << resolved.bits.len()) - 1;
+    let mut values = [0, ones]
+        .into_iter()
+        .filter_map(|raw| resolved.decode(raw).ok());
+    let allowed = |value: &i64| allows(model, step.form, &[(operand, *value)]) == Ok(true);
+    values
+        .find(allowed)
+        .ok_or_else(|| "no placeholder for an operand".into())
+}
+
 /// Whether the instruction can hold its numbers. Without `constants`, only the
 /// numbers count that do not depend on them. Then it is an error if one of these
 /// has no value, because it never gets one.
