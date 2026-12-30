@@ -196,7 +196,7 @@ mod tests {
         let rule = "select r\n  (add $a $b)\n  ADD rd=x0 rs1=$a rs2=$b\n  \
                     ADD rd=$t rs1=$a rs2=x0\n  ADD rd=$dst rs1=$t rs2=$b\n";
         let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
-        assert_eq!(unread(riscv, rule), ["x0", "", ""]);
+        assert_eq!(unread(riscv, rule), ["zero", "", ""]);
     }
 
     #[test]
