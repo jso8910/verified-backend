@@ -499,7 +499,7 @@ mod tests {
             deadline: None,
         };
         let is_refused = |result: Result<Satisfied, Refusal>| match result {
-            Err(Refusal::Error(ClaimError::Disagreement(_))) => true,
+            Err(Refusal::NothingWrong(_)) => true,
             Err(error) => panic!("{error:?}"),
             Ok(Satisfied::Yes(_)) => false,
             Ok(_) => panic!("there is an example"),
