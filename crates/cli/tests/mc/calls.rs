@@ -25,9 +25,11 @@ const STACK: u32 = 0x8000_0000;
 const OUTPUT: u32 = 0x4000;
 /// Marks bits that nothing defines.
 const JUNK: u64 = 0xdead_beef_dead_beef;
+/// The address of `memcpy`.
+const MEMCPY: u64 = 0x3fff_0000;
 
-/// What Clang passes directly.
-const TYPES: [&str; 12] = [
+/// What Clang passes directly. Arguments in memory come last.
+const TYPES: [&str; 18] = [
     "i32",
     "i64",
     "ptr",
@@ -40,11 +42,24 @@ const TYPES: [&str; 12] = [
     "[1 x i64]",
     "[2 x i64]",
     "[4 x i64]",
+    "[16 x i32]",
+    "ptr byval([1 x i32]) align 4",
+    "ptr byval([5 x i32]) align 4",
+    "ptr byval([17 x i32]) align 4",
+    "ptr byval([18 x i32]) align 8",
+    "ptr byval([40 x i32]) align 8",
 ];
+/// Bytes between two arguments in memory, more than the largest one has.
+const DISTANCE: u32 = 256;
+/// Where the caller has its structures, and the callee its own stack objects.
+const STRUCTURES: u32 = 0x10_0000;
+const OBJECTS: u32 = 0x9000_0000;
 
 /// Runs generic machine instructions of one function, block after block.
 struct Interpreter<'a> {
     order: Endianness,
+    /// The names of the registers for arguments.
+    arguments: Vec<String>,
     /// Physical and virtual ones.
     registers: HashMap<&'a str, u64>,
     /// Words by address.
@@ -90,6 +105,8 @@ impl<'a> Interpreter<'a> {
         let objects = header
             .split_once("fixedStack:")
             .map_or("", |(_, text)| text);
+        // The other objects on the stack have numbers of their own.
+        let objects = objects.split("\nstack:").next().unwrap();
         for object in objects.lines().filter(|line| line.contains("- { id:")) {
             let field = |name| {
                 let text = object.split_once(name)?.1;
@@ -102,6 +119,10 @@ impl<'a> Interpreter<'a> {
         let lines: Vec<_> = body.lines().map(str::trim).collect();
         Self {
             order: model.machine.data_endianness,
+            arguments: {
+                let registers = model.abi.call.arguments.iter();
+                registers.map(|r| mir_reg_of(model, *r)).collect()
+            },
             registers: registers
                 .iter()
                 .map(|(name, value)| (&**name, (*value).into()))
@@ -113,13 +134,51 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Runs until an instruction with one of these opcodes, and gives its text.
+    /// Calls of `memcpy` only copy.
     fn run_to(&mut self, stops: &[&str]) -> &'a str {
         loop {
             let line = self.lines.next().expect("the function ends too early");
+            if self.is_memcpy(line) {
+                self.memcpy(line);
+                continue;
+            }
             if stops.contains(&line.split([' ', ',']).next().unwrap()) {
                 return line;
             }
             self.step(line);
+        }
+    }
+
+    fn is_memcpy(&self, line: &str) -> bool {
+        let Some(callee) = CALL
+            .iter()
+            .find_map(|call| line.strip_prefix(call)?.strip_prefix(' '))
+        else {
+            return false;
+        };
+        let callee = callee.split(',').next().unwrap();
+        callee == "&memcpy"
+            || callee.starts_with('%') && self.registers.get(typed(callee).0) == Some(&MEMCPY)
+    }
+
+    fn memcpy(&mut self, line: &str) {
+        let used: Vec<_> = self.arguments[..3].to_vec();
+        for register in &used {
+            assert!(line.contains(&format!("implicit {register}")), "{line}");
+        }
+        let [to, from, size] = [0, 1, 2].map(|index| self.registers[&*used[index]] as u32);
+        self.copy(to, from, size);
+        // It may change all of them.
+        for register in &self.arguments {
+            *self.registers.get_mut(&**register).unwrap() = JUNK;
+        }
+    }
+
+    fn copy(&mut self, to: u32, from: u32, size: u32) {
+        assert_eq!(size % 4, 0);
+        for offset in (0..size).step_by(4) {
+            let word = self.memory[&(from + offset)];
+            self.memory.insert(to + offset, word);
         }
     }
 
@@ -158,10 +217,13 @@ impl<'a> Interpreter<'a> {
             "G_TRUNC" | "G_ASSERT_SEXT" | "G_ASSERT_ZEXT" => value(operands[0]),
             "G_IMPLICIT_DEF" => JUNK,
             "G_PTR_ADD" => value(operands[0]).wrapping_add(value(operands[1])),
-            "G_FRAME_INDEX" => {
-                let id = operands[0].strip_prefix("%fixed-stack.").unwrap();
-                self.fixed_stack[id].into()
-            }
+            "G_FRAME_INDEX" => match operands[0].strip_prefix("%fixed-stack.") {
+                Some(id) => self.fixed_stack[id].into(),
+                None => {
+                    let id = operands[0].strip_prefix("%stack.").unwrap();
+                    (OBJECTS + DISTANCE * id.parse::<u32>().unwrap()).into()
+                }
+            },
             "G_MERGE_VALUES" => {
                 let parts = operands.iter().rev();
                 parts.fold(0, |high, part| high << typed(part).1 | value(part))
@@ -179,6 +241,12 @@ impl<'a> Interpreter<'a> {
                 self.memory.extend((address..).step_by(4).zip(words));
                 return;
             }
+            "G_MEMCPY_INLINE" | "G_MEMCPY" => {
+                let [to, from, size] = [0, 1, 2].map(|index| value(operands[index]) as u32);
+                self.copy(to, from, size);
+                return;
+            }
+            _ if operands.iter().any(|operand| operand.ends_with("&memcpy")) => MEMCPY,
             // The address of the function to call.
             _ if operands.iter().any(|operand| operand.starts_with('@')) => JUNK,
             _ => panic!("unexpected instruction: {line}"),
@@ -250,10 +318,16 @@ fn constant(ty: &str, order: Endianness, next: &mut u32) -> (String, Vec<u32>) {
     }
 }
 
-/// The type without the attribute after it.
+/// The type without the attributes after it.
 fn bare(ty: &str) -> &str {
-    let attribute = ty.find(" signext").or_else(|| ty.find(" zeroext"));
-    &ty[..attribute.unwrap_or(ty.len())]
+    let attributes = [" signext", " zeroext", " byval("];
+    let start = attributes.iter().find_map(|text| ty.find(text));
+    &ty[..start.unwrap_or(ty.len())]
+}
+
+/// The type of a structure that is passed in memory.
+fn in_memory(ty: &str) -> Option<&str> {
+    Some(ty.split_once(" byval(")?.1.split_once(')')?.0)
 }
 
 /// The bits of a register that storing a value of this type puts in memory.
@@ -266,6 +340,10 @@ fn stored_bits(ty: &str, register: u32) -> u32 {
 }
 
 fn store(ty: &str, value: &str, address: u32) -> String {
+    if let Some(ty) = in_memory(ty) {
+        let load = format!("  {value}.copy = load {ty}, ptr {value}, align 4\n");
+        return load + store(ty, &format!("{value}.copy"), address).as_str();
+    }
     let ty = bare(ty);
     format!("  store {ty} {value}, ptr inttoptr (i32 {address} to ptr)\n")
 }
@@ -298,9 +376,17 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let variadic: Vec<_> = types[named..].iter().copied().filter(is_promoted).collect();
         let dots = if variadic.is_empty() { "" } else { ", ..." };
         let types = [&types[..named], &variadic].concat();
-        let (texts, words): (Vec<_>, Vec<_>) = types
-            .iter()
-            .map(|ty| constant(ty, order, &mut next))
+        let mut memory = HashMap::new();
+        let arguments = types.iter().zip((STRUCTURES..).step_by(DISTANCE as usize));
+        let (texts, words): (Vec<_>, Vec<_>) = arguments
+            .map(|(ty, address)| match in_memory(ty) {
+                Some(ty) => {
+                    let (_, words) = constant(ty, order, &mut next);
+                    memory.extend((address..).step_by(4).zip(words.iter().copied()));
+                    (format!("inttoptr (i32 {address} to ptr)"), words)
+                }
+                None => constant(ty, order, &mut next),
+            })
             .unzip();
         let arguments = types.iter().zip(&texts).map(|(ty, v)| format!("{ty} {v}"));
         let arguments: Vec<_> = arguments.collect();
@@ -308,7 +394,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let parameters: Vec<_> = parameters.map(|(i, ty)| format!("{ty} %a{i}")).collect();
         let mut stores = String::new();
         for (index, ty) in types[..named].iter().enumerate() {
-            stores += &store(ty, &format!("%a{index}"), OUTPUT + 64 * index as u32);
+            stores += &store(ty, &format!("%a{index}"), OUTPUT + DISTANCE * index as u32);
         }
         let function_type: Vec<_> = types[..named].iter().map(|ty| bare(ty)).collect();
         writeln!(
@@ -330,7 +416,8 @@ pub fn check(model: &TargetModel, tools: &Tools) {
                 true => ir_value(ty),
                 false => ir_value(ty).variadic(),
             });
-        calls.push((values.collect::<Vec<_>>(), types[..named].to_vec(), words));
+        let values: Vec<_> = values.collect();
+        calls.push((values, types[..named].to_vec(), words, memory));
     }
     let path = tools.write("random-calls.ll", &ir);
     let run = tools.llc(
@@ -343,12 +430,13 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         &path,
     );
     run.succeeded();
-    for (index, (values, types, words)) in calls.iter().enumerate() {
-        let caller = Interpreter::new(model, &run.output, &format!("caller{index}"), &initial);
-        check_caller(model, &abi, caller, values, words)
+    for (index, (values, types, words, memory)) in calls.into_iter().enumerate() {
+        let mut caller = Interpreter::new(model, &run.output, &format!("caller{index}"), &initial);
+        caller.memory = memory;
+        check_caller(model, &abi, caller, &values, &words)
             .unwrap_or_else(|error| panic!("caller{index}: {error}"));
         let callee = Interpreter::new(model, &run.output, &format!("callee{index}"), &initial);
-        check_callee(model, &abi, callee, values, types)
+        check_callee(model, &abi, callee, &values, &types)
             .unwrap_or_else(|error| panic!("callee{index}: {error}"));
     }
     check_results(model, &abi, tools, &initial);
@@ -447,7 +535,7 @@ fn check_callee(
 
     code.run_to(&["RETURN"]);
     for (index, words) in expected.iter().enumerate() {
-        let start = OUTPUT + 64 * index as u32;
+        let start = OUTPUT + DISTANCE * index as u32;
         let stored = (start..).step_by(4).map(|address| code.at(address));
         let stored: Vec<_> = stored.take(words.len()).collect();
         if stored != *words {
@@ -471,7 +559,9 @@ fn check_results(model: &TargetModel, abi: &Abi, tools: &Tools, initial: &[(Stri
     let mut next = 0x200_0000;
     let mut ir = String::new();
     let mut expected = vec![];
-    for (index, ty) in TYPES.iter().enumerate() {
+    // Results are never in memory. Those types come last.
+    let types = TYPES.iter().filter(|ty| in_memory(ty).is_none());
+    for (index, ty) in types.enumerate() {
         let (text, words) = constant(ty, order, &mut next);
         // Attributes come before the type of a result.
         let bare = bare(ty);
@@ -546,8 +636,6 @@ fn check_errors(model: &TargetModel, tools: &Tools) {
     };
     let tail = "declare void @g()\ndefine void @f() {\n  musttail call void @g()\n  ret void\n}\n";
     refuse("musttail.ll", tail, "musttail");
-    let copy = "define void @f(ptr byval(i32) %p) {\n  ret void\n}\n";
-    refuse("byval.ll", copy, "byval");
     if model.idioms.call_register.is_none() {
         let call = "define void @f(ptr %g) {\n  call void %g()\n  ret void\n}\n";
         refuse("indirect.ll", call, "address in a register");

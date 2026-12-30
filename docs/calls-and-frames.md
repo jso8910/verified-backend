@@ -18,6 +18,14 @@ It handles everything about a function that is not a calculation: arguments and 
 | Words near the code | `WordPlacement.cpp` | Places large constants and addresses where the loads that need them can reach them |
 | Delay slots | `DelaySlotFiller.cpp` | Moves instructions from before a branch into its slots. Slots that stay free get a no-operation while printing. |
 
+### Structures in memory
+
+Clang passes a structure of up to 64 bytes as an array of its words, and a larger one with LLVM's `byval`: the backend gets its address, and copies the words. Both ways put the words in the same places. This only happens if the ABI passes such a structure directly. Of the public ISAs, that is only ARM.
+
+- **The caller** first reserves the space on the stack. It copies the words that go there, and only then fills the argument registers, because the copy can change them.
+- **The copy** is a call of `memcpy`. Its three arguments are in registers, so it needs no space on the stack and cannot overwrite what is already there. Short copies, up to LLVM's limit (8 words, and 4 with `-Os`), use single loads and stores. So does an ABI with fewer than 3 argument registers.
+- **The callee** gets the address of its own copy, which it may change. If all words are on the stack, that is where they are. If the first ones are in registers, it stores them right below the others. If that is not possible, because the address would not be aligned or the call pushes something in between, it copies the whole structure into its frame.
+
 ### After register allocation
 
 The order of these passes matters:
@@ -49,8 +57,8 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 
 | Test | What it checks |
 |---|---|
-| `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
-| `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
+| `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI. Structures around the limit of 64 bytes must be an array or in memory, whichever is right. |
+| `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. On every ISA, some arguments are structures in memory. |
 | `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with small frames of all sizes keep the stack pointer aligned, and one without a frame does not move it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
 | `distances` | Branches and loads of nearby words, close to the limit of their reach |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |
