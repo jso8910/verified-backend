@@ -56,12 +56,16 @@ export -f compile
 # BUILD SET SIDE [LIBRARIES]: compiles all programs for all ISAs.
 assembly() {
     local bin=$root/build/$1/bin set=$2 side=$3 directory id triple to level levels rules
+    # With only the required rules, LLVM stops at an assertion about distances if branches
+    # reach 512 bytes or less, on ARM with statemate and picojpeg, with both compilers.
+    local reach=256
+    [[ $set != required ]] || reach=1024
     for directory in "$out/${1#"$name-"}"/*/; do
         id=$(basename "$directory")
         triple=$(triple_of "${directory#"$out/"}")
         rules=()
         [[ $# -lt 4 ]] || rules=("-$triple-rules=$4/$id.so")
-        levels=("-O0" "-O2" "-Os" "-O2 -mllvm -$triple-test-reach=256" "-O2 -mllvm -$triple-test-seed=1")
+        levels=("-O0" "-O2" "-Os" "-O2 -mllvm -$triple-test-reach=$reach" "-O2 -mllvm -$triple-test-seed=1")
         for level in "${!levels[@]}"; do
             to=$out/asm/$set/$side/$id/$level
             mkdir -p "$to"
