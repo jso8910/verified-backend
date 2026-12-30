@@ -16,9 +16,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **Waiting for a merge:**
   - #38 with the clear errors gets its last step (Q197 and Q199 are answered).
   - #51 and #52, the leftovers of the review of main, have their last corrections and wait for tests.
-  - #53, the test with every choice of registers, waits for tests with the new prover.
   - #54 corrects [slots of the stack that need another register](trust.md#5-known-gaps-today), and waits for `mc`.
-  - The stored proofs get corrections after their review, and need Q214.
+  - The stored proofs get corrections after their review.
 - **`mc` passed on main** for Lanai, RV32IM, toymin, toymixed and toyflags, with everything merged until #49 (30 December 2026).
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -1022,6 +1021,10 @@ In the order in which the designer made them, since this work began:
   - Q207: [what the tester says about narrow conditions](decisions.md#random-inputs-for-narrow-conditions). Q211 and Q217: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers)
   - Q209: [the number of additional registers](decisions.md#rules-that-change-less). Q210, Q216 and Q219: [registers that never change, the return address and reserved flags](decisions.md#details-of-proofs)
   - Q213: [two ways to prove one rule](decisions.md#stored-proofs). Q221: [a file from two runs](decisions.md#a-run-uses-only-its-own-rules). Q222: [copies of large structures](decisions.md#large-structures-passed-by-value)
+- 30 December 2026, the last seven open questions, passed on by vb-advisor (the designer: "ok all of that sounds good. as long as all the ones in the table are ones you've explained in more detail and I approved, send them off"):
+  - Q196: [at most 10 operations with operands that can be swapped](decisions.md#mistakes-found-by-a-review-of-main). Q202: [a limit in dollars for each process](decisions.md#the-runner)
+  - Q212: [whole numbers for `select` rules only through steps](decisions.md#proof-timeouts-). Q223: [the form of the steps](harnesses.md#intermediate-steps)
+  - Q214: [`wrong` wins over `proved`](decisions.md#stored-proofs). Q218: [giving up because of the limit for frames](decisions.md#legalization). Q220: [the origin of a rule must match the log](decisions.md#a-run-uses-only-its-own-rules)
 
 ## 5. Merged pull requests
 
@@ -1099,6 +1102,10 @@ Committed directly to main:
   - **Review:** no wrong proof. The translation gave the evaluator's value for all pairs of numbers with 4 to 6 bits, and for 49,040 random expressions.
   - **cargo-mutants:** 47 deliberate mistakes that compile, 5 not noticed. Four of these can only change the time or make a proof harder. The fifth is a check of examples that never fails while the translation is right, and gets a test.
   - **Left:** the long test with changed rules runs on main. Three small tests are missing.
+- 30 December 2026: [#53](https://github.com/jso8910/verified-backend/pull/53), `deb2adf`. [The test with every choice of registers](register-choices.md#every-choice-of-registers) asks the prover about short rules of a tiny ISA, and compares each answer with every choice that the compiler could make.
+  - **Result:** 363,185 rules, and none is proved although it is wrong. Of the 86,653 right ones, it asked about 8,657: 8,023 are proved, 610 are refused, and 24 got no answer in time.
+  - **Tests:** `cargo test` (521). One review, whose points are corrected. 8 deliberate mistakes and the five old ones of the prover are all found.
+  - **Left:** the complete list runs once more with the prover of #49.
 
 ## 6. Problems
 

@@ -344,6 +344,28 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
 | Induction | A fact, one variable and its largest value | Proves the fact for 0, and from n to n + 1 below the largest value, with all other variables fixed. No rule is known that needs it, so it is built last and stays small. |
 
+**The form** (30 December 2026, Q223, passed on by vb-advisor). Not built.
+
+```
+proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  unknown $q (divu $a $b)
+  unknown $r (remu $a $b)
+  use division $a $b
+```
+
+- **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
+- **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, `up-to` for an induction, and `with` for bits or whole numbers.
+- **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, and the result `$dst`. Flags, memory between two instructions, and numbers without 32 bits are not possible at first. The answer then names what is missing.
+- **A division by 0 or a shift by 32** means the value that the evaluator calculates. So every expression has a value, and a step can never prove too much. The instructions tell agents about it.
+- **An unknown value** replaces a part of an expression wherever the solver shows that it is equal.
+- **Cases** must cover everything, and the tool proves that. `case else` stands for all others.
+- **A stored proof** of such a rule has a third word, `steps`, and each step below it has its own.
+- **Whole numbers** also learn "exclusive or" for one bit, and NOT for any width.
+
 - **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
 - **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
 - **The answer names the step that failed, and why.**
