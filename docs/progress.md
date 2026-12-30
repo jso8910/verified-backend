@@ -1040,6 +1040,7 @@ In the order in which the designer made them, since this work began:
   - Q214: [`wrong` wins over `proved`](decisions.md#stored-proofs). Q218: [giving up because of the limit for frames](decisions.md#legalization). Q220: [the origin of a rule must match the log](decisions.md#a-run-uses-only-its-own-rules)
 - 30 December 2026: [phase A ends with one joint test, more agents until 3 January](decisions.md#order-of-the-work-and-long-tests), B8 may come after the first full run, and Claude proposes a practice run. Passed on by vb-advisor
 - 30 December 2026: [deliberate mistakes can run after a merge](decisions.md#mistakes-of-authors-and-reviewers), and at most five for each review of less critical code. Passed on by vb-advisor
+- 30 December 2026: Q224: [the practice run with Haiku](next-steps.md#stages) may start as soon as both changes that it needs are merged. The designer's own words in the coordinator's chat: "Q224: a. Start the practice run with Haiku 5.5 on toymin with these numbers as soon as both changes are merged."
 
 ## 5. Merged pull requests
 
