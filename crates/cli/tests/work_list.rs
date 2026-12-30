@@ -94,10 +94,21 @@ fn check(isa: &str, cases: &[Case]) {
         let all = text(isa);
         let complete = complete(model);
         assert!(errors(&complete).is_empty(), "{complete}");
-        for (names, added, expected) in cases {
-            let left = format!("{}\n\n{added}\n", without(&all, names));
-            assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
-        }
+        // Three at the same time, because some lists need many seconds.
+        let next = Mutex::new(cases.iter());
+        let work = || {
+            // Not in the condition of the loop, which would keep the lock.
+            let take = || next.lock().unwrap().next();
+            while let Some((names, added, expected)) = take() {
+                let left = format!("{}\n\n{added}\n", without(&all, names));
+                assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(work);
+            }
+        });
         Ok(())
     })
     .unwrap();
