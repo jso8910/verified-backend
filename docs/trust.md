@@ -95,7 +95,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 
 The random tester and the evaluator of `isa-spec` are not on this list. A mistake there can make a correct rule count as wrong, but never makes a rule count as proved.
 
-**How it is checked:** rules that are wrong on purpose, automatically changed rules, and random inputs that must never contradict a proof. A second agent also tried to break it with rules of its own. [How to test](prover.md#how-to-test) has the details, and the parts that random inputs and the solver share.
+**How it is checked:** rules that are wrong on purpose, automatically changed rules, random inputs that must never contradict a proof, and [every choice of registers](register-choices.md#every-choice-of-registers) for short rules of a tiny ISA. A second agent also tried to break it with rules of its own. [How to test](prover.md#how-to-test) has the details, and the parts that random inputs and the solver share.
 
 **What deliberate mistakes in our code show.** [cargo-mutants](decisions.md#deliberate-mistakes-in-our-own-code) changes the prover's code and looks for a test that fails. That measures the tests. It does not prove the prover:
 

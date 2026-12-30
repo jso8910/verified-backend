@@ -101,6 +101,8 @@ fn names_sp(rule: &str) -> bool {
 #[derive(Default)]
 struct Report {
     counts: BTreeMap<String, (usize, Vec<String>)>,
+    /// How many rules are right, whether the prover was asked or not.
+    right: usize,
     /// For all runs, and for all proofs.
     times: [Duration; 2],
 }
@@ -115,6 +117,7 @@ impl Report {
     }
 
     fn join(&mut self, other: Self) {
+        self.right += other.right;
         for (time, more) in self.times.iter_mut().zip(other.times) {
             *time += more;
         }
@@ -128,6 +131,12 @@ impl Report {
 
     fn count(&self, what: &str) -> usize {
         self.counts.get(what).map_or(0, |(count, _)| *count)
+    }
+
+    fn check(&self) {
+        assert_eq!(self.count(MISTAKE), 0);
+        assert_eq!(self.count(NO_CHOICE), 0);
+        assert!(self.count("proved, and right") > 0 && self.count("wrong for both") > 0);
     }
 
     fn print(&self) {
@@ -148,8 +157,16 @@ const KNOWN_MISTAKE: &str = "PROVED ALTHOUGH WRONG if one value is in two regist
 const KNOWN_FOR_SP: &str = "PROVED ALTHOUGH WRONG if `sp` is changed in another register";
 const MISTAKE: &str = "PROVED ALTHOUGH WRONG";
 
-/// Compares the prover with the truth for one rule.
-fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &mut Report) {
+/// Compares the prover with the truth for one rule. If the rule is right, it only asks
+/// for every `right`-th one.
+fn compare(
+    cpu: &Cpu,
+    program: &Program,
+    term: &Term,
+    domain: Domain,
+    right: usize,
+    report: &mut Report,
+) {
     let text = program.rule(term, domain);
     let set = match RuleSet::parse(cpu.model, &text) {
         Ok(set) => set,
@@ -180,6 +197,12 @@ fn compare(cpu: &Cpu, program: &Program, term: &Term, domain: Domain, report: &m
         report.add(NO_CHOICE, || {
             format!("{text}\n{separate} separate, {whole} whole")
         });
+    }
+    if matches!(truth, Truth::Right) {
+        report.right += 1;
+        if report.right % right != 0 {
+            return;
+        }
     }
     let middle = Instant::now();
     let answer = prover::prove(cpu.model, rule, LIMIT);
@@ -246,9 +269,9 @@ fn cases(program: &Program, domains: Domains, mut found: impl FnMut(&Term, Domai
 }
 
 /// Asks about all rules of one instruction, and those of every `step`-th program of
-/// two, with a few threads. Each thread
+/// two, with a few threads. For `right`, see [`compare`]. Each thread
 /// makes the programs again and takes its own ones, so none of them needs a list.
-fn run(size: &Size, domains: Domains, step: usize) -> Report {
+fn run(size: &Size, domains: Domains, step: usize, right: usize) -> Report {
     let (machine, abi) = (toytiny::machine(), toytiny::abi());
     let start = Instant::now();
     let mut report = Report::default();
@@ -262,7 +285,7 @@ fn run(size: &Size, domains: Domains, step: usize) -> Report {
                 if program.lines.len() == 1 || number % step == 0 {
                     if taken % THREADS == worker {
                         cases(&program, domains, |term, domain| {
-                            compare(&cpu, &program, term, domain, &mut report);
+                            compare(&cpu, &program, term, domain, right, &mut report);
                         });
                     }
                     taken += 1;
@@ -278,7 +301,8 @@ fn run(size: &Size, domains: Domains, step: usize) -> Report {
     });
     let [runs, proofs] = report.times;
     println!(
-        "{:?}: {runs:?} for runs, {proofs:?} for proofs",
+        "{} right rules, {:?}: {runs:?} for runs, {proofs:?} for proofs",
+        report.right,
         start.elapsed()
     );
     report.print();
@@ -289,14 +313,25 @@ fn number(name: &str, otherwise: usize) -> usize {
     std::env::var(name).map_or(otherwise, |value| value.parse().expect(name))
 }
 
+/// Rules that show each kind of mistake that the prover has had. Fewer than in
+/// [`all_short_rules`], because each proof takes time.
 #[test]
-#[ignore = "takes hours"]
+fn some_short_rules() {
+    let size = Size {
+        first: vec!["sub"],
+        second: vec!["sub_ab", "acc_d1"],
+        ..Size::all()
+    };
+    let report = run(&size, Domains::One, 1, 10);
+    report.check();
+}
+
+#[test]
+#[ignore = "takes hours, see docs/register-choices.md"]
 fn all_short_rules() {
     let domains = match number("DOMAINS", 1) {
         0 => Domains::One,
         _ => Domains::All,
     };
-    let report = run(&Size::all(), domains, number("STEP", 1));
-    assert_eq!(report.count(MISTAKE), 0);
-    assert_eq!(report.count(NO_CHOICE), 0);
+    run(&Size::all(), domains, number("STEP", 1), number("RIGHT", 1)).check();
 }

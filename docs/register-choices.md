@@ -1,12 +1,12 @@
 # Which registers the compiler may choose
 
-**State: the description is complete. Two checks of the prover follow it, and are being built.**
+**State: the description is complete, and [a test with every choice of registers](#how-to-test) follows it. The random tester does not follow it yet ([decision](decisions.md)).**
 
 ## What it does
 
 A rule names values, and LLVM chooses a register for each. An instruction can do something else for one certain register, or if two operands are the same register. So a rule is right only if it is right for every choice that LLVM may make.
 
-This page says which choices these are. **It was written from the code of LLVM and from what the generated compiler gives to LLVM, and not from [the prover](prover.md)** ([decision](decisions.md#random-inputs-and-the-prover)). Two checks follow it, so that a mistake in the prover about registers does not repeat itself in them.
+This page says which choices these are. **It was written from the code of LLVM and from what the generated compiler gives to LLVM, and not from [the prover](prover.md)** ([decision](decisions.md#random-inputs-and-the-prover)). The checks that follow it use `crates/rules/src/choices.rs`, which shares no code with the prover. So they do not repeat a mistake of the prover about registers.
 
 ## How it works
 
@@ -39,6 +39,8 @@ LLVM sees what each instruction reads and writes, also without an operand. It pr
    - One operand is read and written, and the other is only read. It never replaces the first.
    - The operands have different classes. It replaces only an operand whose class has the new register (`isForwardableRegClassCopy`). LLVM 23.1.7 does this: on AArch64, `$q1 = COPY $q20` and `MULv8i16_indexed $q1, $q1, 0` become `MULv8i16_indexed $q20, $q1, 0` with `llc -run-pass=machine-cp`.
    - Only one of them is `renamable`. No way is known for this to happen: the register allocator marks all operands with values alike, and what our C++ inserts later is not marked at all.
+
+   So in LLVM, two operands with the same name and class are one register, as far as is known. The prover should not rely on this (Q180). `SameName` in `choices.rs` has both ways.
 
    An implicit operand is never replaced either, and `hasImplicitOverlap` keeps an operand in the register of an implicit one. So it makes no difference between two operands that are only read. An implicit operand itself is a fixed register, and a value beside it can be there or in another register, as in point 3.
 5. **A register that is written** can be any of the operand's class, except
@@ -76,4 +78,25 @@ That this page is right about LLVM. It comes from reading, and no test compares 
 
 ## How to test
 
-The checks that follow this page are described here when they are built.
+### Every choice of registers
+
+`cargo test -p rules --test choices` compares the prover with this page. It uses `toytiny`, [a toy ISA](toy-isas.md) with four registers for operands and values of two bits. Its instructions do something else if one certain register is named, or if two operands are one register.
+
+1. **`programs.rs` writes the rules.** They are all of one or two instructions within these limits: at most one instruction with such an odd case, one fixed register and two other values in the pattern. For each, it writes the patterns that say what the instructions do in their usual and their odd case. Each pattern is also asked about only for two equal inputs, and only for two different ones.
+2. **`runs.rs` runs each rule** for all inputs with every choice from `choices.rs`, in every order and in both ways to insert a rule. It calculates with the evaluator of `isa-spec`, and not with the prover.
+3. **`main.rs` asks the prover.** A rule that it calls proved must be right in every run. The test also counts the rules that are right although the prover refuses them. These are no mistakes.
+
+**Forms with a fixed register,** which is `r1` or `r2`:
+
+- an operand that is read, written, or both, as in `ra=r1`, `rd=r1`, `rd=r1 -> $t`, `rd=$a -> r1` and `rd=r1 -> r1`
+- a value that is changed on the way from one fixed register to another, as in `rd=r2 -> r1`. Only here can a rule name both.
+- the same with the stack pointer, as in `rd=sp -> r1` and `rd=sp -> $dst`. The pattern names `sp` only if the usual or odd result depends on it.
+- instructions that read `r1`, write it, or read it and change another register, without an operand for it
+- the result of the rule in `r1` or `r2`, written by the first or the second instruction
+
+**What the test does not cover:**
+
+- rules of three instructions, two odd instructions, or two fixed registers in any other form
+- `sp` as a result, and the question of whether the result may be there
+- memory, branches, flags, constants, and registers that always hold the same number
+- mistakes in this page, in `choices.rs`, or in the evaluator
