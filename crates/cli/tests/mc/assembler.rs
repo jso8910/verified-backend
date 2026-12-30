@@ -5,13 +5,13 @@ use std::{fmt::Write, fs, path::Path};
 use isa_abi::elf::{AddendStorage, Bits, ByteOrder, Formula, Patch, Relocation};
 use isa_spec::syntax::{AsmInstruction, OperandKind, Token};
 use isa_testing::random_words;
-use model::{IdiomOperand, TargetModel};
+use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
     forms::valid_words,
     relocations::{TEXT, apply, values},
-    tools::{ElfFile, Run, Tools, decode, print, stored},
+    tools::{ElfFile, Run, Tools, decode, nop, print, stored},
 };
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
@@ -439,17 +439,13 @@ fn check_symbols(model: &TargetModel, tools: &Tools) {
 
 /// Alignment inside code adds instructions that do nothing.
 fn check_padding(model: &TargetModel, tools: &Tools) {
-    let nop = &model.idioms.nop;
-    let values = nop.operands.iter().map(|operand| match operand {
-        IdiomOperand::Value(value) => *value,
-        IdiomOperand::Argument => panic!("it has no arguments"),
-    });
-    let form = &model.syntax.forms[nop.form];
-    let instruction = AsmInstruction {
-        form: nop.form,
-        operands: values.collect(),
-    };
-    let bytes = stored(model, nop.form, form.encode(&instruction.operands).unwrap());
+    let instruction = nop(model);
+    let form = &model.syntax.forms[instruction.form];
+    let bytes = stored(
+        model,
+        instruction.form,
+        form.encode(&instruction.operands).unwrap(),
+    );
     let nop = print(model, &form.text, &instruction);
 
     let text = format!("{nop}\n.p2align 4\n{nop}\n.byte 1\n.p2align 4\n{nop}\n");
