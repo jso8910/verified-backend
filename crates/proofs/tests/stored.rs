@@ -2,9 +2,9 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use isa_abi::Abi;
@@ -278,6 +278,9 @@ fn damaged_files_are_refused() {
             twice.insert(index, lines[index]);
             assert!(check(&(twice.join("\n") + "\n")).is_err());
         }
+        // The last word is whole here, but nobody could know that.
+        let error = ProofFile::read(text.trim_end()).unwrap_err();
+        assert!(error.contains("cut off"), "{error}");
         let error = ProofFile::read(&(text.clone() + lines[1] + "\n")).unwrap_err();
         assert_eq!(error, "line 5: add is there twice");
         assert!(check(&text.replace('\n', "\r\n")).is_err());
@@ -583,6 +586,16 @@ fn only_what_changed_is_proved_again() {
         assert_eq!(other.entries[1].origin, hand);
         assert_eq!(other.entries[0].origin, run);
 
+        // That holds before it is proved again, too.
+        let only_unproved = Allowed {
+            hand_written: false,
+            unproved: true,
+        };
+        assert!(allow(&file, model, &versions, RULES, only_unproved).is_ok());
+        let error = allow(&file, model, &versions, &changed, only_unproved).unwrap_err();
+        let reason = "not from a run, so using it needs --allow-hand-written";
+        assert_eq!(error, format!("add_constant: {reason}"));
+
         // Another prover repeats everything, and the rules are still from the run.
         let mut newer = versions.clone();
         newer.prover = "0".repeat(64);
@@ -631,6 +644,18 @@ fn two_files() -> [ProofFile; 2] {
     })
 }
 
+/// Ends the program also if the test fails. Otherwise it would write forever, and
+/// `cargo test` would wait for it.
+struct Writer(Child);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // It may have ended already.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Not a test of its own: the next one starts it as a program that it can kill.
 #[test]
 fn writer() {
@@ -638,7 +663,12 @@ fn writer() {
         return;
     };
     let files = two_files();
+    // Much longer than the next test needs, but not forever if nobody kills it.
+    let start = Instant::now();
     for file in files.iter().cycle() {
+        if start.elapsed() > Duration::from_secs(60) {
+            return;
+        }
         file.save(Path::new(&path)).unwrap();
     }
 }
@@ -656,7 +686,7 @@ fn a_killed_program_leaves_a_whole_file() {
     for round in 0..20 {
         let mut writer = Command::new(env::current_exe().unwrap());
         writer.args(["--exact", "writer"]).env(WRITER, &path);
-        let mut writer = writer.stdout(Stdio::null()).spawn().unwrap();
+        let writer = Writer(writer.stdout(Stdio::null()).spawn().unwrap());
         // It needs some time to start. Meanwhile, others can read the file.
         for _ in 0..100 {
             let text = fs::read_to_string(&path).unwrap();
@@ -664,8 +694,7 @@ fn a_killed_program_leaves_a_whole_file() {
             seen[found.expect("a whole file")] = true;
             thread::sleep(Duration::from_millis(1 + round % 7));
         }
-        writer.kill().unwrap();
-        writer.wait().unwrap();
+        drop(writer);
         let text = fs::read_to_string(&path).unwrap();
         assert!(texts.contains(&text), "round {round}");
     }
