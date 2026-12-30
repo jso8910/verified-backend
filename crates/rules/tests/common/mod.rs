@@ -1,21 +1,32 @@
 #![allow(dead_code)] // Each test file uses a part of this.
 //! Rules for a target, and what the random tester and the prover say about them.
+pub mod listed;
 pub mod results;
 
-use std::time::{Duration, Instant};
+#[path = "../../../../tests/hand_written.rs"]
+pub mod hand_written;
+
+use std::{
+    fmt::{self, Display, Formatter},
+    time::{Duration, Instant},
+};
 
 use isa_abi::Abi;
 use isa_spec::{isa_specification::Instruction, machine::Machine};
 use model::TargetModel;
-use prover::{Answer, NEVER, contradiction, solve};
+use prover::{Answer, End, NEVER, Search, contradiction, find_inputs, solve};
 use rules::{
     Rule, RuleSet,
     stack_pointer::is_open,
-    test::{About, Failure, Inputs, test_within},
+    test::{About, Failure, INSERTED_SEPARATELY, Inputs, Judgment, test_within},
 };
 
 pub const RUNS: usize = 1000;
 pub const LIMIT: Duration = Duration::from_secs(60);
+/// If fewer random inputs count for a proved rule, the solver finds more.
+pub const FEW: usize = 100;
+/// How many it finds, and how many at each edge.
+const FOUND: usize = 10;
 
 pub type Toy = (Machine, Abi);
 
@@ -56,13 +67,105 @@ pub struct Both {
     /// Whether the result may be in the stack pointer, if the rule is proved and
     /// that is a question.
     pub stack_pointer: Option<Answer>,
+    /// For each question whose answer is "proved".
+    pub counted: Vec<Counted>,
+}
+
+/// How well inputs have tested something that is proved.
+#[derive(Clone, Debug)]
+pub struct Counted {
+    about: About,
+    /// The random ones.
+    pub inputs: Inputs,
+    /// If [`Self::are_few`]: what was asked of the solver, and what it found. The
+    /// evaluator has run all of these, and each counts.
+    pub searches: Vec<(String, Search)>,
+}
+
+impl Counted {
+    /// Fewer than [`FEW`] random inputs counted, or nearly all of them were near the
+    /// rule's own numbers.
+    pub fn are_few(&self) -> bool {
+        self.inputs.passed < FEW || self.inputs.only_near().is_some()
+    }
+}
+
+impl Display for Counted {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let Inputs { passed, .. } = self.inputs;
+        let undefined = self.inputs.undefined();
+        let other = self.inputs.skipped() - undefined;
+        write!(
+            f,
+            "{:?}: {passed} random inputs counted. The rule did not apply to {other}, and the \
+             result was not defined for {undefined}.",
+            self.about
+        )?;
+        for notice in &self.inputs.notices {
+            write!(f, " Notice: {notice}.")?;
+        }
+        if !self.are_few() {
+            return Ok(());
+        }
+        write!(f, " From the solver:")?;
+        for (index, (what, search)) in self.searches.iter().enumerate() {
+            let before = if index == 0 { "" } else { "," };
+            write!(f, "{before} {}", search.found.len())?;
+            if !what.is_empty() {
+                write!(f, " {what}")?;
+            }
+            match &search.end {
+                None => {}
+                Some(End::NoMore) => write!(f, " (no more exist)")?,
+                Some(End::Unknown(reason)) => write!(f, " (no more, because {reason})")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What is known about those for which few inputs counted.
+pub fn few(counted: &[Counted]) -> Option<String> {
+    let few = counted.iter().filter(|counted| counted.are_few());
+    let few: Vec<_> = few.map(Counted::to_string).collect();
+    (!few.is_empty()).then(|| few.join(" "))
+}
+
+/// Prints how many entries there are, and each. They have the texts of [`few`].
+pub fn print_few(entries: &[String]) {
+    println!(
+        "{} proved with fewer than {FEW} random inputs, or only near their own numbers",
+        entries.len()
+    );
+    entries.iter().for_each(|entry| println!("{entry}"));
+}
+
+/// Lets the evaluator run the inputs that the solver found for a proved rule. It is an
+/// error if it skips one or finds a mistake, because then one of the two is wrong.
+pub fn judge(
+    model: &TargetModel,
+    rule: &Rule,
+    searches: &[(String, Search)],
+) -> Result<(), String> {
+    for (what, search) in searches {
+        for case in &search.found {
+            let judgment = case.clone().judge(model, rule)?;
+            if judgment != Judgment::Counted {
+                return Err(format!(
+                    "the evaluator says {judgment:?} about an input of the solver {what}: {case:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Asks the random tester and the solver about a rule. Both always run, so
 /// that each shows mistakes of the other. The error says how they contradict each
 /// other. Then one of them is wrong, and `docs/prover.md` says what to do.
 ///
-/// Asks both about the stack pointer too, if the rule is proved.
+/// Asks both about the stack pointer too, if the rule is proved. Prints how many
+/// inputs counted for what is proved, and finds more if they were few.
 pub fn both(
     model: &TargetModel,
     rule: &Rule,
@@ -73,6 +176,7 @@ pub fn both(
     if both.proved == Ok(Answer::Proved) && is_open(model, rule)? {
         let there = both_about(model, rule, About::StackPointer, runs, limit)?;
         both.stack_pointer = Some(there.proved?);
+        both.counted.extend(there.counted);
         for (time, more) in both.times.iter_mut().zip(there.times) {
             *time += more;
         }
@@ -92,16 +196,41 @@ fn both_about(
     let middle = Instant::now();
     let proved = solve(model, rule, about, limit);
     let times = [middle - start, middle.elapsed()];
-    match contradiction(&tested, &proved) {
-        Some(what) => Err(format!(
-            "{what} ({about:?}): tested {tested:?}, proved {proved:?}, {rule:?}"
-        )),
-        None => Ok(Both {
-            tested,
-            proved,
-            times,
-            stack_pointer: None,
-        }),
+    let is_wrong =
+        |what| format!("{what} ({about:?}): tested {tested:?}, proved {proved:?}, {rule:?}");
+    if let Some(what) = contradiction(&tested, &proved) {
+        return Err(is_wrong(what.to_owned()));
+    }
+    let mut counted = vec![];
+    let inputs = tested.as_ref().map_or_else(Failure::inputs, Some);
+    if let (Ok(Answer::Proved), Some(inputs)) = (&proved, inputs) {
+        let mut one = Counted {
+            about,
+            inputs: inputs.clone(),
+            searches: vec![],
+        };
+        if one.are_few() {
+            one.searches = find_inputs(model, rule, about, FOUND, limit).map_err(is_wrong)?;
+            judge(model, rule, &one.searches).map_err(is_wrong)?;
+        }
+        println!("{}: {one}", rule.name);
+        counted.push(one);
+    }
+    Ok(Both {
+        tested,
+        proved,
+        times,
+        stack_pointer: None,
+        counted,
+    })
+}
+
+/// Whether random inputs alone show that a rule is wrong. It must be wrong only for new
+/// registers for each instruction. The error is another answer.
+pub fn is_refused_by_tester(model: &TargetModel, rule: &Rule, runs: usize) -> Result<(), String> {
+    match test_within(model, rule, About::Rule, runs, Duration::MAX) {
+        Err(Failure::Example(example)) if example.contains(INSERTED_SEPARATELY) => Ok(()),
+        other => Err(format!("the random tester says {other:?} about {rule:?}")),
     }
 }
 
@@ -109,7 +238,7 @@ fn both_about(
 #[track_caller]
 pub fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
-    prover::mark(model, &mut rules, LIMIT).unwrap();
+    prover::mark_all(model, &mut rules, LIMIT).unwrap();
     rules
 }
 

@@ -16,6 +16,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     fmt,
+    time::{Duration, Instant},
 };
 
 use isa_abi::{
@@ -35,6 +36,7 @@ use state::{State, number};
 
 /// A machine and an ABI that are checked, for any number of programs. Checking a
 /// large machine takes as long as 100,000 instructions or more.
+#[derive(Clone)]
 pub struct Simulator<'a> {
     machine: &'a Machine,
     abi: Abi,
@@ -102,8 +104,31 @@ pub struct Exit {
     pub steps: u64,
     /// The cost of all instructions that ran, on the machine's default processor.
     pub cycles: u64,
-    /// The addresses of all instructions that ran.
-    pub executed: HashSet<u32>,
+    /// The addresses of all instructions that ran, if they are wanted.
+    pub executed: Option<HashSet<u32>>,
+}
+
+/// How a program runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub max_steps: u64,
+    pub max_time: Duration,
+    /// Whether to collect the addresses of the instructions that run.
+    pub records_executed: bool,
+    /// Whether to act as [`Program::run_with_interrupts`] does.
+    pub has_interrupts: bool,
+}
+
+impl Options {
+    /// Only a limit for the number of instructions.
+    pub fn steps(max_steps: u64) -> Self {
+        Self {
+            max_steps,
+            max_time: Duration::MAX,
+            records_executed: false,
+            has_interrupts: false,
+        }
+    }
 }
 
 /// A function that returned and kept what the ABI says it must.
@@ -144,6 +169,7 @@ pub enum Reason {
     /// The manual does not define the instruction if this holds, as it does.
     Undefined(String),
     StepLimit,
+    TimeLimit,
     /// An [interrupt](Program::run_with_interrupts) found this stack pointer.
     OutsideStack(u32),
     /// An instruction left the stack pointer at an address that is not aligned as
@@ -159,6 +185,9 @@ pub enum Reason {
 
 /// Stack that belongs to the caller of [`Program::call`].
 const CALLER_BYTES: u32 = 256;
+
+/// How many instructions run between two looks at the clock.
+const STEPS_PER_CHECK: u64 = 100_000;
 
 impl Caller<'_> {
     /// Calls functions as [`Program::run_with_interrupts`] runs a program.
@@ -221,17 +250,20 @@ impl<'a> Program<'a> {
 
     /// Runs from the entry point until the program exits.
     pub fn run(&self, max_steps: u64) -> Result<Exit, Failure> {
-        self.run_to_exit(max_steps, false)
+        self.run_with(Options::steps(max_steps))
     }
 
     /// Like [`Self::run`], but as if interrupts came again and again, which overwrite
     /// the memory below the stack pointer. A correct program does the same as without
     /// them.
     pub fn run_with_interrupts(&self, max_steps: u64) -> Result<Exit, Failure> {
-        self.run_to_exit(max_steps, true)
+        self.run_with(Options {
+            has_interrupts: true,
+            ..Options::steps(max_steps)
+        })
     }
 
-    fn run_to_exit(&self, max_steps: u64, are_interrupts: bool) -> Result<Exit, Failure> {
+    pub fn run_with(&self, options: Options) -> Result<Exit, Failure> {
         let mut state = State::new(self);
         state.set(self.machine.isa.pc, self.entry);
         // As after a call, so that the entry point can be a compiled function.
@@ -239,9 +271,7 @@ impl<'a> Program<'a> {
         let sp = self.stack_top - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
-        let mut runner = self.runner.clone();
-        let (status, steps) = self.steps(&mut runner, &mut state, None, interrupts, max_steps)?;
+        let (status, steps) = self.steps(&mut self.runner.clone(), &mut state, None, options)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -322,9 +352,11 @@ impl<'a> Program<'a> {
         kept.push((registers.stack_pointer, return_sp));
         let stack = state.bytes_at(return_sp).to_vec();
 
-        let interrupts = are_interrupts.then(|| Interrupts::new(self, &state));
-        let stop = Some(return_address);
-        let (status, steps) = self.steps(runner, &mut state, stop, interrupts, max_steps)?;
+        let options = Options {
+            has_interrupts: are_interrupts,
+            ..Options::steps(max_steps)
+        };
+        let (status, steps) = self.steps(runner, &mut state, Some(return_address), options)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -361,9 +393,12 @@ impl<'a> Program<'a> {
         runner: &mut Runner,
         state: &mut State,
         stop: Option<u32>,
-        mut interrupts: Option<Interrupts>,
-        max_steps: u64,
+        options: Options,
     ) -> Result<(Option<u32>, u64), Failure> {
+        let Options { max_steps, .. } = options;
+        let start = Instant::now();
+        state.executed = options.records_executed.then(HashSet::new);
+        let mut interrupts = options.has_interrupts.then(|| Interrupts::new(self, state));
         let mut last_sp = state.get(self.abi.registers.stack_pointer);
         for steps in 0..=max_steps {
             if let Some(status) = state.exit_status() {
@@ -375,12 +410,18 @@ impl<'a> Program<'a> {
             if steps == max_steps {
                 break;
             }
+            // Asking for the time at every step would be slow.
+            if steps.is_multiple_of(STEPS_PER_CHECK) && start.elapsed() >= options.max_time {
+                return Err(self.failure(Reason::TimeLimit, state, steps));
+            }
             state.step = steps;
             let pc = state.get(self.machine.isa.pc);
             let reason = match runner.step(state) {
                 // The hardware may do something else than the specification.
                 Ok(step) => {
-                    state.executed.insert(pc);
+                    if let Some(executed) = &mut state.executed {
+                        executed.insert(pc);
+                    }
                     state.cycles += u64::from(step.cycles);
                     step.undefined.map(Reason::Undefined)
                 }
@@ -523,6 +564,7 @@ impl fmt::Display for Reason {
                 write!(f, "the manual does not define the instruction if {case}")
             }
             Self::StepLimit => f.write_str("the program did not finish"),
+            Self::TimeLimit => f.write_str("the program needs too much time"),
             Self::OutsideStack(sp) => write!(f, "the stack pointer {sp:#x} is outside the stack"),
             Self::UnalignedStack(sp) => write!(f, "the stack pointer {sp:#x} is not aligned"),
             Self::Exited(status) => write!(f, "the function exited with status {status}"),

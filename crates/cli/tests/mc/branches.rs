@@ -6,7 +6,11 @@ use emit::names;
 use model::{Destination, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{run, tools::Tools};
+use crate::{
+    rules, run,
+    test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
+    tools::Tools,
+};
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
@@ -46,7 +50,7 @@ fn function(name: &str, constants: &[u32], stores: usize) -> String {
 
 /// LLVM turns a branch around if its target is too far away, or if this saves a
 /// jump. `-O0` leaves the first comparison of two alone.
-pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
+pub fn check_opposites(isa: &str, tools: &Tools) {
     let store = "  store volatile i32 %x, ptr @memory\n";
     let function = |name: &str, condition: &str| {
         let stores = store.repeat(200);
@@ -85,7 +89,7 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("opposites{level}.ll");
-        let program = run::compile(model, tools, &name, &ir, &arguments, &[]);
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let mut caller = program.caller();
         for (name, _, expected) in &cases {
             for [x, y] in [[1, 2], [2, 1], [3, 3], [-1, 1], [-78, 0], [-85, 0]] {
@@ -142,7 +146,73 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
     }
 }
 
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// A branch at its limit whose rule needs a copy, which is only inserted after LLVM has
+/// measured the distances. Each store is one short instruction, so every distance occurs.
+fn check_copies(tools: &Tools) {
+    let stores = 90..150;
+    let functions = stores.clone().map(|count| {
+        let stores = "  store volatile i32 %x, ptr %p\n".repeat(count);
+        let condition = "  %s = add i32 %x, %y\n  %d = sub i32 %x, %y\n  \
+                         %c = icmp eq i32 %s, %d\n";
+        format!(
+            "define i32 @forward{count}(i32 %x, i32 %y, ptr %p) {{\n{condition}\
+             \x20 br i1 %c, label %far, label %near\nnear:\n{stores}  ret i32 2\n\
+             far:\n  ret i32 1\n}}\n\
+             define i32 @backward{count}(i32 %x, i32 %y, ptr %p) {{\n  br label %loop\n\
+             loop:\n{stores}{condition}  br i1 %c, label %loop, label %end\n\
+             end:\n  ret i32 2\n}}\n"
+        )
+    });
+    let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs"];
+        let name = format!("copies{level}.ll");
+        let program = run::compile(tools, &name, &ir, &arguments, &[]);
+        let memory = program.symbol("memory").unwrap();
+        let mut caller = program.caller();
+        for count in stores.clone() {
+            // The loop would never end if the numbers were equal.
+            for (kind, y, expected) in [("forward", 0, 1), ("forward", 1, 2), ("backward", 1, 2)] {
+                let name = format!("{kind}{count}");
+                let found = run::call(&program, &mut caller, &name, &[7, y, memory]);
+                assert_eq!(found[0], expected, "{level}: {name}, {y}");
+            }
+        }
+    }
+    let input = tools.path("copies-O2.ll");
+    let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
+    run.succeeded();
+    let opcode = names::pseudo("branch_sum_is_difference") + " ";
+    assert!(run.output.contains(&opcode), "{}", run.output);
+}
+
+/// Words whose loads are before the common target of many long jumps. The code
+/// that restores registers for these jumps comes between a load and its word.
+fn check_words(tools: &Tools) {
+    for (cases, terms) in [(40, 6), (60, 3), (80, 3)] {
+        let mut code = "double f(double x) {\ndouble t;\nswitch ((int)x) {\n".to_owned();
+        for case in 0..cases {
+            let polynomial = (0..terms).fold(format!("0.{}e-14", 1591 + case * 37), |rest, i| {
+                let digits = 71234 - case * 311 - i * 997;
+                format!("(0.{digits}e-{} + {rest} * t)", 3 + 2 * i)
+            });
+            let odd = 2 * case + 1;
+            writeln!(code, "case {case}: t = 2 * x - {odd}; return {polynomial};").unwrap();
+        }
+        code += "}\nreturn 1;\n}\n";
+        let file = tools.write(&format!("words{cases}.c"), &code);
+        for level in ["-O1", "-O2"] {
+            let object = run::compile_file(tools, &format!("far{level}-"), &file, &[level]);
+            object.unwrap_or_else(|error| panic!("{cases} cases {level}: {error}"));
+        }
+    }
+}
+
+pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
+    check_words(tools);
+    if isa == "toyshort" {
+        check_copies(tools);
+    }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();
     let conditional = model.instructions.iter().enumerate().filter(|(_, facts)| {
@@ -164,7 +234,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             let ir = format!("@memory = global i32 0\n{functions}");
             let arguments = [level, "-verify-machineinstrs"];
             let name = format!("branches-{kind}{level}.ll");
-            run::compile(model, tools, &name, &ir, &arguments, &[])
+            run::compile(tools, &name, &ir, &arguments, &[])
         };
         let mut shapes: Vec<_> = (1..=constants.len()).map(|links| (links, 0)).collect();
         for links in [3, 20] {
@@ -193,5 +263,58 @@ pub fn check(model: &TargetModel, tools: &Tools) {
             "{} functions near the reaches {reaches:?} {level}",
             shapes.len()
         );
+    }
+}
+
+/// LLVM turns a branch around only with a rule that applies to its constant. The rule
+/// that applies only to 0 comes first.
+pub fn check_opposite_condition(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let [forward, fallback, restricted] = [FORWARD, OPPOSITE, CONDITIONAL].map(emit::names::pseudo);
+    let argument = model
+        .abi
+        .registers
+        .roles
+        .iter()
+        .find(|role| model.is_allocatable(role.register))
+        .unwrap();
+    let argument = emit::names::register(argument).to_lowercase();
+    let base = base_rules(model);
+    let rule = base.rules.iter().find(|rule| rule.name == FORWARD).unwrap();
+    // CMPI writes flags. MIR needs the pseudo's implicit definitions too.
+    let defs: String = rule
+        .sequence(model)
+        .defs
+        .into_iter()
+        .map(|reg| {
+            let reg = emit::names::register_of(model, reg).unwrap().to_lowercase();
+            format!(", implicit-def ${reg}")
+        })
+        .collect();
+    for (c, expected) in [(0, &restricted), (1, &fallback)] {
+        // 512 bytes is outside the conditional branch's reach but inside
+        // the jump's reach. The pass must reverse EQ to branch to bb.1.
+        let mir = format!(
+            "---\nname: branch\ntracksRegLiveness: true\nselected: true\nbody: |\n\
+             \x20 bb.0:\n    successors: %bb.1, %bb.2\n    liveins: ${argument}\n\
+             \x20   {forward} ${argument}, {c}, %bb.2{defs}\n    JUMP %bb.1\n\
+             \x20 bb.1:\n    RETURN\n\
+             \x20 bb.2 (align 512):\n    RETURN\n...\n"
+        );
+        let input = tools.write(&format!("opposite-branch-{c}.mir"), &mir);
+        let run = tools.llc(&["-run-pass=branch-relaxation", "-o", "-"], &input);
+        run.succeeded();
+        let found: Vec<_> = run
+            .output
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|opcode| {
+                [forward.as_str(), fallback.as_str(), restricted.as_str()].contains(opcode)
+            })
+            .collect();
+        assert_eq!(found, [expected.as_str()], "c={c}\n{}", run.output);
     }
 }

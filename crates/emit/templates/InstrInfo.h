@@ -11,7 +11,8 @@
 namespace llvm {
 
 namespace @ID@ {
-/// The most bytes that a jump to any place takes, through a register.
+/// The most bytes that a jump to any place takes, through a register. The code
+/// that restores registers before its target takes at most as many again.
 constexpr unsigned LongJumpSize = 64;
 
 /// The registers whose value something from I on needs, after register

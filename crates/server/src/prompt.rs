@@ -3,7 +3,10 @@ use std::fmt::{self, Write};
 
 use harness::{Run, tools::descriptions};
 use model::TargetModel;
-use rules::work_list::{Entry, WorkList};
+use rules::{
+    frame_values::MAX_FRAME_VALUES,
+    work_list::{Entry, WorkList},
+};
 
 use crate::facts::facts;
 
@@ -99,6 +102,7 @@ fn system() -> Result<String, String> {
         &[
             ("patterns", section(RULES, "Patterns")?),
             ("operations", &operations()?),
+            ("frame values", &MAX_FRAME_VALUES.to_string()),
             ("instructions", section(RULES, "Instructions")?),
         ],
     )
@@ -197,6 +201,9 @@ mod tests {
             "| `pool(c)`",
             "#(c + 1)",
             "zext(n, 16)",
+            // The number comes from the tool, so it is the compiler's.
+            "at most 3 new values at once",
+            "only 3 places",
         ] {
             assert!(system.contains(part), "{part}");
         }

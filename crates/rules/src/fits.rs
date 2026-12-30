@@ -88,8 +88,7 @@ impl Rule {
     pub fn applicability(&self, model: &TargetModel, constants: &Unknowns) -> Result<Expr, String> {
         let mut conditions = vec![];
         if let Some(condition) = &self.condition {
-            let Calculated { is_valid, value } = condition.calculated(constants)?;
-            conditions.extend([is_valid, negate(equal(value, literal(0)))]);
+            conditions.push(condition.holds(constants)?);
         }
         for step in self.steps() {
             let mut known = vec![];

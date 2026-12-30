@@ -9,9 +9,11 @@
 //! the program that no pattern looks into is always such a register, so a tree
 //! with the operations of a rule's pattern stands for every program that has
 //! them.
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
-use isa_abi::registers::Preservation;
 use isa_spec::{
     instruction_semantics::{Expr, bool_const, constant, equal as same, extract},
     isa_specification::ArchitecturalRegister,
@@ -23,11 +25,13 @@ use model::{
 
 use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
+    frame_values::{self, AtOnce, Inserted, Written},
     number::{Calculated, Constants, Number, NumberOperator, Unknowns},
     operation::{Binary, Operation},
     paths::{Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
     registers::{Overlap, Registers},
+    stack_pointer::StackPointer,
 };
 
 const ADD: Operation = Operation::Binary(Binary::Add);
@@ -138,7 +142,7 @@ pub enum Stage {
     /// They will still be expanded, and no flag is in use between two
     /// instructions.
     BeforeExpansion,
-    /// `useAfterExpansion` with nothing in use. Reserved registers always are.
+    /// `useAfterExpansion` with nothing in use.
     DuringExpansion,
     /// `useAfterExpansion` at the end of a block, where LLVM knows what is in use.
     /// That can be what the instructions of a rule pass to each other, if it is no
@@ -165,6 +169,8 @@ struct State {
     free: Vec<ArchitecturalRegister>,
     /// See [`Answer::used`].
     used: Vec<Option<usize>>,
+    /// The instructions so far, if [`Mode::counts_values`].
+    inserted: Vec<Inserted>,
 }
 
 /// What `RuleSelector::select` returns in each case.
@@ -237,6 +243,9 @@ pub struct Answer {
     pub undecided: Vec<Undecided>,
     /// Whether it needs a branch around a copy.
     pub uses_branch: bool,
+    /// Rules that match, but nobody knows whether they may move the stack pointer. So the
+    /// compiler does not use them for that.
+    pub unanswered: BTreeSet<usize>,
     /// Whether some of `failed` are about the replacement of a rewrite. The
     /// compiler can still find another way then, which the list does not accept.
     pub is_rewrite_wrong: bool,
@@ -245,6 +254,9 @@ pub struct Answer {
     /// `Compiler::rules` has them in the same order. A test compares this with
     /// the compiler.
     pub used: Vec<Option<usize>>,
+    /// Only from [`Compiler::frame_values`]: the most new values at once, and constants
+    /// for which this many are needed.
+    pub most: Option<(AtOnce, Constants)>,
 }
 
 /// What a selector may do.
@@ -259,6 +271,9 @@ struct Mode {
     frame_access: Option<Operation>,
     is_copying: bool,
     stage: Stage,
+    /// Whether to follow every value to the end, also those with an entry of their own,
+    /// and to count how many there are at once.
+    counts_values: bool,
 }
 
 /// One use of the compiler's rules.
@@ -372,17 +387,13 @@ impl<'a> Prepared<'a> {
         let commuting = open.into_iter().filter(commutes);
         let slots = rule.slots();
         let registers = Registers::new(model, rule)?;
-        let pseudo = Pseudo::new(model, rule, &slots, &registers);
+        let pseudo = Pseudo::new(model, rule, &slots, &registers)?;
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
-        let is_reserved = |register: &ArchitecturalRegister| {
-            let role = model.abi.registers.get(*register);
-            role.is_none_or(|role| role.preservation == Preservation::Reserved)
-        };
         let is_passed = |register| passed.contains(register);
         Ok(Self {
             overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
-            latest: if pseudo.is_some() || changes.iter().any(is_reserved) {
+            latest: if pseudo.is_some() {
                 Stage::BeforeExpansion
             } else if changes.iter().any(is_passed) {
                 Stage::DuringExpansion
@@ -704,6 +715,22 @@ impl<'a> Compiler<'a> {
         Ok(selector.answer)
     }
 
+    /// Counts the new values that the instructions for an access to the stack frame need
+    /// at the same time, with everything that they are made of. `failed` also has cases
+    /// that other entries of the work list are about.
+    pub fn frame_values(
+        &self,
+        is_used: &[bool],
+        tree: Tree,
+        constants: usize,
+        result: Option<ArchitecturalRegister>,
+    ) -> Result<Answer, String> {
+        let mut selector = self.selector(is_used, &tree, &Free::New { is_allocated: true });
+        selector.mode.counts_values = true;
+        selector.run(tree, constants, None, result, vec![])?;
+        Ok(selector.answer)
+    }
+
     /// Rewrites that surely lead back to each other, if a tree leads to some. A tree for
     /// which this is not certain has none.
     pub fn endless(
@@ -737,6 +764,7 @@ impl<'a> Compiler<'a> {
                 frame_access: tree.root().filter(|_| is_allocated),
                 is_copying: false,
                 stage,
+                counts_values: false,
             },
             copies: 0,
             next_register: 1 << 16,
@@ -942,6 +970,71 @@ fn tree_of(pattern: &Node, constants: &[String], slots: &[String]) -> Result<Tre
     })
 }
 
+/// The pseudo-instruction for a rule, once every slot has a register.
+fn pseudo_inserted(
+    prepared: &Prepared,
+    pseudo: &Pseudo,
+    rule: usize,
+    slots: &[Option<Register>],
+) -> Inserted {
+    let writes = pseudo.outs.iter().enumerate().map(|(operand, out)| {
+        let mut operands = pseudo.operands.iter();
+        let slot = operands.position(|other| *other == operand);
+        Written {
+            register: slots[slot.expect("every output has a slot")].expect("it is filled"),
+            is_early: out.is_early_clobber,
+        }
+    });
+    Inserted {
+        rule,
+        writes: writes.collect(),
+        reads: slots[..prepared.slots.inputs]
+            .iter()
+            .flatten()
+            .copied()
+            .collect(),
+    }
+}
+
+/// An instruction of a rule without a pseudo-instruction, once every slot has a register.
+/// An operand that it changes was copied to the output's register before.
+fn step_inserted(
+    model: &TargetModel,
+    prepared: &Prepared,
+    step: &Step,
+    rule: usize,
+    slots: &[Option<Register>],
+) -> Inserted {
+    let register = |place| prepared.register_of(place, slots).expect("it is filled");
+    let is_only_read = |operand: &usize| {
+        let operand = &step.operands[*operand];
+        matches!(operand, Operand::Register { output: None, .. })
+    };
+    let (mut reads, mut writes) = (vec![], vec![]);
+    for (index, operand) in step.operands.iter().enumerate() {
+        let Operand::Register { input, output } = operand else {
+            continue;
+        };
+        if let Some(input) = input {
+            reads.push(register(output.as_ref().unwrap_or(input)));
+        }
+        if let Some(output) = output {
+            // `description.rs` tells LLVM the same.
+            let mut pairs = model.syntax.forms[step.form].distinct.iter();
+            let is_early = pairs.any(|pair| pair.contains(&index) && pair.iter().any(is_only_read));
+            writes.push(Written {
+                register: register(output),
+                is_early,
+            });
+        }
+    }
+    Inserted {
+        rule,
+        reads,
+        writes,
+    }
+}
+
 impl Selector<'_> {
     /// Selects instructions for a whole tree, see [`Compiler::select`]. `free` has the only
     /// registers that it can take, if it makes no new ones.
@@ -962,6 +1055,7 @@ impl Selector<'_> {
             path,
             free,
             used: vec![],
+            inserted: vec![],
         };
         let tree = Rc::new(tree);
         let outcome = match &*tree {
@@ -974,6 +1068,22 @@ impl Selector<'_> {
         };
         if let ([state], false) = (&*outcome.done, tree.has_unknown()) {
             self.answer.used.clone_from(&state.used);
+        }
+        if self.mode.counts_values {
+            let stored = match &*tree {
+                Tree::Operation(Operation::Store(_), operands) => match *operands[1] {
+                    Tree::Value(register) => Some(register),
+                    _ => None,
+                },
+                _ => None,
+            };
+            for state in &outcome.done {
+                let values = frame_values::count(&state.inserted, stored);
+                let most = self.answer.most.as_ref();
+                if most.is_none_or(|(most, _)| values.count > most.count) {
+                    self.answer.most = Some((values, state.path.example().clone()));
+                }
+            }
         }
         self.fail(outcome.failed);
         Ok(())
@@ -1081,7 +1191,8 @@ impl Selector<'_> {
         let is_virtual = !matches!(result, Some(Register::Physical(_)));
         let has_own_entry =
             is_copy || is_virtual && (root.is_virtual() || root.root() != self.mode.frame_access);
-        if self.mode.frame_access.is_some() && self.mode.makes_registers && has_own_entry {
+        let is_done = self.mode.frame_access.is_some() && !self.mode.counts_values;
+        if is_done && self.mode.makes_registers && has_own_entry {
             return Ok(Outcome {
                 done: vec![state],
                 failed: vec![],
@@ -1096,8 +1207,10 @@ impl Selector<'_> {
         if !self.mode.is_copying && !outcome.failed.is_empty() {
             self.fall_back(&root, result, &mut outcome)?;
         }
-        // New registers never run out, so the cases need not stay apart.
+        // New registers never run out, so the cases need not stay apart, except to count
+        // their values.
         if self.mode.makes_registers
+            && !self.mode.counts_values
             && outcome.failed.is_empty()
             && let [first, ..] = &mut *outcome.done
         {
@@ -1237,6 +1350,7 @@ impl Selector<'_> {
             mut path,
             free,
             used,
+            inserted,
         } = state;
         for (index, prepared) in compiler.rules.iter().enumerate() {
             if !self.is_used[index]
@@ -1255,6 +1369,11 @@ impl Selector<'_> {
             }
             let sp = Register::Physical(model.abi.registers.stack_pointer);
             if result == Some(sp) && !prepared.rule.may_move_sp()? {
+                if prepared.rule.moves_sp == Some(StackPointer::Unknown)
+                    && !prepared.matches(root)?.is_empty()
+                {
+                    self.answer.unanswered.insert(index);
+                }
                 continue;
             }
             for found in prepared.matches(root)? {
@@ -1269,6 +1388,7 @@ impl Selector<'_> {
                         path,
                         free: free.clone(),
                         used: used.clone(),
+                        inserted: inserted.clone(),
                     };
                     outcome.extend(match &prepared.rule.action {
                         Action::Rewrite(node) => {
@@ -1291,7 +1411,12 @@ impl Selector<'_> {
                 }
             }
         }
-        outcome.failed.push(State { path, free, used });
+        outcome.failed.push(State {
+            path,
+            free,
+            used,
+            inserted,
+        });
         Ok(outcome)
     }
 
@@ -1385,7 +1510,7 @@ impl Selector<'_> {
         }
         for (mut state, slots) in cases {
             state.used.push(Some(index));
-            outcome.extend(self.copy_changed(prepared, &slots, state)?);
+            outcome.extend(self.copy_changed(index, &slots, state)?);
         }
         Ok(outcome)
     }
@@ -1395,10 +1520,12 @@ impl Selector<'_> {
     /// inserted, and again for its own instructions when it is expanded.
     fn copy_changed(
         &mut self,
-        prepared: &Prepared,
+        rule: usize,
         slots: &[Option<Register>],
         state: State,
     ) -> Result<Outcome, String> {
+        let compiler = self.compiler;
+        let (model, prepared) = (compiler.model, &compiler.rules[rule]);
         let mut outcome = Outcome {
             done: vec![state],
             failed: vec![],
@@ -1420,6 +1547,9 @@ impl Selector<'_> {
                 outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
                 slots[input] = to;
             }
+            self.note(&mut outcome, || {
+                pseudo_inserted(prepared, pseudo, rule, &slots)
+            });
         }
         let slots = &*slots;
         for (index, step) in prepared.rule.steps().iter().enumerate() {
@@ -1456,8 +1586,22 @@ impl Selector<'_> {
                     false => this.select(&value, to, state),
                 })?;
             }
+            if prepared.pseudo.is_none() {
+                self.note(&mut outcome, || {
+                    step_inserted(model, prepared, step, rule, slots)
+                });
+            }
         }
         Ok(outcome)
+    }
+
+    /// Remembers an instruction in each case, if values are counted.
+    fn note(&self, outcome: &mut Outcome, instruction: impl Fn() -> Inserted) {
+        if self.mode.counts_values {
+            for state in &mut outcome.done {
+                state.inserted.push(instruction());
+            }
+        }
     }
 
     /// A copy by the selector of `RuleSelector::expand`, which has no free register.
@@ -1474,6 +1618,7 @@ impl Selector<'_> {
             frame_access: None,
             is_copying: false,
             stage,
+            counts_values: false,
         };
         let mode = std::mem::replace(&mut self.mode, mode);
         let free = std::mem::take(&mut state.free);

@@ -17,6 +17,7 @@ hyper-util = { version = "0.1", features = ["service", "tokio"] }
 model = { path = "crates/model" }
 nix = { version = "0.30", default-features = false, features = ["signal"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
+proofs = { path = "crates/proofs" }
 prover = { path = "crates/prover" }
 rand = "0.10.2"
 rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -34,6 +35,7 @@ sim = { path = "crates/sim" }
 source-hash = { path = "crates/source-hash" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 toy-isas = { path = "crates/toy-isas" }
+# The version that `isa-spec` uses, which Cargo ensures.
 z3 = "0.20"
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }
 isa-arm = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }

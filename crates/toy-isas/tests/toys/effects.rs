@@ -305,7 +305,7 @@ impl Checker {
             self.check("CALL", &[distance], &[], &[jump, link]);
         }
         let jump = (self.pc, THERE);
-        self.check("JR", &[3], &[(3, THERE)], &[jump]);
+        self.check("JR", &[5], &[(5, THERE)], &[jump]);
         self.check("CALLR", &[3], &[(3, THERE)], &[jump, link]);
         if self.has("RET") {
             self.check("RET", &[], &[(link.0, THERE)], &[jump]);

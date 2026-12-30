@@ -136,6 +136,7 @@ dependencies = [
  "isa-testing",
  "model",
  "object",
+ "proofs",
  "prover",
  "rand",
  "rules",
@@ -740,6 +741,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "proofs"
+version = "0.1.0"
+dependencies = [
+ "isa-abi",
+ "isa-spec",
+ "model",
+ "prover",
+ "rules",
+ "source-hash",
+ "toy-isas",
+]
+
+[[package]]
 name = "prover"
 version = "0.1.0"
 dependencies = [
@@ -1156,6 +1170,7 @@ dependencies = [
 name = "source-hash"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sha2",
 ]
 

@@ -83,7 +83,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
-3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them.
+3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 7 repeats them. If a rule passed them [only near its own numbers](rules.md#random-inputs), the answer to step 7 says so in `random_inputs`, and that this is no error and the proof decides.
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
 5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
 6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
@@ -130,7 +130,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
 - **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
-- **The end of a run** repeats only the proofs. `vb generate` asks this question itself, and stops without an answer.
+- **The end of a run** repeats only the proofs. The rules of a run are not yet written into [a file with stored proofs](prover.md#stored-proofs), which `vb generate` needs.
 
 #### The server
 
@@ -553,6 +553,35 @@ On 30 December 2026, with the designer's permission. Haiku 5.5, `toymin`, Claude
 - **Not shown:** entries that are difficult, several agents at once, a real rate limit, a long conversation, and any other model or ISA. Two easy entries say nothing about how good Haiku is.
 
 The new tests for these runner changes use a scripted client. These two runs took place before the runner required an effort setting and checked `/usage` before starting. They do not show how those options or a second Ctrl-C work with real Claude Code.
+
+### The practice run
+
+On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with medium effort, `toymin`, four agents at once, at most ten entries for each. It tests the harness, and [its results do not count](next-steps.md#stages). The coordinator read what all eight agents thought, called and submitted.
+
+**All 54 required entries are covered by proved rules, at the first attempt.** A compiler with these rules passed the machine-code tests of `toymin`: all 144 C programs and 38 Embench programs ran correctly in the simulator. This is the first complete rule set by an LLM. `toymin` is a small toy ISA that is similar to well-known ones, so this says little about real ISAs.
+
+| | |
+|---|---|
+| Entries | 54 of 54 required ones, and 10 optional comparisons |
+| Rules | 72, and 48 of them would be enough. The hand-written file has 51 |
+| Weighted tokens | 526,098 of 5,000,000 |
+| Cost at API prices | 5.3 cents |
+| Time | 100 seconds, and 23 to repeat all proofs at the end |
+| Submissions | 10 of 16 accepted. Six were refused before any proof: names that existed already (3), rules for entries of others (2), a register written twice (1) |
+| Wrong rules, proofs without an answer | None |
+| Reports, wishes for a missing helper, use of induction | None |
+
+**The code is almost as good as with the hand-written rules.** Both compilers are from the same version of the tool. The programs execute 3.9% more instructions (144 C programs) and 4.9% more (38 Embench programs), and are 4.1% and 5.0% larger. The worst one needs 15% more. Two limits: `toymin` has few instructions to choose from, and [the benchmarks do not support general claims yet](testing.md#benchmark-programs).
+
+**What the log shows:**
+
+- **42% of the tokens were not needed.** One agent wrote general rules for loads and stores, and they covered the frame entries of two other agents too. Both still wrote their own rules.
+- **Three of eight agents wrote rules for entries of others.** `work_list` shows these entries too, and the prompt does not say clearly enough that they are not theirs. One agent sent 28 and then 26 rules in vain.
+- **A refusal named only one of several names that existed already,** so one agent tried twice in vain.
+- **Six rules that are never used stayed.** Their agent wanted to remove them, but the warning did not have the number that `remove_rule` needs.
+- **An agent did not understand that it was finished.** Its rules were accepted, but the answer lists only entries whose state changed, and there were none.
+- **Claude Code tells the agents its limit in dollars.** Five of eight wrote about a "tight" budget, and one skipped steps because of it. The limit is for the whole run, and is only a safety net.
+- **Nobody submitted one entry at a time,** as the prompt says. Up to 16 rules together were accepted at once.
 
 ## Experiment: areas or a message board
 

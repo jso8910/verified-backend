@@ -53,7 +53,15 @@ pub struct Scope<'a> {
     marked: &'a [&'a Target],
 }
 
+/// For a caller that has no arguments, such as a test. It has no access to unseen targets.
+pub const PUBLIC: Scope<'static> = Scope { marked: &[] };
+
 impl Scope<'_> {
+    /// Whether the command names no unseen target.
+    pub fn is_public(&self) -> bool {
+        self.marked.is_empty()
+    }
+
     pub fn with_model<T>(
         &self,
         isa: &str,
@@ -79,20 +87,22 @@ impl Scope<'_> {
 
     /// Reads a file that a command names. Without a marked target, it refuses
     /// protected files, because errors can quote them.
-    pub fn read(&self, file: &str) -> Result<String> {
-        if self.marked.is_empty() && is_protected_file(Path::new(file)) {
+    pub fn read(&self, file: impl AsRef<Path>) -> Result<String> {
+        let file = file.as_ref();
+        if self.is_public() && is_protected_file(file) {
             bail!(Protected);
         }
-        let text = fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
+        let text = fs::read_to_string(file);
+        let text = text.with_context(|| format!("cannot read {}", file.display()))?;
         // Also finds copies with another name, and text from a pipe.
-        if self.marked.is_empty() && text.contains(MARK) {
+        if self.is_public() && text.contains(MARK) {
             bail!(Protected);
         }
         Ok(text)
     }
 
     pub fn require_public_arguments(&self) -> Result<()> {
-        if !self.marked.is_empty() {
+        if !self.is_public() {
             bail!(Protected);
         }
         Ok(())

@@ -1,0 +1,128 @@
+# Programs of GCC's torture tests that need something which our compilers do not support
+# yet. docs/unsupported.md#c-features says what happens instead. The test compiles and
+# runs them too, and fails if one of them works. left-out.txt explains the format.
+
+(slow to compile, structures passed directly) It passes a structure of 64 KB or more by value. docs/decisions.md#large-structures-passed-by-value will solve it
+=> signal: 9 (SIGKILL)
+=> LLVM ERROR: out of memory
+  pr20621-1 pr23135 pr28982b
+
+It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+=> >) = G_LSHR %
+=> >) = G_MUL %
+=> >) = G_SDIV %
+=> >) = G_UDIV %
+=> >) = G_XOR %
+  pr53645 pr53645-2 pr65427 simd-1 simd-2 simd-5
+
+(structures passed by reference) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+=> >) = G_LSHR %
+=> >) = G_MUL %
+=> >) = G_SDIV %
+=> >) = G_UDIV %
+=> >) = G_XOR %
+  pr23135
+
+(-O0, -O1, -Os) It calculates with vectors of integers. docs/decisions.md#calculations-with-vectors will solve it
+=> >) = G_ADD %
+=> >) = G_MUL %
+  scal-to-vec2
+
+It calculates with vectors of integers and of floating-point numbers
+=> >) = G_ADD %
+=> >) = G_FADD %
+  20050604-1
+
+(-O0, -Os) It calculates with vectors of integers and of floating-point numbers
+=> >) = G_FDIV %
+=> >) = G_SUB %
+  scal-to-vec1
+
+It calculates with vectors of floating-point numbers
+=> >) = G_FADD %
+  20060420-1
+
+(-O0) It calculates with vectors of floating-point numbers
+=> >) = G_FDIV %
+  scal-to-vec3
+
+It passes or returns small vectors
+=> passing vectors to functions is not supported yet
+  20050316-1 20050316-2 20050316-3 pr60960 pr71626-1 pr71626-2 simd-6
+
+(-O0) It passes or returns small vectors
+=> passing vectors to functions is not supported yet
+  simd-4
+
+(vectors passed directly, -O0) It passes a vector, which other ABIs pass by reference
+=> passing vectors to functions is not supported yet
+  ieee-pr72824-2 pr70903
+
+(stack aligned to less than 16 bytes) A variable on the stack needs a larger alignment than the stack has
+=> a stack object needs more alignment than the stack has
+  pr65369
+
+Inline assembly without instructions, which only limits the optimizer
+=> inline assembly is not supported
+  20001009-2 20020107-1 20030222-1 20050203-1 20061031-1 20071211-1 20071220-1
+  20071220-2 20080122-1 960312-1 990130-1 ieee-pr50310 pr38533 pr40022 pr40657
+  pr41239 pr43385 pr43560 pr44852 pr45695 pr46309 pr47925 pr49218 pr49279 pr49390
+  pr51581-1 pr51581-2 pr51877 pr51933 pr52286 pr56205 pr56866 pr57344-1 pr57344-2
+  pr57344-3 pr57344-4 pr58277-1 pr58419 pr63641 pr65053-2 pr65648 pr65956 pr68328
+  pr69320-2 pr69691 pr78438 pr78726 pr79354 pr79737-2 pr80421 pr81588 pr82954 pr84478 pr84524
+  pr85156 pr85756 pr88904 stkalign
+
+(-O0) Inline assembly without instructions, which only limits the optimizer
+=> inline assembly is not supported
+  pr65053-1
+
+`__builtin_setjmp` and `__builtin_longjmp`, or `setjmp.h`
+=> __builtin_longjmp is not supported for the current target
+=> 'setjmp.h' file not found
+  built-in-setjmp pr56982 pr84521
+
+(-O0) `__builtin_setjmp` and `__builtin_longjmp`, or `setjmp.h`
+=> __builtin_setjmp is not supported for the current target
+=> __builtin_longjmp is not supported for the current target
+  builtins-memcpy-chk builtins-memmove-chk builtins-mempcpy-chk builtins-memset-chk
+  builtins-pr23484-chk builtins-sprintf-chk builtins-stpcpy-chk builtins-stpncpy-chk
+  builtins-strcat-chk builtins-strcpy-chk builtins-strncat-chk builtins-strncpy-chk
+  builtins-vsprintf-chk pr60003 pr64242
+
+(-O0, -O2) `__builtin_setjmp` and `__builtin_longjmp`, or `setjmp.h`
+=> __builtin_setjmp is not supported for the current target
+  builtins-snprintf-chk builtins-vsnprintf-chk
+
+`__builtin_return_address` or `__builtin_frame_address`
+=> __builtin_return_address is not supported
+=> __builtin_frame_address is not supported
+  20030323-1 20030811-1 frame-address pr17377
+
+(-O0) `__builtin_return_address` or `__builtin_frame_address`
+=> __builtin_return_address is not supported
+  20010122-1 eeprof-1
+
+`__builtin_trap`
+=> __builtin_trap is not supported
+  20020418-1
+
+(128-bit long double) Calculations with 128-bit floating point
+=> a calculation with 128-bit floating point is not supported
+  20010605-2 20020413-1 20030914-1 20050121-1
+  20080502-1 930622-2 960215-1 960405-1 960513-1 align-2 builtins-complex-1 complex-6
+  complex-7 conversion ieee-20010226-1 ieee-fp-cmp-3 ieee-fp-cmp-4l ieee-fp-cmp-8l
+  ieee-inf-2 ieee-inf-3 ieee-pr36332 regstack-1 stdarg-1 stdarg-2 va-arg-5 va-arg-6
+
+(128-bit long double) Calculations with 128-bit floating point, or only constants if Clang calculates the rest itself
+=> a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
+  20040709-1 20040709-2 20040709-3
+
+(128-bit long double, -O1, -O2, -Os) Calculations with 128-bit floating point, or only constants if Clang calculates the rest itself
+=> a calculation with 128-bit floating point is not supported
+=> G_FCONSTANT fp128
+  ieee-copysign2
+
+(128-bit long double, -O0) Calculations with 128-bit floating point
+=> a calculation with 128-bit floating point is not supported
+  20040208-1 ieee-20011123-1 ieee-inf-1 ieee-pr29302-1 pr44942

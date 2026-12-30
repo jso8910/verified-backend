@@ -22,6 +22,8 @@ use rules::{
 use serde_json::{Value, json};
 
 mod common;
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within};
@@ -29,6 +31,8 @@ use times::time_in;
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+/// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
+const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
@@ -210,10 +214,7 @@ fn log(folder: &Path) -> PathBuf {
 
 /// The rules that the scripted agents know. The real ones have to find their own.
 fn known(model: &TargetModel) -> Vec<(String, rules::Rule)> {
-    let file = format!("tests/unproved-rules/{}.rules", model.machine.name);
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(file);
+    let file = hand_written::rule_file(&model.machine.name);
     RuleSet::split(model, &fs::read_to_string(file).unwrap()).unwrap()
 }
 
@@ -562,7 +563,7 @@ fn no_answer_about_the_stack_pointer() {
         assert_eq!(reason.contains("everywhere else"), can_be_elsewhere);
     };
     let run = start_late();
-    check(&add(&run, "a", &[ANY]), true);
+    check(&add(&run, "a", &[ANY, COPY_FOR_CADD]), true);
     drop(run);
     let resume_late = || {
         let before = fs::read(log(&folder)).unwrap();
@@ -592,7 +593,7 @@ fn no_answer_about_the_stack_pointer() {
     assert_eq!(logged(), any(&[MovesSp::TimedOut]));
     // No entry depends on this rule. The log must not say that the answer is a proved "no".
     let run = Run::resume(model, &folder, RUN, late.clone()).unwrap();
-    assert_eq!(names(&run), ["any"]);
+    assert_eq!(names(&run), ["any", "copy"]);
     drop(run);
     assert_eq!(logged(), any(&[MovesSp::TimedOut; 2]));
 
@@ -752,6 +753,28 @@ fn random_inputs_come_before_the_solver() {
     assert_eq!(reasons(&folder), [Reason::Wrong, Reason::ProofError]);
     assert_eq!(changed.rules.len(), 2);
     assert_eq!(names(&run), ["rare"]);
+
+    // An agent hears if they tested a rule only near its own numbers, and that this is no
+    // error. The log has it too.
+    let near = rare("ADDI").replace("c - 1000 == 234", "c == 0x1235");
+    let changed = add(&run, "a", &[&near.replace("rare", "near"), ADD]);
+    let shown = changed
+        .rules
+        .iter()
+        .map(|rule| rule.random_inputs.as_deref());
+    let [Some(near), None] = shown.collect::<Vec<_>>()[..] else {
+        panic!("{:?}", changed.rules);
+    };
+    assert!(near.starts_with("it passed only near its own numbers: 1000 inputs passed there"));
+    assert!(near.ends_with(". This is no error. The proof decides."));
+    let Event::Answered { questions, .. } = lines(&folder).pop().unwrap().event else {
+        panic!("the last line is the answer");
+    };
+    let logged = questions
+        .proofs
+        .iter()
+        .map(|proof| proof.only_near.is_some());
+    assert_eq!(logged.collect::<Vec<_>>(), [true, false]);
 }
 
 /// An optional entry that was covered may not become undecided, but one that was not may.
@@ -1824,7 +1847,11 @@ fn no_agent_sees_a_time_or_a_method() {
     let run = Run::start(model("toymixed"), &folder.join("sp"), RUN, late).unwrap();
     assign_all(&run, "a");
     for tool in ["check", "submit_rule"] {
-        let answer = ask(&run, tool, json!({ "rules": TWICE }));
+        let answer = ask(
+            &run,
+            tool,
+            json!({ "rules": format!("{TWICE}\n{COPY_FOR_CADD}") }),
+        );
         assert!(answer.contains("no answer in time"), "{answer}");
     }
 

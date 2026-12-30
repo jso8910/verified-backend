@@ -150,7 +150,7 @@ impl Rule {
             // The cost of a rewrite is not known.
             matches!(self.action, Action::Rewrite(_)),
             self.cost(model)?,
-            Registers::new(model, self)?.additional(model, self),
+            Registers::new(model, self)?.additional(model, self)?,
             self.bytes(model),
             flags.count(),
         ))

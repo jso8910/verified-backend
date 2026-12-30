@@ -1049,6 +1049,10 @@ fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Ve
             problem: result.as_ref().err().cloned(),
             note: (result.is_ok() && !proof.hidden_steps.is_empty())
                 .then_some("proved, with additional steps that you cannot see"),
+            random_inputs: proof
+                .only_near
+                .as_ref()
+                .map(|text| format!("{text}. This is no error. The proof decides.")),
             stack_pointer: result
                 .as_ref()
                 .ok()

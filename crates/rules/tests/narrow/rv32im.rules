@@ -1,0 +1,26 @@
+; proved
+select divs
+  (divs $a $b)
+  DIV rd=$dst rs1=$a rs2=$b
+
+; wrong
+select quotient_that_is_not_0
+  (select (eq $b 0) 0 (divu $a (or $b (eq $b 0))))
+  DIVU rd=$dst rs1=$a rs2=$b
+
+; wrong
+select shift_by_32
+  (select (leu $b 32) (select (eq $b 32) 0 (shl $a $b)) (shl $a $b))
+  SLL rd=$dst rs1=$a rs2=$b
+
+; wrong
+select smallest_immediate
+  (sub $a #c)
+  if c >= -2048 && c < 2048
+  ADDI rd=$dst rs1=$a imm=sext(-c, 12)
+
+; proved
+select smallest_immediate_without_a_mistake
+  (sub $a #c)
+  if c > -2048 && c <= 2048
+  ADDI rd=$dst rs1=$a imm=-c

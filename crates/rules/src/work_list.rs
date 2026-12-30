@@ -4,6 +4,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
+    slice::from_ref,
 };
 
 use isa_abi::registers::{Preservation, ReturnAddress};
@@ -16,6 +17,8 @@ use crate::{
     Action, Node, Rule, RuleSet,
     check::{unequal_inputs, unusable},
     compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    frame_values::MAX_FRAME_VALUES,
+    idiom::address_registers,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
@@ -387,21 +390,25 @@ struct Wants<'a> {
     /// Allocatable registers, one or two for each kind that the rules treat
     /// alike.
     any: Vec<ArchitecturalRegister>,
+    /// See [`Self::borrowed`].
+    borrowed: Vec<Vec<ArchitecturalRegister>>,
     wanted: Vec<Wanted>,
 }
 
 impl Wants<'_> {
-    fn all(compiler: &Compiler) -> Vec<Wanted> {
+    fn all(compiler: &Compiler) -> Result<Vec<Wanted>, String> {
+        let model = compiler.model;
         let mut wants = Wants {
-            model: compiler.model,
+            model,
             any: compiler.representatives(),
+            borrowed: Self::borrowed(model)?,
             wanted: vec![],
         };
         wants.core();
         wants.copies();
         wants.frames();
         wants.optional();
-        wants.wanted
+        Ok(wants.wanted)
     }
 
     fn add(&mut self, section: Section, need: Need, name: &str, pattern: &str, comment: &str) {
@@ -528,22 +535,31 @@ impl Wants<'_> {
         special.map(|register| register.filter(|register| !self.model.is_allocatable(*register)))
     }
 
-    /// The two registers that a far jump borrows: the first that are not reserved.
-    /// The frame pointer is, in functions that need one, so there can be two
-    /// choices.
-    fn borrowed(&self) -> Vec<Vec<ArchitecturalRegister>> {
-        let registers = &self.model.abi.registers;
+    /// The two registers that a far jump borrows: the first that its instruction can
+    /// name, and the first other one. None of them is reserved. The frame pointer is, in
+    /// functions that need one, so there can be two choices. No rule helps if there is
+    /// nothing for the address, so this is an error.
+    fn borrowed(model: &TargetModel) -> Result<Vec<Vec<ArchitecturalRegister>>, String> {
+        let possible = address_registers(model, from_ref(&model.idioms.jump_register))?;
+        let registers = &model.abi.registers;
         let choices = [false, true].map(|has_frame_pointer| {
             let roles = registers.roles.iter().map(|role| role.register);
             let free = roles.filter(|register| {
                 let is_reserved = has_frame_pointer && *register == registers.frame_pointer;
-                self.model.is_allocatable(*register) && !is_reserved
+                model.is_allocatable(*register) && !is_reserved
             });
-            free.take(2).collect()
+            let free: Vec<_> = free.collect();
+            let mut names = free.iter().filter(|register| possible.contains(register));
+            let address = *names.next().ok_or(
+                "the jump through a register can only name the frame pointer, so far jumps are \
+                 impossible in functions that need it",
+            )?;
+            let other = free.into_iter().find(|register| *register != address);
+            Ok([address].into_iter().chain(other).collect())
         });
-        let mut choices = choices.to_vec();
+        let mut choices = choices.into_iter().collect::<Result<Vec<_>, String>>()?;
         choices.dedup();
-        choices
+        Ok(choices)
     }
 
     fn frame(&mut self, name: &str, pattern: &str, comment: &str, tasks: Vec<Task>) {
@@ -636,8 +652,12 @@ impl Wants<'_> {
             |base, offset| Tree::operation(ADD, [Tree::Value(Register::Physical(base)), offset]);
 
         // `adjustStack` takes several steps if there is no other way.
+        // If a call pushes less than the alignment, one step makes up for it.
         let alignment = i64::from(abi.stack_alignment);
-        for step in [-alignment, alignment] {
+        let pushed = i64::from(abi.registers.return_address.pushed_bytes());
+        let rest = (-pushed).rem_euclid(alignment);
+        let steps = [alignment, rest].into_iter().filter(|step| *step != 0);
+        for step in steps.flat_map(|step| [-step, step]) {
             let task = Task {
                 text: format!("by {step}"),
                 tree: at(sp, Tree::Constant(Number::Literal(step))),
@@ -672,10 +692,10 @@ impl Wants<'_> {
         let [special_fp, _] = self.special();
         let with_fp: Vec<_> = any.iter().copied().chain(special_fp).collect();
         let last_saved = 4 * saved + alignment - 8;
-        // LLVM puts the scavenger's three slots at the base of the frame, then a
+        // LLVM puts the scavenger's slots at the base of the frame, then a
         // gap that aligns the frame, then the two for long jumps. The arguments
         // of calls lie below all of them, and are not included here.
-        let last_slot = 3 * 4 + (alignment - 4) + 4;
+        let last_slot = 4 * MAX_FRAME_VALUES as i64 + (alignment - 4) + 4;
         let near_sp = last_saved.max(last_slot);
         let mut entries = vec![];
         for (base, limit) in [(sp, near_sp), (fp, last_slot)] {
@@ -705,7 +725,7 @@ impl Wants<'_> {
             // use then.
             let mut borrowed = vec![];
             if register == "$a" {
-                borrowed = self.borrowed().concat();
+                borrowed = self.borrowed.concat();
                 let mut seen = HashSet::from([base]);
                 borrowed.retain(|register| seen.insert(*register));
             }
@@ -783,10 +803,8 @@ impl Wants<'_> {
         }
 
         // It jumps through the first of the registers that it borrows.
-        let choices = self.borrowed();
-        let choices = choices
-            .iter()
-            .filter_map(|registers| registers.split_first());
+        let choices = self.borrowed.iter();
+        let choices = choices.filter_map(|registers| registers.split_first());
         let tasks = choices.map(|(first, others)| Task {
             text: format!("in `{}`{FAR_JUMP}", self.name(*first)),
             tree: Tree::Symbol,
@@ -823,6 +841,16 @@ fn access(is_load: bool, address: Tree, register: ArchitecturalRegister) -> Tree
 fn general(operation: Operation) -> String {
     let registers = ["$a", "$b", "$c"][..operation.operands()].join(" ");
     format!("({} {registers})", operation.name())
+}
+
+/// What could not be decided.
+#[derive(Default)]
+struct Unknown {
+    /// The last rewrite of a chain, and the chain.
+    undecided: BTreeMap<String, String>,
+    /// Entries whose new values cannot be counted, and why. Usually, something that they
+    /// need is missing, and its own entry is open.
+    uncounted: Vec<(String, String)>,
 }
 
 /// Finds out what a set of rules covers. `is_used` leaves out some of the
@@ -905,12 +933,12 @@ impl<'a> Review<'a> {
     }
 
     /// The state of an entry and what is wrong with it. Also adds rewrites that
-    /// may never end.
-    fn state(
-        &self,
-        wanted: &Wanted,
-        undecided: &mut BTreeMap<String, String>,
-    ) -> (State, Option<String>) {
+    /// may never end, and accesses to the stack frame whose values cannot be counted.
+    fn state(&self, wanted: &Wanted, unknown: &mut Unknown) -> (State, Option<String>) {
+        let Unknown {
+            undecided,
+            uncounted,
+        } = unknown;
         let bad = match wanted.entry.is_required {
             true => State::Open,
             false => State::Broken,
@@ -922,6 +950,7 @@ impl<'a> Review<'a> {
             return (State::Open, self.only_some(*operation));
         }
         let mut uses_branch = false;
+        let mut unanswered = BTreeSet::new();
         // A required entry that is not decided counts as open. For an optional one,
         // something else can still be an error.
         let mut why_undecided = None;
@@ -945,6 +974,7 @@ impl<'a> Review<'a> {
         let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
             let answer = answer?;
             uses_branch |= answer.uses_branch;
+            unanswered.extend(answer.unanswered.iter().copied());
             is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
@@ -957,14 +987,33 @@ impl<'a> Review<'a> {
                     task.result,
                     &task.free,
                 );
-                check(answer, &task.text, &["c".into()])
+                check(answer, &task.text, &["c".into()])?;
+                if !matches!(task.free, Free::New { is_allocated: true }) {
+                    return Ok(());
+                }
+                match self.too_many_values(task) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(problem)) => Err(problem),
+                    Err(why) => {
+                        uncounted.push((wanted.entry.name.clone(), why));
+                        Ok(())
+                    }
+                }
             })
         } else {
             let constants = usize::from(matches!(need, Need::Constant));
             let mut programs = need.programs().into_iter();
             programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
         };
-        if let Err(problem) = result {
+        if let Err(mut problem) = result {
+            for (_, rule) in self.rules().filter(|(index, _)| unanswered.contains(index)) {
+                problem += &format!(
+                    ". The rule `{}` matches, but the prover has no answer whether it may move the \
+                     stack pointer, for example because its time ran out. So the compiler does not \
+                     use it here",
+                    rule.name
+                );
+            }
             return (bad, Some(problem));
         }
         // The compiler tries no other rule after a rewrite.
@@ -990,6 +1039,60 @@ impl<'a> Review<'a> {
             (None, false) => State::Covered,
         };
         (state, why_undecided)
+    }
+
+    /// Why an access to the stack frame needs too many new values at once, if it does. An
+    /// error says why this is not known.
+    fn too_many_values(&self, task: &Task) -> Result<Option<String>, String> {
+        let constants = ["c".to_owned()];
+        let count = usize::from(task.tree.has_unknown());
+        let tree = task.tree.clone();
+        let answer = (self.compiler).frame_values(self.is_used, tree, count, task.result)?;
+        let place = |example| {
+            let place = [Some(task.text.clone()), values_of(&constants, example)];
+            place.into_iter().flatten().collect::<Vec<_>>().join(", ")
+        };
+        if let Some((most, example)) = &answer.most
+            && most.count > MAX_FRAME_VALUES
+        {
+            let rules: Vec<_> = self.compiler.rules().collect();
+            let names = most.rules.iter().map(|rule| &*rules[*rule].name);
+            let names: Vec<_> = names.map(|name| format!("`{name}`")).collect();
+            let who = match &*names {
+                [name] => format!("the rule {name} needs"),
+                _ => format!("the rules {} together need", names.join(", ")),
+            };
+            let what = match most.has_stored {
+                false => format!("{} new values at the same time", most.count),
+                true => format!(
+                    "{} new values at the same time after the last read of the stored register, \
+                     and one more place for this register",
+                    most.count - 1
+                ),
+            };
+            return Ok(Some(format!(
+                "{who} {what}, and the compiler has places for only {MAX_FRAME_VALUES}, for \
+                 example {}",
+                place(example)
+            )));
+        }
+        if let Some(case) = answer.undecided.first() {
+            return Err(format!(
+                "{}. Fewer rewrites, or fewer rules for different constants, can help",
+                gave_up(&task.text, &constants, case)
+            ));
+        }
+        match answer.failed.first() {
+            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
+            // The first walk stops at values with an entry of their own, so only this one
+            // sees all of it.
+            None if answer.uses_branch => Ok(Some(format!(
+                "it needs a `select` without a rule, and the compiler cannot make a branch here \
+                 any more, for example {}",
+                task.text
+            ))),
+            None => Ok(None),
+        }
     }
 
     /// Selects the program that a rewrite is for, also with constants as its
@@ -1177,17 +1280,27 @@ impl WorkList {
             compiler,
             is_used: &vec![true; compiler.rules().count()],
         };
-        let mut undecided = BTreeMap::new();
+        let mut unknown = Unknown::default();
         let mut entries = vec![];
-        for wanted in Wants::all(compiler) {
-            let (state, problem) = review.state(&wanted, &mut undecided);
+        for wanted in Wants::all(compiler)? {
+            let (state, problem) = review.state(&wanted, &mut unknown);
             entries.push(Entry {
                 state,
                 problem,
                 ..wanted.entry
             });
         }
-        let undecided = undecided.into_iter().map(|(rule, chain)| Warning {
+        // Nothing else says then that the rules are not complete.
+        if !entries.iter().any(Entry::is_error) {
+            for (name, why) in unknown.uncounted {
+                let mut all = entries.iter_mut();
+                let entry = all.find(|entry| entry.name == name);
+                let entry = entry.expect("it is in the list");
+                entry.state = State::Open;
+                entry.problem = Some(format!("its new values cannot be counted: {why}"));
+            }
+        }
+        let undecided = unknown.undecided.into_iter().map(|(rule, chain)| Warning {
             rule,
             text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
         });
@@ -1415,19 +1528,20 @@ impl RuleSet {
 /// answer is an error. If it only counted as "this rule is needed", the result would
 /// depend on how busy the computer is.
 fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
-    let wanted = Wants::all(compiler);
+    let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
-    let mut undecided = BTreeMap::new();
-    let mut is_complete = |is_used: &[bool]| {
+    let is_complete = |is_used: &[bool]| {
         let review = Review { compiler, is_used };
+        let mut unknown = Unknown::default();
         let is_complete = wanted.iter().all(|wanted| {
-            let (state, _) = review.state(wanted, &mut undecided);
+            let (state, _) = review.state(wanted, &mut unknown);
             let entry = Entry {
                 state,
                 ..wanted.entry.clone()
             };
             !entry.is_error()
         });
+        let is_complete = is_complete && unknown.uncounted.is_empty();
         let failure = compiler.failure();
         failure.map_or(Ok(is_complete), |failure| Err(failure.error))
     };
@@ -1492,6 +1606,11 @@ fn values_of(constants: &[String], example: &Constants) -> Option<String> {
     (!values.is_empty()).then(|| format!("for {}", values.join(", ")))
 }
 
+// Stored proofs depend on this file. It must not change when the rules move.
+#[cfg(test)]
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1516,11 +1635,11 @@ mod tests {
     fn needed_rules_do_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
         }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
@@ -1535,8 +1654,8 @@ mod tests {
             compiler: &compiler,
             is_used: &vec![true; rules.rules.len()],
         };
-        for wanted in Wants::all(&compiler) {
-            review.state(&wanted, &mut BTreeMap::new());
+        for wanted in Wants::all(&compiler).unwrap() {
+            review.state(&wanted, &mut Unknown::default());
         }
         assert_eq!(compiler.failure(), None);
         compiler.set_question_limit(Duration::ZERO);
@@ -1550,11 +1669,11 @@ mod tests {
     fn a_decided_list_does_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let mut rules = RuleSet::parse(&model, text).unwrap();
+        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+        let mut rules = RuleSet::parse(&model, &text).unwrap();
         for rule in &mut rules.rules {
             // All of them write it once, if at all.
-            rule.moves_sp = Some(true);
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
         }
         let list = WorkList::decided(&model, &rules).unwrap();
         assert_eq!(list.errors().count(), 0);

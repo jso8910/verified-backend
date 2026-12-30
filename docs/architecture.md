@@ -1,6 +1,6 @@
 # Architecture
 
-**State: the deterministic parts are built. The prover decides about single rules, and only the state of a run uses its answers. No LLM can write rules yet.**
+**State: the deterministic parts are built, and so is most of the harness in which an LLM writes rules. All rules that the tests use are hand-written. `vb generate` refuses a rule without a stored proof, except with an option for tests.** The only complete rule set by an LLM is from [a practice run](harnesses.md#the-practice-run) on a toy ISA. The optimization harness is not built.
 
 ## What it does
 
@@ -14,7 +14,7 @@ ISA specification + ABI ──> target model ──> generator ──> LLVM targ
               LLM harnesses ──> prover ┘          (built in part)
 ```
 
-Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.
+Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, the tests use hand-written rules.
 
 ## The parts
 
@@ -29,10 +29,11 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
-| Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | The description and a test of the prover. The random tester does not use it yet. |
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do. Larger patterns are not built. |
-| Prover | `crates/prover` | [Prover](prover.md) | Single rules. Stored proofs are not built. |
-| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The state of a run, most tools, the MCP server, the prompts and the runner of the selection harness. No LLM has used them yet. |
+| Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
+| Prover | `crates/prover` | [Prover](prover.md) | Single rules |
+| Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. The proofs of the hand-written rules are beside their files. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts and the runner. In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
@@ -51,7 +52,7 @@ Pages about the project as a whole:
 - [Next steps](next-steps.md): what to build, in which order
 - [Progress](progress.md): the log of building them, and what is in progress
 - [Deterministic or LLM](deterministic-or-llm.md): who does what
-- [Unsupported ISAs](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
+- [Unsupported ISAs and features of C](unsupported.md) and [differences from other LLVM backends](llvm-differences.md)
 - [Attribution](attribution.md)
 
 ## How it works
@@ -71,7 +72,7 @@ Two principles hold everywhere:
 
 ## What is trusted
 
-Generated targets still use rules without asking for a proof. Later, each rule must be proved, but not the backend as a whole. [What a proof depends on](trust.md) lists what stays trusted, how well it is checked, and what no proof covers.
+`vb generate` asks for a stored proof of each rule. Tests switch this off with `--allow-unproved`. The backend as a whole is not proved. [What a proof depends on](trust.md) lists what stays trusted, how well it is checked, and what no proof covers.
 
 ## How to test
 
