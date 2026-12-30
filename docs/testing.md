@@ -150,32 +150,21 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: not built.** [Decided](decisions.md#test-programs) on 29 December 2026. The optimization harness improves the code of these programs: Embench and TACLeBench, 76 programs in 44 groups. A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The test `embench` checks that the list has all programs of Embench. Main has no test for TACLeBench yet.
 
-| Group | Embench | TACLeBench |
-|---|---|---|
-| State machine from the same generator | `statemate` | `statemate` |
-| Petri net | `nsichneu` | `petrinet` |
-| AES | `nettle-aes` | `rijndael_enc`, `rijndael_dec` |
-| Cryptographic hashes | `md5sum`, `nettle-sha256` | `md5`, `sha` |
-| ADPCM sound |  | `adpcm_enc`, `adpcm_dec`, `g723_enc` |
-| GSM sound |  | `gsm_enc`, `gsm_dec` |
-| Huffman coding | `huffbench` | `huff_enc`, `huff_dec` |
-| Matrix multiplication | `matmult-int` | `matrix1` |
-| Linear equations and matrix inversion | `ud` | `ludcmp`, `minver` |
-| Sorting | `wikisort`, `sglib-combined` | `bsort`, `insertsort`, `bitonic`, `quicksort` |
-| The same mathematics library |  | `cosf`, `cubic`, `isqrt` |
-| Degrees and radians |  | `deg2rad`, `rad2deg` |
-| Signal filters, and the transform that `edn` also has | `edn` | `fir2dim`, `iir`, `filterbank`, `lms`, `complex_updates`, `jfdctint`, `fmref` |
-| Small recursive functions |  | `fac`, `recursion` |
-| Parts of the same JPEG library |  | `cjpeg_transupp`, `cjpeg_wrbmp` |
+- **74 programs in 42 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+- **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
+- **Four programs run only on little-endian ISAs,** because they read several bytes as one number: `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`.
+- **Integer or floating point:** 8 groups are marked as floating point, because more than half of their executed instructions belong to the floating-point library functions. This includes integer functions that these call, such as `__mulsi3`. The share of a group is the average of its programs, over all ISAs and both levels. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
 
-The other 29 programs are groups of their own:
+**Measured** on 30 December 2026, with the compiler and simulator of main, at `-O2` and `-Os`, on all eight ISAs:
 
-- **Embench:** `aha-mont64`, `crc32`, `depthconv`, `picojpeg`, `qrduino`, `slre`, `tarfind`, `xgboost`
-- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `epic`, `h264_dec`, `mpeg2`, `ndes`, `susan`, `cover`, `duff`, `test3`
+- All programs compile, and give the right results. The four above were wrong on the three big-endian ISAs, or were not tried there.
+- At these two levels, they execute between 30 instructions (`cover`) and 1,106 million (`ammunition` on toyshort).
+- 13 programs need fewer than 10,000 instructions on at least one ISA. Three need more than 300 million: `ammunition`, `pm` and `mpeg2`.
+- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 58 to 70% of the time in the simulator.
 
-Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. `md5sum` runs only on little-endian ISAs.
+Which programs are too short or too slow is not decided, and the hidden half is not chosen.
 
 ### Speed and size
 

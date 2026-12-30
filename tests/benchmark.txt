@@ -1,0 +1,166 @@
+# The benchmark programs, in groups that do nearly the same thing. A whole group is
+# either visible to the agents or hidden, and counts once in the geometric mean.
+# docs/testing.md explains how the groups were made.
+#
+# A line that is not indented starts a group. It says whether most of the executed
+# instructions belong to the floating-point library functions, and then the name.
+# Each program follows with its suite. `little-endian` means that it gives wrong
+# results on a big-endian machine, because of the program itself.
+
+integer: State machine from the same generator
+  Embench statemate
+  TACLeBench statemate
+
+integer: Petri net
+  Embench nsichneu
+  TACLeBench petrinet
+
+integer: AES
+  Embench nettle-aes
+  TACLeBench rijndael_enc little-endian
+  TACLeBench rijndael_dec little-endian
+
+integer: Cryptographic hashes
+  Embench md5sum little-endian
+  Embench nettle-sha256
+  TACLeBench md5
+  TACLeBench sha
+
+integer: ADPCM sound
+  TACLeBench adpcm_enc
+  TACLeBench adpcm_dec
+  TACLeBench g723_enc
+
+integer: GSM sound
+  TACLeBench gsm_enc
+  TACLeBench gsm_dec
+
+integer: Huffman coding
+  Embench huffbench
+  TACLeBench huff_enc
+  TACLeBench huff_dec
+
+integer: Matrix multiplication
+  Embench matmult-int
+  TACLeBench matrix1
+
+floating point: Linear equations and matrix inversion
+  Embench ud
+  TACLeBench ludcmp
+  TACLeBench minver
+
+integer: Sorting
+  Embench wikisort
+  Embench sglib-combined
+  TACLeBench bsort
+  TACLeBench insertsort
+  TACLeBench bitonic
+  TACLeBench quicksort
+
+floating point: The same mathematics library
+  TACLeBench cosf
+  TACLeBench cubic
+  TACLeBench isqrt little-endian
+
+floating point: Degrees and radians
+  TACLeBench deg2rad
+  TACLeBench rad2deg
+
+floating point: Signal filters, and the transform that edn also has
+  Embench edn
+  TACLeBench fir2dim
+  TACLeBench iir
+  TACLeBench filterbank
+  TACLeBench lms
+  TACLeBench complex_updates
+  TACLeBench jfdctint
+  TACLeBench fmref
+
+integer: Small recursive functions
+  TACLeBench fac
+  TACLeBench recursion
+
+integer: Parts of the same JPEG library
+  TACLeBench cjpeg_transupp
+  TACLeBench cjpeg_wrbmp
+
+integer: aha-mont64
+  Embench aha-mont64
+
+integer: crc32
+  Embench crc32
+
+integer: depthconv
+  Embench depthconv
+
+integer: picojpeg
+  Embench picojpeg
+
+integer: qrduino
+  Embench qrduino
+
+integer: slre
+  Embench slre
+
+integer: tarfind
+  Embench tarfind
+
+integer: xgboost
+  Embench xgboost
+
+integer: lift
+  TACLeBench lift
+
+integer: powerwindow
+  TACLeBench powerwindow
+
+integer: binarysearch
+  TACLeBench binarysearch
+
+integer: bitcount
+  TACLeBench bitcount
+
+integer: countnegative
+  TACLeBench countnegative
+
+floating point: fft
+  TACLeBench fft
+
+floating point: pm
+  TACLeBench pm
+
+integer: prime
+  TACLeBench prime
+
+floating point: st
+  TACLeBench st
+
+integer: ammunition
+  TACLeBench ammunition
+
+integer: anagram
+  TACLeBench anagram
+
+floating point: audiobeam
+  TACLeBench audiobeam
+
+integer: dijkstra
+  TACLeBench dijkstra
+
+integer: h264_dec
+  TACLeBench h264_dec
+
+integer: mpeg2
+  TACLeBench mpeg2
+
+integer: ndes
+  TACLeBench ndes
+
+integer: cover
+  TACLeBench cover
+
+integer: duff
+  TACLeBench duff
+
+integer: test3
+  TACLeBench test3

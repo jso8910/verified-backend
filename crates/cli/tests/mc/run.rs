@@ -20,6 +20,7 @@ use model::TargetModel;
 use sim::{Caller, Exit, Program, Reason, Simulator};
 
 use crate::{
+    benchmark,
     codegen::return_mir,
     tools::{
         ElfFile, InstalledClang, Tools, decode, run_limited, set_machine_number, undefined_values,
@@ -566,13 +567,23 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let own = Path::new(PROGRAMS).with_file_name("embench");
     let include = [own.join("include"), support.clone()];
     let include = include.map(|path| format!("-I{}", path.display()));
-    let mut programs = entries(&sources);
-    programs.retain(|path| path.is_dir());
+    let mut programs = benchmark::programs("Embench");
+    let mut listed: Vec<_> = programs.iter().map(|program| program.name).collect();
+    listed.sort();
+    let mut present = entries(&sources);
+    present.retain(|path| path.is_dir());
+    let present: Vec<_> = present.iter().map(|path| stem(path)).collect();
+    assert_eq!(listed, present, "tests/benchmark.txt has other programs");
     if model.machine.data_endianness == Endianness::Big {
-        // It reads the bytes of its message as words, and expects the result
-        // that this has on a little-endian machine.
-        programs.retain(|path| !path.ends_with("md5sum"));
-        println!("skipped md5sum, which is only for little-endian machines");
+        programs.retain(|program| {
+            if program.only_little_endian {
+                println!(
+                    "skipped {}, which is only for little-endian machines",
+                    program.name
+                );
+            }
+            !program.only_little_endian
+        });
     }
     let common = [
         own.join("libc.c"),
@@ -596,8 +607,8 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         };
         let common = compile("", &common).unwrap();
         for program in &programs {
-            let name = program.file_name().unwrap().to_str().unwrap();
-            let objects = compile(&format!("{name}-"), &c_files(program));
+            let name = program.name;
+            let objects = compile(&format!("{name}-"), &c_files(&sources.join(name)));
             tests.push(Test {
                 name: format!("{name}{level}"),
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
