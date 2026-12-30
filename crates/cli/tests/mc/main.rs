@@ -28,7 +28,7 @@ struct Target<'a> {
     isa: &'a str,
     model: &'a TargetModel<'a>,
     machine_number: u16,
-    tools: &'a Tools,
+    tools: &'a Tools<'a>,
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
