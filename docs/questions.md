@@ -247,7 +247,7 @@ If nothing changed that a proof depends on, a rule can't be `wrong` once and `pr
 - **b) Keep `wrong` for this rule, and store the others. Recommended.** `wrong` wins, whichever answer is newer. So the alarm comes back each time, and no compiler can use the rule. If the prover, the specification or Z3 changes, the rule is asked again as usual. The same holds if two answers about the stack pointer differ: then `not-sp` stays.
 - **c) A new word `contradiction`.** It says best what happened, but changes the decided format.
 
-`error` or `unknown` and then `proved` is no contradiction in any of them, because these are missing answers.
+**Corrected on 30 December, 8:50:** one run can also contradict itself, if random inputs and the solver disagree. That is stored as `error` today, so a later `proved` would hide it too. With b, the coordinator recommends storing `wrong` in this case, so that the same rule covers it. Every other `error`, and `unknown`, is only a missing answer. If `proved` comes later, that is no contradiction.
 
 ### Q215. Who sees which way proved a rule, and how long it took?
 
@@ -283,4 +283,57 @@ The compiler inserts a rule in one of two ways. Usually, its instructions are se
 - **a) Yes, the tester tries both ways for every `select` rule, like the prover. Recommended.** Then it is a second opinion on everything that the prover claims. Measured by the author: it refuses all 11 then, and none of the 636 hand-written rules, with 1,000 inputs each. The time stays the same.
 - **b) No, it tries only the way that the compiler uses today.** Then a mistake of the prover in the other way is not noticed, and two of the 11 stay a known gap of the tester.
 
-The next one is Q218.
+### Q218. How does a run record that an agent gave up because of the limit for frames?
+
+This is needed before the first full run with an LLM.
+
+[You decided](decisions.md#legalization) that rules for stack frames need at most three new values at once, and that the report of a run says if an entry was given up because of this. Today an agent gives up with `report_problem`, the kind `giving_up` and a free text. The instructions ask it to name this limit there. So a script can't count these cases reliably. (Read in the code by the author of `frame-values`, checked by the coordinator.)
+
+- **a) A new kind, `too_many_values`, which is also a way to give up. Recommended.** The agent chooses it. It also counts agents that never submitted such a rule, because they already knew the limit. The description of the tool and the instructions get one more line.
+- **b) The server decides:** when an agent gives up, the log says whether this limit is the entry's problem at that moment. Agents see nothing new, but the server misses agents that never submitted such a rule.
+- **c) Both.** Then the evaluation can compare them.
+
+**What the coordinator took from your decision:** a value that is in the register of the rule's own result for a while counts as a new value too. The compiler could probably handle a load with four then, so this refuses a few rules that would work. If you want to allow them, say so.
+
+### Q219. May a rule change a flag that the ABI reserves?
+
+This is needed before a new ISA. No work waits for it now, and no program is wrong today.
+
+An ABI description says for each register who keeps its value. `Reserved` means that it has a fixed purpose and is never given to a value, such as the stack pointer. A rule can't change such a register, unless it is the rule's result. For registers of 1 bit there is no such check: every rule can change them, also if the ABI reserves them. That is right for ordinary flags. For a flag with a meaning outside the function, such as one that turns interrupts off, the program would be wrong. (Read in `check_steps`, `crates/rules/src/check.rs`, by a reviewer and the coordinator.)
+
+A rule that changes a flag which the ABI does not list at all is refused already. None of our real ISAs reserves a flag. Only toyshort will, from #52 on, as a test, and its rules change flags.
+
+- **a) Refuse such a rule, like for every other reserved register. Recommended.** An ordinary flag is then marked `Caller`, as in our real ISAs, and toyshort's flags become that again. So whoever writes an ABI can protect a flag with the word that they would expect.
+- **b) Leave it, and write down** that `Reserved` protects no flag, and that such a flag must be left out of the ABI description instead.
+
+### Q220. Does the tool check where a rule comes from?
+
+This is needed before the first full run with an LLM. Nothing waits for it now.
+
+The file with the stored proofs names [the origin of each rule](decisions.md#stored-proofs): `hand-written`, `search:RUN` or `llm:RUN`. The tool writes it. But if somebody changes the word by hand, nothing notices, not even `vb prove --again`. A wrong word can't make a program wrong. It could only make a count wrong, such as how many rules an LLM wrote. (From the report of the author of `stored-proofs`.)
+
+- **a) The evaluation of a run compares the origins with the log of the run,** and names each difference. **Recommended.** The log has every rule that was submitted and accepted, so this is a small script, as part of B8.
+- **b) Also `vb prove --again` checks it,** if the folder of the run is there. It would then need to read logs of runs.
+- **c) No check.** The files are in git, so every change can be seen there.
+
+### Q221. May one file of rules come from two runs?
+
+This is needed before a run writes such a file, so before the first full run with an LLM.
+
+[A run uses only its own rules](decisions.md#a-run-uses-only-its-own-rules), and `vb generate` refuses rules that come from no run. But it accepts a file in which one rule has the origin `search:run-1` and another `llm:run-2`. The reviewer of `stored-proofs` tried this. The decided format has an example with both a search and an LLM run in one file. Those two have the same name there, `2026-12-30-1`, so they are one run.
+
+- **a) Refuse it, wherever rules of a run are written or used: more than one name of a run is an error. Recommended.** `search` and `llm` of the same run stay allowed. `--allow-hand-written` changes nothing about this.
+- **b) `vb generate` accepts it, and the generated code names all runs.**
+- **c) Only the harness takes care of it,** when it writes the file.
+
+### Q222. How does a caller copy a large structure to the stack?
+
+The rest of `large-structures` waits for this, probably from about 11:00 on 30 December.
+
+[You decided](decisions.md#large-structures-passed-by-value) that Clang passes a structure of more than 64 bytes with LLVM's `byval`. Then our compiler must copy the part that goes on the stack. Of our ISAs, only ARM can pass such a structure directly, so only ARM is affected today. (Read in `isa-spec` by the author of the unit. The coordinator checked the facts about LLVM below.)
+
+- **a) Call `memcpy`. Recommended.** Our compilers already do that for LLVM's other large copies. The code stays short, however large the structure is. Short copies, up to LLVM's own limit of 8 stores, or 4 with `-Os`, use single loads and stores. So a structure of 65 to about 128 bytes costs a call that it doesn't cost today. If an ABI has fewer than 3 registers for arguments, `memcpy` can't be called at that moment, and the copy uses single loads and stores.
+- **b) Always single loads and stores.** There is never a call, but 128 KB need about 65,000 instructions for each call. Compiling such a function took 98 seconds and 679 MB, and 8 seconds for 32 KB (measured by the author on 30 December). So the time grows faster than the size, which this unit should avoid.
+- **c) A loop in the program,** as LLVM's own ARM compiler does for larger structures. It needs no call, and the code is short. But this is the most new C++ code, and it would need new blocks and instructions after instruction selection, on every ISA.
+
+The next one is Q223.
