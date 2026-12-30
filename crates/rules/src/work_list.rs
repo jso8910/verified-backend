@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::{
     Action, Node, Rule, RuleSet,
-    check::unusable,
+    check::{unequal_inputs, unusable},
     compiler::{Answer, Compiler, Free, Register, Stage, Tree, Undecided},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
@@ -955,16 +955,21 @@ impl WorkList {
         let forms = model.syntax.forms.iter().enumerate();
         let instructions = forms.filter_map(|(index, form)| {
             let reason = unusable(model, index);
+            let pairs = form.distinct.iter();
+            let mut care = pairs.filter_map(|pair| unequal_inputs(model, index, *pair));
+            let mut care = Vec::from_iter(care.next());
             let cases = form.encoding.undefined.iter().map(|case| &*case.reason);
             let cases: Vec<_> = cases.collect();
-            let care = format!(
-                "the manual does not define it if {}",
-                cases.join(", or if ")
-            );
+            if !cases.is_empty() {
+                care.push(format!(
+                    "the manual does not define it if {}",
+                    cases.join(", or if ")
+                ));
+            }
             Some(Instruction {
                 name: form.form.name.clone(),
                 is_usable: reason.is_none(),
-                reason: reason.or((!cases.is_empty()).then_some(care))?,
+                reason: reason.or((!care.is_empty()).then(|| care.join(". Also, ")))?,
             })
         });
         Ok(Self {
@@ -1189,7 +1194,11 @@ mod tests {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let text = include_str!("../../../tests/unproved-rules/toymin.rules");
-        let rules = RuleSet::parse(&model, text).unwrap();
+        let mut rules = RuleSet::parse(&model, text).unwrap();
+        for rule in &mut rules.rules {
+            // All of them write it once, if at all.
+            rule.moves_sp = Some(true);
+        }
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();

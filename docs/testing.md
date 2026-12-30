@@ -55,7 +55,7 @@ A test is only useful if the expected result does not come from the code that it
 
 The hand-written rules for OpenRISC cover all special integer operations, and those for Lanai cover counting ones and zeros. The other ISAs have none, so their tests run LLVM's code for these.
 
-They run in the [simulator](simulator.md). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
+They run in the [simulator](simulator.md), always [with interrupts](simulator.md#interrupts). RV32IM, OpenRISC and ARM programs also run in QEMU, which knows these ISAs from its own source.
 
 ### Rules in generated C++
 
@@ -68,7 +68,7 @@ These rules are not proved, and exist only for these tests. `scripts/e2e.sh toys
 
 ### Lanai programs from another backend
 
-QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
+QEMU does not know Lanai. Clang has a backend for it by Google, which does not use our specification. The check `installed_clang` of `scripts/e2e.sh lanai mc` compiles the same programs with it, and runs them in our simulator, without [interrupts](simulator.md#interrupts): at the end of a function, Google's code reads below the stack pointer. If one goes wrong, the specification, the simulator or Google's backend has a mistake. It needs a Clang with the target `lanai` in the `PATH`, such as the one of Arch Linux.
 
 - **It is no check of single instructions.** It prints the forms that ran and those that did not. In the original run, 89 of 243 forms ran.
 - **Undefined shifts.** When compiling 64-bit shifts, Google's backend can emit shifts by amounts that the manual leaves undefined, and then leave the result unused. The simulator stops at such a shift. This check then runs the program again, with a copy of the specification in which the shift writes `0x5badf00d`. It prints how many programs need this. In the original run, 36 of 176 needed it.

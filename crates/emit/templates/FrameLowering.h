@@ -30,7 +30,9 @@ protected:
 public:
   explicit @ID@FrameLowering(const @ID@Subtarget &STI)
       : TargetFrameLowering(StackGrowsDown, Align(@ID@::StackAlignment),
-                            /*LocalAreaOffset=*/-@ID@::PushedBytes),
+                            /*LocalAreaOffset=*/-@ID@::PushedBytes,
+                            // Also in functions that call nothing.
+                            /*TransAl=*/Align(@ID@::StackAlignment)),
         STI(STI) {}
 
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;

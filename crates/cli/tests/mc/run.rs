@@ -99,13 +99,24 @@ pub fn call(program: &Program, caller: &mut Caller, function: &str, arguments: &
     }
 }
 
-/// Calls a function that only returns.
-pub fn check(model: &TargetModel, tools: &Tools) {
+/// How many instructions a function without arguments takes.
+pub fn steps_of(program: &Program, function: &str) -> u64 {
+    let address = program.symbol(function).expect("is in the program");
+    let call = program
+        .caller()
+        .with_interrupts()
+        .call(address, &[], 1_000_000);
+    call.unwrap_or_else(|failure| panic!("{function}: {failure}"))
+        .steps
+}
+
+/// Calls a function that only returns, and says how many instructions that takes.
+pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
     let text = return_mir(model);
     let source = format!("---\nname: nothing\nbody: |\n  bb.0:\n    {text}\n...\n");
     let pass = format!("-start-before={}-asm-printer", model.names.triple);
     let program = compile(model, tools, "run.mir", &source, &[&pass], &[]);
-    call(&program, &mut program.caller(), "nothing", &[]);
+    steps_of(&program, "nothing")
 }
 
 /// Runs `work` for each item on a few threads, and returns the results in order.
@@ -208,6 +219,8 @@ pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+const MAX_STEPS: u64 = 500_000_000;
+
 /// Runs programs of the target.
 enum Machine {
     Simulator,
@@ -265,10 +278,17 @@ impl Machine {
         library
     }
 
-    fn run(&self, tools: &Tools, program: &Path) -> Result<Exit, String> {
+    /// Only the simulator can act like interrupts.
+    fn run(&self, tools: &Tools, program: &Path, interrupts: bool) -> Result<Exit, String> {
         match self {
             Self::Simulator => {
-                let run = |simulator| load(simulator, program).run(500_000_000);
+                let run = |simulator| {
+                    let program = load(simulator, program);
+                    match interrupts {
+                        true => program.run_with_interrupts(MAX_STEPS),
+                        false => program.run(MAX_STEPS),
+                    }
+                };
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
                         if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
@@ -331,25 +351,37 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
             // Both kinds have a `crc32`, and they run at the same time.
             let name = format!("{kind}-{}", test.name);
             let program = link(tools, &name, objects, &library, &[]);
-            let exit = machine.run(tools, &program)?;
-            if exit.status != 0 {
-                return Err(format!("exit status {}", exit.status));
-            }
-            let texts =
-                [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
-            let mut lines = texts[0].lines().zip(texts[1].lines());
-            match exit.output == test.expected {
-                true => {
-                    let elf = ElfFile::read(&program);
-                    let executed = exit.executed.iter();
-                    let ran = executed.filter_map(|address| {
-                        let bytes = &elf.text[(address - elf.text_address) as usize..];
-                        Some(decode(model, bytes)?.0.form)
-                    });
-                    forms.lock().unwrap().extend(ran);
-                    Ok((exit.steps, elf.text.len(), exit.cycles))
+            let run = |interrupts| {
+                let exit = machine.run(tools, &program, interrupts)?;
+                if exit.status != 0 {
+                    return Err(format!("exit status {}", exit.status));
                 }
-                false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+                let texts =
+                    [&exit.output, &test.expected].map(|output| String::from_utf8_lossy(output));
+                let mut lines = texts[0].lines().zip(texts[1].lines());
+                match exit.output == test.expected {
+                    true => {
+                        let elf = ElfFile::read(&program);
+                        let executed = exit.executed.iter();
+                        let ran = executed.filter_map(|address| {
+                            let bytes = &elf.text[(address - elf.text_address) as usize..];
+                            Some(decode(model, bytes)?.0.form)
+                        });
+                        forms.lock().unwrap().extend(ran);
+                        Ok((exit.steps, elf.text.len(), exit.cycles))
+                    }
+                    false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
+                }
+            };
+            // Google's compiler for Lanai reads below the stack pointer at the end of a
+            // function, which only our own compilers must not do.
+            let interrupts = tools.installed_clang.is_none();
+            match (run(interrupts), &machine) {
+                (Err(error), Machine::Simulator) if interrupts => Err(match run(false) {
+                    Ok(_) => format!("only with interrupts: {error}"),
+                    Err(same) => format!("{error}\n  without interrupts: {same}"),
+                }),
+                (result, _) => result,
             }
         });
         if let Machine::Simulator = machine {

@@ -110,7 +110,7 @@ So even after a run without a missed mistake, the prover is well tested, and not
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
 
 - A register that never changes, such as RISC-V's `x0`, has the value that the ABI states.
-- LLVM gives each operand a register of its class, and different registers where the rule or the ISA asks for it.
+- LLVM gives each operand a register of its class that holds the right value, and different registers where the rule or the ISA asks for it. A register that the rule names itself stays that one.
 - A rule is used only if its pattern matches, its condition holds and its numbers fit. C++ decides this with its own copy of the calculation.
 - C++ also uses rules for swapped operands of operations that commute, for swapped and opposite comparisons, and for an address without an offset. A test proves once for all ISAs that these are equal. That C++ uses them correctly is only tested.
 - If the ISA needs aligned accesses, the legalizer splits all others before a rule applies.
@@ -123,9 +123,14 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - A word that the compiler places near the code is in reach, aligned, and holds its value.
 - A program never does what LLVM's documentation calls undefined.
 
-**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
+**The world of a proof is simple.** It has one processor core, and memory that only the program changes. There are no interrupts, except that the stack pointer must be safe [between two instructions of a rule](prover.md#the-stack-pointer-between-two-instructions). There are no other threads, no memory protection and no code that changes itself. Time, energy and what an attacker could learn from them play no role.
 
-**The check of the stack pointer** (decided, not built) will assume that the first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
+**The check of the stack pointer** assumes more:
+
+- The first and the last value of a rule are less than 2 GB apart. [Why](decisions.md#the-stack-pointer-inside-a-rule).
+- Both are aligned to the number of the ABI. The compiler keeps this in every function. The simulator [checks it after every instruction](simulator.md#the-stack-pointer) in the tests. Hand-written assembly must keep the stack pointer aligned too, also between two instructions.
+- On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
+- There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance. This is tested and not proved: the simulator refuses a change from one unaligned value to another, but accepts one between an aligned and an unaligned value from every instruction, also where it is wrong.
 
 ### Why proved rules also work together
 
@@ -136,7 +141,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 **It also needs that every use of one value in a rule sees the same number.** The compiler must guarantee this, also where LLVM does not:
 
 - *Undefined values:* LLVM lets each use read something else, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
-- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once [is calculated once](instruction-selection.md#one-value-one-calculation).
+- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once, or once if the pattern has a `select`, [is calculated once](instruction-selection.md#one-value-one-calculation).
 - *LLVM's own steps:* LLVM may calculate an undefined operation again for each of its uses. This is right as long as everything that is calculated from it counts as undefined too, except in a `select` that does not choose it, in a PHI, and after `freeze`. So LLVM must put a `freeze` before it turns a `select` into `and` and `or`, and may move a `freeze` only over operations that cannot make an undefined value.
 
 **And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
@@ -172,20 +177,11 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
-- **The prover can prove a wrong rule** (found by a review on 29 December 2026, not corrected yet). It needs three things together: the pattern reads a fixed register that the rule writes, such as `sp`, one instruction changes a value in place and puts it there (`rd=$t -> sp`), and this instruction does something else if two of its registers are the same than if only their values are. The example uses a toy ISA that was changed for it. No hand-written rule has this form.
-- **There is a second way to prove a wrong rule** (found on 29 December 2026 during the correction of the first one). One instruction puts a changed value in a fixed register, and also reads this register, such as `ADD rd=$a -> r5 ra=r5 rb=$b`. [Such rules will be refused](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it), which is not built yet. The example uses the same changed toy ISA. No hand-written rule has this form.
-- **There is a third way** (found on the same day by the review of the first correction). An instruction changes a fixed register in place and puts the result somewhere else, such as `ADD rd=r5 -> $u ra=$b rb=$b`. The compiler copies `r5` before, and may then use `r5` for `$b`. The proof leaves this case out. It matters only if the instruction treats the register `r5` in a special way. The example uses a changed toy ISA, and no hand-written rule has this form.
-- **There is a fourth way** (found on the same day by a new test that tries every choice of registers on a very small ISA). One instruction reads the same value twice, and does something else if both operands are one register. The proof assumes that they always are, but LLVM can give them two registers with the same value. [The correction](decisions.md#an-instruction-that-reads-the-same-value-twice) is not built yet. No instruction of our eight ISAs that a rule can use does this.
-- **Proved rules can give wrong programs in five more cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected on main yet. Two of them are shown by compiled programs with wrong results, at `-O0` and `-O2` (29 December 2026), with rules written for this test. None of our hand-written rules is known to do this.
-  - a branch rule with `pool(...)`
-  - two branch rules with several comparisons that wrongly count as opposites (shown on toyshort)
-  - a pattern with more than 32 nodes
-  - a `rewrite` of a `select`, if another rule covers an operand that is not chosen together with the operation around it, and this operand is undefined ([decision](decisions.md#one-value-one-calculation)) (shown on toyshort and RV32IM)
-  - a `rewrite` whose replacement names a fixed register that can change, or the PC
-- **A sixth case** (shown on 29 December 2026 on ARM): after registers are allocated, two registers of a rule that share an operand of a pseudo-instruction are checked as if they were different. For a frame of 40,000 bytes, a proved rule that exists only for this test overwrites the stack pointer before it reads it. Another one gives an instruction with two equal registers that must differ. An object file is refused with an error then, but assembly text is written without one. It is not corrected on main yet.
-- On a new ISA, two more could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
+- **A proved rule can give a wrong program in one known case:** its instructions stay together as one pseudo-instruction, its result is a fixed register that the last instruction changes, such as `rd=$t -> r4`, and the same instruction reads an operand of the pattern. LLVM is not told that this register is overwritten early, so it can choose the same one for that operand. The compiler uses such rules only for copies, and only without a cheaper one. Found by reading on 30 December 2026. No program shows it yet, and none of our hand-written rules is like this.
+- **What the prover assumes about registers has no independent check yet.** Until 30 December 2026, it could prove a wrong rule in five ways: four because it counted a value as in a register where it need not be, and one because a condition for the stack pointer was missing. Reviews and a new test found them, and all are corrected. [A test that tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) is not finished, and the random tester still keeps each value in one register for the whole rule.
+- On a new ISA, two things could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
+- [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
 - LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
-- A rule can move the stack pointer in several steps if the compiler puts its result `$dst` there. In between, it can be above data that is still in use, and an interrupt could overwrite this data. The prover refuses such steps only if the rule names the stack pointer. [An exact check](decisions.md#the-stack-pointer-inside-a-rule) is decided and not built.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
 - Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.

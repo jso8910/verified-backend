@@ -1,4 +1,4 @@
-> **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. The rules: [The ISA that nobody used](../decisions.md#the-isa-that-nobody-used) in docs/decisions.md of verified-backend.
+> **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. The rules: "The ISA that nobody used" in docs/decisions.md of verified-backend.
 
 # Details of the exceptions
 

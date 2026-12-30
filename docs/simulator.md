@@ -11,6 +11,7 @@ let simulator = sim::Simulator::new(&machine, &abi)?;
 let program = simulator.load(&elf_bytes)?;
 let exit = program.run(max_steps)?;
 let call = program.call("add", &[2, 3], max_steps)?;
+let exit = program.run_with_interrupts(max_steps)?;
 ```
 
 ## How it works
@@ -20,6 +21,22 @@ let call = program.call("add", &[2, 3], max_steps)?;
 - **`Program::run`** starts at `e_entry` with the stack pointer as after a call, so that the entry point can be a compiled function: at `vb_stack_top`, or below it by the return address if the ABI passes that on the stack. It runs until a 4-byte store to `vb_exit`, a fault, or `max_steps`.
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged. The result lists the address and size of every load and store, in order, so that tests can check `volatile` accesses.
+
+### The stack pointer
+
+After every instruction, the stack pointer must be aligned to the number of the ABI (`stack_alignment`). Anything else is an error, in all three ways to run a program. This also finds a step in between, for example if a large frame is made in two parts.
+
+On an ISA whose calls push the return address, such as Lanai, it can also be exactly the pushed bytes below an aligned address, because every function starts there. But it may never change from one such address to another. So a frame is still an error if its wrong size leads from one unaligned value to another. A change between an aligned and an unaligned value is accepted from every instruction, because the simulator does not know which one makes or removes a frame. A wrong size is then found only if the program fails later, for example because the stack pointer is not the same after a call.
+
+### Interrupts
+
+An interrupt of a real system can come after every instruction, and uses the stack below the stack pointer. A program that keeps data there works in every other test. `run_with_interrupts`, and `caller().with_interrupts()` for single functions, act like that:
+
+- **When:** after every instruction that changes the stack pointer, and at random after 1 to 199 others. The moments are the same in every run.
+- **What:** random bytes overwrite 256 bytes below the stack pointer. If the ABI protects an area there (`call.red_zone`), they come below that area. Only OpenRISC has one, of 128 bytes.
+- **An error** if the stack pointer leaves the stack.
+
+A correct program does exactly the same as without interrupts. The numbers are guesses. All C programs run only this way in the simulator. One that fails runs again without interrupts, and the message says if that works.
 
 ### Devices and stack
 
@@ -47,4 +64,4 @@ The simulator, the evaluator of `isa-spec` and the ISA specification. The genera
 
 ## How to test
 
-`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, and calls that break the ABI. `scripts/sim-fixture.sh` builds the RISC-V program again.
+`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, unaligned stack pointers, and calls that break the ABI. `scripts/sim-fixture.sh` builds the RISC-V program again.

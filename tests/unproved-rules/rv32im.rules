@@ -316,3 +316,29 @@ select index_of_4
   SRLI rd=$far rs1=$b imm=5
   SLLI rd=$outside rs1=$far imm=2
   ADD rd=$dst rs1=$index rs2=$outside
+
+; Uses `$a` and `$b` once, for the test of a value that a `select` does not
+; choose.
+rewrite select_once
+  (select (lts (xor $t 343) 0) $a $b)
+  (add (and $a (shrs $t 31)) (and $b (xor (shrs $t 31) -1)))
+
+; Fits a part of the replacement above. For a shift by 32 or more, the result is
+; undefined, and this one is not 0 where the other rules for `and` give 0.
+select masked_shl
+  (and (shl $b $c) (xor (shrs $t 31) -1))
+  SLL rd=$shifted rs1=$b rs2=$c
+  SRAI rd=$sign rs1=$t imm=31
+  OR rd=$either rs1=$shifted rs2=$sign
+  XOR rd=$kept rs1=$either rs2=$sign
+  SRLI rd=$far rs1=$c imm=5
+  ADD rd=$dst rs1=$kept rs2=$far
+
+; Opposites without any operand besides the label.
+select branch_sp_is_0
+  (branch (eq sp 0) @l)
+  BEQ rs1=sp rs2=zero target=@l
+
+select branch_sp_is_not_0
+  (branch (ne sp 0) @l)
+  BNE rs1=sp rs2=zero target=@l
