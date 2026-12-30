@@ -40,6 +40,13 @@ select shl_by_32_is_undefined
   if c >= 0 && c <= 32
   SLLI rd=$dst ra=$a shamt=c & 31
 
+; proved
+select shl_and_add_of_one_number
+  (add (shl $a #c) #d)
+  if c >= 0 && d - 1000 == 232
+  SLLI rd=$high ra=$a shamt=c & 31
+  ADDI rd=$dst ra=$high imm=d
+
 ; wrong
 select shl_twice_by_32_together
   (shl (shl $a #c) #d)
@@ -232,3 +239,9 @@ select one_constant_far_from_a_number
   (add $a #c)
   if c - 1000 == 234
   ADDI rd=$dst ra=$a imm=c
+
+; proved
+select condition_without_a_value
+  (add $a #c)
+  if ~(1 << c)
+  ADDI rd=$dst ra=$a imm=c & 63
