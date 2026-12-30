@@ -24,6 +24,7 @@ use crate::{
     tools::{
         ElfFile, InstalledClang, Tools, decode, run_limited, set_machine_number, undefined_values,
     },
+    unread::wrong_marks,
 };
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
@@ -137,7 +138,8 @@ const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
 /// Compiles C files with Clang, and returns the errors of those that fail. The
 /// machine code of our own compiler must have no undefined values, because rules
-/// rely on that. An installed Clang has none of our rules.
+/// rely on that, and mark exactly the registers that nobody reads. An installed
+/// Clang has none of our rules.
 fn compile_c(
     tools: &Tools,
     prefix: &str,
@@ -171,17 +173,16 @@ fn compile_c(
             let errors = tools.clang(&arguments, file).errors;
             return Err(format!("{name} {options:?}: {errors}"));
         }
-        let undefined = match tools.installed_clang {
-            Some(_) => vec![],
-            None => undefined_values(&run.errors),
-        };
-        match undefined[..] {
-            [] => {
-                set_machine_number(&object, tools.abi.elf.machine);
-                Ok(object)
+        if tools.installed_clang.is_none() {
+            if let [first, ..] = undefined_values(&run.errors)[..] {
+                return Err(format!("{name} {options:?}: undefined value: {first}"));
             }
-            [first, ..] => Err(format!("{name} {options:?}: undefined value: {first}")),
+            if let [first, ..] = &wrong_marks(&tools.abi, &run.errors)[..] {
+                return Err(format!("{name} {options:?}: {first}"));
+            }
         }
+        set_machine_number(&object, tools.abi.elf.machine);
+        Ok(object)
     })
 }
 
@@ -316,8 +317,8 @@ struct Test {
 }
 
 /// Runs programs in the simulator, and also in QEMU if it has the ISA. Writes
-/// how many instructions each one executes, and its size in bytes, to a file for
-/// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator.
+/// how many instructions each one executes, its size in bytes and its cycles, to a
+/// file for `scripts/compare-quality.sh`. Returns the forms that ran in the simulator.
 fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
     let machines = [
         Some(Machine::Simulator(model)),
@@ -352,15 +353,15 @@ fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[T
                         Some(decode(model, bytes)?.0.form)
                     });
                     forms.lock().unwrap().extend(ran);
-                    Ok((exit.steps, elf.text.len()))
+                    Ok((exit.steps, elf.text.len(), exit.cycles))
                 }
                 false => Err(format!("wrong output: {:?}", lines.find(|(a, b)| a != b))),
             }
         });
         if let Machine::Simulator(_) = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
-                let (steps, size) = result.as_ref().ok()?;
-                Some(format!("{}\t{steps}\t{size}\n", test.name))
+                let (steps, size, cycles) = result.as_ref().ok()?;
+                Some(format!("{}\t{steps}\t{size}\t{cycles}\n", test.name))
             });
             tools.write(&format!("{kind}.quality"), &quality.collect::<String>());
         }
