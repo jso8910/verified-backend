@@ -426,7 +426,7 @@ fn a_long_list_of_replaced_rules_is_refused() {
 }
 
 /// The log keeps what a call says. So a call that is too long must not get there, not
-/// even if nobody can read it.
+/// even if nobody can read it, and also not as the name of a tool.
 #[test]
 fn a_huge_call_leaves_only_a_short_line() {
     let model = model("toymin");
@@ -450,6 +450,7 @@ fn a_huge_call_leaves_only_a_short_line() {
             json!({ "kind": "general", "entry": long, "text": "x" }),
         ),
         ("report_problem", json!([[long]])),
+        (&*long, json!({})),
     ] {
         let before = fs::metadata(log(&folder)).unwrap().len();
         let error = run.call_json("a", tool, &arguments).unwrap_err();
@@ -460,7 +461,7 @@ fn a_huge_call_leaves_only_a_short_line() {
         assert!(fs::metadata(log(&folder)).unwrap().len() < before + 500);
     }
     // Exactly at the limit, somebody reads it.
-    let length = |name: &str| json!({ "entry": name }).to_string().len();
+    let length = |name: &str| "work_list".len() + json!({ "entry": name }).to_string().len();
     let most = settings().call_bytes - length("");
     for (count, is_over) in [(most, false), (most + 1, true)] {
         let arguments = json!({ "entry": "x".repeat(count) });
@@ -494,9 +495,12 @@ fn many_long_submissions_hide_nothing() {
     assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 8));
     assert_eq!(details.attempts.last().unwrap().rules, WRONG);
     assert_eq!(entry(&run, "`and`").attempts_left_out, 0);
+    // One that is too long alone, because JSON needs two characters for each quote.
+    assert_refused(&run, &format!("{WRONG}\n  ; {}", "\"".repeat(60_000)));
     drop(run);
     let details = entry(&resume(model, &folder), "`or`");
-    assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 8));
+    assert_eq!((details.attempts.len(), details.attempts_left_out), (5, 9));
+    assert_eq!(details.attempts.last().unwrap().rules, WRONG);
 }
 
 /// A short call must not get a huge answer, which also goes into the log and to other
@@ -600,7 +604,7 @@ fn no_answer_is_much_longer_than_its_call() {
     for name in ["`copy`", "`xor`", "`add`"] {
         let details = entry(&run, name);
         let attempts = serde_json::to_string(&details.attempts).unwrap();
-        assert!(attempts.chars().count() < settings().attempts_characters + 100);
+        assert!(attempts.chars().count() < settings().shown_characters + 100);
         let rest = EntryDetails {
             attempts: vec![],
             ..details
@@ -616,4 +620,39 @@ fn no_answer_is_much_longer_than_its_call() {
     let changes = json!({ "changes": vec!["sp"; 5_000] });
     sizes("changes", "b", "find_instructions", changes);
     sizes("instructions", "b", "find_instructions", json!({}));
+}
+
+/// The answer shows the new versions, which can be much longer than their names.
+#[test]
+fn many_outdated_rules_get_a_short_answer() {
+    let model = model("toymin");
+    let folder = folder("many-outdated");
+    let run = start_alone(model, &folder);
+    let comment = "x".repeat(6_000);
+    let rule = |index: usize| {
+        let text = ADD.replace("select add", &format!("select long{index}"));
+        text.replacen('\n', &format!("\n  ; {comment}\n"), 1)
+    };
+    let mut outdated = vec![];
+    for first in (0..40).step_by(10) {
+        let texts: Vec<_> = (first..first + 10).map(rule).collect();
+        let texts: Vec<_> = texts.iter().map(|text| &**text).collect();
+        let added = add(&run, "a", &texts);
+        outdated.extend((first..first + 10).map(|index| RuleId {
+            name: format!("long{index}"),
+            number: added.number.unwrap() + 1,
+        }));
+    }
+    let twice = [&outdated[..], &outdated].concat();
+    for ids in [outdated, twice] {
+        let ids: Vec<_> = ids.iter().collect();
+        let refused = replace(&run, "a", &ids, &[SUB]).refused;
+        assert_eq!(refused.len(), 40);
+        for (index, text) in refused.iter().enumerate() {
+            assert!(text.starts_with(&format!("the rule `long{index}` has changed")));
+        }
+        let shown = refused.iter().filter(|text| text.contains(&comment));
+        assert_eq!(shown.count(), 16);
+        assert!(refused.concat().len() < 110_000);
+    }
 }

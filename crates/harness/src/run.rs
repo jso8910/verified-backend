@@ -16,6 +16,7 @@ use rules::{
     test::{About, Failure},
     work_list::{NoList, Section, State as EntryState, WorkList},
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
@@ -55,10 +56,11 @@ pub struct Settings {
     pub stack_pointer_limit: Duration,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
-    /// How long all arguments of one call can be together, as JSON.
+    /// How long all arguments of one call can be together, as JSON, with the name of the tool.
     pub call_bytes: usize,
-    /// How long the earlier submissions can be that `work_list` shows for an entry.
-    pub attempts_characters: usize,
+    /// How long the earlier submissions can be that `work_list` shows for an entry, and
+    /// the new versions of rules that a refusal shows.
+    pub shown_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
@@ -75,7 +77,7 @@ impl Settings {
             stack_pointer_limit: STACK_POINTER_LIMIT,
             full_matches: 20,
             call_bytes: 128 << 10,
-            attempts_characters: 100_000,
+            shown_characters: 100_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
             report_characters: 10_000,
@@ -317,11 +319,11 @@ impl<'m> Run<'m> {
 
     /// Answers a call in JSON. The error is for the agent, too.
     pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
-        let length = arguments.to_string().len();
+        let length = tool.len() + arguments.to_string().len();
         let most = self.settings.call_bytes;
         if length > most {
             let error = format!(
-                "the arguments of this call have {length} bytes, and at most {most} are allowed. \
+                "the arguments of this call have {length} bytes with the name of the tool, and at most {most} are allowed. \
                  Nothing was read"
             );
             // Nobody knows whether this is the name of a tool, so it can be long, too.
@@ -625,12 +627,14 @@ impl<'m> Run<'m> {
             let submissions = state.history.submissions.values();
             let attempts = submissions.filter(|submission| submission.entries.contains(&name));
             let all: Vec<_> = attempts.map(Submission::show).collect();
-            let attempts = newest(&all, self.settings.attempts_characters);
+            let count = all.len();
+            let mut attempts = fitting(all.into_iter().rev(), self.settings.shown_characters);
+            attempts.reverse();
             return Ok(Answer::Entry(Box::new(EntryDetails {
                 entry: entry.clone(),
                 rules: rules.map(current).collect(),
-                attempts_left_out: all.len() - attempts.len(),
-                attempts: attempts.to_vec(),
+                attempts_left_out: count - attempts.len(),
+                attempts,
             })));
         }
         let entries = entries.filter(|entry| arguments.section.is_none_or(|s| s == entry.section));
@@ -833,15 +837,29 @@ impl<'m> Run<'m> {
                 entries.any(|entry| own.contains(&entry.name))
             };
             let mut named = BTreeSet::new();
+            let changed = rules.views().filter(|view| {
+                let is_old = |id: &RuleId| id.name == view.rule.name && id.number != view.number;
+                replaced.iter().any(is_old)
+            });
+            let shown = fitting(
+                changed.map(|view| view.text),
+                self.settings.shown_characters,
+            );
             let reasons = replaced.iter().filter_map(|id| {
                 let Some(view) = rules.views().find(|view| view.rule.name == id.name) else {
                     let text = format!("there is no rule named `{}`", id.name);
                     return Some((Reason::NoSuchRule, &id.name, text));
                 };
                 if view.number != id.number {
+                    let now = match shown.contains(&view.text) {
+                        true => format!(":\n{}", view.text),
+                        false => ". Its text would make this answer too long. `work_list` shows \
+                                  it for its entry"
+                            .into(),
+                    };
                     let text = format!(
-                        "the rule `{}` has changed. It has the number {} now:\n{}",
-                        id.name, view.number, view.text
+                        "the rule `{}` has changed. It has the number {} now{now}",
+                        id.name, view.number
                     );
                     return Some((Reason::Outdated, &id.name, text));
                 }
@@ -1284,16 +1302,21 @@ impl History {
     }
 }
 
-/// The newest attempts that have at most this many characters together, as JSON.
-fn newest(attempts: &[Attempt], most: usize) -> &[Attempt] {
+/// The first of these that have at most this many characters together, as JSON. One that
+/// is too long alone is left out, so that it does not hide the others.
+fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
     let mut left = most;
-    let fits = attempts.iter().rev().take_while(|attempt| {
-        let text = serde_json::to_string(attempt).expect("the log could write it");
-        let rest = left.checked_sub(text.chars().count());
+    let all = all.map(|one| {
+        let text = serde_json::to_string(&one).expect("the log could write it");
+        (one, text.chars().count())
+    });
+    let possible = all.filter(|(_, length)| *length <= most);
+    let fits = possible.take_while(|(_, length)| {
+        let rest = left.checked_sub(*length);
         left = rest.unwrap_or(0);
         rest.is_some()
     });
-    &attempts[attempts.len() - fits.count()..]
+    fits.map(|(one, _)| one).collect()
 }
 
 impl Submission {

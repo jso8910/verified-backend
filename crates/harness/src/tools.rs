@@ -304,9 +304,9 @@ pub struct EntryDetails {
     pub entry: Entry,
     /// The current rules for it.
     pub rules: Vec<CurrentRule>,
-    /// The newest submissions for it, of all agents.
+    /// The newest submissions for it, of all agents. One that is very long is left out.
     pub attempts: Vec<Attempt>,
-    /// How many older ones are not shown, because the answer would be too long.
+    /// How many are not shown, because the answer would be too long.
     pub attempts_left_out: usize,
 }
 
