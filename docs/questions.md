@@ -262,4 +262,14 @@ If nothing changed that a proof depends on, a rule can't be `wrong` once and `pr
 - **a) 5 seconds. Recommended.** The test takes 4 seconds longer. The first way must run out of time in this test, so the time is always used up.
 - **b) Keep 1 second,** and repeat the test when it fails.
 
-The next one is Q216.
+### Q216. May a rule use the register with the return address for a value in between?
+
+Nothing waits for this. No hand-written rule does it, but an LLM could submit one.
+
+An example is a rule for toyshort that puts `$a` into `lr`, reads it from there, and goes on. The rule check and `vb generate` accept it, because a call may change this register anyway. But a compiler with such a rule stops at every function where another instruction reads this register: "an instruction reads R_LR, which other instructions can change before". So no program becomes wrong, but some don't compile. The reviewer of [#48](https://github.com/jso8910/verified-backend/pull/48) saw it for `__adddf3`, the addition of two `double`. The coordinator read the code that checks this, but did not repeat the test.
+
+- **a) The rule check refuses such a rule, with the reason. Recommended.** The LLM hears it at once, and one bad rule can't stop programs that don't even use it.
+- **b) The compiler saves the return address in functions that use such a rule,** and checks only these. Then the rule works, but these functions need more stack and time. This is only useful for an ISA with very few registers.
+- **c) Leave it.** It is safe, but the error comes only when somebody compiles a program.
+
+The next one is Q217.
