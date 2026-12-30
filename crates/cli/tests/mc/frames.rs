@@ -1113,7 +1113,7 @@ fn check_steps_of(
         let name = format!("{kind}-{}{level}.ll", rule.name);
         let arguments = [level, "-verify-machineinstrs", option];
         let program = compile(tools, &name, source, &arguments, &[]);
-        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        let object = ElfFile::read(&tools.path(&format!("{name}.o"))).unwrap();
         let uses = rule_files::count_uses(model, rule, constants, &object.text);
         (program, uses)
     };
@@ -1585,7 +1585,7 @@ fn check_delay_slots(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     let [filled, unfilled] = [filler, format!("{}-asm-printer", model.names.triple)].map(|pass| {
         let start = format!("-start-before={pass}");
         let program = compile(tools, "slots.s.mir", &run.output, &[&start], &[]);
-        let object = ElfFile::read(&tools.path("slots.s.mir.o"));
+        let object = ElfFile::read(&tools.path("slots.s.mir.o")).unwrap();
         used.push(check_slots(model, &object.text));
         let mut rng = StdRng::seed_from_u64(1);
         tester.compare(&mut rng, &program, &functions)

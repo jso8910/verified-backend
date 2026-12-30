@@ -674,7 +674,7 @@ fn count_preferred(
         let program = run::compile(tools, &name, &source, &arguments, library);
         let found = run::call(&program, &mut program.caller(), "sum", &[24]);
         assert_eq!(found[0], 24 + 1000, "{arguments:?}");
-        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        let object = ElfFile::read(&tools.path(&format!("{name}.o"))).unwrap();
         rules::count_uses(model, rule, constants, &object.text)
     };
     compile("-O2", &[option]);

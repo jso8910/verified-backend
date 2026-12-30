@@ -7,12 +7,11 @@ use std::{
 
 use isa_spec::machine::Endianness;
 use model::TargetModel;
+use programs::{c_files, entries, host_output, in_parallel, stem};
 
 use crate::{
     benchmark,
-    run::{
-        Test, USUAL_STEPS, c_files, compile_file, entries, host_output, in_parallel, run_all, stem,
-    },
+    run::{Test, USUAL_STEPS, compile_file, run_all},
     tools::{Excuse, Tools},
 };
 
@@ -492,7 +491,7 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
     let mut programs = vec![];
     for (folder, prefix) in [("", ""), ("ieee", "ieee-"), ("builtins", "builtins-")] {
         let folder = root.join(folder);
-        for file in c_files(&folder) {
+        for file in c_files(&folder).unwrap() {
             let mut options: Vec<_> = common.map(String::from).to_vec();
             options.extend(torture_options(&file));
             let name = stem(&file).to_owned();
@@ -536,10 +535,10 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     let bench = repository("tacle-bench").join("bench");
     // Those in `parallel` are made of several tasks.
     let folders =
-        ["app", "kernel", "sequential", "test"].map(|folder| entries(&bench.join(folder)));
+        ["app", "kernel", "sequential", "test"].map(|folder| entries(&bench.join(folder)).unwrap());
     let programs = folders.concat().into_iter().map(|folder| {
         let name = folder.file_name().unwrap().to_str().unwrap();
-        let mut files = c_files(&folder);
+        let mut files = c_files(&folder).unwrap();
         let result = own.join(format!("{name}_result.c"));
         let mut options = vec![];
         let prints_result = result.exists();

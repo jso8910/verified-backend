@@ -263,7 +263,7 @@ fn check_instructions(isa: &str, tools: &Tools) {
         ],
         _ => return,
     };
-    let program = Path::new(run::PROGRAMS).join("operations.c");
+    let program = Path::new(programs::PROGRAMS).join("operations.c");
     let options = ["-std=gnu17", "-ffreestanding", "-O2", "-S", "-o", "-"];
     let run = tools.clang(&options, &program);
     run.succeeded();
