@@ -45,7 +45,11 @@ The [comparison with QEMU](https://github.com/jso8910/isa-spec/blob/main/docs/ev
 
 #### Lanai forms that are not checked independently
 
-The programs from Google's backend never run these 154 of the 243 forms. An agent that did not write the specification compares them with the manual again. **This is not done yet.**
+The programs from Google's backend never run these 154 of the 243 forms. On 29 December 2026, a model that did not write the specification compared them with the manual again (Gemini, through `agy`). It got only the manual and the definitions, without their comments, and **found no new mistake.**
+
+- Five mistakes were hidden in its copy as a test. It found all five, and named the right forms.
+- Three more differences are choices that are documented: unaligned addresses are not masked, because the ISA has strict alignment, and two kinds of loads and stores that update their base are forbidden, because the manual leaves open which value counts.
+- It is still a reader and not a test, and it did not see the shared code that evaluates the definitions.
 
 **The other 89 are not all checked in full.** A form that ran is only checked as far as the program uses its results. For example, a wrong carry flag of `SHS_RI` or `SHAS_RI` is not noticed.
 
@@ -101,10 +105,6 @@ The random tester and the evaluator of `isa-spec` are not on this list. A mistak
 
 So even after a run without a missed mistake, the prover is well tested, and not certain to be right.
 
-**Known gap: undefined values.** A proof assumes that a value of the pattern is the same in every instruction of the rule. LLVM's `undef` can differ at each use, so a proved rule that uses such a value twice can give a wrong program. `freeze` is wrong for the same reason. Six cases are known, and all start as the operation `G_IMPLICIT_DEF`. No C program with a wrong result is known, but nobody has searched for one. LLVM has [the same bug](https://github.com/llvm/llvm-project/issues/60429). [The fix](decisions.md#undefined-values) is decided and not built.
-
-**Known gap: a rewrite that uses an operand twice.** The proof gives the operand one value. But the compiler puts its operation into both places, and each can then use another rule. If the operation has no defined result, such as a shift that goes too far, two proved rules can give two numbers there. This only matters if the pattern has a defined result anyway, as with `select`. Three proved rules for RV32IM gave a wrong program this way (29 December 2026). None of the hand-written rules is affected. [The fix](decisions.md#one-value-one-calculation) is decided and not built.
-
 ## 3. What a proof assumes about the compiler
 
 The prover assumes these facts. Generated C++, LLVM or the linker must make them true, and they are only tested:
@@ -133,7 +133,18 @@ Each proof is about one rule alone. Why is a whole function right then?
 
 **The argument.** A proof covers every state before the rule in which the behavior of the pattern is defined: all values in registers and flags, and all memory. A correct program never reaches another state. The proof shows that the rule gives the right result, and that nothing else changes that LLVM may rely on. So the state after one rule is always a state that the proof of the next one covers. Step by step, the instructions do what LLVM's operations do. This holds for any number of rules in any order, and no proof about pairs of rules is needed.
 
-**The argument has two holes today:** it needs that a value stays the same until its last use. LLVM does not promise this for [undefined values](#2-the-prover), so it does not hold for a rule that uses such a value twice. [The fix](decisions.md#undefined-values) is decided and not built. The gap with [a rewrite that uses an operand twice](#2-the-prover) is a second one.
+**It also needs that every use of one value in a rule sees the same number.** The compiler must guarantee this, also where LLVM does not:
+
+- *Undefined values:* LLVM lets each use read something else, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
+- *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once [is calculated once](instruction-selection.md#one-value-one-calculation).
+- *LLVM's own steps:* LLVM may calculate an undefined operation again for each of its uses. This is right as long as everything that is calculated from it counts as undefined too, except in a `select` that does not choose it, in a PHI, and after `freeze`. So LLVM must put a `freeze` before it turns a `select` into `and` and `or`, and may move a `freeze` only over operations that cannot make an undefined value.
+
+**And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
+
+**Nobody has read all of LLVM's code for this,** so other places could rely on more than our proofs promise:
+
+- *Read:* the files for combining and legalizing in LLVM 23.1.7 have about 28,000 lines. We only searched them for `select`, `freeze`, shifts by a variable amount and calculated addresses, and read what we found. Nobody read the passes that change LLVM's IR before that with `-O2`.
+- *Tested:* 21,600 calls of random functions with 57 rules that give odd numbers for undefined operations had no wrong result. This ran only on RV32IM. The functions had no vectors, division, floating point, fixed point, saturating shifts, or unusual widths such as 24 and 48 bits, except stores of 24 bits.
 
 **It needs one thing:** each rule must run as it was proved. Four causes can break that:
 
@@ -144,7 +155,7 @@ Each proof is about one rule alone. Why is a whole function right then?
 | **c. LLVM is told the wrong side effects** | They come from the ISA specification, through the target model. The proof shows that no instruction writes another register than those in the model. | The Rust code that writes them down for LLVM. The placeholders for stack accesses and for moving SP in `Target.td` are written by hand. | Yes, for flags and registers after registers are allocated, because the check does not use what LLVM was told. No before that. |
 | **d. A mistake in the C++ code that applies the rules** | Tests, and the random mixes that are planned | `Rules.cpp`: matching, conditions, and calculated numbers | Only if it leads to a wrong register. A rule used in the wrong place, or with a wrong constant, looks fine to it. |
 
-**For rules that do not stay together, we trust LLVM's register allocation.** Between their instructions, LLVM can put others, also from other rules. Their values are in virtual registers, and LLVM tracks each one until it has a real register, except undefined ones. They cannot pass flags or fixed registers from one instruction to the next: `check.rs` refuses a rule that reads a register without a known value, and `Sequence::passes_value` turns every rule that does pass one into a single instruction. LLVM also keeps the order of loads and stores that could touch the same memory. It knows from the ISA specification which instructions access memory. Which memory it is comes from its own description of the access, and `Rules.cpp` passes that on. No rule can take a load into a calculation: the compiler uses rules for loads and stores only for the access itself.
+**For rules that do not stay together, we trust LLVM's register allocation.** Between their instructions, LLVM can put others, also from other rules. Their values are in virtual registers, and LLVM tracks each one until it has a real register. They cannot pass flags or fixed registers from one instruction to the next: `check.rs` refuses a rule that reads a register without a known value, and `Sequence::passes_value` turns every rule that does pass one into a single instruction. LLVM also keeps the order of loads and stores that could touch the same memory. It knows from the ISA specification which instructions access memory. Which memory it is comes from its own description of the access, and `Rules.cpp` passes that on. No rule can take a load into a calculation: the compiler uses rules for loads and stores only for the access itself.
 
 **LLVM can also run an instruction where the program would not,** for example before a loop that never runs. Then the behavior of the pattern may be undefined, and the proof says nothing. This concerns only divisions and addresses that are not aligned. If just the *result* of the pattern is undefined, as for a shift by 32, the proof still shows that nothing else changes. This is about undefined results that the rule itself makes, and not about inputs that are undefined already. Of a `select`, only the condition and the chosen value must be defined. Two things make undefined behavior harmless there. If the manual leaves a case of an instruction undefined, LLVM is told that the instruction has side effects, and leaves it in its place. All other instructions only write registers that LLVM knows about, whatever the values are, and nobody uses their result. LLVM itself decides when it may move a load. Tests in `crates/emit` check that LLVM gets these marks.
 
@@ -162,6 +173,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 ## 5. Known gaps today
 
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.
+- LLVM's combining and legalizing could rely on more than a proof promises for undefined operands. [Only a search](#3-what-a-proof-assumes-about-the-compiler) looked for such places.
 - Generated targets still accept rules without a proof, with an option for tests.
 - Proofs are not stored yet. Later, each has a hash of what it depends on, and runs again if that changes.
 - Random inputs test the prover least where a mistake is most likely: at narrow conditions, and next to undefined results. [Better inputs](decisions.md#random-inputs-for-narrow-conditions) are decided and not built.

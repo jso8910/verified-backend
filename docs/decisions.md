@@ -99,6 +99,17 @@ Approved on 29 December 2026:
 - **`G_CLMUL`, `G_ABDS` and `G_ABDU` stay,** although LLVM's own code never makes them from a program. The documentation says so, and a work list never asks for them. A `rewrite` or `combine` rule could make them later.
 - **`bfxu` and `bfxs` outside their range have an undefined result,** not undefined behavior.
 
+### Operations that one instruction can do
+
+Decided on 29 December 2026. Being built. The tool compares every instruction with every operation, and proves the matches.
+
+- **It searches only when asked,** because this takes time. `vb find-operations ISA --seconds LIMIT` prints the matches as rules, and `vb work-list ISA FILE --seconds LIMIT` searches first. `LIMIT` is the time for each proof. A run of the harness searches once at its start, and uses the result for every list.
+- **The work list tells four cases apart:** found, compared and nothing fits, out of time (with the instructions concerned), and not searched. An agent sees this at its entry.
+- **"Nothing fits" only means that no single instruction does the same.** The text says so, so that an agent still tries sequences.
+- **The run saves the result in its folder,** with the versions of the specification and the tool. If it continues with the same versions, it does not search again. Matches that are used as rules are proved like all others.
+- **A test** finds the rotation of OpenRISC, and that Lanai counts ones and zeros, without help.
+- The time is measured for all eight ISAs, and the designer hears it before the limit is chosen.
+
 ## Version 1
 
 32-bit integer code. No floating-point instructions, vectors, exceptions or position-independent code. Relocatable object files are required and are a separate matter from position-independent code.
@@ -302,6 +313,11 @@ Details, decided later on 29 December 2026:
 
 - **"Between" compares signed distances from the first value.** The distance of every step must lie between 0 and the distance of the last value. This is exact if both values are less than 2 GB apart, which the proof assumes.
 - **"Aligned" is the one number that the ABI has in the specification.** Every step keeps it, and the proof assumes that the first and the last value have it. For ARM, 8 bytes at all times is stricter than its ABI.
+- **The compiler keeps this alignment in every function,** also in those that call nothing (29 December 2026). Before, LLVM made their frames only as large as needed, because `FrameLowering.h` did not set `TransientStackAlignment`. This also broke the RISC-V ABI, which wants it "throughout procedure execution".
+  - The simulator checks after every instruction in the tests that the stack pointer is aligned to this number, on all ISAs. So it also finds steps in between, for example if a large frame is made in two parts. The test must fail without the change.
+  - If a step in between breaks this and cannot easily be avoided, the designer decides before the proof changes or gets an exception.
+  - The size, the instructions and the additional stack are measured.
+  - [What is trusted](trust.md) says that hand-written assembly must keep the stack pointer aligned too.
 - **Until [proofs are stored](#stored-proofs), `vb generate` asks the prover itself,** but only about rules with more than one step that can write the result: 22 of the hand-written rules on ARM, 12 on toymixed and none on the others. Without an answer in time it stops with an error, so the generated code never depends on the speed of the computer.
 - **The random tester checks the stack pointer too.** `vb check-rules` and `vb prove` answer two things: is the rule correct, and may its result be in the stack pointer? If they disagree about either, that is a contradiction, and the work stops.
 - **The simulated interrupt** comes after every instruction that changes the stack pointer, and at random after about every 100 instructions. It overwrites 256 bytes below the stack pointer, or below the area that the ABI protects. The simulator stops if the stack pointer leaves the stack. All C programs run only this way, and one that fails runs again without interrupts, to show the cause. The numbers 100 and 256 are guesses, and the cost is measured.
@@ -342,7 +358,7 @@ Decided on 29 December 2026.
 
 ### Independent checks of the ISA specifications
 
-Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. The comparison of Lanai's forms with the manual by another agent is not done yet.
+Decided on 29 December 2026. Built, except that TrueBit's interpreter was given up on the same day, as decided for this case: the safety check blocked its second run. [Another model compared Lanai's forms](trust.md#lanai-forms-that-are-not-checked-independently) with the manual, and found no new mistake.
 
 - **Each instruction of ARM and RV32IM is compared with QEMU,** with random and special values, as for OpenRISC. This includes all jumps of ARM and all 47 instructions of RV32IM. Results are recorded, so that the normal tests do not need QEMU.
 - **Lanai gets two checks:**
@@ -359,7 +375,7 @@ Decided on 29 December 2026. Built, except that TrueBit's interpreter was given 
 
 ## Undefined values
 
-Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` is wrong too.
+Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values). The reason: LLVM's undefined values can differ between two uses, so a proved rule that uses a value twice can give a wrong program, and `freeze` was wrong too.
 
 - **An undefined value becomes the constant 0.** Then one register holds one value, `freeze` is right, and no proof changes.
 - **When:** late enough that no later pass can make new undefined values that reach a rule or a `freeze`. If LLVM can still make them later, these are handled too, and a test finds any that are left.
@@ -373,7 +389,7 @@ Approved on 29 December 2026. Not built. [The gap](trust.md#2-the-prover): LLVM'
 
 ### One value, one calculation
 
-Decided on 29 December 2026. Not built. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#2-the-prover) because of that.
+Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
@@ -386,7 +402,7 @@ Decided on 29 December 2026. Not built. A proof gives each operand of a rule one
 
 ### An undefined index of a vector
 
-Decided on 29 December 2026. Not built. LLVM keeps a variable index inside a vector with `i & 3`, for example, and relies on the result. If `i` is undefined, a proved rule may give any number there, so a program could read or write outside of the vector. LLVM's older instruction selector fixes the index with a `freeze`, but GlobalISel does not (`clampVectorIndex` in LLVM 23.1.7, and in main on 29 December 2026).
+Decided on 29 December 2026. Built. LLVM keeps a variable index inside a vector with `i & 3`, for example, and relies on the result. If `i` is undefined, a proved rule may give any number there, so a program could read or write outside of the vector. LLVM's older instruction selector fixes the index with a `freeze`, but GlobalISel does not (`clampVectorIndex` in LLVM 23.1.7, and in main on 29 December 2026).
 
 - **A small step of our own puts a `freeze` on the index, before LLVM's first combining.** This is only for vectors with an index that is not constant, not for normal arrays. `llvm/fixed.patch` does not change.
 - **If LLVM can show that the index is always defined,** the `freeze` may go away again.
@@ -568,6 +584,33 @@ Decided on 29 December 2026. Not built.
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
 
+### C features that have no effect
+
+Decided on 29 December 2026, after an agent compared the assembly of about 780 small cases with and without a feature. Not built.
+
+- **An error for features that our backend can see, and that have no effect today:** `zero_call_used_regs`, `-mspeculative-load-hardening`, `-fsplit-stack`, `-fsanitize=safe-stack`, `-mregparm`, `-mstack-alignment`, `-mstackrealign`, the attribute `target("...")` and `-fms-hotpatch`. One larger example changed with `-mstackrealign`. The reason is found before the text of its error is written.
+- **A warning for `-funwind-tables`, `-fasynchronous-unwind-tables` and `-fexceptions`,** because some build systems always pass them, also for C.
+  - It says that no tables are made, and that `cleanup` does not run if something unwinds the stack. It appears once per file, and not once per function.
+  - A file that really needs unwinding stays an error, also without these options. That is a file that uses the compiler's own builtins for it, such as `__builtin_eh_return`, or calls a function whose name starts with `_Unwind_`, or takes its address. The error names the function and says that the tables are missing. Calls that LLVM inserts itself for `cleanup` do not count.
+  - The documentation names this exception and its reason.
+- **Options that Clang drops before our code sees them,** such as `-pg` and `-fstack-check`, are only documented. This is an approved exception, because Clang does the same for every target, and an error would need a change of `llvm/fixed.patch`.
+- **What Clang ignores with a warning** is documented, such as `-fstack-clash-protection`, unknown attributes and other calling conventions. `interrupt` is named separately and clearly: the function would destroy registers of the program that it interrupts. The documentation recommends `-Werror=unknown-attributes` for such code, and a test shows that this option gives an error.
+- **These may be ignored, with a reason in the documentation:** `-mno-red-zone`, `-mstack-probe-size`, `-mno-stack-arg-probe`, `-mrecip`, `-mrelax-all`, `-fforce-dwarf-frame` without debug information, and hints for loops and prefetching. The reviewer checks each reason against the documentation of Clang and LLVM. If one of them can change the result of a correct program, the designer is asked again.
+- **`-fdenormal-fp-math` is an error for every value except `ieee`,** because LLVM's language reference then wants extremely small numbers to be treated as zero. The setting is checked where it reaches our code, so that it is also found if it comes from something else. The error says that denormal numbers are always kept.
+- **Tests** fail if a new version of LLVM changes any of these behaviors.
+- The documentation says that the list was made by hand and may be incomplete.
+
+### Line numbers and debug information
+
+Decided on 29 December 2026. Not built. With only the required rules, `-g` changed the code of one program on ARM and toyshort. The cause is in LLVM's GlobalISel: `generateCopiesIfRequired` in `CSEMIRBuilder.cpp` treats an equal instruction differently if there is a line number, in LLVM 23.1.7 and in main on that day.
+
+- **Our compiler removes the line numbers before instruction selection,** and not only the descriptions of variables. Then no later pass can be influenced, and `llvm/fixed.patch` does not change.
+- **Everything that can be found before that is checked before it,** so that these errors keep their line. Lines of errors in inline assembly stay too. Errors of later passes name the operation, the function and, if it is known, the file.
+- **The test** compares the code with and without `-g` for all C programs at all levels, with all rules and with only the required ones. It must fail without this change.
+- **[Unsupported](unsupported.md#debug-information) says** that real debug information would need another solution, probably a correction in LLVM, and names the place in LLVM.
+- **A short report for LLVM** with a small example is written, but not sent. The designer decides about that.
+- Before the merge of the work list, only the tests that this change can affect run again, and the complete ones afterwards.
+
 ### Internal errors of the compiler
 
 Decided on 29 December 2026. Not built.
@@ -687,6 +730,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 29 December 2026, 8:45 | The agent for GCC's tests | A search showed one line of a GCC test program with a condition for MicroBlaze. The coordinator saw this line again during the check above, and did not look at the lines around it. | No |
 | 29 December 2026, reported at about 15:00 | The designer's adviser chat | Named a feature of MicroBlaze as the reason to build an effect in `isa-spec` before its specification | Not yet. The effect is not built, and would be built anyway because of other ISAs. |
 | 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
+| 29 December 2026, reported at 17:46 | The agent for the work list | It confirms the row about 14:50 to 15:00: a copied message showed it one detail. It says that it ignored it and used it nowhere. | No |
 
 ## Stand-in rules †
 
@@ -854,6 +898,9 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
 Decided on 29 December 2026, with approval of [the design of both harnesses](harnesses.md):
 
 - **One server for all agents of a run.** The runner starts it, and agents connect over HTTP on this computer only, with a random key for each run. It uses `rmcp`, the official Rust library for MCP.
+  - **`hyper` and `hyper-util` accept the connections** (29 December 2026), with a few lines of our own. If these grow to more than about 60 lines, the designer hears about it, and we look at `axum` again. `crates/server` also names `tokio`, `tokio-util`, `http` and `http-body-util`, which rmcp needs anyway. `schemars` in `crates/harness` describes the arguments of the tools from the comments in the code.
+  - The server listens only on 127.0.0.1, on a free port that the system chooses. It refuses requests without the right key, and those with a foreign `Host` or `Origin` header. Tests cover all three.
+  - All new libraries are in [the attribution](attribution.md), with exact versions in `Cargo.lock`.
 - **The search adds proved rules at once**, the cheapest for each entry. LLMs work only on what is left. The optimization harness can still change these rules, but its agents are told that they are probably good already. The search tries every single instruction and every sequence of two, then three while time is left. The time for each entry is proposed after measuring. It may find the same rules in every run.
 - **All eight tools** are built with the selection harness.
 - **Dividing the work of the selection harness**, all as settings: four agents at once, and a limit on tokens for each entry. If budget is left at the end, a new agent tries each unsolved entry once more and sees the earlier attempts. Required entries come first. Agents get an optional entry only if the search finds a related instruction. For the others, LLVM's expansion stays.
@@ -870,11 +917,66 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
+- **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
+- **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
 - **A fixed table in the tool says which entries go to one agent together,** the same for all ISAs: constants and addresses, loads and stores, comparisons and branches, frames and copies, arithmetic, and the rest. A group has the limits of its entries together. The highest number of entries in a group is a setting, and larger groups, such as arithmetic, are split. Claude proposes the number after measuring.
 - **An agent of the selection harness changes only the rules for its own entries,** and nothing may get worse: the server refuses every change that opens or breaks an entry that was covered. An agent that thinks that another one's rule is bad can report it.
 - **Conversations with Haiku end at 90,000 tokens,** and a new agent continues with the same entry. Before the runner replaces an agent, for example at 80,000 tokens, it asks for a short note about what the agent was trying and why. The new agent gets this note, besides the earlier attempts and counterexamples. The tokens count towards the same limit. All models have this rule with a number of their own. For the others, Claude Code's own compaction at 150,000 does the work.
 - **All runs that are compared with each other use one version of Claude Code.** The runner starts a fixed version, and refuses to continue an experiment with another one.
+
+### Details of the selection harness
+
+Decided on 29 December 2026. Not built.
+
+- **A rule is for all entries with its outermost operation.** For a branch or a `select`, the kind of comparison counts too. An agent may add, replace or remove a rule if at least one of its own entries is among them, and no covered entry is opened or broken.
+- **A replacement names each exact rule that it replaces.** It can replace several rules with one, or one with several, in one submission, and the server accepts all of it or nothing. If another agent changed one of these rules in the meantime, the server refuses, and shows the new version.
+- **An agent sees the earlier attempts of all agents at its entry,** but never facts or steps that come from [the proof helper](#facts-and-the-proof-helper). There, it only sees "proved, with additional steps that you cannot see". The tests of the state of a run or [the attacks](#attacks-on-the-harness) check this.
+- **The time limit for proofs** is set for each run. As soon as [the default](#proof-timeouts-) is chosen from measured times, a run uses it, and the setting can change it.
+- **A submission may contain a rule for another agent's entry** if it would be refused without this rule, and not with it. The server checks this without an LLM. It holds only for adding, never for replacing or removing. The answer tells the agent which entry it also filled, and the log records it. Afterwards, the rule belongs to its own entry.
+- **The groups of entries** for one agent. After the search, Claude checks whether they are about equally large, and proposes how to split one that is much larger.
+
+  | Group | Entries |
+  |---|---|
+  | Constants and addresses | Constants, the address of a symbol, and of a far jump |
+  | Loads and stores | All of them, also those that frames need, and the return address |
+  | Comparisons and branches | Branches, comparisons as values, `select` |
+  | Frames and copies | Copies, adding to `sp`, and adding any distance to `sp` or the frame pointer |
+  | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
+  | The rest | All other optional operations |
+
+- **The order in the file:** a new rule goes to the end, and the new rules of a replacement take the place of the first rule that it replaces.
+- **When a run continues, its rules are proved again,** until [proofs are stored](#stored-proofs). If the time runs out for one, the tool tries again automatically, one rule at a time, with a limit up to four times as long. If that fails too, the run does not continue, the error names the rule, and nothing changes. **If the solver finds a counterexample, that is a serious mistake:** the tool never tries again, it stops, and the designer hears about it.
+- **The end of a run:** all proofs are repeated first, with the same retries.
+  - If one still fails, nothing is written to `rules/`. The run and its log stay complete, and ending it can be repeated later.
+  - Otherwise, the rules go to `rules/ISA/RUN/ISA.rules`, and the run accepts no more changes. This also happens if required entries are missing. Then the folder clearly says so and lists them.
+- **`find_instructions` shows the meaning in the notation of our rule files,** such as `$rd = $ra + sext(imm)`. If the notation cannot show something exactly, the answer says what is missing. At most 20 matches have their full meaning, and the others only their names. This number is a setting. A test compares the shown meaning with the simulator, for instructions of every ISA.
+- **Two parts of `check` are a unit of their own:** comparing instructions with instructions, and running them on given values with each step shown. It comes after [the check of the stack pointer](#the-stack-pointer-inside-a-rule), and before the first full run. That also means before the small tests that compare how well agents work, because they would otherwise work without these helpers.
+
+### The runner
+
+Decided on 29 December 2026. Being built. The runner starts the agents and counts their tokens.
+
+- **Tokens during a run** come from partial messages (`--include-partial-messages`): the last `message_delta` of each answer has the final number. The designer tested this with version 2.1.358 and Haiku 5.5: without the option, 2 was shown instead of 221, and input and cache are the same with and without it.
+  - Partial messages are not in the log. If an answer breaks off, an estimate from the received text counts, until the final result corrects it.
+  - At the end, the sum is compared with `modelUsage`, which includes helper requests.
+- **The cache of an agent lasts 5 minutes by default,** not 1 hour (`CLAUDE_CODE_PROMPT_CACHE_TTL=5m`). In the designer's test, writing to it then cost 37% less.
+  - This is a setting of the run, and in its log. Runs that are compared use the same.
+  - The weight for writing comes from the usage, 1.25 for 5 minutes and 2 for 1 hour, and is never assumed.
+  - The report counts waits of more than 5 minutes, and calculates what the run would have cost with 1 hour. If that is cheaper, Claude proposes to change the default, separately for the optimization harness, whose measurements may take longer.
+  - This holds only for the agents that `vb` starts. The agents that develop the tool keep 1 hour, because they wait for long tests.
+- **The second attempt** gives unsolved entries to new agents in groups again, by the same table, with a new limit of the same size and within the budget of the run. Required entries come first, and optional ones only with what is left. The report says how many second attempts succeeded and what they cost.
+- **A rate limit without a time of reset:** one agent tries again after a time that is a setting, 15 minutes at first. The others continue when it succeeds. After 6 hours without success, the run stops, can be continued, and tells the designer. If the included usage is used up and credits are required, the run stops at once, and never buys anything.
+- **The log has everything that an agent writes,** without the results of tools, which it has already.
+  - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
+  - Nothing from these logs goes into git before somebody has looked at it. Logs of the unseen ISA fall under [its protection](#the-isa-that-nobody-used).
+- **An agent gets only a fixed list of environment variables:** `HOME`, `PATH`, the language, the proxy and `CLAUDE_CONFIG_DIR`, besides what the runner sets. No `CLAUDE.md` and no automatic memory reach it. API keys are not passed on, so agents use the subscription. The log has the names of the variables, and never a value that could be secret. A test sets a false `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and checks that neither reaches the agent.
+- **No agent goes on without its runner.** Agents start through `setpriv --pdeathsig KILL` from util-linux, so Linux ends them if the runner is killed.
+  - Before a run starts, the runner checks that `setpriv` exists and knows this option. Otherwise it stops with a clear error, and never starts an agent without it.
+  - Linux ends an agent when the thread that started it ends, and not only the whole runner. A test or an assertion makes sure that this thread lives as long as its agent.
+  - A test kills the runner with SIGKILL, and checks that the program that pretends to be Claude Code ends too.
+  - Runs with LLMs need Linux and util-linux. The documentation and [the attribution](attribution.md) say so.
+- **Long calls:** the server starts to answer at once, and sends progress at least once a minute. One small test with a real model checks this before the server is merged: Haiku 5.5, one tool that needs 6 minutes and sends progress, and one that is silent for 70 seconds, with the settings of the runner, for at most 5 cents.
 
 ### Facts and the proof helper
 
