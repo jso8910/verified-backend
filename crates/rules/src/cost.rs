@@ -129,18 +129,23 @@ impl Rule {
             let prepared = PreparedInstruction::for_machine(&decoded, model.machine);
             let prepared = prepared.map_err(|error| error.to_string())?;
 
-            let mut changed = vec![];
+            // The compiler copies old values to the registers of the results first. All
+            // are read before the first copy, because a result can be in the register
+            // of another old value.
+            let (mut copies, mut changed) = (vec![], vec![]);
             for operand in &step.operands {
                 let Operand::Register { input, output } = operand else {
                     continue;
                 };
                 let place = operand.register().expect("rules are checked before");
-                // The compiler copies the old value there first.
                 if let Some(input) = input {
                     let value = known.get(register(&registers, input));
-                    known.set(register(&registers, place), value);
+                    copies.push((register(&registers, place), value));
                 }
                 changed.extend(output.as_ref().map(|output| register(&registers, output)));
+            }
+            for (register, value) in copies {
+                known.set(register, value);
             }
             let implicit = model.instructions[step.form].implicit.iter();
             let written = implicit.filter(|(_, access)| access.write != Write::Never);

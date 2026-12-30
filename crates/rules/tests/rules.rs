@@ -1767,3 +1767,24 @@ fn additional_registers_are_those_at_the_same_time() {
     let zero = "select rule\n(copy $a)\nADD rd=x0 rs1=$a rs2=$a\nADD rd=$dst rs1=$a rs2=x0";
     riscv.with(|model| assert_eq!(additional(model, zero), 0));
 }
+
+/// If an instruction replaces two values, the first result can be in the register
+/// of the second old value. The cost must not depend on that random choice, which
+/// more instructions in front change.
+#[test]
+fn the_cost_when_two_results_cross() {
+    for others in 0..40 {
+        let other = |index| format!("MOV_I rd=$other{index} imm=0\n");
+        let others_first: String = (0..others).map(other).collect();
+        // The upper half is large, and the lower one small.
+        let text = format!(
+            "select rule\n(mul $a $b)\n{others_first}MOV_I rd=$one imm=1\nMOV_I rd=$x imm=1\n\
+             MOV_I rd=$y imm=0x1000000\nUMLAL rdlo=$x -> $low rdhi=$y -> $high rm=$one rs=$one\n"
+        );
+        for (factor, expected) in [("low", 1 + 1), ("high", 1 + 4)] {
+            let text = format!("{text}MUL rd=$dst rm=$a rs=${factor}");
+            let expected = others + 3 + 4 + expected;
+            assert_eq!(cost(arm(), &text), Ok(expected), "{text}");
+        }
+    }
+}
