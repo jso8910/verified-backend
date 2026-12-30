@@ -1,8 +1,9 @@
 //! Tests how `vb generate` treats rule files.
 use std::{
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     time::Duration,
 };
 
@@ -154,6 +155,7 @@ fn a_contradiction_stays_until_something_changes() {
     let wrong = with(&proved, "wrong");
     let last = wrong.trim_end().rfind('\n').unwrap() + 1;
     fs::write(&proofs, &wrong[..last]).unwrap();
+    let contradicted = with(&proved, "wrong contradicted");
     for (seconds, options) in [
         ("60", &[][..]),
         ("60", &[]),
@@ -170,9 +172,9 @@ fn a_contradiction_stays_until_something_changes() {
             let add: Vec<_> = add.lines().take(2).collect();
             assert!(add[0].contains(": proved with bits"), "{text}");
             assert_eq!(add[1], "  this contradicts the stored answer: Wrong");
-            assert!(error.contains("contradict each other: add."), "{error}");
         }
-        assert_eq!(read(), wrong);
+        assert!(error.contains("contradict each other: add."), "{error}");
+        assert_eq!(read(), contradicted);
         let error = use_them().unwrap_err();
         assert!(
             error.contains("add: the stored answer is `wrong`"),
@@ -181,18 +183,104 @@ fn a_contradiction_stays_until_something_changes() {
     }
 
     // A changed prover is asked as if nobody had answered before.
-    let hash = wrong.split(' ').nth(1).unwrap();
-    fs::write(&proofs, wrong.replacen(hash, &"0".repeat(64), 1)).unwrap();
+    let hash = contradicted.split(' ').nth(1).unwrap();
+    fs::write(&proofs, contradicted.replacen(hash, &"0".repeat(64), 1)).unwrap();
     let (is_success, _, error) = prove("60", &[]);
     assert!(is_success, "{error}");
     assert_eq!(read(), proved);
     // So is a changed rule.
-    fs::write(&proofs, &wrong).unwrap();
+    fs::write(&proofs, &contradicted).unwrap();
     let add = "(add $a $b)";
     fs::write(&rules, text.replacen(add, "(add $b $a)", 1)).unwrap();
     let (is_success, _, error) = prove("60", &[]);
     assert!(is_success, "{error}");
     assert!(use_them().is_ok());
+}
+
+/// A rule with `not-sp` is proved, so a plain `vb prove` does not ask again.
+#[test]
+fn a_contradiction_about_the_stack_pointer_stays() {
+    let rules = "select may\n (add sp #c) -> sp\n if c == 32\n \
+                 ADDI rd=sp rs1=sp imm=16\n ADDI rd=sp rs1=sp imm=16\n";
+    let file = write_rules_of("toymixed", "not-sp", rules).join("toymixed.rules");
+    let prove = |seconds: &str, options: &[&str]| {
+        let file = file.to_str().unwrap();
+        run(&[&["prove", "toymixed", file, "--seconds", seconds], options].concat())
+    };
+    let read = || fs::read_to_string(proofs_of(&file)).unwrap();
+    prove("60", &[]).unwrap();
+    let yes = read();
+    let no = yes.replace(" sp hand-written", " not-sp hand-written");
+    assert_ne!(yes, no);
+    fs::write(proofs_of(&file), &no).unwrap();
+    // It was not asked, so nothing contradicts it.
+    prove("60", &[]).unwrap();
+
+    let proved = " proved bits not-sp contradicted hand-written\n";
+    let late = " unknown not-sp contradicted hand-written\n";
+    for (seconds, options, stored) in [
+        // No answer in time comes first, and does not hide the contradiction.
+        ("0", &["--again"][..], " unknown not-sp hand-written\n"),
+        ("60", &[], proved),
+        ("60", &[], proved),
+        ("60", &["--again"], proved),
+        ("0", &["--again"], late),
+        ("0", &[], late),
+        ("60", &[], proved),
+    ] {
+        let error = prove(seconds, options).unwrap_err();
+        let is_named = error.contains("contradict each other: may.");
+        assert_eq!(is_named, stored.contains("contradicted"), "{error}");
+        assert!(read().ends_with(stored), "{}", read());
+    }
+}
+
+/// Nothing may hide a contradiction, also if nobody waits for the end of the run. While it
+/// runs, no other one can replace the file.
+#[test]
+fn a_killed_run_has_stored_the_contradiction() {
+    let text = fs::read_to_string(hand_written::rule_file("or1k")).unwrap();
+    let rule = |header: &str| {
+        let mut rules = text.split("\n\n");
+        let is_it = |rule: &&str| rule.lines().any(|line| line == header);
+        rules.find(is_it).unwrap()
+    };
+    // Nobody can prove the second one, so the run is still there after the first one.
+    let rules = [
+        &rule("select add").replace("(add ", "(sub "),
+        rule("rewrite clmul"),
+    ]
+    .join("\n\n");
+    let file = write_rules_of("or1k", "killed-run", &rules).join("or1k.rules");
+    let name = file.to_str().unwrap();
+    let proofs = proofs_of(&file);
+    // Random inputs need no time of the solver.
+    let error = run(&["prove", "or1k", name, "--seconds", "0"]).unwrap_err();
+    assert!(error.contains("1 wrong, 1 unknown"), "{error}");
+    let wrong = fs::read_to_string(&proofs).unwrap();
+    let forged = wrong.replace(" wrong ", " proved bits ");
+    assert_ne!(forged, wrong);
+    fs::write(&proofs, forged).unwrap();
+
+    let arguments = ["prove", "or1k", name, "--seconds", "60", "--again"];
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    let command = command.args(arguments).stdout(Stdio::piped());
+    let mut running = command.spawn().unwrap();
+    let mut lines = BufReader::new(running.stdout.take().unwrap()).lines();
+    let alarm = lines.find(|line| line.as_ref().unwrap().contains("contradicts the stored"));
+    let stored = fs::read_to_string(&proofs).unwrap();
+    let second = run(&arguments);
+    // First, so that no failure below leaves it behind.
+    running.kill().unwrap();
+    let is_killed = !running.wait().unwrap().success();
+    assert!(alarm.is_some() && is_killed);
+    assert_eq!(stored, wrong.replace(" wrong ", " wrong contradicted "));
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), stored);
+    let error = second.unwrap_err();
+    assert!(
+        error.contains("another `vb prove` may be at work"),
+        "{error}"
+    );
 }
 
 /// From `vb prove` to the generated code. The tests of `crates/proofs` change
@@ -295,7 +383,8 @@ fn needs_a_valid_proof_for_each_rule() {
         error.contains("two answers contradict each other: wrong."),
         "{error}"
     );
-    assert_eq!(fs::read_to_string(&proofs).unwrap(), honest);
+    let contradicted = honest.replace(" wrong hand", " wrong contradicted hand");
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), contradicted);
 }
 
 #[test]

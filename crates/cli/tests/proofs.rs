@@ -136,9 +136,15 @@ fn some_proofs_are_repeated() {
                 origin: &Origin::HandWritten,
                 limit: Duration::from_secs(60),
             };
-            let repeated = prove(model, versions(model)?, task, |proved| {
-                assert!(proved.decision.is_some());
-            });
+            let repeated = prove(
+                model,
+                versions(model)?,
+                task,
+                |_| Ok(()),
+                |proved| {
+                    assert!(proved.decision.is_some());
+                },
+            );
             for entry in repeated.unwrap().entries {
                 assert!(matches!(entry.answer, Answer::Proved { .. }));
                 assert!(file.entries.contains(&entry), "{isa}: {}", entry.name);

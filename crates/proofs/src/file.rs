@@ -27,6 +27,10 @@ pub struct Entry {
     /// See [`crate::rule_hash`].
     pub hash: String,
     pub answer: Answer,
+    /// Two answers about the rule contradict each other, now or earlier. It stays until the
+    /// rule or something in the first line changes, and `vb prove` fails until then. The
+    /// answer is then the one that refuses more, see [`Answer::can_be_contradicted`].
+    pub contradicted: bool,
     pub origin: Origin,
 }
 
@@ -44,7 +48,22 @@ pub enum Answer {
     /// The rule can never apply, or something failed. If random inputs and the solver
     /// contradict each other, the answer is [`Self::Wrong`].
     Error,
+    /// There is no proof any more, but an earlier one had the answer `not-sp`, which stays.
+    /// Otherwise "no", then no answer in time, then "yes" would hide a contradiction.
+    UnknownNotSp,
+    /// The same after [`Self::Unsupported`].
+    UnsupportedNotSp,
+    /// The same after [`Self::Error`].
+    ErrorNotSp,
 }
+
+/// The answers without a proof that do not say that the rule is wrong, and what they are if
+/// `not-sp` stays.
+const MISSING: [(Answer, Answer); 3] = [
+    (Answer::Unknown, Answer::UnknownNotSp),
+    (Answer::Unsupported, Answer::UnsupportedNotSp),
+    (Answer::Error, Answer::ErrorNotSp),
+];
 
 /// Where a rule comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +107,30 @@ impl Answer {
     /// The file has one word for the method. So it is an error if the two questions about
     /// a rule were proved in different ways, and nothing is stored.
     pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
+        let answer = Self::in_one_way(decision)?;
+        Self::check_ways(decision)?;
+        Ok(answer)
+    }
+
+    /// Whether both questions were proved in the same way, see [`Self::new`].
+    pub(crate) fn check_ways(decision: &Result<Decision, String>) -> Result<(), String> {
+        if let Ok(decision) = decision
+            && let Some(Ok((prover::Answer::Proved, times))) = &decision.stack_pointer
+            && times.method() != decision.times.method()
+        {
+            return Err(
+                "bits proved the rule and whole numbers its answer about the stack pointer, or \
+                 the other way round, which the file with the proofs cannot say"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Like [`Self::new`], but takes the way of the rule for both questions. That is enough
+    /// to compare it with a stored answer. It is not for the file, unless a stored `wrong` or
+    /// `not-sp` wins.
+    pub(crate) fn in_one_way(decision: &Result<Decision, String>) -> Result<Self, String> {
         let decision = match decision {
             Ok(decision) => decision,
             // One of the two has shown that the rule is wrong, or is wrong itself.
@@ -99,19 +142,13 @@ impl Answer {
                 let method = decision.times.method();
                 let method = method.ok_or("a proof without the solver")?;
                 let stack_pointer = decision.stack_pointer.as_ref();
-                if let Some((prover::Answer::Proved, times)) = stack_pointer
-                    && times.method() != Some(method)
-                {
-                    return Err(
-                        "bits proved the rule and whole numbers its answer about the \
-                                stack pointer, or the other way round, which the file with \
-                                the proofs cannot say"
-                            .into(),
-                    );
-                }
                 Self::Proved {
                     method,
-                    stack_pointer: stack_pointer.map(|(answer, _)| answer.for_stack_pointer()),
+                    stack_pointer: stack_pointer.map(|asked| match asked {
+                        Ok((answer, _)) => answer.for_stack_pointer(),
+                        // A contradiction. The rule itself is still proved.
+                        Err(_) => StackPointer::MustNot,
+                    }),
                 }
             }
             prover::Answer::Wrong(_) => Self::Wrong,
@@ -120,7 +157,7 @@ impl Answer {
         })
     }
 
-    /// Its first word in the file.
+    /// What it says in the file, for a proof without the details.
     pub fn word(self) -> &'static str {
         match self {
             Self::Proved { .. } => "proved",
@@ -128,6 +165,9 @@ impl Answer {
             Self::Unknown => "unknown",
             Self::Unsupported => "unsupported",
             Self::Error => "error",
+            Self::UnknownNotSp => "unknown not-sp",
+            Self::UnsupportedNotSp => "unsupported not-sp",
+            Self::ErrorNotSp => "error not-sp",
         }
     }
 
@@ -144,24 +184,33 @@ impl Answer {
         }
     }
 
+    /// The answer about the stack pointer, also if the rule is not proved any more.
+    fn stack_pointer(self) -> Option<StackPointer> {
+        match self {
+            Self::Proved { stack_pointer, .. } => stack_pointer,
+            Self::UnknownNotSp | Self::UnsupportedNotSp | Self::ErrorNotSp => {
+                Some(StackPointer::MustNot)
+            }
+            Self::Wrong | Self::Unknown | Self::Unsupported | Self::Error => None,
+        }
+    }
+
+    /// Whether the file can have this answer after a contradiction. It never keeps the
+    /// other one of the two.
+    pub(crate) fn can_be_contradicted(self) -> bool {
+        self == Self::Wrong || self.stack_pointer() == Some(StackPointer::MustNot)
+    }
+
     /// Whether two answers to the same question cannot both be right. A missing answer
     /// contradicts nothing.
     pub fn contradicts(self, other: Self) -> bool {
         use StackPointer::{May, MustNot};
         match (self, other) {
             (Self::Proved { .. }, Self::Wrong) | (Self::Wrong, Self::Proved { .. }) => true,
-            (
-                Self::Proved {
-                    stack_pointer: a, ..
-                },
-                Self::Proved {
-                    stack_pointer: b, ..
-                },
-            ) => matches!(
-                (a, b),
+            _ => matches!(
+                (self.stack_pointer(), other.stack_pointer()),
                 (Some(May), Some(MustNot)) | (Some(MustNot), Some(May))
             ),
-            _ => false,
         }
     }
 
@@ -170,21 +219,22 @@ impl Answer {
     ///
     /// The caller passes no `stored` answer if the rule, the prover, the specification or Z3
     /// has changed. Until then, `wrong` stays: if somebody overlooks one alarm, the next one
-    /// comes, and no compiler uses the rule. In the same way, `not-sp` stays in a proof. A
-    /// missing answer keeps nothing back.
+    /// comes, and no compiler uses the rule. In the same way, `not-sp` stays, in a proof and
+    /// without one. A missing answer keeps nothing back.
     pub(crate) fn kept(stored: Option<Self>, new: Self) -> Self {
-        match (stored, new) {
-            (Some(Self::Wrong), _) => Self::Wrong,
-            (
-                Some(Self::Proved {
-                    stack_pointer: stored @ Some(StackPointer::MustNot),
-                    ..
-                }),
-                Self::Proved { method, .. },
-            ) => Self::Proved {
+        let not_sp = Some(StackPointer::MustNot);
+        let is_not_sp = stored.and_then(Self::stack_pointer) == not_sp;
+        match new {
+            _ if stored == Some(Self::Wrong) => Self::Wrong,
+            Self::Proved { method, .. } if is_not_sp => Self::Proved {
                 method,
-                stack_pointer: stored,
+                stack_pointer: not_sp,
             },
+            _ if is_not_sp => {
+                let mut missing = MISSING.iter();
+                let missing = missing.find(|(missing, _)| *missing == new);
+                missing.map_or(new, |(_, not_sp)| *not_sp)
+            }
             _ => new,
         }
     }
@@ -200,6 +250,9 @@ const STACK_POINTER: [(StackPointer, &str); 3] = [
     (StackPointer::MustNot, "not-sp"),
     (StackPointer::Unknown, "sp-unknown"),
 ];
+
+/// See [`Entry::contradicted`].
+const CONTRADICTED: &str = "contradicted";
 
 /// The word of a value, in a list with one for each.
 fn word<T: Copy + PartialEq>(all: &[(T, &'static str)], value: T) -> &'static str {
@@ -234,6 +287,9 @@ impl Display for ProofFile {
                 if let Some(answer) = stack_pointer {
                     write!(f, " {}", word(&STACK_POINTER, answer))?;
                 }
+            }
+            if entry.contradicted {
+                write!(f, " {CONTRADICTED}")?;
             }
             match &entry.origin {
                 Origin::HandWritten => writeln!(f, " hand-written")?,
@@ -320,6 +376,10 @@ fn read_entry(line: &str) -> Result<Entry, String> {
     let [name, hash, answer, details @ .., origin] = &words[..] else {
         return Err(format!("`{line}` is not the entry of a rule"));
     };
+    let (contradicted, details) = match details {
+        [details @ .., CONTRADICTED] => (true, details),
+        details => (false, details),
+    };
     let answer = match (*answer, details) {
         ("proved", [method, details @ ..]) => {
             let method = named(&METHODS, method)
@@ -349,12 +409,23 @@ fn read_entry(line: &str) -> Result<Entry, String> {
             let answer = others.find(|answer| answer.word() == word);
             answer.ok_or_else(|| format!("`{word}` is no answer of the prover"))?
         }
-        _ => return Err(format!("`{line}` has too many words")),
+        (word, details) => {
+            let words = format!("{word} {}", details.join(" "));
+            let mut known = MISSING.iter().map(|(_, not_sp)| *not_sp);
+            let known = known.find(|answer| answer.word() == words);
+            known.ok_or_else(|| format!("`{line}` has too many words"))?
+        }
     };
+    if contradicted && !answer.can_be_contradicted() {
+        return Err(format!(
+            "`{line}` has another answer than `wrong` or `not-sp` after a contradiction"
+        ));
+    }
     Ok(Entry {
         name: (*name).into(),
         hash: read_hash(hash)?,
         answer,
+        contradicted,
         origin: read_origin(origin)?,
     })
 }
@@ -383,7 +454,7 @@ mod tests {
         }
     }
 
-    const ALL: [Answer; 8] = [
+    const ALL: [Answer; 11] = [
         proved(None),
         proved(Some(StackPointer::May)),
         proved(Some(StackPointer::MustNot)),
@@ -392,6 +463,10 @@ mod tests {
         Answer::Unknown,
         Answer::Unsupported,
         Answer::Error,
+        // The prover never says these itself.
+        Answer::UnknownNotSp,
+        Answer::UnsupportedNotSp,
+        Answer::ErrorNotSp,
     ];
 
     /// Each other pair is compatible, because one of the two is only a missing answer.
@@ -404,6 +479,9 @@ mod tests {
             (must_not, wrong),
             (no_answer, wrong),
             (may, must_not),
+            (may, Answer::UnknownNotSp),
+            (may, Answer::UnsupportedNotSp),
+            (may, Answer::ErrorNotSp),
         ];
         for a in ALL {
             for b in ALL {
@@ -443,6 +521,26 @@ mod tests {
         ] {
             assert_eq!(kept_after(answers), must_not, "{answers:?}");
         }
+        // Without a proof, `not-sp` stays too, and no order makes `sp` of it.
+        for (missing, not_sp) in MISSING {
+            for (answers, expected) in [
+                (&[must_not, missing][..], not_sp),
+                (&[must_not, missing, missing], not_sp),
+                (&[must_not, Answer::Error, missing], not_sp),
+                (&[may, must_not, missing], not_sp),
+                (&[must_not, missing, may], must_not),
+                (&[must_not, missing, missing, may, may], must_not),
+                (&[must_not, missing, must_not], must_not),
+                (&[must_not, missing, no_answer], must_not),
+                (&[must_not, missing, wrong], wrong),
+                // These are forgotten.
+                (&[may, missing], missing),
+                (&[no_answer, missing], missing),
+                (&[none, missing], missing),
+            ] {
+                assert_eq!(kept_after(answers), expected, "{answers:?}");
+            }
+        }
         // The way is that of the last proof.
         let with = |stack_pointer| Answer::Proved {
             method: Method::WholeNumbers,
@@ -452,10 +550,33 @@ mod tests {
         assert_eq!(kept, with(Some(StackPointer::MustNot)));
     }
 
+    /// Otherwise the file could not be read again.
+    #[test]
+    fn a_contradiction_never_keeps_the_better_answer() {
+        for stored in ALL {
+            for new in ALL {
+                let kept = Answer::kept(Some(stored), new);
+                if stored.contradicts(new) {
+                    assert!(kept.can_be_contradicted(), "{stored:?}, then {new:?}");
+                }
+                // An earlier contradiction can stay with every later answer.
+                if stored.can_be_contradicted() {
+                    assert!(kept.can_be_contradicted(), "{stored:?}, then {new:?}");
+                }
+            }
+        }
+        let [none, may, must_not, no_answer, wrong, ..] = ALL;
+        assert!(wrong.can_be_contradicted() && must_not.can_be_contradicted());
+        for answer in [none, may, no_answer, Answer::Unknown, Answer::Error] {
+            assert!(!answer.can_be_contradicted(), "{answer:?}");
+        }
+    }
+
     /// Correct rules must not be refused because an earlier attempt had no answer.
     #[test]
     fn a_missing_answer_never_blocks_a_proof() {
-        let [none, may, must_not, no_answer, _, missing @ ..] = ALL;
+        let [none, may, must_not, no_answer, ..] = ALL;
+        let missing = MISSING.map(|(missing, _)| missing);
         for proof in [none, may, must_not] {
             for first in missing {
                 assert_eq!(kept_after(&[first, proof]), proof, "{first:?}");

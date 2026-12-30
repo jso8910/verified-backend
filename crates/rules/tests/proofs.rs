@@ -849,7 +849,8 @@ fn the_result_decides_where_another_value_is() {
         let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
         let decision = decide(&model, rule, None, LIMIT).unwrap();
         assert_eq!(decision.answer, Answer::Proved, "{text}");
-        decision.stack_pointer.map(|(answer, times)| {
+        decision.stack_pointer.map(|asked| {
+            let (answer, times) = asked.unwrap();
             // Random inputs alone never say yes.
             assert_eq!(answer == Answer::Proved, times.bits.is_some(), "{text}");
             answer

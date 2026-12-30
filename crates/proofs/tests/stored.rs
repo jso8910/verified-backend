@@ -10,7 +10,9 @@ use std::{
 use isa_abi::Abi;
 use isa_spec::machine::{Endianness, Machine};
 use model::TargetModel;
-use proofs::{Allowed, Answer, Method, Origin, ProofFile, Task, Versions, prove, rule_hash};
+use proofs::{
+    Allowed, Answer, Method, Origin, ProofFile, Task, Versions, contradiction_in, prove, rule_hash,
+};
 use prover::Times;
 use rules::{RuleSet, stack_pointer::StackPointer};
 
@@ -66,6 +68,11 @@ fn parse(model: &TargetModel, text: &str) -> RuleSet {
     RuleSet::parse(model, text).unwrap()
 }
 
+/// For [`prove`], where nothing has to be saved before the end.
+fn no_contradiction(file: &ProofFile) -> Result<(), String> {
+    panic!("a contradiction: {file}")
+}
+
 /// Proves all rules, whatever the answers are.
 fn prove_all(model: &TargetModel, versions: &Versions, text: &str, limit: Duration) -> ProofFile {
     let task = Task {
@@ -75,7 +82,7 @@ fn prove_all(model: &TargetModel, versions: &Versions, text: &str, limit: Durati
         origin: &Origin::HandWritten,
         limit,
     };
-    prove(model, versions.clone(), task, |_| {}).unwrap()
+    prove(model, versions.clone(), task, no_contradiction, |_| {}).unwrap()
 }
 
 fn allow(
@@ -358,6 +365,15 @@ fn only_a_proof_is_stored_as_one() {
     let contradiction = "a rule that can never apply did, so the random tester or the prover has \
                          a mistake. Random inputs: 5 passed. Solver: it can never apply";
     let contradiction = contradiction.to_owned();
+    // Only the question about the stack pointer has it.
+    let about_sp = Ok(prover::Decision {
+        stack_pointer: Some(Err(contradiction.clone())),
+        ..decision(prover::Answer::Proved, whole)
+    });
+    let expected = proved(Method::WholeNumbers, Some(StackPointer::MustNot));
+    assert_eq!(Answer::new(&about_sp), Ok(expected));
+    assert_eq!(contradiction_in(&about_sp), Some(&*contradiction));
+    assert_eq!(contradiction_in(&Err(prover::NEVER.into())), None);
     assert!(prover::is_contradiction(&contradiction));
     for (answer, stored) in [
         (Ok(decision(prover::Answer::Proved, bits)), PROVED),
@@ -394,7 +410,7 @@ fn only_a_proof_is_stored_as_one() {
 
     let about_sp = |times, answer, sp_times| {
         Answer::new(&Ok(prover::Decision {
-            stack_pointer: Some((answer, sp_times)),
+            stack_pointer: Some(Ok((answer, sp_times))),
             ..decision(prover::Answer::Proved, times)
         }))
     };
@@ -518,7 +534,7 @@ select one_step
                 origin: &Origin::HandWritten,
                 limit: LIMIT,
             };
-            let now = prove(model, versions.clone(), task, |proved| {
+            let now = prove(model, versions.clone(), task, no_contradiction, |proved| {
                 asked.push(proved.decision.is_some());
             });
             assert_eq!(asked, [true, false, false]);
@@ -541,14 +557,64 @@ select one_step
                 limit: LIMIT,
             };
             let mut contradicts = vec![];
-            let next = prove(model, versions.clone(), task, |proved| {
+            let mut saved = vec![];
+            let save = |file: &ProofFile| {
+                saved.push(file.clone());
+                Ok(())
+            };
+            let next = prove(model, versions.clone(), task, save, |proved| {
                 contradicts.push(proved.contradicts);
             });
             assert_eq!(contradicts, [Some(no.entries[0].answer), None, None]);
             now = next.unwrap();
+            no.entries[0].contradicted = true;
             assert_eq!(now, no);
+            assert_eq!(saved, [no.clone()]);
         }
+        // The proof stays, so the rule can be used.
         assert_eq!(marks(&now, HAND_WRITTEN), [MustNot, MustNot, May]);
+        let text = now.to_string();
+        let line = " proved bits not-sp contradicted hand-written\n";
+        assert!(text.contains(line), "{text}");
+        assert_eq!(ProofFile::read(&text), Ok(now.clone()));
+        for refused in [
+            " proved bits sp contradicted hand-written\n",
+            " proved bits sp-unknown contradicted hand-written\n",
+            " proved bits contradicted hand-written\n",
+            " proved bits contradicted not-sp hand-written\n",
+            " proved bits not-sp contradicted contradicted hand-written\n",
+            " proved contradicted hand-written\n",
+            " unknown contradicted hand-written\n",
+            " error contradicted hand-written\n",
+            " contradicted hand-written\n",
+        ] {
+            assert!(
+                ProofFile::read(&text.replace(line, refused)).is_err(),
+                "{refused}"
+            );
+        }
+
+        // Without a proof, the rule is refused, but its "no" is still there.
+        for (answer, words) in [
+            (Answer::UnknownNotSp, "unknown not-sp"),
+            (Answer::UnsupportedNotSp, "unsupported not-sp"),
+            (Answer::ErrorNotSp, "error not-sp"),
+        ] {
+            no.entries[0].answer = answer;
+            for contradicted in [false, true] {
+                no.entries[0].contradicted = contradicted;
+                let text = no.to_string();
+                assert!(text.contains(&format!(" {words} ")), "{text}");
+                assert_eq!(ProofFile::read(&text), Ok(no.clone()));
+                let error = allow(&no, model, &versions, &rules, HAND_WRITTEN).unwrap_err();
+                assert_eq!(error, format!("may: the stored answer is `{words}`"));
+                assert_eq!(marks(&no, UNPROVED), [Unknown, MustNot, May]);
+                for other in ["unknown sp", "unknown bits not-sp", "wrong not-sp"] {
+                    let text = text.replace(words, other);
+                    assert!(ProofFile::read(&text).is_err(), "{other}");
+                }
+            }
+        }
 
         // Rules without a proof.
         let mut none = file.clone();
@@ -595,6 +661,7 @@ fn a_file_has_rules_of_one_run_at_most() {
             model,
             versions.clone(),
             task(&set, &file, &Origin::HandWritten),
+            no_contradiction,
             |_| {},
         );
         assert_eq!(same, Ok(file.clone()));
@@ -607,6 +674,7 @@ fn a_file_has_rules_of_one_run_at_most() {
             model,
             versions.clone(),
             task(&set, &one_missing, &other),
+            no_contradiction,
             |_| panic!("a proof ran"),
         );
         names_both(&mixed.unwrap_err());
@@ -620,6 +688,7 @@ fn a_file_has_rules_of_one_run_at_most() {
                 model,
                 versions.clone(),
                 task(&set, &file, &Origin::HandWritten),
+                no_contradiction,
                 |_| panic!("a proof ran"),
             );
             names_both(&error.unwrap_err());
@@ -674,14 +743,20 @@ fn only_what_changed_is_proved_again() {
                 limit: LIMIT,
             };
             let (mut seen, mut contradictions) = (vec![], vec![]);
-            let file = prove(model, versions.clone(), task, |proved| {
-                if proved.decision.is_some() {
-                    seen.push(proved.rule.name.clone());
-                }
-                if proved.contradicts.is_some() {
-                    contradictions.push(proved.rule.name.clone());
-                }
-            });
+            let file = prove(
+                model,
+                versions.clone(),
+                task,
+                |_| Ok(()),
+                |proved| {
+                    if proved.decision.is_some() {
+                        seen.push(proved.rule.name.clone());
+                    }
+                    if proved.contradicts.is_some() {
+                        contradictions.push(proved.rule.name.clone());
+                    }
+                },
+            );
             (file.unwrap(), seen.join(" "), contradictions.join(" "))
         };
         let hand = Origin::HandWritten;
@@ -737,7 +812,9 @@ fn only_what_changed_is_proved_again() {
         assert!(allow(&forged, model, &versions, &wrong, Allowed::default()).is_ok());
         let (repeated, _, contradictions) = prove(&wrong, Some(&forged), true, &versions, &hand);
         assert_eq!(contradictions, "add");
-        assert_eq!(repeated, stored);
+        let mut expected = stored.clone();
+        expected.entries[0].contradicted = true;
+        assert_eq!(repeated, expected);
     });
 }
 

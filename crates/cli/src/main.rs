@@ -26,7 +26,7 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs,
+    fs::{self, File},
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -43,7 +43,7 @@ use cli::{
 };
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
-use proofs::{Allowed, Origin, ProofFile, Proved, Task};
+use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     Rule, RuleSet,
@@ -107,6 +107,8 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 let set = set.map_err(explain)?;
                 if scope.is_public() {
                     let file = Path::new(file);
+                    // Before anybody reads the proofs, and until this program ends.
+                    let _lock = lock(file)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
@@ -336,6 +338,15 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Lets only one `vb prove` work on a rule file. Otherwise the last one would replace what
+/// the other one has stored, which could be a contradiction.
+fn lock(rules: &Path) -> Result<File> {
+    let file = File::open(rules)?;
+    let locked = file.try_lock();
+    locked.with_context(|| format!("another `vb prove` may be at work on {}", rules.display()))?;
+    Ok(file)
+}
+
 /// Prints an answer for every rule, and stores all of them. It is an error if one is not
 /// proved. Without `again`, a stored proof counts if nothing has changed.
 fn prove(
@@ -360,17 +371,27 @@ fn prove(
         let Proved {
             rule,
             decision,
+            entry,
             contradicts,
-            ..
         } = proved;
-        counts.add(rule, decision.as_ref(), contradicts, start.elapsed());
+        counts.add(rule, decision.as_ref(), start.elapsed());
+        if let Some(stored) = contradicts {
+            println!("  this contradicts the stored answer: {stored:?}");
+        }
+        if entry.contradicted {
+            counts.contradictions.push(rule.name.clone());
+        }
         start = Instant::now();
     };
     let versions = versions(model)?;
-    let proofs = proofs::prove(model, versions, task, report);
     let path = proofs_of(rules);
-    let saved = proofs.map_err(Error::msg)?.save(&path);
-    saved.with_context(|| format!("cannot write {}", path.display()))?;
+    let save = |proofs: &ProofFile| {
+        let saved = proofs.save(&path);
+        saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
+    };
+    let proofs = proofs::prove(model, versions, task, save, report);
+    save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
+    // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.
     counts.finish(limit)
 }
 
@@ -380,8 +401,11 @@ fn prove_without_file(model: &TargetModel, set: &RuleSet, limit: Duration) -> Re
     let mut counts = Counts::default();
     for rule in &set.rules {
         let start = Instant::now();
-        let decision = prover::decide(model, rule, None, limit);
-        counts.add(rule, Some(&decision), None, start.elapsed());
+        let decision = prover::decide_each(model, rule, None, limit);
+        counts.add(rule, Some(&decision), start.elapsed());
+        if contradiction_in(&decision).is_some() {
+            counts.contradictions.push(rule.name.clone());
+        }
     }
     counts.finish(limit)
 }
@@ -395,6 +419,7 @@ struct Counts {
     stored: usize,
     /// Rules without an answer about the stack pointer.
     undecided: usize,
+    /// Rules with a contradiction, now or in an earlier run.
     contradictions: Vec<String>,
     /// Of the rules that ran now.
     times: Vec<(Duration, String)>,
@@ -402,13 +427,7 @@ struct Counts {
 
 impl Counts {
     /// Counts a rule and prints its answer. There is no decision if a stored proof counts.
-    fn add(
-        &mut self,
-        rule: &Rule,
-        decision: Option<&Result<Decision, String>>,
-        contradicts: Option<proofs::Answer>,
-        time: Duration,
-    ) {
+    fn add(&mut self, rule: &Rule, decision: Option<&Result<Decision, String>>, time: Duration) {
         let name = &rule.name;
         let Some(answer) = decision else {
             self.answers[0] += 1;
@@ -430,13 +449,16 @@ impl Counts {
         let stack_pointer = stack_pointer.and_then(|decision| decision.stack_pointer.as_ref());
         let stack_pointer = match stack_pointer {
             None => String::new(),
-            Some((Answer::Proved, times)) => {
+            Some(Err(error)) => {
+                format!("\n  its result is never put in the stack pointer: {error}")
+            }
+            Some(Ok((Answer::Proved, times))) => {
                 format!("\n  its result may be in the stack pointer, proved{times}")
             }
-            Some((Answer::Wrong(reason) | Answer::Unsupported(reason), times)) => {
+            Some(Ok((Answer::Wrong(reason) | Answer::Unsupported(reason), times))) => {
                 format!("\n  its result is never put in the stack pointer{times}: {reason}")
             }
-            Some((Answer::Unknown(reason), times)) => {
+            Some(Ok((Answer::Unknown(reason), times))) => {
                 self.undecided += 1;
                 format!(
                     "\n  not known{times} whether its result may be in the stack pointer: {reason}"
@@ -455,13 +477,6 @@ impl Counts {
         self.answers[kind] += 1;
         let seconds = time.as_secs_f64();
         println!("{name} ({seconds:.2} s): {answer}{untested}{stack_pointer}");
-        if let Some(stored) = contradicts {
-            println!("  this contradicts the stored answer: {stored:?}");
-        }
-        let in_itself = matches!(decision, Some(Err(error)) if prover::is_contradiction(error));
-        if in_itself || contradicts.is_some() {
-            self.contradictions.push(name.clone());
-        }
         self.times.push((time, name.clone()));
     }
 
@@ -492,8 +507,8 @@ impl Counts {
             bail!(
                 "{summary}. The prover has a mistake, or somebody has changed the file with the \
                  proofs by hand, because two answers contradict each other: {}. The file keeps \
-                 `wrong` or `not-sp` until the rule, the prover, the specification or Z3 \
-                 changes",
+                 `contradicted`, with `wrong` or `not-sp`, until the rule, the prover, the \
+                 specification or Z3 changes",
                 self.contradictions.join(", ")
             );
         }

@@ -40,6 +40,15 @@ pub struct Proved<'p> {
     pub contradicts: Option<Answer>,
 }
 
+/// Why the answers of one run about a rule cannot all be right, if the random tester or the
+/// evaluator and the solver contradict each other.
+pub fn contradiction_in(decision: &Result<Decision, String>) -> Option<&str> {
+    match decision {
+        Ok(decision) => decision.stack_pointer_contradiction(),
+        Err(error) => prover::is_contradiction(error).then_some(error),
+    }
+}
+
 /// The hash of a rule. It is made from the rule in memory, which is what a proof is
 /// about, and not from the text of a file.
 pub fn rule_hash(model: &TargetModel, rule: &Rule) -> Result<String, String> {
@@ -60,6 +69,15 @@ pub fn rule_hash(model: &TargetModel, rule: &Rule) -> Result<String, String> {
 }
 
 impl ProofFile {
+    /// Changes the answer about one rule. All others stay.
+    fn replace(&mut self, entry: Entry) {
+        let mut entries = self.entries.iter_mut();
+        match entries.find(|other| other.name == entry.name) {
+            Some(old) => *old = entry,
+            None => self.entries.push(entry),
+        }
+    }
+
     /// The entry of a rule, if the rule is proved, and otherwise the reason why not.
     fn proof(
         &self,
@@ -200,11 +218,29 @@ pub struct Task<'t> {
 /// Proves the rules that have no valid proof. Calls `report` after each rule. It is an
 /// error if the rules, or those in the old file, come from more than one run.
 ///
-/// Whoever saves the result must do so as a whole, with [`ProofFile::save`].
+/// Whoever saves the result must do so as a whole, with [`ProofFile::save`]. `save_now` gets
+/// a file that must be saved the same way at once, after each contradiction: the old file,
+/// where only the rules with a contradiction have a new answer. So nothing hides it if the
+/// run stops before its end. That needs an old file which is not out of date. Without one,
+/// no answer counts, and the next run asks about every rule again.
 pub fn prove(
     model: &TargetModel,
     versions: Versions,
     task: Task,
+    save_now: impl FnMut(&ProofFile) -> Result<(), String>,
+    report: impl FnMut(Proved),
+) -> Result<ProofFile, String> {
+    let ask = |rule: &Rule| prover::decide_each(model, rule, None, task.limit);
+    prove_with(model, versions, task, ask, save_now, report)
+}
+
+/// The tests have other answers than those of the prover.
+fn prove_with(
+    model: &TargetModel,
+    versions: Versions,
+    task: Task,
+    ask: impl Fn(&Rule) -> Result<Decision, String>,
+    mut save_now: impl FnMut(&ProofFile) -> Result<(), String>,
     mut report: impl FnMut(Proved),
 ) -> Result<ProofFile, String> {
     let Task {
@@ -212,7 +248,7 @@ pub fn prove(
         old,
         again,
         origin,
-        limit,
+        limit: _,
     } = task;
     let mut rules = vec![];
     for rule in &set.rules {
@@ -227,8 +263,9 @@ pub fn prove(
     Origin::check_one_run(rules.iter().map(|(.., origin)| *origin))?;
 
     let mut entries = vec![];
+    let is_current = old.is_some_and(|old| old.versions == versions);
+    let mut saved = old.filter(|_| is_current).cloned();
     for (rule, hash, known, origin) in rules {
-        let is_current = old.is_some_and(|old| old.versions == versions);
         if let Some(known) = known
             && old.is_some_and(|old| old.proof(model, &versions, rule).is_ok())
             && known.answer.is_complete(is_open(model, rule)?)
@@ -243,22 +280,304 @@ pub fn prove(
             entries.push(known.clone());
             continue;
         }
-        let decision = prover::decide(model, rule, None, limit);
-        let answer = Answer::new(&decision).map_err(|error| format!("{}: {error}", rule.name))?;
-        let stored = known.filter(|_| is_current).map(|known| known.answer);
+        let decision = ask(rule);
+        let failed = |error| format!("{}: {error}", rule.name);
+        let answer = Answer::in_one_way(&decision).map_err(failed)?;
+        let ways = Answer::check_ways(&decision).map_err(failed);
+        let current = known.filter(|_| is_current);
+        let stored = current.map(|known| known.answer);
+        let contradicts = stored.filter(|stored| stored.contradicts(answer));
+        let is_contradiction = contradicts.is_some() || contradiction_in(&decision).is_some();
         let entry = Entry {
             name: rule.name.clone(),
             hash,
             answer: Answer::kept(stored, answer),
+            contradicted: is_contradiction || current.is_some_and(|known| known.contradicted),
             origin: origin.clone(),
         };
+        let result = match &mut saved {
+            Some(saved) if is_contradiction => {
+                saved.replace(entry.clone());
+                save_now(saved)
+            }
+            _ => Ok(()),
+        };
+        // Also if the file cannot be saved, because then nothing else says it.
         report(Proved {
             rule,
             decision: Some(decision),
             entry: &entry,
-            contradicts: stored.filter(|stored| stored.contradicts(answer)),
+            contradicts,
         });
+        result?;
+        // Only now, because this rule may have a contradiction too.
+        ways?;
         entries.push(entry);
     }
     Ok(ProofFile { versions, entries })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use prover::{Answer as Said, Times};
+    use toy_isas::toymixed;
+
+    use super::*;
+
+    /// Somebody has to ask about the stack pointer only for the second one.
+    const RULES: &str = "\
+select sum
+  (add $a $b)
+  ADD rd=$dst rs1=$a rs2=$b
+
+select may
+  (add sp #c) -> sp
+  if c == 32
+  ADDI rd=sp rs1=sp imm=16
+  ADDI rd=sp rs1=sp imm=16
+
+select last
+  (add (add $a $b) $c)
+  ADD rd=$t rs1=$a rs2=$b
+  ADD rd=$dst rs1=$t rs2=$c
+";
+
+    /// An answer that the prover never gives about these rules.
+    type Given = fn() -> Result<Decision, String>;
+
+    fn times(method: Method) -> Times {
+        let time = Some(Duration::from_secs(1));
+        let (bits, whole_numbers) = match method {
+            Method::Bits => (time, None),
+            Method::WholeNumbers => (None, time),
+        };
+        Times {
+            bits,
+            whole_numbers,
+        }
+    }
+
+    fn decision(answer: Said, stack_pointer: Option<Result<Said, String>>) -> Decision {
+        Decision {
+            tested: Ok(rules::test::Inputs::default()),
+            answer,
+            times: times(Method::Bits),
+            stack_pointer: stack_pointer
+                .map(|asked| asked.map(|answer| (answer, times(Method::Bits)))),
+        }
+    }
+
+    fn contradiction() -> String {
+        let error = "it is wrong, so the random tester or the prover has a mistake";
+        assert!(prover::is_contradiction(error));
+        error.into()
+    }
+
+    /// Asks about all rules again. The rules in `given` get these answers, and all others
+    /// are proved. Gives each file that was saved before the end, and the result.
+    fn repeat(old: &ProofFile, newer: bool, given: &[(&str, Given)]) -> Repeated {
+        let (machine, abi) = (toymixed::machine(), toymixed::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let set = RuleSet::parse(&model, RULES).unwrap();
+        let mut versions = old.versions.clone();
+        if newer {
+            versions.prover = "1".repeat(64);
+        }
+        let task = Task {
+            set: &set,
+            old: Some(old),
+            again: true,
+            origin: &Origin::HandWritten,
+            limit: Duration::ZERO,
+        };
+        let ask = |rule: &Rule| match given.iter().find(|(name, _)| *name == rule.name) {
+            Some((_, given)) => given(),
+            None => {
+                let is_open = is_open(&model, rule).unwrap();
+                Ok(decision(Said::Proved, is_open.then_some(Ok(Said::Proved))))
+            }
+        };
+        let (saved, reported) = (RefCell::new(vec![]), RefCell::new(vec![]));
+        let save_now = |file: &ProofFile| {
+            saved.borrow_mut().push(file.clone());
+            Ok(())
+        };
+        let report = |proved: Proved| {
+            let name = proved.rule.name.clone();
+            reported.borrow_mut().push((name, saved.borrow().len()));
+        };
+        let result = prove_with(&model, versions, task, ask, save_now, report);
+        Repeated {
+            saved: saved.into_inner(),
+            reported: reported.into_inner(),
+            result,
+        }
+    }
+
+    struct Repeated {
+        saved: Vec<ProofFile>,
+        /// Each rule, and how many files were saved when its answer was reported.
+        reported: Vec<(String, usize)>,
+        result: Result<ProofFile, String>,
+    }
+
+    fn proved_file() -> ProofFile {
+        let empty = ProofFile {
+            versions: Versions {
+                prover: "0".repeat(64),
+                isa: "0".repeat(64),
+                abi: "0".repeat(64),
+                z3: "4".into(),
+            },
+            entries: vec![],
+        };
+        let first = repeat(&empty, false, &[]);
+        assert_eq!(first.saved, []);
+        first.result.unwrap()
+    }
+
+    /// The file with another answer for one rule.
+    fn with(file: &ProofFile, name: &str, answer: Answer) -> ProofFile {
+        let mut file = file.clone();
+        let mut entries = file.entries.iter_mut();
+        entries.find(|entry| entry.name == name).unwrap().answer = answer;
+        file
+    }
+
+    /// The same after a contradiction.
+    fn contradicted(file: &ProofFile, name: &str, answer: Answer) -> ProofFile {
+        let mut file = with(file, name, answer);
+        let mut entries = file.entries.iter_mut();
+        let entry = entries.find(|entry| entry.name == name).unwrap();
+        entry.contradicted = true;
+        assert_eq!(ProofFile::read(&file.to_string()), Ok(file.clone()));
+        file
+    }
+
+    const NOT_SP: Answer = Answer::Proved {
+        method: Method::Bits,
+        stack_pointer: Some(StackPointer::MustNot),
+    };
+
+    const WRONG: Given = || Ok(decision(Said::Wrong("example".into()), None));
+    const NO: Given = || {
+        Ok(decision(
+            Said::Proved,
+            Some(Ok(Said::Wrong("example".into()))),
+        ))
+    };
+    const LATE: Given = || Ok(decision(Said::Unknown("time".into()), None));
+    /// One word cannot say both ways, so the run stops.
+    const TWO_WAYS: Given = || {
+        let mut decision = decision(Said::Proved, None);
+        decision.stack_pointer = Some(Ok((Said::Proved, times(Method::WholeNumbers))));
+        Ok(decision)
+    };
+
+    #[test]
+    fn a_contradiction_is_saved_at_once() {
+        let proved = proved_file();
+        let in_rule: Given = || Err(contradiction());
+        let in_question: Given = || Ok(decision(Said::Proved, Some(Err(contradiction()))));
+        for (rule, given, stored) in [
+            ("sum", WRONG, Answer::Wrong),
+            ("sum", in_rule, Answer::Wrong),
+            ("may", WRONG, Answer::Wrong),
+            ("may", NO, NOT_SP),
+            ("may", in_question, NOT_SP),
+        ] {
+            let expected = contradicted(&proved, rule, stored);
+            let done = repeat(&proved, false, &[(rule, given)]);
+            assert_eq!(done.saved, std::slice::from_ref(&expected), "{rule}");
+            // The other rules are asked, and stored as always.
+            assert_eq!(done.result, Ok(expected), "{rule}");
+            assert_eq!(done.reported.len(), 3);
+            // It was saved before anybody saw the answer.
+            let (_, count) = done.reported.iter().find(|(name, _)| name == rule).unwrap();
+            assert_eq!(*count, 1, "{rule}");
+        }
+
+        // Then the run stops at another rule. What it said about others is not stored.
+        let late = with(&proved, "sum", Answer::Unknown);
+        let given = [("sum", WRONG), ("may", TWO_WAYS)];
+        let done = repeat(&proved, false, &given);
+        assert_eq!(done.saved, [contradicted(&proved, "sum", Answer::Wrong)]);
+        assert!(done.result.unwrap_err().starts_with("may: "));
+        // The rule at which it stops can have the contradiction itself.
+        for (stored, kept) in [(NOT_SP, NOT_SP), (Answer::Wrong, Answer::Wrong)] {
+            let old = with(&proved, "may", stored);
+            let done = repeat(&old, false, &[("may", TWO_WAYS)]);
+            assert_eq!(done.saved, [contradicted(&proved, "may", kept)]);
+            assert!(done.result.is_err());
+        }
+        // Without a contradiction, nothing is.
+        let done = repeat(&late, false, &[("may", TWO_WAYS)]);
+        assert_eq!(done.saved, []);
+        assert!(done.result.is_err());
+
+        // Each one keeps those before it, and missing answers are only stored at the end.
+        let given = [("sum", LATE), ("may", NO), ("last", WRONG)];
+        let done = repeat(&proved, false, &given);
+        let first = contradicted(&proved, "may", NOT_SP);
+        let second = contradicted(&first, "last", Answer::Wrong);
+        assert_eq!(done.saved, [first, second.clone()]);
+        assert_eq!(done.result, Ok(with(&second, "sum", Answer::Unknown)));
+
+        // A rule that the file does not have can contradict only itself.
+        let mut shorter = proved.clone();
+        shorter.entries.retain(|entry| entry.name != "sum");
+        assert_eq!(repeat(&shorter, false, &[("sum", WRONG)]).saved, []);
+        let done = repeat(&shorter, false, &[("sum", in_rule)]);
+        assert_eq!(done.saved[0].entries.len(), 3);
+        assert_eq!(done.saved[0].entries[2].answer, Answer::Wrong);
+
+        // Lines of another prover must not get the first line of this one.
+        for (given, is_in_one_run) in [(WRONG, false), (in_rule, true)] {
+            let done = repeat(&proved, true, &[("sum", given)]);
+            assert_eq!(done.saved, []);
+            let sum = done.result.unwrap().entries.remove(0);
+            assert_eq!(
+                (sum.answer, sum.contradicted),
+                (Answer::Wrong, is_in_one_run)
+            );
+        }
+    }
+
+    /// "No", then no answer in time or an error, then "yes".
+    #[test]
+    fn a_missing_answer_does_not_hide_a_contradiction() {
+        let proved = proved_file();
+        let no = with(&proved, "may", NOT_SP);
+        let failed: Given = || Err("Z3 failed".into());
+        for (missing, stored) in [(LATE, Answer::UnknownNotSp), (failed, Answer::ErrorNotSp)] {
+            let late = repeat(&no, false, &[("may", missing)]);
+            assert_eq!(late.saved, []);
+            let late = late.result.unwrap();
+            assert_eq!(late, with(&no, "may", stored));
+            let late = ProofFile::read(&late.to_string()).unwrap();
+            let expected = contradicted(&proved, "may", NOT_SP);
+            let yes = repeat(&late, false, &[]);
+            assert_eq!(yes.saved, std::slice::from_ref(&expected));
+            assert_eq!(yes.result, Ok(expected.clone()));
+
+            // The mark stays, whatever comes later, and `wrong` still wins.
+            let again = repeat(&expected, false, &[("may", missing)]);
+            assert_eq!(again.result, Ok(contradicted(&proved, "may", stored)));
+            let again = repeat(&expected, false, &[("may", NO)]);
+            assert_eq!(again.result, Ok(expected.clone()));
+            let again = repeat(&expected, false, &[("may", WRONG)]);
+            assert_eq!(
+                again.result,
+                Ok(contradicted(&proved, "may", Answer::Wrong))
+            );
+            // Another prover is asked as if nobody had answered before.
+            for old in [&late, &expected] {
+                let newer = repeat(old, true, &[]);
+                assert_eq!(newer.saved, []);
+                assert_eq!(newer.result.unwrap().entries, proved.entries);
+            }
+        }
+    }
 }

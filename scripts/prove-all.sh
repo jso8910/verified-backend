@@ -31,19 +31,30 @@ prove() {
     local isa
     isa=$(basename "$1" .rules)
     # It also fails for a rule that nobody can prove yet. The tests below know which.
-    "$vb" prove "$isa" "$@" >"$now/$isa.log" 2>&1 || true
+    # `vb prove` prints the summary only after it has stored everything. Without it, the old
+    # file is still there, and could pass the tests although nothing was repeated.
+    "$vb" prove "$isa" "$@" >"$now/$isa.log" 2>&1 ||
+        grep -qE "$summary" "$now/$isa.log" || touch "$now/$isa.stopped"
     {
         echo "== $(date '+%F %T')"
         cat "$now/$isa.log"
     } >>"$logs/$isa.log"
-    echo "$isa: $(grep -E '[0-9]+ proved, ' "$now/$isa.log" || tail -n 3 "$now/$isa.log")"
+    echo "$isa: $(grep -E "$summary" "$now/$isa.log" || tail -n 3 "$now/$isa.log")"
 }
 export -f prove
-export vb logs now
+summary='(^|: )[0-9]+ proved, [0-9]+ wrong, .* with a limit of '
+export vb logs now summary
 printf '%s\n' "${files[@]}" | xargs -P 3 -I {} bash -c 'prove "$@"' _ {} --seconds 60 "$@"
 
-if grep -h 'two answers contradict each other' "$now"/*.log; then
+failed=0
+# The second one is all that there is if the run stopped before its end.
+if grep -hE 'two answers contradict each other|this contradicts the stored answer' "$now"/*.log; then
     echo "Both answers are in $logs." >&2
-    exit 1
+    failed=1
 fi
+for stopped in "$now"/*.stopped; do
+    echo "$(basename "$stopped" .stopped): \`vb prove\` stopped before it had stored all answers." >&2
+    failed=1
+done
+((failed == 0)) || exit 1
 cargo test --quiet --package cli --test proofs -- --include-ignored

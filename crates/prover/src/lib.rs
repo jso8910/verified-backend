@@ -79,8 +79,16 @@ pub struct Decision {
     /// Of the solver, for `answer`.
     pub times: Times,
     /// The answer of [`stack_pointer()`], if the rule is proved, and the solver's
-    /// times for it.
-    pub stack_pointer: Option<(Answer, Times)>,
+    /// times for it. The error is always a [`contradiction`], see [`decide_each`].
+    pub stack_pointer: Option<Result<(Answer, Times), String>>,
+}
+
+impl Decision {
+    /// The contradiction that only the question about the stack pointer has.
+    pub fn stack_pointer_contradiction(&self) -> Option<&str> {
+        let about = self.stack_pointer.as_ref()?;
+        about.as_ref().err().map(|error| &**error)
+    }
 }
 
 /// Everything that Z3 reports about its version, for results that depend on it. It is
@@ -110,9 +118,25 @@ pub fn decide(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<Decision, String> {
+    let decision = decide_each(model, rule, method, limit)?;
+    match decision.stack_pointer_contradiction() {
+        Some(error) => Err(error.into()),
+        None => Ok(decision),
+    }
+}
+
+/// Like [`decide`], for whoever stores the answers and reports each contradiction: if only
+/// the question about the stack pointer has one, the rule is still proved, and
+/// [`Decision::stack_pointer`] has the error.
+pub fn decide_each(
+    model: &TargetModel,
+    rule: &Rule,
+    method: Option<Method>,
+    limit: Duration,
+) -> Result<Decision, String> {
     let (tested, answer, times) = ask(model, rule, About::Rule, method, limit)?;
     let stack_pointer = match answer {
-        Answer::Proved => stack_pointer(model, rule, method, limit)?,
+        Answer::Proved => keep_contradiction(stack_pointer(model, rule, method, limit))?,
         _ => None,
     };
     Ok(Decision {
@@ -121,6 +145,16 @@ pub fn decide(
         times,
         stack_pointer,
     })
+}
+
+/// Every other error stays one of the whole decision.
+fn keep_contradiction<T>(
+    answer: Result<Option<T>, String>,
+) -> Result<Option<Result<T, String>>, String> {
+    match answer {
+        Err(error) if is_contradiction(&error) => Ok(Some(Err(error))),
+        answer => answer.map(|answer| answer.map(Ok)),
+    }
 }
 
 /// Asks the random tester, and the solver if that shows nothing wrong. This is one of
@@ -547,6 +581,16 @@ mod tests {
             assert!(parts.iter().all(|part| error.contains(part)), "{error}");
             let is_expected = contradiction(tested, &solve()).is_some();
             assert_eq!(is_contradiction(&error), is_expected, "{error}");
+
+            // About the stack pointer, only a contradiction leaves the rule proved.
+            let about = keep_contradiction(Err::<Option<()>, _>(error.clone()));
+            let expected = match is_expected {
+                true => Ok(Some(Err(error))),
+                false => Err(error),
+            };
+            assert_eq!(about, expected);
         }
+        assert_eq!(keep_contradiction(Ok(Some(1))), Ok(Some(Ok(1))));
+        assert_eq!(keep_contradiction(Ok(None::<u8>)), Ok(None));
     }
 }
