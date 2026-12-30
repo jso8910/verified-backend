@@ -122,10 +122,11 @@ In all three, only an operand that is read can get it, and only one whose value 
 
 `Registers::constants` in `registers.rs` has these registers for the prover, and `choices.rs` has them for the random tester and for the test of every choice. The two are written independently. `Registers::classes` leaves them out, because the generator gives those classes to LLVM.
 
-**Two problems of the generated compiler,** found with the same programs. No hand-written rewrite names such a register, so nothing shows them today:
+**Three problems of the generated compiler,** the first two found with the same programs. No hand-written rewrite names such a register, so nothing shows them today:
 
-- If the operand is `$a -> $b`, LLVM stops with the error "cannot make instruction into two-address form", because it wants a virtual register there.
+- If the operand is `$a -> $b`, an `assert` of LLVM fails: "cannot make instruction into two-address form", because `TwoAddressInstructionPass` wants a virtual register there. `scripts/build-llvm.sh` turns assertions on. Without them, the behavior is undefined.
 - In a pseudo-instruction, LLVM's verifier reports "Illegal physical register for instruction", because the class of the operand leaves the register out.
+- If no rule covers a `select` with such an operand, `selectByBranch` in `Rules.cpp` treats the register like a virtual one, and `TargetLowering.cpp` puts it into a `PHI`. Found by reading, and not tried.
 
 ## What is trusted
 
@@ -179,7 +180,7 @@ In the first two versions, two of the rules with `sp` may belong to the second m
 - Rules that are right in spite of it, such as `IGN_SP rd=$a -> $dst ra=sp`. The test names the choice.
 - Wrong rules that b6b099a proved, such as `IGN_SP rd=sp -> $t ra=sp` before `CMP_SP rd=$a -> $dst ra=sp rb=$t`. They are wrong only if `$dst` is in `sp` and `$t` in `r1`, which has an equal value.
 
-**A register that never changes.** A second list has 549 rules for `toytiny0`. That is `toytiny`, but `r1` is always 0, and `ADD` adds 1 more if `ra` names it. The prover is asked about every right rule there. `an_operand_can_be_in_a_register_that_never_changes` has the rule for this `ADD`. It asks the prover, the random tester and the runs of this test one after the other, and each must find that the rule is wrong.
+**A register that never changes.** A second list has 579 rules for `toytiny0`. That is `toytiny`, but `r1` is always 0, and `ADD` adds 1 more if `ra` names it. The prover is asked about every right rule there. `an_operand_can_be_in_a_register_that_never_changes` has the rule for this `ADD`. It asks the prover, the random tester and the runs of this test one after the other, and each must find that the rule is wrong. `a_register_can_always_be_minus_1` asks the prover and the random tester the same about a register like Lanai's `r1`.
 
 **Forms with a fixed register,** which is `r1` or `r2`:
 
