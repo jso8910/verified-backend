@@ -552,7 +552,7 @@ dependencies = [
  "rules",
  "serde",
  "serde_json",
- "sha2",
+ "source-hash",
  "toy-isas",
 ]
 
@@ -643,6 +643,13 @@ dependencies = [
  "autocfg",
  "static_assertions",
  "version_check",
+]
+
+[[package]]
+name = "source-hash"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

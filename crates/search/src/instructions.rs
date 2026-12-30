@@ -306,11 +306,6 @@ mod tests {
                 let mut keep = |index, rule: Rule| kept.push((index, rule));
                 rules(&model, form, *shape, &same, Some(&mut trials), &mut keep);
                 let mut check = |index: usize, rule: Rule| {
-                    if kept.contains(&(index, rule.clone())) {
-                        return;
-                    }
-                    tested += 1;
-                    let answer = test(&model, &rule, 1000);
                     // Rules that shift only by 0 are left out on purpose.
                     let Node::Operation(_, operands) = &rule.pattern else {
                         unreachable!("every pattern is an operation");
@@ -323,6 +318,12 @@ mod tests {
                             }),
                             _ => false,
                         };
+                    if kept.contains(&(index, rule.clone())) {
+                        assert!(!is_useless, "{}", rule.text(&model));
+                        return;
+                    }
+                    tested += 1;
+                    let answer = test(&model, &rule, 1000);
                     let text = rule.text(&model);
                     assert!(
                         is_useless || matches!(answer, Err(Failure::Example(_))),

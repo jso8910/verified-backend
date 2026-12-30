@@ -17,7 +17,7 @@ mod trial;
 use model::TargetModel;
 use rules::Rule;
 
-pub use found::{Compared, Found, Undecided, Versions, find};
+pub use found::{Compared, Found, LIMIT, Undecided, Versions, find};
 
 use pattern::Pattern;
 

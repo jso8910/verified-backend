@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{candidates, judge::judge, pattern::patterns};
 
+/// How long the solver may take for one candidate, if nobody says otherwise. With it,
+/// everything was decided on all eight ISAs, also on a very busy computer.
+pub const LIMIT: Duration = Duration::from_secs(60);
+
 /// The result of comparing every instruction of an ISA with every operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
@@ -54,6 +58,12 @@ impl Versions {
             specification: (!specification.is_empty()).then(|| specification.into()),
             tool: env!("VB_TOOL").into(),
         }
+    }
+
+    /// Whether a result of this version is also right for another one. Never without
+    /// a revision, because the specification can have changed.
+    pub fn allow(&self, other: &Self) -> bool {
+        self.specification.is_some() && self == other
     }
 }
 
@@ -110,9 +120,7 @@ impl Found {
     /// search must run again.
     pub fn read(text: &str, isa: &str) -> Result<Option<Self>, String> {
         let found: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        let is_current = found.isa == isa
-            && found.versions == Versions::current()
-            && found.versions.specification.is_some();
+        let is_current = found.isa == isa && found.versions.allow(&Versions::current());
         Ok(is_current.then_some(found))
     }
 
@@ -161,19 +169,24 @@ impl Found {
                     && heads.contains(&head)
                     && !entry.served_by.contains(&compared.pattern)
             });
-            let special = special.flat_map(|c| &c.proved);
-            let mut special = instructions(&mut special.map(String::as_str))?;
-            special.retain(|name| !proved.contains(name));
+            let special: Vec<_> = special.collect();
+            let with_numbers = special.iter().flat_map(|c| &c.proved);
+            let mut with_numbers = instructions(&mut with_numbers.map(String::as_str))?;
+            with_numbers.retain(|name| !proved.contains(name));
+            let special = special.iter().flat_map(|c| &c.undecided);
+            let special = instructions(&mut special.map(|u| u.rule.as_str()))?;
 
-            let (state, instructions) = match (&proved[..], &undecided[..]) {
-                ([], []) => (SearchState::NothingFits, vec![]),
-                ([], _) => (SearchState::OutOfTime, undecided),
-                _ => (SearchState::Found, proved),
+            let state = match (&proved[..], &undecided[..]) {
+                ([], []) => SearchState::NothingFits,
+                ([], _) => SearchState::Undecided,
+                _ => SearchState::Found,
             };
             *search = Search {
                 state,
-                instructions,
-                only_with_numbers: special,
+                instructions: proved,
+                only_with_numbers: with_numbers,
+                undecided,
+                undecided_with_numbers: special,
             };
         }
         Ok(())

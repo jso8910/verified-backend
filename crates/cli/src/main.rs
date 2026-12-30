@@ -1,7 +1,7 @@
 //! `vb list` prints the names of the known ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
-//! `vb find-operations <isa> --seconds <limit>` compares every instruction with every
+//! `vb find-operations <isa> [--seconds <limit>]` compares every instruction with every
 //! operation, and prints the matches as proved rules. The limit is for one proof.
 //! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
 //! cover and what they do not. With a limit, it first does the same search.
@@ -30,7 +30,7 @@ use rules::{
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
-    vb find-operations <isa> --seconds <limit>\n       \
+    vb find-operations <isa> [--seconds <limit>]\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> --allow-unproved [--only-required]] <isa>...";
@@ -52,8 +52,12 @@ fn main() -> Result<()> {
         ["check-rules", isa, file] => with_model(isa, |model, _| {
             check_rules(model, &read(file)?).map_err(|error| anyhow!("{file}: {error}"))
         }),
-        ["find-operations", isa, "--seconds", limit] => {
-            let limit = seconds(limit)?;
+        ["find-operations", isa, ref options @ ..] => {
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{USAGE}"),
+            };
             with_model(isa, |model, _| {
                 let found =
                     search::find(model, limit).map_err(|error| anyhow!("{isa}: {error}"))?;

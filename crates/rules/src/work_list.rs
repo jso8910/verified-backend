@@ -62,10 +62,15 @@ pub struct Entry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Search {
     pub state: SearchState,
-    /// Those that do it, or those that were not decided.
+    /// Those that do it.
     pub instructions: Vec<String>,
     /// Those that do it only if some operand is a number in the program.
     pub only_with_numbers: Vec<String>,
+    /// Those that may do it, but the prover did not decide. Another one can still be
+    /// found.
+    pub undecided: Vec<String>,
+    /// The same if some operand is a number in the program.
+    pub undecided_with_numbers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -76,8 +81,9 @@ pub enum SearchState {
     Found,
     /// Every single instruction was compared, and none does the same.
     NothingFits,
-    /// The solver did not decide about some instructions, and no other one fits.
-    OutOfTime,
+    /// The prover did not decide about some instructions, and no other one fits. This
+    /// is only about the search: an entry that rules cover stays covered.
+    Undecided,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1036,10 +1042,6 @@ impl WorkList {
                 "One instruction can do these, but constants only if they fit into it",
             ),
             (
-                SearchState::OutOfTime,
-                "Not decided in time whether one instruction can do these",
-            ),
-            (
                 SearchState::NothingFits,
                 "No single instruction does the same as these for any registers, but sequences were not \
                  tried",
@@ -1051,24 +1053,42 @@ impl WorkList {
         ] {
             let entries = open.iter().filter(|(_, search)| search.state == state);
             let entries = entries.map(|(entry, search)| {
-                let some = search.only_with_numbers.join(", ");
-                let some = match some.is_empty() {
-                    true => String::new(),
-                    false => format!("with a number: {some}"),
-                };
-                let all = [search.instructions.join(", "), some];
-                let all: Vec<_> = all.into_iter().filter(|part| !part.is_empty()).collect();
-                match all.is_empty() {
-                    true => entry.name.clone(),
-                    false => format!("{} ({})", entry.name, all.join(", ")),
-                }
+                with_instructions(entry, &search.instructions, &search.only_with_numbers)
             });
             let entries: Vec<_> = entries.collect();
             if !entries.is_empty() {
                 writeln!(f, "\n{title}: {}.", entries.join(", "))?;
             }
         }
+        // Also at entries that are covered, or for which another instruction was found.
+        let searched = self.entries.iter().filter_map(|entry| {
+            let search = entry.search.as_ref()?;
+            let (all, some) = (&search.undecided, &search.undecided_with_numbers);
+            let is_empty = all.is_empty() && some.is_empty();
+            (!is_empty).then(|| with_instructions(entry, all, some))
+        });
+        let undecided: Vec<_> = searched.collect();
+        if !undecided.is_empty() {
+            let title =
+                "Undecided: the prover did not decide whether these instructions can do these";
+            writeln!(f, "\n{title}: {}.", undecided.join(", "))?;
+        }
         Ok(())
+    }
+}
+
+/// The name of an entry with instructions for any registers, and with those that need
+/// a number.
+fn with_instructions(entry: &Entry, all: &[String], some: &[String]) -> String {
+    let some = match some.is_empty() {
+        true => String::new(),
+        false => format!("with a number: {}", some.join(", ")),
+    };
+    let parts = [all.join(", "), some];
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    match parts.is_empty() {
+        true => entry.name.clone(),
+        false => format!("{} ({})", entry.name, parts.join(", ")),
     }
 }
 

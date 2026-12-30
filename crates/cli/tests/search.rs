@@ -9,12 +9,10 @@ use rules::{
     work_list::{SearchState, WorkList},
 };
 use search::{
-    Found, Undecided, Versions, candidates, find,
+    Found, LIMIT, Undecided, Versions, candidates, find,
     judge::judge,
     pattern::{CONSTANTS, REGISTERS, patterns},
 };
-
-const LIMIT: Duration = Duration::from_secs(60);
 
 fn hand_written(model: &TargetModel) -> RuleSet {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
@@ -313,29 +311,35 @@ fn the_work_list_tells_four_cases_apart() {
         let shift = "select shift\n  (shl $a #c)\n  SLLI rd=$dst ra=$a shamt=c\n";
         let less = "select less\n  (branch (gts $a $b) @l)\n  BLT ra=$b rb=$a target=@l\n";
         let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
-        let slow = "select slow\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a\n";
-        let found = result(model, &[add, shift, less], &[sub, slow]);
+        let slow = "select slow\n  (add $a $b)\n  SUB rd=$dst ra=$b rb=$a\n";
+        let mask = "select mask\n  (and $a #c)\n  ANDI rd=$dst ra=$a imm=c\n";
+        let found = result(model, &[add, shift, less], &[sub, slow, mask]);
         found.add_to(model, &mut list).unwrap();
         let entry = |name: &str| {
             let mut entries = list.entries.iter();
             let entry = entries.find(|entry| entry.name == name).unwrap();
             let search = entry.search.clone().unwrap();
-            (search.state, search.instructions, search.only_with_numbers)
+            let undecided = (search.undecided, search.undecided_with_numbers);
+            (search.state, search.instructions, search.only_with_numbers, undecided)
         };
         let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        // One that is not decided does not matter if another one is proved.
-        assert_eq!(entry("`add`"), (SearchState::Found, names(&["ADD"]), vec![]));
-        assert_eq!(entry("`sub`"), (SearchState::OutOfTime, names(&["SUB"]), vec![]));
-        assert_eq!(entry("`shl`"), (SearchState::NothingFits, vec![], names(&["SLLI"])));
-        assert_eq!(entry("`mul`"), (SearchState::NothingFits, vec![], vec![]));
+        let none = || (vec![], vec![]);
+        // One that is not decided stays visible if another one is proved.
+        let undecided = (names(&["SUB"]), vec![]);
+        assert_eq!(entry("`add`"), (SearchState::Found, names(&["ADD"]), vec![], undecided.clone()));
+        assert_eq!(entry("`sub`"), (SearchState::Undecided, vec![], vec![], undecided));
+        assert_eq!(entry("`shl`"), (SearchState::NothingFits, vec![], names(&["SLLI"]), none()));
+        assert_eq!(entry("`mul`"), (SearchState::NothingFits, vec![], vec![], none()));
+        let with_number = (vec![], names(&["ANDI"]));
+        assert_eq!(entry("`and`"), (SearchState::NothingFits, vec![], vec![], with_number));
         // A rule for the opposite or swapped comparison is enough.
-        assert_eq!(entry("a branch on `lts`"), (SearchState::Found, names(&["BLT"]), vec![]));
+        assert_eq!(entry("a branch on `lts`"), (SearchState::Found, names(&["BLT"]), vec![], none()));
         assert_eq!(entry("a branch on `ltu`").0, SearchState::NothingFits);
 
         let text = list.to_string();
         for part in [
             "One instruction can do these, but constants only if they fit into it: `add` (ADD), a branch on `lts` (BLT).",
-            "Not decided in time whether one instruction can do these: `sub` (SUB).",
+            "Undecided: the prover did not decide whether these instructions can do these: `add` (SUB), `sub` (SUB), `and` (with a number: ANDI).",
             "sequences were not tried: a constant, the address of a symbol, `copy`, `and`, `or`, `xor`, `shl` (with a number: SLLI)",
         ] {
             assert!(text.contains(part), "{part}: {text}");
@@ -343,13 +347,78 @@ fn the_work_list_tells_four_cases_apart() {
         assert!(!text.contains("Not searched"));
         let json = serde_json::to_value(&list).unwrap();
         assert_eq!(json["entries"][3]["search"]["state"], "found");
-        assert_eq!(json["entries"][4]["search"]["state"], "out_of_time");
+        assert_eq!(json["entries"][4]["search"]["state"], "undecided");
+        assert_eq!(json["entries"][4]["search"]["undecided"][0], "SUB");
 
         // Printed as comments, because nothing has proved them.
         let printed = found.to_string();
         let rules: Vec<_> = parse(model, &printed);
         assert_eq!(rules.len(), 3);
         assert!(printed.contains("; Not decided: time out\n; select sub\n;   (sub $a $b)"));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Without any time for the solver, the result is not "nothing fits". Everything that
+/// more time finds is named as undecided, also at entries that are covered.
+#[test]
+fn undecided_instructions_stay_visible() {
+    with_model("toymin", |model, _| {
+        let [found, hasty] = [LIMIT, Duration::ZERO].map(|limit| find(model, limit).unwrap());
+        assert_eq!(hasty.rules().count(), 0);
+        for (found, hasty) in found.compared.iter().zip(&hasty.compared) {
+            assert_eq!(found.pattern, hasty.pattern);
+            for rule in &found.proved {
+                let is_named = |undecided: &Undecided| undecided.rule == *rule;
+                // Names can have another number at the end.
+                let body = |text: &str| text.split_once('\n').unwrap().1.to_owned();
+                let mut undecided = hasty.undecided.iter();
+                assert!(
+                    undecided.any(|u| is_named(u) || body(&u.rule) == body(rule)),
+                    "{rule}"
+                );
+            }
+        }
+        // The printed and the saved result name them.
+        let printed = hasty.to_string();
+        assert!(
+            printed.contains(";   (add $a $b)\n;   ADD rd=$dst ra=$a rb=$b"),
+            "{printed}"
+        );
+        let saved = Found::read(&hasty.save(), "toymin").unwrap();
+        assert_eq!(saved, Some(hasty.clone()));
+
+        let lists = [&found, &hasty].map(|found| {
+            let mut list = WorkList::new(model, &hand_written(model)).unwrap();
+            found.add_to(model, &mut list).unwrap();
+            list
+        });
+        let mut named = 0;
+        for (found, hasty) in lists[0].entries.iter().zip(&lists[1].entries) {
+            assert_eq!(found.state, hasty.state);
+            let (Some(found), Some(hasty)) = (&found.search, &hasty.search) else {
+                continue;
+            };
+            assert_eq!(
+                found.state == SearchState::NothingFits,
+                hasty.state == SearchState::NothingFits
+            );
+            for name in &found.instructions {
+                assert!(hasty.undecided.contains(name), "{name}");
+                named += 1;
+            }
+            for name in &found.only_with_numbers {
+                let undecided = [&hasty.undecided, &hasty.undecided_with_numbers];
+                assert!(undecided.iter().any(|names| names.contains(name)), "{name}");
+            }
+        }
+        assert!(named > 20, "{named}");
+        assert!(
+            lists[1]
+                .to_string()
+                .contains("whether these instructions can do these: a constant (")
+        );
         Ok(())
     })
     .unwrap();
@@ -374,6 +443,13 @@ fn saved_results() {
         assert_eq!(changed(|v| v.specification = Some("0".into())), Ok(None));
         assert_eq!(changed(|v| v.specification = None), Ok(None));
         assert!(Found::read(&found.save()[1..], "toymin").is_err());
+
+        // A folder instead of a revision can have changed, so it is never the same.
+        let versions = Versions {
+            specification: None,
+            ..Versions::current()
+        };
+        assert!(!versions.allow(&versions) && Versions::current().allow(&Versions::current()));
 
         let versions = Versions::current();
         let lock = include_str!("../../../Cargo.lock");

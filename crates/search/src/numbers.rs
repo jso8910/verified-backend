@@ -153,6 +153,22 @@ mod tests {
     use super::*;
     use rules::number::Constants;
 
+    /// Leaving one out makes no found rule wrong, only missing.
+    #[test]
+    fn makes_these_numbers() {
+        let machine = toy_isas::toymin::machine();
+        let syntax = machine.syntax.resolve(&machine.isa).unwrap();
+        let form = syntax.forms.iter().find(|form| form.form.name == "LUI");
+        let templates = templates("c", &form.unwrap().operands[1]);
+        let constants = Constants::from([("c".into(), 0x5_0027)]);
+        let numbers = templates
+            .iter()
+            .map(|t| t.number.evaluate(&constants).unwrap());
+        let c = 0x5_0027;
+        let expected = [c, -c, -c - 1, c + 1, c - 1, 32 - c, 7, 25, 5, 5];
+        assert_eq!(numbers.collect::<Vec<_>>(), expected);
+    }
+
     /// Otherwise the samples of a template would never meet its operand.
     #[test]
     fn inverses() {

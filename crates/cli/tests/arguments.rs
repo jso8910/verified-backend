@@ -60,8 +60,8 @@ fn rejects_wrong_arguments() {
             &["prove", "toymin", "no file", "--seconds", "1"],
             "cannot read",
         ),
-        // The search has no default either, and never runs without a limit.
-        (&["find-operations", "toymin"], "usage"),
+        (&["find-operations"], "usage"),
+        (&["find-operations", "toymin", "--seconds"], "usage"),
         (
             &["find-operations", "toymin", "--seconds", "x"],
             "whole seconds",

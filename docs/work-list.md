@@ -122,8 +122,10 @@ If a rule changes an operand in the middle of a pseudo-instruction, the operand 
 |---|---|
 | Found | At least one instruction does the same, and this is proved. The list names all that the search kept. For `a constant`, it is enough that the instruction can hold some constants. |
 | Nothing fits | The search compared every instruction, and found none that does the same for any registers. **This is only about single instructions:** a sequence can still do it. |
-| Out of time | The solver did not decide about the instructions that the list names, and no other one fits. This is not a "no". |
+| Undecided | The prover did not decide in time about some instructions, and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
 | Not searched | There was no limit |
+
+The list names every instruction that was not decided, also at entries that are covered or that another instruction can do.
 
 If an instruction only does the operation with a number, such as a shift by a constant, it is named separately. Such a rule alone does not cover the entry.
 
@@ -171,7 +173,7 @@ An entry has:
 | `pattern` | What the pattern of a rule can look like. An entry can need several rules. |
 | `comment` | What a rule must take care of, or what happens without one |
 | `problem` | Why it is open or broken, with an example of a constant if there is one, or `null` |
-| `search` | [What one instruction can do](#what-one-instruction-can-do), or `null` for the section `frame`. An object with `state` (`not_searched`, `found`, `nothing_fits` or `out_of_time`), `instructions` (those found, or those not decided) and `only_with_numbers` (those that only do it with a number). |
+| `search` | [What one instruction can do](#what-one-instruction-can-do), or `null` for the section `frame`. An object with `state` (`not_searched`, `found`, `nothing_fits` or `undecided`) and four lists of names: `instructions` (found), `only_with_numbers` (found, but only with a number), `undecided` and `undecided_with_numbers`. |
 
 ### What it does not decide
 
