@@ -108,7 +108,7 @@ pub fn descriptions() -> Vec<Description> {
         tool::<ReportProblemArguments>(
             "report_problem",
             "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, about ideas, or gives up an entry. A report changes nothing by itself, and nobody \
+             small things, and about ideas. Or gives up an entry. A report changes nothing by itself, and nobody \
              answers it. So go on with your work, except for an entry that you gave up.",
         ),
     ]
