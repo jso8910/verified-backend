@@ -31,6 +31,7 @@ Each error names the feature and the function, and the line if LLVM knows it. No
 | `__fp16` | An error |
 | `-fstack-protector` and its variants | An error |
 | Calls with so many arguments on the stack that the compiler cannot save registers beyond them | An error. It depends on the ISA, the function and the registers that the compiler chooses: 257 `int` can be too many on toyshort, and about 520 on RV32IM, calculated from how far its loads and stores reach. |
+| Functions with too many long jumps to the same target | An error, if the registers that these jumps borrow need more code to restore than a jump reaches. Of the public ISAs, only toyshort is affected in practice: 300 `goto` to one label worked, and 400 did not. On RV32IM it would take about 130,000, calculated from how far its jump reaches. |
 | `zero_call_used_regs` | An error. This and the next eight had no effect before, and no message. |
 | `-mspeculative-load-hardening` and the attribute `speculative_load_hardening` | An error |
 | `-fsplit-stack` | An error |

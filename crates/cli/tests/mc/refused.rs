@@ -18,6 +18,8 @@ use crate::{
 
 /// Where users report bugs. The build script gives it to LLVM.
 const ADDRESS: &str = include_str!("../../../emit/bug-report-url.txt");
+/// The error for a function that [`check_many_long_jumps`] describes.
+pub const TOO_MANY_LONG_JUMPS: &str = "too many long jumps have the same target";
 const DOCUMENT: &str = include_str!("../../../../docs/unsupported.md");
 
 /// A feature that the compiler refuses.
@@ -752,6 +754,39 @@ fn check_crashes(tools: &Tools) {
         .unwrap();
     assert!(!llc.wait().unwrap().success());
     assert!(errors.contains(&request), "{errors}");
+}
+
+/// Checks a function whose long jumps to one target need more code to restore
+/// registers than a jump reaches. Without the error, LLVM never ends. Only
+/// toyshort's jumps are short enough for a program of a normal size.
+pub fn check_many_long_jumps(isa: &str, tools: &Tools) {
+    for (count, is_refused) in [(200, false), (1000, isa == "toyshort")] {
+        // With the loop, all registers are in use at the jumps.
+        let mut code = "unsigned f(volatile unsigned *p, unsigned limit) {\n\
+                        unsigned i = 0;\ntop:\nif (i >= limit) goto done;\n"
+            .to_owned();
+        for number in 0..count {
+            writeln!(
+                code,
+                "*p = *p + {}; if (*p == {}) goto done;",
+                number % 50,
+                number % 60
+            )
+            .unwrap();
+        }
+        code += "i++; goto top;\ndone:\nreturn *p;\n}\n";
+        let file = tools.write("many-long-jumps.c", &code);
+        for level in ["-O0", "-O2"] {
+            let (run, has_output) = compile(tools, &[level], &file);
+            assert_eq!(run.success, !is_refused, "{count} {level}: {}", run.errors);
+            assert_eq!(run.success, has_output);
+            if is_refused {
+                assert_clear_error(&run, &format!("in function 'f': {TOO_MANY_LONG_JUMPS}"));
+                // Once, although many jumps are too long.
+                assert_eq!(run.errors.matches(TOO_MANY_LONG_JUMPS).count(), 1);
+            }
+        }
+    }
 }
 
 /// Checks calls with so many arguments on the stack that the compiler can no
