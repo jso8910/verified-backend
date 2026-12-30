@@ -140,7 +140,10 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None is open.
+| Question | Blocks |
+|---|---|
+| [Q268](questions.md#q268-may-a-run-keep-the-solvers-answers-about-the-work-list) | Nothing, but it should be answered before the first full run |
+| [Q269](questions.md#q269-may-vb-work-list-read-the-stored-proofs) | Nothing |
 
 ## 3. Instructions
 
@@ -1173,6 +1176,7 @@ Committed directly to main:
   - **Not tested:** a real limit in dollars, and `/usage` with paid credits on. **Not built:** Q240.
 - 30 December 2026: [#66](https://github.com/jso8910/verified-backend/pull/66), `b2bc263`: the joint version of phase A. It contains #38, #51, #52, #55, #57 and #62, the stored proofs, the clear errors and the corrections of the mixes. [The tests](#phase-a-steps-1-to-3).
 - 30 December 2026: [#69](https://github.com/jso8910/verified-backend/pull/69), `fbd4860`, contains #59 and #63. [Whole numbers](prover.md#whole-numbers) know shifts, masks, bit ranges, choices and signs. [Attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken or very large input, and access to entries of others. Two reviews found no wrong proof and no way around the check. The complete `cargo test` passed, and all proofs were made again.
+- 30 December 2026: [#73](https://github.com/jso8910/verified-backend/pull/73), `961a5fd`, contains #68, the first half of B1. Rules that need the same registers and flags share one description in LLVM, so a changed rule seldom needs a new build. The assembly of 2,304 comparisons is the same as before. The complete `cargo test` and `mc` passed on seven ISAs. On `toyshort`, one large program ran out of time on the busy server. The same test passed on the development computer. Our pass that places words near the code takes 57% of its time, and gets faster next.
 
 ## 6. Problems
 
