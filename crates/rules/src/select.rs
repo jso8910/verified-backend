@@ -71,12 +71,20 @@ pub fn allows(model: &TargetModel, form: usize, known: &[(usize, i64)]) -> Resul
 }
 
 /// Some value for an operand whose own one is not known, such as a symbol before
-/// its relocation. Some forms do not allow 0.
+/// its relocation. Some forms do not allow 0, and some allow neither 0 nor all ones,
+/// so the form's own encodings come last.
 pub(crate) fn placeholder(model: &TargetModel, step: &Step, operand: usize) -> Result<i64, String> {
-    let resolved = &model.syntax.forms[step.form].operands[operand];
+    let form = &model.syntax.forms[step.form];
+    let resolved = &form.operands[operand];
     let ones = (1 << resolved.bits.len()) - 1;
+    let encodings = form.incomplete_patterns().iter().map(|encoding| {
+        let bits = encoding.bits.iter().rev().enumerate();
+        let high = bits.filter(|(_, bit)| **bit == Bit::High);
+        resolved.extract(high.map(|(index, _)| 1 << index).sum())
+    });
     let mut values = [0, ones]
         .into_iter()
+        .chain(encodings)
         .filter_map(|raw| resolved.decode(raw).ok());
     let allowed = |value: &i64| allows(model, step.form, &[(operand, *value)]) == Ok(true);
     values
