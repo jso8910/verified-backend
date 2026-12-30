@@ -191,10 +191,14 @@ A proof is about one rule, not about the backend. [What a proof depends on](trus
 
 A prover that accepts a wrong rule is worse than none, so most tests use wrong rules.
 
+Whoever reviews the prover looks at conditions and undefined results first ([decision](decisions.md#random-inputs-for-narrow-conditions)). A mistake is most likely there.
+
 | Test | What it checks |
 |---|---|
 | `cargo test -p rules --test proofs` | At least one wrong rule for each row of [the table above](#what-needs-care), for each way in which an undefined result spreads, and for each kind of thing that a rule may not change. The random tester and the prover must agree about each. Also the facts that `Rules.cpp` uses and no rule mentions. |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
+| `cargo test -p rules --test narrow` | Rules that are wrong only for a narrow condition, or only next to something undefined: one number too many in a condition, a shift by 32, a field that ends at bit 33, the smallest negative number, a division by 0 or one that overflows, and the value of a `select` that is not chosen. One has a condition that is 2, and not 1. Each is listed with the right answer, and with whether random inputs find the mistake. Also the search for [inputs from the solver](#comparing-random-inputs-with-the-solver). |
+| `cargo test -p rules --test hand_written` | Compares the random tester with the solver for the hand-written rules of three toy ISAs, and prints how many inputs each rule skipped. With `-- --ignored`, those of the other five. |
 | `cargo test -p rules --test rules` | The random tester's own tests. The prover gets the same rules, and must agree. |
 | `cargo test -p rules --test changes` | Changes the hand-written rules automatically, in one place each: an instruction left out or replaced, another register, a number off by one, no condition, another operation, swapped operands. [Both the random tester and the solver](#comparing-random-inputs-with-the-solver) decide about each. For three toy ISAs, the test lists all changes that are still proved. For the others, it takes every 50th change, and all of them with `-- --ignored`. |
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
@@ -212,6 +216,14 @@ In these tests, the random tester and the solver always both run, and `both` in 
 
 If a rule applied to none or nearly none of the inputs, that is an answer of its own, and agrees with everything else that the solver says.
 
+**Every proved rule is listed with how many random inputs counted.** An input [counts](rules.md#random-inputs) if the rule applied and the result was defined. The list says how often each of the two was missing. Fewer than 100 say next to nothing about the prover. So for such a rule:
+
+1. The solver finds up to 10 inputs to which the rule applies and for which the result is defined. Each has another operand than all before.
+2. It finds up to 10 more at each edge of what the rule applies to: the rule applies to a constant `c`, but not to `c + 1`, or not to `c - 1`. Both the condition and what the operands can hold count.
+3. The evaluator runs each input. If it says that the rule does not apply, that the result is not defined, or that the rule is wrong, then that is a contradiction too.
+
+If the solver shows that there are no more inputs, or gives no answer in time, the list says so. This is only for tests: `vb prove` never does it. `find_inputs` in `crates/prover` asks the solver.
+
 **Then stop all other work and tell the designer.** Either the prover or the tester has a mistake. Find out which one, but [change neither before the designer answers](decisions.md#random-inputs-and-the-prover).
 
 `changes` prints how often each pair of answers came, also "never applied" and "nearly all skipped". If the solver was too slow, its answer is "unknown", which never counts as agreement and has a line of its own.
@@ -220,7 +232,7 @@ A fixed selection runs with the normal tests. Four rules of `tests/unproved-rule
 
 `VB_BACKGROUND=1 scripts/heavy.sh cargo test -p rules --test changes ISA::all_changed_rules -- --ignored --nocapture`
 
-This run writes a line with both answers for each changed rule to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
+This run writes a line with both answers for each changed rule, and with the inputs that counted if they were few, to `target/changed-rules/ISA.txt`, as soon as it has them. If it was stopped, the same command continues there. The file belongs to one commit, one seed and the same limits, and is refused for any other. So everything must be committed first. After a contradiction, no new rule starts, and the run also does not continue later. Nothing new starts after a crash of the test either, but then it can continue. While a run has the file open, no second one can start.
 
 **This cannot find mistakes in what both sides share.** Both would be wrong in the same way:
 
@@ -247,7 +259,7 @@ These parts exist twice, so the comparison tests them:
 | What the linker writes | `Relocation::apply` in `isa-abi` | `crates/model/src/relocation.rs` |
 | Several instructions after each other | Runs them | `crates/model/src/sequence.rs` |
 
-Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions.
+Some mistakes only the solver can see. The random tester keeps each value in one register, so it never tries [new registers for each instruction](#which-registers-a-proof-is-about). Its stack pointer is always aligned. It also rarely finds a mistake for a few inputs among billions, unless they are next to a number of the rule. The rules marked `(only the solver)` in `crates/rules/tests/narrow` are examples.
 
 The evaluator also confirms each counterexample of the solver. So if the evaluator is wrong, a wrong counterexample can look right. This never makes a rule count as proved.
 

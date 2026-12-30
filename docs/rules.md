@@ -176,7 +176,11 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 ### Random inputs
 
-A rule gets random inputs until it has passed for 1000. An input is skipped, and counted with the reason, if
+A rule gets random inputs until it has passed for 1000. An input *counts* if the rule applied, and the result of the pattern was defined.
+
+A quarter of the registers and constants get a number of the rule itself, or one next to it: 49, 50 or 51 for `if c == 50`. These numbers come from the pattern, the condition, and the instructions or the replacement, cut to 32 bits. The result of a calculation without constants, such as `1 << 12`, is one of them too. All other inputs are random words. Many of those are special too, such as 0, the smallest negative number, or a number with few bits.
+
+An input is skipped, and its reason is counted, if
 
 - a constant does not meet the rule's condition or does not fit an operand,
 - the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
