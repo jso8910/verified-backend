@@ -133,7 +133,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-None at the moment.
+| Question | Blocks |
+|---|---|
+| [Q174](questions.md#waiting-for-an-answer), registers inside a pseudo-instruction in the order of rules | The last tests of the new order, from about 23:00 on 29 December |
 
 ## 3. Instructions
 
