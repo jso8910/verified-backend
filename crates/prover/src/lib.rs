@@ -33,7 +33,8 @@ use method::Budget;
 use question::Failure;
 pub use question::{End, Search};
 
-pub use method::{Method, Times};
+pub use method::Times;
+pub use rules::steps::Method;
 
 /// What is known about a rule. Only one of these lets it be used.
 #[derive(Clone, Debug, PartialEq, Eq)]

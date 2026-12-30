@@ -25,9 +25,9 @@ use rules::{
 };
 
 use crate::{
-    Open,
+    Method, Open,
     division::{self, Fact},
-    method::{Budget, Method},
+    method::Budget,
 };
 
 /// Why a rule is not proved.

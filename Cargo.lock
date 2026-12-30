@@ -766,7 +766,6 @@ dependencies = [
  "model",
  "rand",
  "rules",
- "serde",
  "toy-isas",
  "z3",
 ]

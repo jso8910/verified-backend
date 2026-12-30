@@ -202,6 +202,22 @@ impl Names {
     }
 }
 
+/// Whether a step of a proof can use this expression: it is about the inputs of the rule
+/// and the values that its instructions write, each of which has only one value.
+pub fn check_step_value(model: &TargetModel, rule: &Rule, value: &Node) -> Result<(), String> {
+    let mut names = Names::of(&rule.pattern)?;
+    names.registers.extend(rule.written().map(String::from));
+    let mut missing = None;
+    value.visit(&mut |node| match node {
+        Node::Register(name) if !names.registers.contains(name) => missing = Some(name.clone()),
+        _ => {}
+    });
+    match missing {
+        Some(name) => Err(format!("the rule has no value `${name}`")),
+        None => names.check_rewrite(value, &Kept::of(model, &rule.pattern)),
+    }
+}
+
 /// The fixed registers that a rule can read, in its instructions or in a
 /// replacement. A proof takes each as one value. Other code can change the others
 /// in between, because the compiler does not know that the rule needs them.

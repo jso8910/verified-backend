@@ -240,11 +240,6 @@ impl Answer {
     }
 }
 
-const METHODS: [(Method, &str); 2] = [
-    (Method::Bits, "bits"),
-    (Method::WholeNumbers, "whole-numbers"),
-];
-
 const STACK_POINTER: [(StackPointer, &str); 3] = [
     (StackPointer::May, "sp"),
     (StackPointer::MustNot, "not-sp"),
@@ -283,7 +278,7 @@ impl Display for ProofFile {
                 stack_pointer,
             } = entry.answer
             {
-                write!(f, " {}", word(&METHODS, method))?;
+                write!(f, " {}", word(&Method::WORDS, method))?;
                 if let Some(answer) = stack_pointer {
                     write!(f, " {}", word(&STACK_POINTER, answer))?;
                 }
@@ -382,7 +377,7 @@ fn read_entry(line: &str) -> Result<Entry, String> {
     };
     let answer = match (*answer, details) {
         ("proved", [method, details @ ..]) => {
-            let method = named(&METHODS, method)
+            let method = named(&Method::WORDS, method)
                 .ok_or_else(|| format!("`{method}` is no way to prove a rule"))?;
             let stack_pointer = match details {
                 [] => None,
