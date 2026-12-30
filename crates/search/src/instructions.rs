@@ -105,12 +105,7 @@ pub fn kind(model: &TargetModel, form: usize, position: Position) -> Result<Opti
     // Nobody knows what is in them, unless an earlier instruction wrote it.
     let is_unknown =
         position != Position::SecondOfTwo && implicit_reads(model, form).next().is_some();
-    let mut kinds = model.syntax.forms[form].operands.iter();
-    let is_skipped = kinds.any(|operand| {
-        // This is another encoding of a number, which the form without one has too.
-        matches!(operand.operand.kind, OperandKind::ExplicitRotation { .. })
-    });
-    if is_unknown || is_skipped || unusable(model, form)?.is_some() {
+    if is_unknown || is_repeated(model, form) || unusable(model, form)?.is_some() {
         return Ok(None);
     }
     Ok(match (&facts.transfer, &facts.memory[..]) {
@@ -121,6 +116,12 @@ pub fn kind(model: &TargetModel, form: usize, position: Position) -> Result<Opti
         (None, [_]) => Some(Kind::Load),
         _ => None,
     })
+}
+
+/// Whether an operand is another encoding of a number, which the form without it has too.
+pub fn is_repeated(model: &TargetModel, form: usize) -> bool {
+    let mut operands = model.syntax.forms[form].operands.iter();
+    operands.any(|o| matches!(o.operand.kind, OperandKind::ExplicitRotation { .. }))
 }
 
 /// The operand with the target of a conditional jump.

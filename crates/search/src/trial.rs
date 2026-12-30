@@ -52,7 +52,7 @@ pub const SAMPLES: [[u32; REGISTERS.len()]; 16] = [
 ];
 
 /// Bits of a number in an instruction, as far as it has so many.
-const FIELDS: [u64; SAMPLES.len()] = [
+pub const FIELDS: [u64; SAMPLES.len()] = [
     5,
     0x5a5a_5a5a,
     1,
@@ -187,6 +187,30 @@ impl Source for Leaves<'_> {
     }
 }
 
+/// A register of its own for each operand, with its number in the operand.
+/// `None` if there are too few.
+pub fn assign(
+    model: &TargetModel,
+    step: &Step,
+) -> Option<Vec<Option<(i64, ArchitecturalRegister)>>> {
+    let facts = &model.instructions[step.form].operands;
+    let mut used = vec![];
+    let operands = step.operands.iter().zip(facts);
+    let assigned = operands.map(|(operand, facts)| {
+        let Some(place) = operand.register() else {
+            return Some(None);
+        };
+        let mut named = facts.registers.iter().copied();
+        let found = named.find(|(_, register)| match place {
+            Place::Fixed(fixed) => register == fixed,
+            Place::Virtual(_) => model.is_allocatable(*register) && !used.contains(register),
+        })?;
+        used.push(found.1);
+        Some(Some(found))
+    });
+    assigned.collect()
+}
+
 pub struct Trials<'m> {
     model: &'m TargetModel<'m>,
     decoder: DecodeIndex<'m>,
@@ -224,7 +248,7 @@ impl<'m> Trials<'m> {
             self.prepared.clear();
             self.form = form;
         }
-        let Some(registers) = self.assign(step) else {
+        let Some(registers) = assign(self.model, step) else {
             return patterns.to_vec();
         };
         let mut is_possible = vec![true; patterns.len()];
@@ -284,29 +308,6 @@ impl<'m> Trials<'m> {
             is_possible && (is_compared || !pattern.has_distance)
         });
         possible.map(|(pattern, _)| *pattern).collect()
-    }
-
-    /// A register of its own for each operand, with its number in the operand.
-    /// `None` if there are too few.
-    fn assign(&self, step: &Step) -> Option<Vec<Option<(i64, ArchitecturalRegister)>>> {
-        let facts = &self.model.instructions[step.form].operands;
-        let mut used = vec![];
-        let operands = step.operands.iter().zip(facts);
-        let assigned = operands.map(|(operand, facts)| {
-            let Some(place) = operand.register() else {
-                return Some(None);
-            };
-            let mut named = facts.registers.iter().copied();
-            let found = named.find(|(_, register)| match place {
-                Place::Fixed(fixed) => register == fixed,
-                Place::Virtual(_) => {
-                    self.model.is_allocatable(*register) && !used.contains(register)
-                }
-            })?;
-            used.push(found.1);
-            Some(Some(found))
-        });
-        assigned.collect()
     }
 
     /// The constants for a sample, chosen so that the instruction can hold them.

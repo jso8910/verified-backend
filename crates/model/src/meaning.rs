@@ -76,14 +76,21 @@ pub enum Target {
     },
 }
 
+/// An effect that the notation cannot express.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unshown {
+    /// The register that it changes, if that is known.
+    pub register: Option<String>,
+    pub reason: String,
+}
+
 /// What a form does with these raw values of its operands. Whatever is `None` can have
-/// any value, and has the name of the operand. An effect that the notation cannot
-/// express is an error in the list, after the name of what it changes.
+/// any value, and has the name of the operand.
 pub fn actions(
     model: &TargetModel,
     form: usize,
     chosen: &[Option<u64>],
-) -> Result<Vec<Result<Action, (String, String)>>, String> {
+) -> Result<Vec<Result<Action, Unshown>>, String> {
     let context = Context::new(model.machine, model.abi, model.question_limit);
     let syntax = &model.syntax.forms[form];
     let resolved = resolve(&context, syntax, chosen)?.ok_or("no encoding is allowed")?;
@@ -94,7 +101,13 @@ pub fn actions(
     };
     let actions = resolved.effects.iter().map(|effect| {
         let action = writer.action(effect);
-        action.map_err(|what| (writer.target(effect), what))
+        action.map_err(|what| Unshown {
+            register: match effect {
+                Effect::WriteRegister { register, .. } => writer.register(register).ok(),
+                Effect::WriteMemory { .. } => None,
+            },
+            reason: format!("{}: {what}", writer.target(effect)),
+        })
     });
     Ok(actions.collect())
 }

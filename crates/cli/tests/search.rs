@@ -1,6 +1,11 @@
 //! The search must find by itself what each ISA can do with one instruction. Nothing
 //! that it finds may be wrong, and what it does not know must stay visible.
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use cli::{targets, with_model};
 use model::TargetModel;
@@ -10,10 +15,11 @@ use rules::{
     work_list::{SearchState, WorkList},
 };
 use search::{
-    Found, LIMIT, Undecided, Versions, candidates, find_and_measure,
+    Compared, Found, LIMIT, Undecided, Unread, Versions, candidates, find_and_measure, find_larger,
     judge::{Group, judge},
     pairs::pairs,
-    pattern::{CONSTANTS, REGISTERS, patterns},
+    pattern::{CONSTANTS, Kind, Pattern, REGISTERS, patterns},
+    reading::read,
 };
 
 fn hand_written(model: &TargetModel) -> RuleSet {
@@ -283,15 +289,22 @@ fn finds_the_instructions_of_hand_written_rules() {
                     limits[*index] = u32::MAX;
                 }
             }
-            // ARM has too many pairs for a quick test.
-            let pairs = match &*machine.name {
-                "arm7tdmi" => vec![vec![]; patterns.len()],
-                _ => {
-                    let found = pairs(model, &patterns, &limits, Duration::MAX).unwrap();
-                    println!("{}: left out {:?}", machine.name, found.left_out);
-                    found.candidates
-                }
-            };
+            if machine.name == "arm7tdmi" {
+                // The pairs for its other patterns take minutes to hours.
+                let is_quick = |pattern: &Pattern| pattern.shape.kind == Kind::Branch;
+                let all = limits.iter_mut().zip(&patterns);
+                all.filter(|(_, pattern)| !is_quick(pattern))
+                    .for_each(|(limit, _)| *limit = 0);
+            }
+            let start = Instant::now();
+            let found = pairs(model, &patterns, &limits, Duration::MAX).unwrap();
+            println!(
+                "{}: {:?}, left out {:?}",
+                machine.name,
+                start.elapsed(),
+                found.left_out
+            );
+            let pairs = found.candidates;
             let mut compared = 0;
             for rule in hand_written(model).rules {
                 // A rule for tests, whose last instruction only overwrites flags.
@@ -305,7 +318,7 @@ fn finds_the_instructions_of_hand_written_rules() {
                 assert!(least.iter().sum::<u32>() <= rule.cost(model).unwrap());
                 let all = match forms.len() {
                     1 => &candidates,
-                    2 if machine.name != "arm7tdmi" => &pairs,
+                    2 => &pairs,
                     _ => continue,
                 };
                 // The result goes to a certain register.
@@ -315,6 +328,9 @@ fn finds_the_instructions_of_hand_written_rules() {
                 let Some(index) = indexes.get(&renamed(&rule.pattern).text(model)) else {
                     continue;
                 };
+                if forms.len() == 2 && limits[*index] == 0 {
+                    continue;
+                }
                 compared += 1;
                 sequences += usize::from(forms.len() == 2);
                 let has_same = |candidate: &Rule| {
@@ -493,6 +509,8 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
     Found {
         cannot_run: vec![],
         not_searched: vec![],
+        larger: vec![],
+        unread: vec![],
         left_out: vec![],
         never_applied: 0,
         isa: model.machine.name.clone(),
@@ -730,10 +748,21 @@ fn compare_with_hand_written(model: &TargetModel, found: &Found) -> Vec<(String,
     let all = hand_written(model).rules.into_iter().map(|rule| {
         let wanted = forms(&rule);
         let pattern = renamed(&rule.pattern).text(model);
-        let answer = match found.compared.iter().find(|c| c.pattern == pattern) {
+        let into = |compared: &Compared| {
+            let texts = compared
+                .proved
+                .iter()
+                .chain(compared.undecided.iter().map(|u| &u.rule));
+            let first = texts.flat_map(|text| parse(model, text)).next();
+            first.and_then(|rule| rule.into)
+        };
+        let mut all = found.compared.iter().chain(&found.larger);
+        let answer = match all.find(|c| c.pattern == pattern && into(c) == rule.into) {
             _ if wanted.is_empty() => "not compared: a rewrite".into(),
-            _ if rule.into.is_some() => "not compared: its result has a certain register".into(),
-            None => "not compared: the search has no such pattern".into(),
+            None if rule.into.is_some() => {
+                "no such pattern: its result has a certain register".into()
+            }
+            None => format!("no such pattern: {} instructions", wanted.len()),
             Some(compared) => {
                 let texts = compared.proved.iter();
                 let proved: Vec<_> = texts.flat_map(|text| parse(model, text)).collect();
@@ -781,7 +810,16 @@ fn measure() {
             });
             assert!(!patterns.is_empty(), "no pattern has this shape");
         }
-        let (found, works) = find_and_measure(model, &patterns, instructions, LIMIT).unwrap();
+        let (mut found, works) = find_and_measure(model, &patterns, instructions, LIMIT).unwrap();
+        let start = Instant::now();
+        (found.larger, found.unread) = find_larger(model, LIMIT).unwrap();
+        let count = |all: &[Compared]| all.iter().map(|c| c.proved.len()).sum::<usize>();
+        println!(
+            "larger patterns: {:?}, {} rules, and {} rules of the catalogue",
+            start.elapsed(),
+            count(&found.larger),
+            count(&found.compared)
+        );
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         println!(
             "{}",
@@ -822,6 +860,127 @@ fn measure() {
         for (rule, answer) in compare_with_hand_written(model, &found) {
             println!("{answer:60} {rule}");
         }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// One instruction can do several operations. Reading what it does finds these, with the
+/// numbers and registers that it needs for them.
+#[test]
+fn reads_larger_patterns() {
+    let memory = "(load16s (add $a #c))
+        (load16u (add $a #c))
+        (load32 (add $a #c))
+        (load8s (add $a #c))
+        (load8u (add $a #c))
+        (shl $a (and $b 31))
+        (shrs $a (and $b 31))
+        (shru $a (and $b 31))
+        (store16 (add $a #c) $b)
+        (store32 (add $a #c) $b)
+        (store8 (add $a #c) $b)";
+    for (isa, more, unread) in [
+        ("toyflags", "", ("J", "it always jumps")),
+        // Its instruction keeps a register if a condition is false.
+        (
+            "toymixed",
+            "(select (eq $a 0) $b 0)
+            (select (eq $a 0) 0 $b)
+            (select (ne $a 0) $b 0)
+            (select (ne $a 0) 0 $b)
+            (store16 (add $a #c) 0)
+            (store32 (add $a #c) 0)
+            (store8 (add $a #c) 0)",
+            ("JR", "it jumps, but not to a label"),
+        ),
+        // Some instructions use the stack pointer without an operand for it.
+        (
+            "toyshort",
+            "(add sp #c)
+            (copy $a)
+            (copy $a)
+            (copy lr)
+            (copy sp)
+            (load32 (add sp #c))
+            (store32 (add sp #c) $a)",
+            ("BEQ", "it can read `flag_z`, which has no known value"),
+        ),
+    ] {
+        with_model(isa, |model, _| {
+            let (larger, all_unread) = find_larger(model, LIMIT).unwrap();
+            assert!(larger.iter().all(|c| c.undecided.is_empty()));
+            let mut found: Vec<_> = larger.iter().map(|c| &*c.pattern).collect();
+            found.sort_unstable();
+            let expected = memory.lines().chain(more.lines()).map(str::trim);
+            let mut expected: Vec<_> = expected.filter(|line| !line.is_empty()).collect();
+            expected.sort_unstable();
+            assert_eq!(found, expected, "{isa}");
+            let has_reason = |u: &Unread| (&*u.instruction, &*u.reason) == unread;
+            assert!(all_unread.iter().any(has_reason), "{all_unread:?}");
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// ARM shifts an operand before it uses it. All of its rules take minutes to prove, so
+/// this is only about some.
+#[test]
+fn reads_shifted_operands() {
+    with_model("arm7tdmi", |model, _| {
+        let read = read(model, &patterns()).unwrap();
+        for (pattern, instruction) in [
+            ("(add $a (shl $b 5))", "ADD_RSI"),
+            ("(sub (shrs $a 31) $b)", "RSB_RSI"),
+            // The specification has a case for each kind of distance.
+            ("(xor $a (shl $b $c))", "EOR_RSR"),
+            ("(and $a (xor $b -1))", "BIC_R"),
+            ("(add $a (mul $b $c))", "MLA"),
+            ("(load8s (sub $a $b))", "LDRSB_R"),
+            ("(store32 (add $a (shl $b 2)) $c)", "STR_R"),
+        ] {
+            let mut all = read.patterns.iter();
+            let rules = all.find(|rules| rules[0].pattern.text(model) == pattern);
+            let rules = rules.unwrap_or_else(|| panic!("{pattern} is not read"));
+            let judged = judge(model, &[Group::new(rules.clone())], LIMIT, 1).unwrap();
+            let form = judged[0].proved[0].steps()[0].form;
+            assert_eq!(model.syntax.forms[form].form.name, instruction, "{pattern}");
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Rules that differ only in a number must not hide the others.
+#[test]
+fn similar_patterns_are_one_line() {
+    with_model("toymin", |model, _| {
+        let mut found = result(model, &[], &[]);
+        let patterns = [
+            "(add $a (shl $b 1))",
+            "(add $a (shl $b 10))",
+            "(add $a (shl $b 2))",
+            "(and (shru $a 1) 1)",
+            "(and (shru $a 2) 3)",
+            "(or $a (xor $b -1))",
+            "(xor $a (shl $b 1))",
+            "(xor $a (shl $b 2))",
+        ];
+        let compared = patterns.map(|pattern| Compared {
+            pattern: pattern.into(),
+            proved: vec![String::new()],
+            undecided: vec![],
+        });
+        found.larger = compared.into();
+        let expected = [
+            "(add $a (shl $b N)), N = 1, 2, 10",
+            "(and (shru $a 1) 1)",
+            "(and (shru $a 2) 3)",
+            "(or $a (xor $b -1))",
+            "(xor $a (shl $b N)), N from 1 to 2",
+        ];
+        assert_eq!(found.larger_patterns(), expected);
         Ok(())
     })
     .unwrap();

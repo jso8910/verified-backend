@@ -3,6 +3,8 @@
 //! 1. A source makes candidates: rules that may be right. The only one so far is
 //!    [`candidates`], which tries single instructions. It sorts out most wrong ones
 //!    itself, because that is much faster for many at once.
+//!    [`reading`] goes the other way for larger patterns: from what an instruction does
+//!    to the pattern.
 //! 2. [`judge`] decides about candidates from any source. It knows nothing about
 //!    how they were made.
 //!
@@ -17,12 +19,16 @@ pub mod judge;
 mod numbers;
 pub mod pairs;
 pub mod pattern;
+pub mod reading;
 mod trial;
 
 use model::TargetModel;
 use rules::Rule;
 
-pub use found::{Compared, Found, LIMIT, Undecided, Versions, Work, Works, find, find_and_measure};
+pub use found::{
+    Compared, Found, LIMIT, Undecided, Unread, Versions, Work, Works, find, find_and_measure,
+    find_larger,
+};
 
 use pattern::{Pattern, by_shape};
 

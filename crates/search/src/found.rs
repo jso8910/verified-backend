@@ -1,7 +1,7 @@
 //! What a search has found, for people, for the work list and for a run that
 //! continues later.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt, mem,
     num::NonZero,
     thread,
@@ -11,7 +11,7 @@ use std::{
 use model::TargetModel;
 use prover::solver_version;
 use rules::{
-    Rule, RuleSet,
+    Action, Node, Rule, RuleSet,
     work_list::{Search, SearchState, WorkList},
 };
 use serde::{Deserialize, Serialize};
@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, judge},
+    judge::{Group, Judged, judge},
     pairs::{Pairs, pairs},
     pattern::{Pattern, patterns},
+    reading::{Read, read},
 };
 
 /// How long the solver may take for one candidate, if nobody says otherwise. With it,
@@ -51,6 +52,11 @@ pub struct Found {
     /// Patterns that were only compared with single instructions, because the time for
     /// sequences was over.
     pub not_searched: Vec<String>,
+    /// Patterns with several operations that one instruction does.
+    pub larger: Vec<Compared>,
+    /// Instructions that no pattern was found for by reading what they do, with the
+    /// reason.
+    pub unread: Vec<Unread>,
 }
 
 /// What the result depends on.
@@ -73,6 +79,13 @@ pub struct Compared {
     /// The text of each proved rule. Whoever uses one must prove it again.
     pub proved: Vec<String>,
     pub undecided: Vec<Undecided>,
+}
+
+/// An instruction that could not be read as a pattern.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unread {
+    pub instruction: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +141,110 @@ pub struct Works {
 /// An error means that a question about the target has no answer, or that the prover or
 /// the random tester has a mistake.
 pub fn find(model: &TargetModel, limit: Duration) -> Result<Found, String> {
-    find_and_measure(model, &patterns(), 2, limit).map(|(found, _)| found)
+    let (mut found, _) = find_and_measure(model, &patterns(), 2, limit)?;
+    (found.larger, found.unread) = find_larger(model, limit)?;
+    Ok(found)
+}
+
+/// Reads what each instruction does as a pattern with several operations, and proves
+/// the rules. Also gives the instructions for which this does not work, with the reason.
+/// `limit` is for the solver and one candidate.
+pub fn find_larger(
+    model: &TargetModel,
+    limit: Duration,
+) -> Result<(Vec<Compared>, Vec<Unread>), String> {
+    let Read {
+        patterns,
+        with_cases,
+        mut unread,
+    } = read(model, &patterns())?;
+    let mut texts = Texts::new(model);
+    let mut larger = vec![];
+    let mut wrong = vec![];
+    // What each instruction with these operands is used for already.
+    let mut used: Vec<Action> = vec![];
+    for mut patterns in [patterns, with_cases] {
+        for rules in &mut patterns {
+            rules.retain(|rule| !used.contains(&rule.action));
+        }
+        patterns.retain(|rules| !rules.is_empty());
+        let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
+        let judged = judge(model, &groups, limit, threads())?;
+        for (group, judged) in groups.into_iter().zip(judged) {
+            used.extend(judged.proved.iter().map(|rule| rule.action.clone()));
+            let compared = texts.compared(&group.candidates[0].pattern, judged);
+            if compared.proved.is_empty() && compared.undecided.is_empty() {
+                wrong.extend(group.candidates);
+            } else {
+                larger.push(compared);
+            }
+        }
+    }
+    // Nothing else says that reading these did not work.
+    let is_read = |form: usize| {
+        let mut steps = used.iter().flat_map(|action| match action {
+            Action::Select(steps) => &steps[..],
+            Action::Rewrite(_) => &[],
+        });
+        steps.any(|step| step.form == form)
+    };
+    for rule in wrong {
+        let form = rule.steps()[0].form;
+        let instruction = model.syntax.forms[form].form.name.clone();
+        let reason = format!("it does not always do {}", rule.pattern.text(model));
+        // One reason is enough.
+        if !is_read(form) && !unread.iter().any(|known| known.instruction == instruction) {
+            unread.push(Unread {
+                instruction,
+                reason,
+            });
+        }
+    }
+    Ok((larger, unread))
+}
+
+fn threads() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
+}
+
+/// Writes rules. Rule files allow each name once.
+struct Texts<'m> {
+    model: &'m TargetModel<'m>,
+    names: HashMap<String, usize>,
+}
+
+impl<'m> Texts<'m> {
+    fn new(model: &'m TargetModel<'m>) -> Self {
+        Self {
+            model,
+            names: HashMap::new(),
+        }
+    }
+
+    fn rule(&mut self, mut rule: Rule) -> String {
+        let count = self.names.entry(rule.name.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            rule.name += &format!(".{count}");
+        }
+        rule.text(self.model)
+    }
+
+    fn compared(&mut self, pattern: &Node, judged: Judged) -> Compared {
+        let proved = judged.proved.into_iter();
+        let proved = proved.map(|rule| self.rule(rule)).collect();
+        let undecided = judged.undecided.into_iter();
+        let undecided = undecided.map(|(rule, reason)| Undecided {
+            rule: self.rule(rule),
+            reason,
+        });
+        let undecided = undecided.collect();
+        Compared {
+            pattern: pattern.text(self.model),
+            proved,
+            undecided,
+        }
+    }
 }
 
 /// Like [`find`], for some patterns only, with one instruction or with at most two.
@@ -138,7 +254,7 @@ pub fn find_and_measure(
     instructions: usize,
     limit: Duration,
 ) -> Result<(Found, Works), String> {
-    let threads = thread::available_parallelism().map_or(1, NonZero::get);
+    let threads = threads();
     let mut works = Works {
         patterns: vec![Work::default(); patterns.len()],
         ..Works::default()
@@ -195,29 +311,9 @@ pub fn find_and_measure(
         all.undecided.extend(of_constants[index].iter().cloned());
     }
 
-    let mut names = HashMap::new();
-    let mut text = |mut rule: Rule| {
-        // Rule files allow each name once.
-        let count = names.entry(rule.name.clone()).or_insert(0);
-        *count += 1;
-        if *count > 1 {
-            rule.name += &format!(".{count}");
-        }
-        rule.text(model)
-    };
-    let compared = patterns.iter().zip(judged).map(|(pattern, judged)| {
-        let undecided = judged.undecided.into_iter();
-        Compared {
-            pattern: pattern.node.text(model),
-            proved: judged.proved.into_iter().map(&mut text).collect(),
-            undecided: undecided
-                .map(|(rule, reason)| Undecided {
-                    rule: text(rule),
-                    reason,
-                })
-                .collect(),
-        }
-    });
+    let mut texts = Texts::new(model);
+    let compared = patterns.iter().zip(judged);
+    let compared = compared.map(|(pattern, judged)| texts.compared(&pattern.node, judged));
     let not_searched = works.pairs.not_searched.iter();
     let not_searched = not_searched.map(|index| patterns[*index].node.text(model));
     let found = Found {
@@ -229,6 +325,8 @@ pub fn find_and_measure(
         left_out: left_out.into_iter().collect(),
         never_applied,
         not_searched: not_searched.collect(),
+        larger: vec![],
+        unread: vec![],
     };
     Ok((found, works))
 }
@@ -251,8 +349,64 @@ impl Found {
 
     /// Every proved rule.
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        let compared = self.compared.iter();
+        let compared = self.compared.iter().chain(&self.larger);
         compared.flat_map(|compared| compared.proved.iter().map(String::as_str))
+    }
+
+    /// The larger patterns with a proved rule. Those that differ only in one number are
+    /// one line, such as `(add $a (shl $b N)), N from 1 to 31`.
+    pub fn larger_patterns(&self) -> Vec<String> {
+        let mut groups: BTreeMap<String, BTreeSet<Vec<i64>>> = BTreeMap::new();
+        for compared in self.larger.iter().filter(|c| !c.proved.is_empty()) {
+            let mut numbers = vec![];
+            let words = compared.pattern.split(' ').map(|word| {
+                let number = word.trim_end_matches(')');
+                let Ok(value) = number.parse() else {
+                    return word.to_owned();
+                };
+                numbers.push(value);
+                format!("N{}", &word[number.len()..])
+            });
+            let key = words.collect::<Vec<_>>().join(" ");
+            groups.entry(key).or_default().insert(numbers);
+        }
+        let mut lines = vec![];
+        for (key, all) in groups {
+            let first = all.first().expect("a group is never empty");
+            let varies = |index: &usize| all.iter().any(|n| n[*index] != first[*index]);
+            let varying: Vec<_> = (0..first.len()).filter(varies).collect();
+            let shown = |numbers: &[i64], hidden: Option<usize>| {
+                let mut parts = key.split('N');
+                let mut text = parts.next().unwrap_or_default().to_owned();
+                for (index, (number, part)) in numbers.iter().zip(parts).enumerate() {
+                    text += &match hidden {
+                        Some(hidden) if hidden == index => "N".into(),
+                        _ => number.to_string(),
+                    };
+                    text += part;
+                }
+                text
+            };
+            let [index] = varying[..] else {
+                lines.extend(all.iter().map(|numbers| shown(numbers, None)));
+                continue;
+            };
+            let values: Vec<_> = all.iter().map(|numbers| numbers[index]).collect();
+            let (low, high) = (values[0], values[values.len() - 1]);
+            let list = match high - low + 1 == values.len() as i64 {
+                true => format!("from {low} to {high}"),
+                false => format!(
+                    "= {}",
+                    values
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            lines.push(format!("{}, N {list}", shown(first, Some(index))));
+        }
+        lines
     }
 
     /// Says at each entry of a work list what one or two instructions can do for it. A
@@ -332,7 +486,8 @@ fn head(pattern: &str) -> Option<&str> {
 /// A rule file. Everything besides the proved rules is a comment.
 impl fmt::Display for Found {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let undecided = || self.compared.iter().flat_map(|c| &c.undecided);
+        let all = || self.compared.iter().chain(&self.larger);
+        let undecided = || all().flat_map(|c| &c.undecided);
         writeln!(
             f,
             "; What one or two instructions of {} can do. {} rules are proved. {} candidates were \
@@ -362,6 +517,25 @@ impl fmt::Display for Found {
                 "; Not compared to the end: {}",
                 reason.replace('\n', " ")
             )?;
+        }
+        let larger = self.larger_patterns();
+        if !larger.is_empty() {
+            writeln!(f, "; Larger patterns that one instruction does:")?;
+        }
+        for pattern in larger {
+            writeln!(f, ";   {pattern}")?;
+        }
+        let mut unread: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for Unread {
+            instruction,
+            reason,
+        } in &self.unread
+        {
+            unread.entry(reason).or_default().push(&**instruction);
+        }
+        for (reason, instructions) in unread {
+            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
+            writeln!(f, "; Not read as a pattern, because {reason}: {all}")?;
         }
         for rule in self.rules() {
             write!(f, "\n{rule}")?;

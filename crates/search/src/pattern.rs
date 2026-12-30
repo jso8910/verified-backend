@@ -155,7 +155,10 @@ fn leaves(operation: Operation) -> Vec<Vec<Leaf>> {
     let is_swapped = matches!(operation, Operation::Compare(_)) || operation.commutes();
     all.retain(|leaves| {
         let is_register = |leaf: &Leaf| *leaf == Leaf::Register;
-        let is_useful = !matches!(operation, Operation::Compare(c) if is_known(c, &leaves[1]));
+        let is_useful = !matches!(
+            (operation, leaves.get(1)),
+            (Operation::Compare(c), Some(Leaf::Number(number))) if is_known(c, *number)
+        );
         leaves.iter().any(is_register) && (!is_swapped || is_register(&leaves[0])) && is_useful
     });
     all
@@ -164,7 +167,7 @@ fn leaves(operation: Operation) -> Vec<Vec<Leaf>> {
 /// Whether an operation has no result if its second operand is 32 or more. Only
 /// tried for some numbers, but every operation of the catalogue with this limit has
 /// it for all of them.
-fn is_shift(operation: Operation) -> bool {
+pub fn is_shift(operation: Operation) -> bool {
     let has_result = |distance| {
         operation
             .calculate(&[1, distance])
@@ -188,12 +191,12 @@ fn is_rotation(operation: Operation) -> bool {
     matches!(operation, Operation::Binary(_)) && result(1) != result(2) && (0..32).all(repeats)
 }
 
-/// Whether a comparison with this second operand has the same result for every
+/// Whether a comparison with this number as its second operand has the same result for every
 /// number. LLVM leaves out such a comparison.
-fn is_known(comparison: Comparison, leaf: &Leaf) -> bool {
+pub fn is_known(comparison: Comparison, number: i64) -> bool {
     match comparison {
-        Comparison::LessUnsigned | Comparison::GreaterEqualUnsigned => *leaf == Leaf::Number(0),
-        Comparison::GreaterUnsigned | Comparison::LessEqualUnsigned => *leaf == Leaf::Number(-1),
+        Comparison::LessUnsigned | Comparison::GreaterEqualUnsigned => number == 0,
+        Comparison::GreaterUnsigned | Comparison::LessEqualUnsigned => number == -1,
         _ => false,
     }
 }

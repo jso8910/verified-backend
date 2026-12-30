@@ -120,7 +120,7 @@ impl Number {
     }
 
     /// Whether it depends on a constant of the program.
-    pub(crate) fn has_constants(&self) -> bool {
+    pub fn has_constants(&self) -> bool {
         match self {
             Self::Literal(_) => false,
             Self::Constant(_) => true,
@@ -209,6 +209,12 @@ impl Number {
 }
 
 impl NumberOperator {
+    /// The operator with this text in rule files.
+    pub fn named(text: &str) -> Option<Self> {
+        let mut all = PRECEDENCE.iter().copied().flatten();
+        all.find(|(known, _)| *known == text).map(|(_, o)| *o)
+    }
+
     fn apply(self, a: i64, b: i64) -> Result<i64, String> {
         let distance = || {
             let distance = u32::try_from(b).ok().filter(|b| *b < 64);
