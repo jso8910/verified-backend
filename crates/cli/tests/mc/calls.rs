@@ -26,7 +26,7 @@ const OUTPUT: u32 = 0x4000;
 /// Marks bits that nothing defines.
 const JUNK: u64 = 0xdead_beef_dead_beef;
 
-/// What Clang passes directly.
+/// What Clang passes directly. Arguments in memory come last.
 const TYPES: [&str; 18] = [
     "i32",
     "i64",
@@ -103,6 +103,8 @@ impl<'a> Interpreter<'a> {
         let objects = header
             .split_once("fixedStack:")
             .map_or("", |(_, text)| text);
+        // The other objects on the stack have numbers of their own.
+        let objects = objects.split("\nstack:").next().unwrap();
         for object in objects.lines().filter(|line| line.contains("- { id:")) {
             let field = |name| {
                 let text = object.split_once(name)?.1;
@@ -517,7 +519,9 @@ fn check_results(model: &TargetModel, abi: &Abi, tools: &Tools, initial: &[(Stri
     let mut next = 0x200_0000;
     let mut ir = String::new();
     let mut expected = vec![];
-    for (index, ty) in TYPES.iter().enumerate() {
+    // Results are never in memory. Those types come last.
+    let types = TYPES.iter().filter(|ty| in_memory(ty).is_none());
+    for (index, ty) in types.enumerate() {
         let (text, words) = constant(ty, order, &mut next);
         // Attributes come before the type of a result.
         let bare = bare(ty);

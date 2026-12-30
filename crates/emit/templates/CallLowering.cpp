@@ -238,10 +238,11 @@ void copyMemory(MachineIRBuilder &Builder, Register To,
                                         Size, ToAlign);
   auto *Load = MF.getMachineMemOperand(FromInfo, MachineMemOperand::MOLoad,
                                        Size, FromAlign);
+  auto Bytes = Builder.buildConstant(Word, Size);
   Builder.buildInstr(TargetOpcode::G_MEMCPY_INLINE)
       .addUse(To)
       .addUse(From)
-      .addUse(Builder.buildConstant(Word, Size).getReg(0))
+      .addUse(Bytes.getReg(0))
       .addMemOperand(Store)
       .addMemOperand(Load);
 }
