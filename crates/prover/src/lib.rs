@@ -20,7 +20,7 @@ mod rewrite;
 mod select;
 pub mod whole;
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use model::TargetModel;
 use rules::{
@@ -42,20 +42,53 @@ pub enum Answer {
     /// It is wrong for the inputs in this text. The evaluator has confirmed that.
     Wrong(String),
     /// The solver did not decide it in time. It may be correct or wrong.
-    Unknown(String),
+    Unknown(Open),
     /// It uses something that the prover cannot describe.
     Unsupported(String),
+}
+
+/// Why the solver did not decide something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    /// For people, with the time limit and an operation that whole numbers do not know.
+    pub reason: String,
+    /// The same without the limit and the method, which an LLM that writes rules must not
+    /// see.
+    pub for_agents: String,
+}
+
+/// For a reason without a limit and a method.
+impl From<&str> for Open {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            for_agents: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for Open {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.reason)
+    }
 }
 
 /// The error of [`prove`] if no inputs fit a rule.
 pub const NEVER: &str = "it can never apply";
 
-/// In every error of [`decide`] that says that random inputs and the solver contradict
-/// each other, and in no other one.
+/// In every error of [`decide`] that says that the solver and the evaluator contradict
+/// each other, and in no other one. The evaluator runs the random inputs, and also each
+/// example of the solver.
 const CONTRADICTION: &str = "so the random tester or the prover has a mistake";
 
-/// Whether an error of [`decide`] is a [`contradiction`]. Then nobody can trust the
-/// prover any more, and all work must stop.
+/// The error for two answers that cannot both be right.
+fn contradicts(what: &str, answers: &str) -> String {
+    format!("{what}, {CONTRADICTION}. {answers}")
+}
+
+/// Whether an error of [`decide`] is a [`contradiction`], or says that the evaluator finds
+/// nothing wrong for the solver's own example. Then nobody can trust the prover any more,
+/// and all work must stop.
 pub fn is_contradiction(error: &str) -> bool {
     error.contains(CONTRADICTION)
 }
@@ -162,9 +195,8 @@ fn combine(
             Ok(answer) => format!("{answer:?}"),
             Err(error) => error,
         };
-        return Err(format!(
-            "{what}, {CONTRADICTION}. Random inputs: {shown}. Solver: {answer}"
-        ));
+        let answers = format!("Random inputs: {shown}. Solver: {answer}");
+        return Err(contradicts(what, &answers));
     }
     // The solver may have an answer of its own, however little the inputs show.
     proved.map_err(|error| match tested {
@@ -443,7 +475,7 @@ mod tests {
             let whole = solve_with(&model, rule, about, Some(Method::WholeNumbers), LIMIT);
             let (whole, _) = whole.unwrap();
             assert!(
-                matches!(&whole, Answer::Unknown(reason) if reason.contains("do not know")),
+                matches!(&whole, Answer::Unknown(reason) if reason.reason.contains("do not know")),
                 "{whole:?} for {about:?}: {text}"
             );
         }

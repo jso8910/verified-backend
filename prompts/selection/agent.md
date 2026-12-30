@@ -14,7 +14,7 @@ The first message names the ISA (the instruction set of the CPU), some facts abo
 4. If a rule is wrong, the answer has values for which it fails. Calculate with them what your instructions do, find the reason, and correct that. Do not submit small variations without a reason.
 5. Look at the entry with `work_list` if it is still open. An entry can need several rules, for example for small and for large constants, and `problem` says what is missing.
 6. To improve or correct one of your rules that was added, submit the new one, and name the old one in `replaces`, with its name and number. Both are in `work_list` for the entry. Use `remove_rule` only for a rule that is not needed at all.
-7. If you cannot solve an entry after serious attempts, give it up with `report_problem`, kind `giving_up`, and say what you tried. Then go on with the next one.
+7. If you cannot solve an entry after serious attempts, give it up with `report_problem`, kind `giving_up`, and say what you tried. If the reason is the limit for new values in stack frames (see "Limits" below), use the kind `too_many_values` instead. Then go on with the next one.
 8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they save an instruction, such as a load with an offset.
 
 Then you are finished. Answer with one short sentence, without another call. Nobody reads your answers during the work or replies to them, so never ask a question.
@@ -86,7 +86,7 @@ All values have 32 bits. The last column says when an operation is undefined:
 - A register always has the same value only if the first message says so. The prover assumes any value for all others.
 - A rule can read a flag only after one of its own instructions wrote it.
 - Only a rule for `branch` can jump, and only with its last instruction.
-- **Rules for stack frames can need at most three new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only three places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. If you give up an entry because of this limit, say so in the report.
+- **Rules for stack frames can need at most three new values at once.** These are the entries of the section `frame`. The compiler often has no free register there, and only three places to save one. A new value is a name such as `$t` that your instructions pass from one to the next, and also a constant that a rule needs in a register. If you give up an entry because of this limit, use the kind `too_many_values` of `report_problem`, and show the best rule that you found and which values it needs at once.
 
 # Examples
 
