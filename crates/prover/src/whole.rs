@@ -627,6 +627,97 @@ mod tests {
         }
     }
 
+    /// The last input for which each claim holds is known exactly. One more makes it
+    /// wrong, and nothing else does.
+    #[test]
+    fn claims_end_where_results_wrap_around() {
+        let [a, b] = [0, 1].map(|number| register(number, 32));
+        let number = |value| constant(value, 32);
+        let below = |value| unsigned_less_than(a.clone(), number(value));
+        let less = |a: &Expr, b: &Expr| unsigned_less_than(a.clone(), b.clone());
+        let is = |a: &Expr, value| equal(a.clone(), number(value));
+        let always = || constant(1, 1);
+        let sum = add(a.clone(), b.clone());
+        let long = [&a, &b, &sum].map(|value| zero_extend(value.clone(), 64));
+        let [long_a, long_b, long_sum] = long;
+        for (too_weak, condition, conclusion) in [
+            // a < a + 2^31
+            (
+                below((1 << 31) + 1),
+                below(1 << 31),
+                less(&a, &add(a.clone(), number(1 << 31))),
+            ),
+            // a - 100 < a
+            (
+                not(below(99)),
+                not(below(100)),
+                less(&sub(a.clone(), number(100)), &a),
+            ),
+            // a * 3 / 3 = a
+            (
+                below(0x5555_5557),
+                below(0x5555_5556),
+                equal(
+                    unsigned_divide(mul(a.clone(), number(3)), number(3)),
+                    a.clone(),
+                ),
+            ),
+            // a / b <= a and a % b < b, but not for a divisor of 0.
+            (
+                always(),
+                not(is(&b, 0)),
+                not(less(&a, &unsigned_divide(a.clone(), b.clone()))),
+            ),
+            (
+                always(),
+                not(is(&b, 0)),
+                less(&unsigned_remainder(a.clone(), b.clone()), &b),
+            ),
+            // All ones are the largest number here, and not -1. So the smallest signed
+            // number divided by them is 0.
+            (
+                always(),
+                below(u32::MAX.into()),
+                is(&unsigned_divide(a.clone(), number(u32::MAX.into())), 0),
+            ),
+            // The numbers from 2^31 on are not negative.
+            (
+                below((1 << 31) + 1),
+                below(1 << 31),
+                less(&a, &number(1 << 31)),
+            ),
+            // Only the low 8 bits
+            (
+                below(257),
+                below(256),
+                equal(zero_extend(extract(a.clone(), 7, 0), 32), a.clone()),
+            ),
+            // The sum with 32 bits is the one with 64.
+            (
+                always(),
+                not(less(&sum, &a)),
+                equal(long_sum, add(long_a, long_b)),
+            ),
+            // Conditions
+            (
+                always(),
+                not(equal(a.clone(), b.clone())),
+                or_expr(less(&a, &b), less(&b, &a)),
+            ),
+            (
+                always(),
+                equal(a.clone(), b.clone()),
+                and_expr(not_expr(less(&a, &b)), not_expr(less(&b, &a))),
+            ),
+        ] {
+            let answer = ask(&[condition], &conclusion);
+            assert_eq!(answer, Ok(Answer::AlwaysTrue), "{conclusion:?}");
+            let answer = ask(&[too_weak], &conclusion);
+            let is_refuted = matches!(answer, Ok(Answer::Counterexample(_)));
+            assert!(is_refuted, "{answer:?} for {conclusion:?}");
+        }
+    }
+
     /// An expression with one or two bits, over two registers and a definition with
     /// two bits.
     fn random_expr(random: &mut StdRng, width: u16, depth: u32) -> Expr {
@@ -750,6 +841,25 @@ mod tests {
             ("ReadMemory", read_memory(a.clone(), 8)),
             ("ReadRegister", read_register(a.clone(), 8)),
             ("Operand", read_fixed_register(Register(1), 8, 8)),
+            // The smallest number by -1, and shifts by the width and more. Constants do
+            // not make them known.
+            (
+                "Select",
+                riscv_signed_divide(constant(0x80, 8), constant(0xff, 8), 8),
+            ),
+            (
+                "Select",
+                riscv_signed_remainder(constant(0x80, 8), constant(0xff, 8), 8),
+            ),
+            ("ShiftLeft", shift_left(a.clone(), constant(8, 8))),
+            (
+                "LogicalShiftRight",
+                logical_shift_right(a.clone(), constant(9, 8)),
+            ),
+            (
+                "ArithmeticShiftRight",
+                arithmetic_shift_right(a.clone(), constant(0xff, 8)),
+            ),
         ];
         for (operation, expr) in binary.into_iter().chain(flags).chain(others) {
             // Its value does not matter for any of these claims.
