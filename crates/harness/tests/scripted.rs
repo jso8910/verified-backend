@@ -15,11 +15,14 @@ use harness::{
     tools::{Answer, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
-use rules::{RuleSet, work_list::Section};
+use rules::{
+    RuleSet,
+    work_list::{Section, State},
+};
 use serde_json::{Value, json};
 
 mod common;
-use common::{LIMIT, folder, model};
+use common::{LIMIT, folder, model, model_within};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
 const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
@@ -336,12 +339,11 @@ fn only_proved_rules_are_added() {
         for rule in &changed.rules {
             let is_wrong =
                 matches!(&rule.problem, Some(NotProved::Wrong(example)) if !example.is_empty());
-            assert_eq!(
-                (rule.is_proved, is_wrong),
-                (rule.name == "sub", rule.name == "or")
-            );
+            assert_eq!((rule.is_proved, is_wrong), (false, true));
         }
-        assert_eq!(changed.rules.len(), rules.len());
+        // Random inputs refuse it before anything is proved, so there is no word about SUB.
+        let rules: Vec<_> = changed.rules.iter().map(|rule| &*rule.name).collect();
+        assert_eq!(rules, ["or"]);
         assert_eq!(names(&run), ["add"]);
     }
 
@@ -405,7 +407,8 @@ fn a_timeout_is_not_a_proof() {
     assert_eq!((changed.is_done, run.rules().unwrap().trim()), (false, ""));
     assert_eq!(reasons(&folder), [Reason::Unknown]);
     submit(&run, "a", &[ADD, WRONG]);
-    assert_eq!(reasons(&folder), [Reason::Wrong, Reason::Unknown]);
+    // Random inputs come before the first proof.
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
     drop(run);
 
     // A run whose proofs take too long the next time does not continue, and loses nothing.
@@ -440,6 +443,163 @@ fn a_timeout_is_not_a_proof() {
         missing.iter().all(|entry| notice.contains(entry)),
         "{notice}"
     );
+}
+
+/// Random inputs refuse a wrong rule before anything asks the solver, also about the work
+/// list. They never accept one: what they cannot test still needs a proof.
+#[test]
+fn random_inputs_come_before_the_solver() {
+    let slow = model_within("toymin", Duration::ZERO);
+    let folder = folder("random");
+    let run = Run::start(slow, &folder, RUN, Settings::new(Duration::ZERO)).unwrap();
+    assign_all(&run, "a");
+    let wrong = CONSTANT.replace("ORI", "ANDI");
+    let changed = submit(&run, "a", &[ADD, &wrong, WRONG]);
+    let rules: Vec<_> = changed.rules.iter().map(|rule| &*rule.name).collect();
+    assert_eq!(rules, ["constant", "or"]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    // The log has the example of each.
+    let Event::Answered { proofs, .. } = lines(&folder).pop().unwrap().event else {
+        panic!("the last line is the answer");
+    };
+    let tested: Vec<_> = proofs.iter().map(|proof| &*proof.tested).collect();
+    let examples = changed.rules.iter().map(|rule| match &rule.problem {
+        Some(NotProved::Wrong(example)) => &**example,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(tested, examples.collect::<Vec<_>>());
+    // It would also break an entry, and the example is more helpful.
+    submit(&run, "a", &[&EQ.replace("XOR", "OR")]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    drop(run);
+
+    let run = resume(model("toymin"), &folder);
+    let rare = |form: &str| {
+        format!("select rare\n  (add $a #c)\n  if c - 1000 == 234\n  {form} rd=$dst ra=$a imm=c")
+    };
+    submit(&run, "a", &[&rare("XORI")]);
+    assert_eq!(reasons(&folder), [Reason::Wrong]);
+    add(&run, "a", &[&rare("ADDI")]);
+    let never = rare("ADDI").replace("c - 1000 == 234", "c < 0 && c > 0");
+    let never = never.replace("rare", "never");
+    submit(&run, "a", &[&never]);
+    assert_eq!(reasons(&folder), [Reason::ProofError]);
+    // The prover answers for each rule, also after one that is not proved.
+    let other = rare("XORI").replace("rare", "other");
+    let changed = submit(&run, "a", &[&other, &never]);
+    assert_eq!(reasons(&folder), [Reason::Wrong, Reason::ProofError]);
+    assert_eq!(changed.rules.len(), 2);
+    assert_eq!(names(&run), ["rare"]);
+}
+
+/// An optional entry that was covered may not become undecided, but one that was not may.
+#[test]
+fn a_covered_entry_stays_decided() {
+    let model = model("toymin");
+    let folder = folder("undecided");
+    let run = start_alone(model, &folder);
+    let all: Vec<_> = known(model).into_iter().map(|(text, _)| text).collect();
+    add(
+        &run,
+        "a",
+        &all.iter().map(|text| &**text).collect::<Vec<_>>(),
+    );
+    let rotate = "rewrite rotl_b\n  (rotl $a $b)\n  \
+                  (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
+    // This is right and ends, but only after millions of steps.
+    let slowly = "rewrite rotl_c\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c - 32))";
+    let state = || entry(&run, "`rotl`").entry.state;
+    let first = add(&run, "a", &[rotate]);
+    assert_eq!(state(), State::Covered);
+
+    let changed = submit(&run, "a", &[slowly]);
+    let [reason] = &changed.refused[..] else {
+        panic!("{changed:?}");
+    };
+    assert!(reason.starts_with("`rotl` is covered now"), "{reason}");
+    assert!(reason.contains("`rotl_c` 21 times"), "{reason}");
+    assert_eq!(reasons(&folder), [Reason::Uncovers]);
+    assert_eq!(state(), State::Covered);
+
+    // What counts is the state after the whole submission. This one leaves it open first.
+    let remove = |id: RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
+    assert!(!remove(id("rotl_b", &first)).is_done);
+    assert!(!replace(&run, "a", &[&id("rotl_b", &first)], &[rotate, slowly]).is_done);
+    assert_eq!(names(&run).len(), all.len() + 1);
+    drop(run);
+
+    // From open to undecided, and other rules can still come.
+    let folder = common::folder("undecided-first");
+    let run = start_alone(model, &folder);
+    let state = || entry(&run, "`rotl`").entry.state;
+    let texts: Vec<_> = all.iter().map(|text| &**text).collect();
+    let (last, others) = texts.split_last().unwrap();
+    add(&run, "a", others);
+    assert_eq!(state(), State::Open);
+    let both = add(&run, "a", &[rotate, slowly]);
+    assert_eq!(state(), State::Undecided);
+    let rotl = both.entries.iter().find(|entry| entry.name == "`rotl`");
+    assert_eq!(rotl.unwrap().state, State::Undecided);
+    add(&run, "a", &[last]);
+    assert_eq!(state(), State::Undecided);
+    let changed = change(
+        &run,
+        "a",
+        "remove_rule",
+        json!({ "rule": id("rotl_c", &both) }),
+    );
+    assert!(changed.is_done, "{changed:?}");
+    assert_eq!(state(), State::Covered);
+}
+
+/// The solver also answers questions about all rules together. Without an answer, nobody
+/// may hear that the rules are bad, or see them accepted.
+#[test]
+fn no_answer_about_the_work_list_is_no_refusal() {
+    let slow = model_within("toymin", Duration::ZERO);
+    let folder = folder("questions");
+    let run = start_alone(slow, &folder);
+    let before = run.work_list().unwrap();
+    // These need no question.
+    add(&run, "a", &[ADD]);
+    let submission = json!({ "rules": CONSTANT });
+    let error = run.call_json("a", "submit_rule", &submission).unwrap_err();
+    let start = "toymin: the solver has no answer, because the time for one question ran out";
+    assert!(error.starts_with(start), "{error}");
+    assert!(error.ends_with("Nothing was changed"), "{error}");
+    assert_eq!(reasons(&folder), [Reason::NoAnswer]);
+    assert_eq!(names(&run), ["add"]);
+    let is_covered = |name: &str| {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == name);
+        entry.unwrap().state == State::Covered
+    };
+    assert!(is_covered("`add`") && !is_covered("a constant"));
+    assert_eq!(before.entries.len(), run.work_list().unwrap().entries.len());
+    drop(run);
+
+    // With enough time, the same rule is right, and the log has both limits.
+    let model = model("toymin");
+    let run = resume(model, &folder);
+    add(&run, "a", &[CONSTANT]);
+    drop(run);
+    let limits = lines(&folder)
+        .into_iter()
+        .filter_map(|line| match line.event {
+            Event::Started {
+                question_seconds, ..
+            }
+            | Event::Continued {
+                question_seconds, ..
+            } => Some(question_seconds),
+            _ => None,
+        });
+    assert_eq!(limits.collect::<Vec<_>>(), [0.0, 60.0]);
+
+    // A run does not continue with a list that nobody could decide, but it can later.
+    let error = Run::resume(slow, &folder, RUN, settings()).err().unwrap();
+    assert!(error.starts_with(start), "{error}");
+    assert_eq!(names(&resume(model, &folder)), ["add", "constant"]);
 }
 
 /// The program can be killed between writing the folder and the last line of the log.

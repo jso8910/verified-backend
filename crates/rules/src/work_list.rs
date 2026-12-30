@@ -993,16 +993,47 @@ impl<'a> Review<'a> {
     }
 }
 
+/// Why there is no list that says for sure what the rules cover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoList {
+    /// A question to the solver had no answer, usually because the time ran out. This
+    /// says nothing about the rules.
+    NoAnswer(String),
+    /// No compiler can use these rules.
+    Refused(String),
+}
+
 impl WorkList {
+    /// If a question to the solver has no answer, this is an error, or the entry that it
+    /// is about has the error as its problem.
     pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
-        let compiler = Compiler::new(model, rules)?;
+        Self::of(&Compiler::new(model, rules)?)
+    }
+
+    /// The same list, but only if every question to the solver had an answer. Otherwise,
+    /// an entry could look open or broken only because the computer was busy.
+    pub fn decided(model: &TargetModel, rules: &RuleSet) -> Result<Self, NoList> {
+        let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+        Self::decided_by(&compiler)
+    }
+
+    fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
+        let list = Self::of(compiler);
+        match compiler.failure() {
+            Some(error) => Err(NoList::NoAnswer(error)),
+            None => list.map_err(NoList::Refused),
+        }
+    }
+
+    fn of(compiler: &Compiler) -> Result<Self, String> {
+        let model = compiler.model;
         let review = Review {
-            compiler: &compiler,
-            is_used: &vec![true; rules.rules.len()],
+            compiler,
+            is_used: &vec![true; compiler.rules().count()],
         };
         let mut undecided = BTreeMap::new();
         let mut entries = vec![];
-        for wanted in Wants::all(&compiler) {
+        for wanted in Wants::all(compiler) {
             let (state, problem) = review.state(&wanted, &mut undecided);
             entries.push(Entry {
                 state,
@@ -1274,5 +1305,34 @@ mod tests {
         compiler.set_question_limit(Duration::ZERO);
         let error = needed(&compiler).unwrap_err();
         assert!(error.starts_with(start), "{error}");
+    }
+
+    /// Here only the entries have no answer, and not the warnings. So there is a list, but
+    /// it says that entries are open although the rules cover them.
+    #[test]
+    fn a_decided_list_does_not_depend_on_time() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = include_str!("../../../tests/unproved-rules/toymin.rules");
+        let rules = RuleSet::parse(&model, text).unwrap();
+        let list = WorkList::decided(&model, &rules).unwrap();
+        assert_eq!(list.errors().count(), 0);
+
+        let mut compiler = Compiler::new(&model, &rules).unwrap();
+        let review = Review {
+            compiler: &compiler,
+            is_used: &vec![true; rules.rules.len()],
+        };
+        review.warnings().unwrap();
+        compiler.set_question_limit(Duration::ZERO);
+        let list = WorkList::of(&compiler).unwrap();
+        let mut problems = list.errors().filter_map(|entry| entry.problem.as_deref());
+        let start = "toymin: the solver has no answer";
+        assert!(problems.any(|problem| problem.contains(start)));
+        let decided = WorkList::decided_by(&compiler);
+        assert!(
+            matches!(&decided, Err(NoList::NoAnswer(error)) if error.starts_with(start)),
+            "{decided:?}"
+        );
     }
 }

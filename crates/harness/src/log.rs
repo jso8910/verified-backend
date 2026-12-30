@@ -35,10 +35,13 @@ pub enum Event {
     Started {
         isa: String,
         proof_seconds: f64,
+        /// For each question to the solver about the work list.
+        question_seconds: f64,
     },
     /// The program started again, and proved all rules again.
     Continued {
         proof_seconds: f64,
+        question_seconds: f64,
     },
     /// From now on, the agent works on exactly these entries of the work list.
     Assigned {
@@ -100,6 +103,9 @@ pub enum Reason {
     MissingCopy,
     /// `vb generate` refuses the rules together for another reason.
     RuleSet,
+    /// The solver did not say in time what the rules cover together. This says nothing
+    /// about them.
+    NoAnswer,
     /// An entry would break.
     Breaks,
     /// A covered entry would be open.

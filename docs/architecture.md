@@ -11,7 +11,7 @@ ISA specification + ABI ──> target model ──> generator ──> LLVM targ
                                  │               ↑
                                  └──> rules ─────┘
                                        ↑
-              LLM harnesses ──> prover ┘          (not built)
+              LLM harnesses ──> prover ┘          (built in part)
 ```
 
 Everything that follows mechanically from the ISA specification and the ABI is generated. The rest is data: rules that say which instructions carry out an operation. LLMs will write them, and each one must be proved. Until then, tests use hand-written rules.

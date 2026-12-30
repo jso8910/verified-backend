@@ -12,6 +12,7 @@ use emit::Files;
 use model::TargetModel;
 use rules::{
     Rule, RuleSet,
+    test::Failure,
     work_list::{State as EntryState, WorkList},
 };
 use serde_json::Value;
@@ -20,7 +21,7 @@ use crate::{
     instructions::Catalog,
     log::{Event, Line, Log, Notes, Proof, Reason},
     proved::{NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove},
-    review::{differences, missing, objections, review, work_list},
+    review::{differences, missing, objections, review},
     tools::{
         Answer, Attempt, Call, Changed, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
@@ -129,6 +130,7 @@ impl<'m> Run<'m> {
         log.append(Event::Started {
             isa: model.machine.name.clone(),
             proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
         })?;
         let rules = Rules::new(model);
         Self::with(model, name, settings, log, rules, vec![])
@@ -164,6 +166,7 @@ impl<'m> Run<'m> {
         let rules = rules.map_err(|why| not_again(&mut log, why))?;
         log.append(Event::Continued {
             proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
         })?;
         let unanswered = unanswered(&lines);
         let run = Self::with(model, name, settings, log, rules, lines)?;
@@ -190,7 +193,7 @@ impl<'m> Run<'m> {
         rules: Rules<'m>,
         lines: Vec<Line>,
     ) -> Result<Self, String> {
-        let list = work_list(model, &rules.set())?;
+        let (list, _) = review(model, &rules.set()).map_err(|(_, error)| error)?;
         // Only another version of the tool can say something else than before.
         if let Some(reason) = &list.refused {
             return Err(format!(
@@ -459,6 +462,25 @@ impl<'m> Run<'m> {
         results.collect()
     }
 
+    /// The rules that are wrong for random inputs, with a line for the log for each.
+    fn test_all(&self, rules: &[Rule], proofs: &mut Vec<Proof>) -> Vec<NotProved> {
+        let mut problems = vec![];
+        for rule in rules {
+            let start = Instant::now();
+            // Every other result leaves the answer to the solver.
+            if let Err(Failure::Example(example)) = prover::random_inputs(self.model, rule) {
+                proofs.push(Proof {
+                    rule: rule.name.clone(),
+                    milliseconds: start.elapsed().as_millis() as u64,
+                    tested: example.clone(),
+                    hidden_steps: vec![],
+                });
+                problems.push(NotProved::Wrong(example));
+            }
+        }
+        problems
+    }
+
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
     /// the proofs of others: they do not depend on the other rules. Everything that does
     /// is checked again if the rules have changed in the meantime.
@@ -481,6 +503,7 @@ impl<'m> Run<'m> {
         let removed: Vec<_> = replaced.iter().map(|id| id.name.clone()).collect();
         let new: Vec<Rule> = added.iter().map(|(_, rule)| rule.clone()).collect();
         let mut proved: Option<Vec<ProvedRule>> = None;
+        let mut is_tested = false;
         loop {
             let (rules, before, own) = {
                 let state = self.state()?;
@@ -514,9 +537,29 @@ impl<'m> Run<'m> {
             if !reasons.is_empty() {
                 return refuse(notes, reasons);
             }
-            let try_with = |new: Vec<Rule>| -> Result<_, String> {
+            // Before the solver hears about them. They can only refuse a rule: `prove` tries
+            // the same inputs again, so that no rule is proved without them.
+            if !is_tested {
+                let problems = self.test_all(&new, &mut notes.proofs);
+                if !problems.is_empty() {
+                    notes.refused.extend(problems.iter().map(Reason::from));
+                    return Ok(Answer::Change(Changed {
+                        refused: vec!["random inputs show that not every rule is right".into()],
+                        rules: results_of(&notes.proofs, problems.into_iter().map(Some)),
+                        ..Changed::default()
+                    }));
+                }
+                is_tested = true;
+            }
+            // The question whether a rule may move the stack pointer belongs here, before
+            // the work list, which needs the answer. "Costs before the proof" in
+            // docs/decisions.md has the order.
+            let mut try_with = |new: Vec<Rule>| -> Result<_, String> {
                 let (after, reason) = match preview(rules.set(), &removed, new) {
-                    Ok(rules) => review(self.model, &rules)?,
+                    Ok(rules) => review(self.model, &rules).map_err(|(reason, error)| {
+                        notes.refused.insert(reason);
+                        format!("{error}. Nothing was changed")
+                    })?,
                     Err(text) => return Ok(Err(vec![(Reason::Names, text)])),
                 };
                 let reasons = objections(&before, (&after, reason));
@@ -525,8 +568,7 @@ impl<'m> Run<'m> {
                     false => Err(reasons),
                 })
             };
-            let after = try_with(new.clone());
-            let after = match after.inspect_err(|_| _ = notes.refused.insert(Reason::RuleSet))? {
+            let after = match try_with(new.clone())? {
                 Ok(after) => after,
                 Err(reasons) => return refuse(notes, reasons),
             };
@@ -558,9 +600,8 @@ impl<'m> Run<'m> {
                 return refuse(notes, reasons);
             }
             self.reach(Step::Checked);
-            // Comparing costs (unit 9 of phase A) belongs here: after random tests of all
-            // rules, and before the first proof. "Costs before the proof" in
-            // docs/decisions.md says what waits.
+            // Comparing costs (unit 9 of phase A) belongs here, before the first proof.
+            // "Costs before the proof" in docs/decisions.md says what waits.
             let ready = match &proved {
                 Some(rules) => rules.clone(),
                 None => {

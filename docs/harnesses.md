@@ -62,7 +62,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limit for proofs. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as they came, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones |
@@ -78,10 +78,13 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 1. Read the rules.
 2. Check that the replaced rules are still the same, and that each one is for an entry of this agent. An entry and a rule belong together if they have the same outermost operation.
-3. Check the whole new rule set like `vb generate`. No covered entry may get open or broken.
-4. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
-5. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2 to 4 are repeated, but not the proofs.
-6. Write the change to the log, then make it.
+3. Try each new rule with [random inputs](prover.md#how-it-works). If they show that rules are wrong, the answer has an example for each of them, and nothing is proved. They never accept a rule, and step 6 repeats them.
+4. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission.
+5. Check that each new rule is for an entry of this agent, or that the submission would be refused without it.
+6. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 4 and 5 are repeated, but not the random inputs and the proofs.
+7. Write the change to the log, then make it.
+
+Steps 4 and 5 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
@@ -91,6 +94,7 @@ A rule is named by its name and a number, which is the line of the call that add
 
 **What is missing,** besides the other two tools:
 
+- The question whether a rule [may move the stack pointer](decisions.md#the-stack-pointer-inside-a-rule). It comes between steps 3 and 4 as soon as the prover can answer it.
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
 - `check` only proves rules. Comparing instructions with instructions, and running them on given values, come later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
@@ -107,7 +111,8 @@ If `submit_rule` or `remove_rule` changes nothing, the answer explains it in wor
 | `wrong`, `unknown`, `unsupported`, `proof_error` | What [the prover](prover.md) says about a rule. `unknown` usually means that the time was not enough. |
 | `missing_copy` | A rule needs a copy of a register, and no rule makes one that fits |
 | `rule_set` | `vb generate` refuses the rules together for another reason |
-| `breaks`, `uncovers` | An entry would break, or would no longer be covered |
+| `no_answer` | The solver did not say in time what the rules cover together. This says nothing about the rules. |
+| `breaks`, `uncovers` | An entry would break. An entry that was covered would be open or undecided. |
 | `names` | The name of a new rule is taken, or a rule is replaced twice |
 | `not_yours` | The rule is for none of the entries of the agent |
 | `no_such_rule`, `outdated` | The replaced or removed rule does not exist, or has changed |

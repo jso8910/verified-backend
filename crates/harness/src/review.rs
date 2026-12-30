@@ -4,27 +4,41 @@ use emit::Refusal;
 use model::TargetModel;
 use rules::{
     RuleSet,
-    work_list::{Entry, State, WorkList},
+    work_list::{Entry, NoList, State, WorkList},
 };
 
 use crate::{log::Reason, tools::EntryChange};
 
 /// The work list, and why the generator refuses the rules, if it does.
 pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, String> {
-    review(model, rules).map(|(list, _)| list)
+    let mut list = WorkList::new(model, rules)?;
+    ask_generator(model, rules, &mut list);
+    Ok(list)
 }
 
-/// The work list, and whether the generator refuses the rules because of a missing copy
-/// or something else.
-pub fn review(model: &TargetModel, rules: &RuleSet) -> Result<(WorkList, Option<Reason>), String> {
-    let mut list = WorkList::new(model, rules)?;
+/// The same for a run, and whether the generator refuses the rules because of a missing
+/// copy or something else. A run must not decide anything because the solver was too slow,
+/// so this is an error with a kind of its own.
+pub fn review(
+    model: &TargetModel,
+    rules: &RuleSet,
+) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
+    let mut list = WorkList::decided(model, rules).map_err(|why| match why {
+        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::Refused(error) => (Reason::RuleSet, error),
+    })?;
+    let reason = ask_generator(model, rules, &mut list);
+    Ok((list, reason))
+}
+
+fn ask_generator(model: &TargetModel, rules: &RuleSet, list: &mut WorkList) -> Option<Reason> {
     let refusal = emit::check_rules(model, rules).err();
     let reason = refusal.as_ref().map(|refusal| match refusal {
         Refusal::MissingCopy(_) => Reason::MissingCopy,
         Refusal::Other(_) => Reason::RuleSet,
     });
     list.refused = refusal.map(String::from);
-    Ok((list, reason))
+    reason
 }
 
 /// What the compiler would fail for.
@@ -52,6 +66,11 @@ pub fn objections(
         let (reason, what) = match (before.state, after.state) {
             (old, State::Broken) if old != State::Broken => (Reason::Breaks, "would break"),
             (State::Covered, State::Open) => (Reason::Uncovers, "would no longer be covered"),
+            // Its problem has the chain of rewrites. What was not covered may become this.
+            (State::Covered, State::Undecided) => (
+                Reason::Uncovers,
+                "is covered now, and the tool could no longer decide whether it is",
+            ),
             _ => return None,
         };
         let problem = after.problem.iter().map(|problem| format!(": {problem}"));
