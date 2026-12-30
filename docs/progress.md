@@ -17,7 +17,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - #38 with the clear errors gets its last step (Q197 and Q199 are answered).
   - #51 and #52, the leftovers of the review of main, have their last corrections and wait for tests.
   - #54 corrects [slots of the stack that need another register](trust.md#5-known-gaps-today), and waits for `mc`.
-  - The stored proofs get corrections after their review, and need Q214.
+  - The stored proofs get corrections after their review.
 - **`mc` passed on main** for Lanai, RV32IM, toymin, toymixed and toyflags, with everything merged until #49 (30 December 2026).
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -1021,6 +1021,10 @@ In the order in which the designer made them, since this work began:
   - Q207: [what the tester says about narrow conditions](decisions.md#random-inputs-for-narrow-conditions). Q211 and Q217: [the random tester and the choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers)
   - Q209: [the number of additional registers](decisions.md#rules-that-change-less). Q210, Q216 and Q219: [registers that never change, the return address and reserved flags](decisions.md#details-of-proofs)
   - Q213: [two ways to prove one rule](decisions.md#stored-proofs). Q221: [a file from two runs](decisions.md#a-run-uses-only-its-own-rules). Q222: [copies of large structures](decisions.md#large-structures-passed-by-value)
+- 30 December 2026, the last seven open questions, passed on by vb-advisor (the designer: "ok all of that sounds good. as long as all the ones in the table are ones you've explained in more detail and I approved, send them off"):
+  - Q196: [at most 10 operations with operands that can be swapped](decisions.md#mistakes-found-by-a-review-of-main). Q202: [a limit in dollars for each process](decisions.md#the-runner)
+  - Q212: [whole numbers for `select` rules only through steps](decisions.md#proof-timeouts-). Q223: [the form of the steps](harnesses.md#intermediate-steps)
+  - Q214: [`wrong` wins over `proved`](decisions.md#stored-proofs). Q218: [giving up because of the limit for frames](decisions.md#legalization). Q220: [the origin of a rule must match the log](decisions.md#a-run-uses-only-its-own-rules)
 
 ## 5. Merged pull requests
 
