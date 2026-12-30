@@ -1,7 +1,7 @@
 //! A stored proof counts only for exactly what was proved.
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -13,6 +13,9 @@ use model::TargetModel;
 use proofs::{Allowed, Answer, Method, Origin, ProofFile, Task, Versions, prove, rule_hash};
 use prover::Times;
 use rules::{RuleSet, stack_pointer::StackPointer};
+
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const HAND_WRITTEN: Allowed = Allowed {
@@ -454,7 +457,7 @@ select one_step
   (add $a $b)
   ADD rd=$dst rs1=$a rs2=$b
 ";
-    let text = fs::read_to_string(rule_file("toymixed")).unwrap();
+    let text = fs::read_to_string(hand_written::rule_file("toymixed")).unwrap();
     let select = text
         .split("\n\n")
         .find(|rule| rule.starts_with("select select_eq_zero\n"));
@@ -639,11 +642,6 @@ fn only_what_changed_is_proved_again() {
         assert_eq!(contradictions, "add");
         assert_eq!(repeated, stored);
     });
-}
-
-fn rule_file(isa: &str) -> PathBuf {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
-    directory.join(isa).with_extension("rules")
 }
 
 const WRITER: &str = "VB_TEST_WRITES_TO";

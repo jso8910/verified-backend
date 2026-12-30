@@ -5,6 +5,9 @@ mod random_number;
 
 use std::{collections::HashMap, time::Duration};
 
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
+
 use cli::{targets, with_model};
 use isa_spec::{
     claim::{Answer, Claim},
@@ -263,13 +266,11 @@ fn the_solver_knows_the_limits_of_operands() {
 /// every rule that somebody wrote for an ISA.
 #[test]
 fn rules_apply_to_the_same_constants() {
-    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
     std::thread::scope(|scope| {
         for (machine, _) in targets() {
             scope.spawn(move || {
                 let isa = &*machine.name;
-                let path = format!("{directory}/{isa}.rules");
-                let text = std::fs::read_to_string(path).unwrap();
+                let text = std::fs::read_to_string(hand_written::rule_file(isa)).unwrap();
                 with_model(isa, |model, _| {
                     let rules = RuleSet::parse(model, &text).unwrap();
                     let mut counts = [0; 2];

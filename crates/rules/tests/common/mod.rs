@@ -2,6 +2,9 @@
 //! Rules for a target, and what the random tester and the prover say about them.
 pub mod results;
 
+#[path = "../../../../tests/hand_written.rs"]
+pub mod hand_written;
+
 use std::time::{Duration, Instant};
 
 use isa_abi::Abi;

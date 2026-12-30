@@ -1047,9 +1047,10 @@ fn a_mark_needs_an_answer() {
 /// steps. Its own copies count. These are all of the hand-written rules like that.
 #[test]
 fn results_that_are_never_the_stack_pointer() {
-    let never = |(machine, abi): common::Toy, text: &str| {
+    let never = |isa: &str, (machine, abi): common::Toy| {
+        let text = std::fs::read_to_string(common::hand_written::rule_file(isa)).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let mut set = RuleSet::parse(&model, text).unwrap();
+        let mut set = RuleSet::parse(&model, &text).unwrap();
         let can_be_sp = |rule: &Rule| {
             let registers = Registers::new(&model, rule).unwrap();
             let mut classes = registers.classes();
@@ -1071,38 +1072,30 @@ fn results_that_are_never_the_stack_pointer() {
         }
         never.join(" ")
     };
-    macro_rules! never_of {
-        ($isa:literal, $target:expr) => {
-            never(
-                $target,
-                include_str!(concat!("../../../tests/unproved-rules/", $isa, ".rules")),
-            )
-        };
-    }
     let selects = "select_ltu select_leu select_gtu select_geu select_lts select_les select_gts \
                    select_ges";
     let arm = (isa_arm::machine(), isa_arm::abi::aapcs32());
     assert_eq!(
-        never_of!("arm7tdmi", arm),
+        never("arm7tdmi", arm),
         format!("add_late add_too_high_first select_product select_eq select_ne {selects}")
     );
     let toymixed = (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     assert_eq!(
-        never_of!("toymixed", toymixed),
+        never("toymixed", toymixed),
         format!("select_eq_zero select_ne_zero select_eq select_ne {selects}")
     );
-    assert_eq!(never_of!("lanai", lanai()), "");
+    assert_eq!(never("lanai", lanai()), "");
     assert_eq!(
-        never_of!("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
+        never("or1k", (isa_or1k::machine(), isa_or1k::abi::abi())),
         ""
     );
     assert_eq!(
-        never_of!("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
+        never("rv32im", (isa_riscv::machine(), isa_riscv::abi::ilp32())),
         ""
     );
-    assert_eq!(never_of!("toyflags", toyflags()), "");
-    assert_eq!(never_of!("toymin", toymin()), "");
-    assert_eq!(never_of!("toyshort", toyshort()), "");
+    assert_eq!(never("toyflags", toyflags()), "");
+    assert_eq!(never("toymin", toymin()), "");
+    assert_eq!(never("toyshort", toyshort()), "");
 }
 
 /// The compiler copies the old value of a changed operand first.

@@ -1,6 +1,6 @@
 //! Compares how `Rules.cpp` treats constants with `crates/rules`
 //! for every rule of the target on border and random constants.
-use std::{collections::BTreeSet, path::Path, sync::OnceLock};
+use std::{collections::BTreeSet, sync::OnceLock};
 
 use cli::{rule_files::RuleSource, unseen::PUBLIC};
 use isa_spec::syntax::AsmInstruction;
@@ -9,6 +9,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{Node, Operand, Rule, RuleSet, Step, number::Constants};
 
 use crate::{
+    hand_written,
     rule_queries::{Queries, expected_line},
     tools::{Tools, decode},
 };
@@ -23,8 +24,8 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
 }
 
 fn read_once(isa: &str, model: &TargetModel) -> RuleSet {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/unproved-rules");
-    let source = RuleSource::for_tests(&directory, only_required());
+    let file = hand_written::rule_file(isa);
+    let source = RuleSource::for_tests(file.parent().unwrap(), only_required());
     let (set, _) = source
         .read(&PUBLIC, model)
         .unwrap_or_else(|error| panic!("{isa}: {error:#}"));

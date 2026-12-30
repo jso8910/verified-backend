@@ -13,7 +13,8 @@ use cli::{
 };
 use rules::stack_pointer::StackPointer;
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 
 /// Hand-written rules without a proof need both.
 const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
@@ -113,7 +114,7 @@ fn tests_never_miss_an_answer() {
 /// everything else that a proof depends on.
 #[test]
 fn needs_a_valid_proof_for_each_rule() {
-    let text = fs::read_to_string(Path::new(RULES).join("toymin.rules")).unwrap();
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
     let directory = write_rules("proofs", &text);
     let [rules, proofs] = ["rules", "proofs"].map(|e| directory.join("toymin").with_extension(e));
     let from = ["--rules", directory.to_str().unwrap()];
@@ -202,7 +203,7 @@ fn needs_a_valid_proof_for_each_rule() {
 
 #[test]
 fn refuses_incomplete_rules() {
-    let rules = fs::read_to_string(Path::new(RULES).join("toymin.rules")).unwrap();
+    let rules = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
     // One for programs, and one for stack frames.
     let removed = ["select sub", "select load32_offset"];
     let is_removed = |rule: &&str| removed.contains(&rule.lines().next().unwrap_or_default());
@@ -222,7 +223,9 @@ fn refuses_incomplete_rules() {
 
 #[test]
 fn shows_what_is_only_optional() {
-    let options = [&["--rules", RULES], &ALLOW[..]].concat();
+    let file = hand_written::rule_file("toymin");
+    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let options = [&rules, &ALLOW[..]].concat();
     let (directory, messages) = generate_all("optional", &options);
     assert!(directory.is_some(), "{messages}");
     let mut lines = messages.lines();
@@ -245,7 +248,9 @@ fn shows_what_is_only_optional() {
 
 #[test]
 fn generates_with_and_without_rules() {
-    let with = generate("with-rules", &[&["--rules", RULES], &ALLOW[..]].concat()).unwrap();
+    let file = hand_written::rule_file("toymin");
+    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let with = generate("with-rules", &[&rules, &ALLOW[..]].concat()).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
     let with = table(with);
@@ -259,7 +264,7 @@ fn generates_with_and_without_rules() {
 /// flags. The compiler once wrote `cmp`, `adds`, `muleq`.
 #[test]
 fn refuses_rules_that_need_a_clean_copy() {
-    let rules = fs::read_to_string(Path::new(RULES).join("arm7tdmi.rules")).unwrap();
+    let rules = fs::read_to_string(hand_written::rule_file("arm7tdmi")).unwrap();
     let copy = "select copy\n  (copy $a)\n  MOV_R rd=$dst rm=$a\n";
     let with_flags = "select copy_with_flags\n  (copy $a)\n  ADDS_I rd=$dst rn=$a imm=0\n";
     // The compiler can also copy by adding or subtracting 0.
@@ -322,7 +327,7 @@ fn refuses_rules_that_need_a_clean_copy() {
 /// compiler, and the third one relies on a register that other code can change.
 #[test]
 fn every_command_refuses_rules_that_give_wrong_programs() {
-    let complete = fs::read_to_string(Path::new(RULES).join("toyshort.rules")).unwrap();
+    let complete = fs::read_to_string(hand_written::rule_file("toyshort")).unwrap();
     let sum = format!("{}$a{}", "(add ".repeat(16), " $b)".repeat(16));
     let wrong = [
         (

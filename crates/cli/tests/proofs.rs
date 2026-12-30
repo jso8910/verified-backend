@@ -2,7 +2,6 @@
 //! prover.
 use std::{
     io::{Write, stderr},
-    path::Path,
     time::Duration,
 };
 
@@ -10,7 +9,8 @@ use cli::{rule_files, targets, unseen::PUBLIC, versions, with_model};
 use proofs::{Allowed, Answer, Origin, ProofFile, Task, prove};
 use rules::RuleSet;
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 
 /// The rules that nobody could prove so far. `docs/prover.md` says why ("Results").
 const NOT_PROVED: [(&str, &str); 1] = [("or1k", "clmul")];
@@ -35,7 +35,7 @@ fn unexpected(isa: &str, result: Result<String, String>) -> Option<String> {
 
 /// The rules and the proofs of an ISA.
 fn read(isa: &str) -> (String, ProofFile) {
-    let path = Path::new(RULES).join(isa).with_extension("rules");
+    let path = hand_written::rule_file(isa);
     let proofs = rule_files::read_proofs(&PUBLIC, &path).unwrap();
     let proofs = proofs.unwrap_or_else(|| panic!("{isa} has no file with proofs"));
     (PUBLIC.read(&path).unwrap(), proofs)

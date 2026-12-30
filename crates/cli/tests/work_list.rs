@@ -1,5 +1,5 @@
 //! The work list must name exactly what is missing, for every kind of entry.
-use std::{fs, path::Path, process::Command, sync::Mutex, time::Duration};
+use std::{fs, process::Command, sync::Mutex, time::Duration};
 
 use cli::{targets, with_model};
 use model::TargetModel;
@@ -9,10 +9,11 @@ use rules::{
     work_list::{Section, State, WorkList},
 };
 
-const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 
 fn text(isa: &str) -> String {
-    fs::read_to_string(Path::new(RULES).join(format!("{isa}.rules"))).unwrap()
+    fs::read_to_string(hand_written::rule_file(isa)).unwrap()
 }
 
 fn marked(model: &TargetModel, text: &str) -> RuleSet {
@@ -563,7 +564,11 @@ fn refused_rules() {
 #[test]
 fn json() {
     let print = |isa: &str| -> serde_json::Value {
-        let printed = print_list(isa, &format!("{RULES}/{isa}.rules"), &["--json"]);
+        let printed = print_list(
+            isa,
+            hand_written::rule_file(isa).to_str().unwrap(),
+            &["--json"],
+        );
         serde_json::from_str(&printed).unwrap()
     };
     let instruction = |list: &serde_json::Value, name: &str| {
