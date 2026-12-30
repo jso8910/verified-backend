@@ -280,6 +280,7 @@ Decided on 29 December 2026. Not built.
 - **If a repeated proof runs out of time,** the proof is forgotten, and so is the answer that the rule never writes the stack pointer. The rule is refused until it is proved again. **The answer that it does write it stays,** as a form of its own in the file: "unknown, and it writes the stack pointer" (30 December 2026, Q237, passed on by vb-advisor). It stays until the rule, the prover, the specification or Z3 changes, and `vb prove` fails as long as it is there. This replaces the answer to Q234 from the same day, whose question did not name a way to lose a contradiction: "no", then no answer in time, then "yes".
 - **`wrong` is stored at once** if it contradicts the stored answer, and `vb prove` then goes on with the other rules (30 December 2026, Q238, passed on by vb-advisor). So the contradiction is not lost if the run stops before its end. This also holds if it then stops for the reason in Q213.
 - **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
+- **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover
 
