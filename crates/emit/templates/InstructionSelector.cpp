@@ -1,4 +1,5 @@
 #include "InstructionSelector.h"
+#include "ABI.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "RegisterBankInfo.h"
 #include "RegisterInfo.h"
@@ -98,6 +99,7 @@ private:
   bool becomes(MachineInstr &MI, unsigned Opcode);
   bool selectAccess(GLoadStore &MI, RuleSelector &Selector);
   bool selectBranch(MachineInstr &MI);
+  bool selectCopy(MachineInstr &MI);
   /// The stack object and the offset in it, if Reg is such an address.
   std::optional<std::pair<int, int64_t>> frameAddress(Register Reg) const;
 
@@ -254,9 +256,29 @@ bool @ID@InstructionSelector::selectBranch(MachineInstr &MI) {
                          *MI.getOperand(1).getMBB(), *Otherwise);
 }
 
+/// LLVM may choose any register for a copy that is left to it, but perhaps no
+/// instruction can copy SP to or from each of them. The instruction of a rule
+/// limits the choice.
+bool @ID@InstructionSelector::selectCopy(MachineInstr &MI) {
+  Register To = MI.getOperand(0).getReg();
+  Register From = MI.getOperand(1).getReg();
+  if (To != StackPointer && From != StackPointer)
+    return becomes(MI, TargetOpcode::COPY);
+  // Classes of operands can have SP, but a value must never be there.
+  for (Register Reg : {To, From})
+    if (Reg.isVirtual() &&
+        !RBI.constrainGenericRegister(Reg, GPRRegClass, MF->getRegInfo()))
+      return false;
+  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  if (!Selector.select(Selector.value(From), To))
+    return false;
+  MI.eraseFromParent();
+  return true;
+}
+
 bool @ID@InstructionSelector::select(MachineInstr &MI) {
   if (MI.isCopy())
-    return becomes(MI, TargetOpcode::COPY);
+    return selectCopy(MI);
   if (!isPreISelGenericOpcode(MI.getOpcode()))
     return true;
 

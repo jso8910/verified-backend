@@ -31,6 +31,8 @@ pub mod places {
     };
 }
 
+use std::time::Duration;
+
 use isa_abi::Abi;
 use isa_spec::{
     isa_specification::ArchitecturalRegister,
@@ -39,6 +41,8 @@ use isa_spec::{
 };
 
 pub use accesses::{refusal as lost_access, refuse_lost_access};
+pub use context::{QUESTION_LIMIT, no_answer};
+pub use form::encodable;
 pub use relocation::Relocated;
 
 use crate::{context::Context, form::Form, idioms::Search, instruction::Facts};
@@ -50,19 +54,26 @@ pub fn does_only_its_effects(form: &AsmForm, facts: &InstructionModel) -> bool {
     form.side_effects.is_none() && facts.undefined.is_empty()
 }
 
-/// Refuses an instruction whose effects are not all in the ISA specification.
+/// What an instruction does besides the effects in the ISA specification, after
+/// "it has".
 ///
-/// This is the only text of this refusal, because a person or an LLM that writes
-/// a rule must see the reason wherever it happens.
-pub fn refuse_undescribed_effect(form: &AsmForm) -> Result<(), String> {
-    let Some(effect) = &form.side_effects else {
-        return Ok(());
-    };
-    Err(format!(
-        "`{}` cannot be used in a rule. It has an effect that the ISA specification does not \
-         describe: it {effect}. A proof would ignore this effect.",
-        form.name
+/// This is the only text of this reason, because a person or an LLM that writes
+/// a rule must see it wherever it matters.
+pub fn undescribed_effect(form: &AsmForm) -> Option<String> {
+    let effect = form.side_effects.as_ref()?;
+    Some(format!(
+        "an effect that the ISA specification does not describe: it {effect}"
     ))
+}
+
+/// Refuses an instruction whose effects are not all in the ISA specification.
+pub fn refuse_undescribed_effect(form: &AsmForm) -> Result<(), String> {
+    undescribed_effect(form).map_or(Ok(()), |effect| {
+        Err(format!(
+            "`{}` cannot be used in a rule. It has {effect}. A proof would ignore this effect.",
+            form.name
+        ))
+    })
 }
 
 pub struct TargetModel<'a> {
@@ -73,6 +84,8 @@ pub struct TargetModel<'a> {
     /// One for each assembly form, in the order of `syntax.forms`.
     pub instructions: Vec<InstructionModel>,
     pub idioms: Idioms,
+    /// Bounds each question to the solver about the target or the work list.
+    pub question_limit: Duration,
 }
 
 /// Names derived from [`Machine::name`]. `llvm/README.md` has the rules.
@@ -264,11 +277,20 @@ impl TargetNames {
 impl<'a> TargetModel<'a> {
     /// Fails with the reason if the generators cannot handle the target.
     pub fn derive(machine: &'a Machine, abi: &'a Abi) -> Result<Self, String> {
+        Self::derive_within(machine, abi, QUESTION_LIMIT)
+    }
+
+    /// With another limit for each question to the solver.
+    pub fn derive_within(
+        machine: &'a Machine,
+        abi: &'a Abi,
+        question_limit: Duration,
+    ) -> Result<Self, String> {
         limits::check_machine(machine, abi)?;
         machine.validate()?;
         abi.validate(&machine.isa)?;
         let syntax = machine.syntax.resolve(&machine.isa)?;
-        let (instructions, idioms) = derive_instructions(machine, abi, &syntax)?;
+        let (instructions, idioms) = derive_instructions(machine, abi, &syntax, question_limit)?;
         Ok(Self {
             machine,
             abi,
@@ -276,6 +298,7 @@ impl<'a> TargetModel<'a> {
             syntax,
             instructions,
             idioms,
+            question_limit,
         })
     }
 
@@ -290,8 +313,9 @@ fn derive_instructions(
     machine: &Machine,
     abi: &Abi,
     syntax: &ResolvedSyntax,
+    question_limit: Duration,
 ) -> Result<(Vec<InstructionModel>, Idioms), String> {
-    let context = Context::new(machine, abi);
+    let context = Context::new(machine, abi, question_limit);
     let mut facts = vec![];
     for form in &syntax.forms {
         let derived = Form::new(&context, form).and_then(Facts::new);

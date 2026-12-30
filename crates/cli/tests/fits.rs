@@ -1,5 +1,8 @@
 //! What an operand can hold must be the same for known constants, which the
 //! compiler and the tester use, and for unknown ones, which the solver sees.
+#[path = "common/random_number.rs"]
+mod random_number;
+
 use std::{collections::HashMap, time::Duration};
 
 use cli::{targets, with_model};
@@ -19,11 +22,13 @@ use model::{
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{
-    Operand,
+    Node, Operand, Rule, RuleSet,
     fits::fitted,
     number::{Constants, Number, NumberOperator, Unknowns},
     select::operand_value,
 };
+
+use random_number::{binary, random_number};
 
 const NAMES: [&str; 2] = ["high", "low"];
 
@@ -44,10 +49,6 @@ fn state(values: [i32; 2]) -> (Constants, MachineState) {
     }
     let named = NAMES.map(String::from).into_iter();
     (named.zip(values.map(i64::from)).collect(), state)
-}
-
-fn binary(operator: NumberOperator, a: Number, b: Number) -> Number {
-    Number::Binary(operator, Box::new(a), Box::new(b))
 }
 
 /// Any 64-bit number, from two constants.
@@ -168,57 +169,13 @@ fn known_and_unknown_constants_agree() {
     }
 }
 
-const OPERATORS: [NumberOperator; 16] = {
-    use NumberOperator::*;
-    [
-        Add,
-        Subtract,
-        Multiply,
-        And,
-        Or,
-        Xor,
-        ShiftLeft,
-        ShiftRight,
-        Equal,
-        NotEqual,
-        Less,
-        LessEqual,
-        Greater,
-        GreaterEqual,
-        Both,
-        Either,
-    ]
-};
-
-fn random_number(rng: &mut StdRng, depth: usize) -> Number {
-    let small = [0, 1, -1, 3, 31, 63, 64, 1 << 40];
-    let number = |rng: &mut _| Box::new(random_number(rng, depth - 1));
-    match rng.random_range(0..8) {
-        _ if depth == 0 => match rng.random_range(0..3) {
-            2 => Number::Literal(small[rng.random_range(0..small.len())]),
-            index => Number::Constant(NAMES[index].into()),
-        },
-        0 => Number::Negate(number(rng)),
-        1 => Number::Not(number(rng)),
-        2 => Number::Extend {
-            signed: rng.random(),
-            bits: rng.random_range(1..=64),
-            number: number(rng),
-        },
-        _ => {
-            let operator = OPERATORS[rng.random_range(0..OPERATORS.len())];
-            Number::Binary(operator, number(rng), number(rng))
-        }
-    }
-}
-
 #[test]
 fn calculations_agree() {
     let mut rng = StdRng::seed_from_u64(1);
     let mut counts = [0; 2];
     for _ in 0..5000 {
         let depth = rng.random_range(0..4);
-        let number = random_number(&mut rng, depth);
+        let number = random_number(&mut rng, depth, &NAMES);
         let unknown = number.calculated(&unknowns()).unwrap();
         for _ in 0..8 {
             let mut constant = || match rng.random_range(0..3) {
@@ -300,4 +257,71 @@ fn the_solver_knows_the_limits_of_operands() {
     let other = Operand::Number(Number::Constant("other".into()));
     let error = fits("rv32im", "ADDI", "imm", &other).unwrap_err();
     assert_eq!(error, "no value for the constant `other`");
+}
+
+/// Whether a rule applies must be the same for known and unknown constants, for
+/// every rule that somebody wrote for an ISA.
+#[test]
+fn rules_apply_to_the_same_constants() {
+    let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
+    std::thread::scope(|scope| {
+        for (machine, _) in targets() {
+            scope.spawn(move || {
+                let isa = &*machine.name;
+                let path = format!("{directory}/{isa}.rules");
+                let text = std::fs::read_to_string(path).unwrap();
+                with_model(isa, |model, _| {
+                    let rules = RuleSet::parse(model, &text).unwrap();
+                    let mut counts = [0; 2];
+                    for rule in &rules.rules {
+                        check_rule(model, rule, &mut counts);
+                    }
+                    assert!(counts.iter().all(|c| *c > 300), "{isa}: {counts:?}");
+                    Ok(())
+                })
+                .unwrap();
+            });
+        }
+    });
+}
+
+/// Counts how often the rule does not apply and does.
+fn check_rule(model: &TargetModel, rule: &Rule, counts: &mut [usize; 2]) {
+    let mut rng = StdRng::seed_from_u64(2);
+    let mut names = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Constant(name) = node {
+            names.push(name.clone());
+        }
+    });
+    let read = |index| read_register(constant(index, 8), 32);
+    let unknown = names.iter().cloned().zip((0..).map(read)).collect();
+    let applicability = rule.applicability(model, &unknown).unwrap();
+    for _ in 0..if names.is_empty() { 1 } else { 100 } {
+        let mut state = MachineState::default();
+        let mut constants = Constants::new();
+        for (index, name) in (0..).zip(&names) {
+            let power = 1i32 << rng.random_range(0..32);
+            let value: i32 = match rng.random_range(0..5) {
+                0 => rng.random(),
+                1 => rng.random_range(-40..40),
+                2 => power.wrapping_add(rng.random_range(-2..3)),
+                3 => power.wrapping_neg().wrapping_add(rng.random_range(-2..3)),
+                _ => rng.random_range(0..256) << rng.random_range(0..32),
+            };
+            let word = BitWord::new((value as u32).into(), 32);
+            state.registers.insert(index, word);
+            constants.insert(name.clone(), value.into());
+        }
+        // The compiler does not use a rule if a calculation fails.
+        let applies = rule.applies(model, &constants).unwrap_or(false);
+        let unknown = evaluate(&applicability, &state);
+        assert_eq!(
+            unknown,
+            Ok(BitWord::bool(applies)),
+            "{} {constants:?}",
+            rule.name
+        );
+        counts[usize::from(applies)] += 1;
+    }
 }

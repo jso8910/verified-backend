@@ -4,6 +4,8 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Write,
+    fs,
+    path::Path,
 };
 
 use emit::names;
@@ -13,7 +15,9 @@ use model::{Access, Base, IdiomOperand, TargetModel};
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rules::{
     Node, Rule,
+    number::Constants,
     operation::{Binary, Operation},
+    stack_pointer,
 };
 use sim::Program;
 
@@ -21,8 +25,8 @@ use crate::{
     branches::reach,
     codegen::{assert_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
-    run::{call, compile},
-    tools::{ElfFile, Tools, decode},
+    run::{call, check_return, compile, library, steps_of},
+    tools::{ElfFile, Tools, decode, nop},
 };
 
 /// Stack objects: one of the tested size, and one for the registers' contents,
@@ -946,28 +950,338 @@ fn check_random(tester: &Tester, tools: &Tools, rng: &mut StdRng) {
     run("fast.mir", &shapes, &fast);
 }
 
-/// A frame from LLVM IR, with each register allocator. Rules for large constants
-/// must work for the stack pointer, which is the operand and the result.
-fn check_large_frame(tester: &Tester, tools: &Tools) {
-    let ir = "
-        define i32 @large(i32 %a, i32 %b) {
-          %array = alloca [25001 x i32]
-          %last = getelementptr [25001 x i32], ptr %array, i32 0, i32 25000
-          store volatile i32 %a, ptr %array
-          store volatile i32 %b, ptr %last
-          %x = load volatile i32, ptr %array
-          %y = load volatile i32, ptr %last
-          %difference = sub i32 %x, %y
-          ret i32 %difference
+/// Frames from LLVM IR, with each register allocator. Rules for large constants
+/// must work for the stack pointer, which is the operand and the result. ARM has
+/// two for the smaller ones that must not be used there.
+fn check_large_frames(tester: &Tester, tools: &Tools) {
+    for words in [6_001, 10_001, 25_001] {
+        let ir = format!(
+            "
+            define i32 @large(i32 %a, i32 %b) {{
+              %array = alloca [{words} x i32]
+              %last = getelementptr [{words} x i32], ptr %array, i32 0, i32 {}
+              store volatile i32 %a, ptr %array
+              store volatile i32 %b, ptr %last
+              %x = load volatile i32, ptr %array
+              %y = load volatile i32, ptr %last
+              %difference = sub i32 %x, %y
+              ret i32 %difference
+            }}
+            ",
+            words - 1
+        );
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("large-{words}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &[]);
+            // This also checks that the stack pointer is restored.
+            let results = call(&program, &mut program.caller(), "large", &[50, 8]);
+            assert_eq!(results[0], 42, "{words} words, {allocator:?}");
         }
-        ";
+    }
+}
+
+/// The simulator finds a stack pointer that is not aligned. Here it runs functions
+/// with small frames of all sizes that call nothing, and one that calls another. Only
+/// a function without a frame that calls nothing leaves the stack pointer as it is.
+fn check_small_frames(tester: &Tester, tools: &Tools) {
+    let alignment = tester.model.abi.stack_alignment;
+    let sizes = 1..=2 * alignment + 4;
+    let leaf = |size| {
+        format!(
+            "define i32 @leaf{size}(i32 %a) {{\n  %x = alloca [{size} x i8]\n  \
+             %byte = trunc i32 %a to i8\n  store volatile i8 %byte, ptr %x\n  \
+             %loaded = load volatile i8, ptr %x\n  %y = zext i8 %loaded to i32\n  \
+             ret i32 %y\n}}\n"
+        )
+    };
+    // The last ones are on the stack, which the function finds without a frame.
+    let parameters = (0..16).map(|i| format!("i32 %a{i}")).collect::<Vec<_>>();
+    let arguments = (0..16).map(|i| format!("i32 {i}")).collect::<Vec<_>>();
+    let (parameters, arguments) = (parameters.join(", "), arguments.join(", "));
+    let ir = format!(
+        "{}define void @empty() {{\n  ret void\n}}\n\
+         define i32 @last({parameters}) noinline {{\n  ret i32 %a15\n}}\n\
+         define i32 @caller(i32 %a) {{\n  %x = call i32 @last({arguments})\n  \
+         %y = add i32 %x, %a\n  ret i32 %y\n}}\n\
+         define i32 @address() noinline {{\n  %x = alloca i32, align {alignment}\n  \
+         store volatile i32 0, ptr %x\n  %y = ptrtoint ptr %x to i32\n  ret i32 %y\n}}\n\
+         define i32 @through() {{\n  %x = call i32 @address()\n  ret i32 %x\n}}\n",
+        sizes.clone().map(leaf).collect::<String>()
+    );
+    let steps = check_return(tester.model, tools);
     for allocator in ALLOCATORS {
         let arguments = [allocator, &["-verify-machineinstrs"]].concat();
-        let program = compile(tester.model, tools, "large.ll", ir, &arguments, &[]);
-        // This also checks that the stack pointer is restored.
-        let results = call(&program, &mut program.caller(), "large", &[50, 8]);
-        assert_eq!(results[0], 42, "{allocator:?}");
+        let program = compile(tester.model, tools, "alignment.ll", &ir, &arguments, &[]);
+        let run = |name: &str, argument| {
+            let mut caller = program.caller().with_interrupts();
+            call(&program, &mut caller, name, &[argument])[0]
+        };
+        for size in sizes.clone() {
+            assert_eq!(run(&format!("leaf{size}"), 77), 77);
+        }
+        assert_eq!(run("caller", 100), 115);
+        // If the caller called from a wrong address, the simulator could not know,
+        // but the object of the called function would be at a wrong one.
+        for name in ["address", "through"] {
+            assert_eq!(run(name, 0) % alignment, 0, "{name} {allocator:?}");
+        }
+        assert_eq!(steps_of(&program, "empty"), steps, "{allocator:?}");
     }
+}
+
+/// Sizes of stack objects for the rules that [`check_steps`] is about.
+const FAR: [i64; 2] = [100_000, 523_264];
+
+/// Some rules are correct for values, but would move the stack pointer in unsafe
+/// steps. LLVM prefers each of them here, and must still not use it for the stack
+/// pointer. The functions run with interrupts, which would notice it.
+fn check_steps(isa: &str, model: &TargetModel, tools: &Tools) {
+    let set = rule_files::read(isa, model);
+    // Without the answer of the prover, the result could be there.
+    let is_open = |rule: &Rule| {
+        let rule = Rule {
+            moves_sp: None,
+            ..rule.clone()
+        };
+        stack_pointer::is_open(model, &rule).unwrap()
+    };
+    let mut checked = vec![];
+    for rule in set.rules.iter().filter(|r| r.moves_sp == Some(false)) {
+        let Some(name) = far_constant(rule).filter(|_| is_open(rule)) else {
+            continue;
+        };
+        let constants = |size: i64| Constants::from([(name.into(), -size)]);
+        let mut sizes = FAR.into_iter();
+        let size = sizes.find(|size| rule.applies(model, &constants(*size)) == Ok(true));
+        let size = size.unwrap_or_else(|| panic!("no size for {}", rule.name));
+        let option = format!("-{}-test-preferred-rule={}", model.names.triple, rule.name);
+        for level in ["-O0", "-O2"] {
+            check_steps_of(model, tools, rule, size, &constants(size), [level, &option]);
+        }
+        println!("{} is used, but not for the stack pointer", rule.name);
+        checked.push(&*rule.name);
+    }
+    // The rule that exists for this test.
+    let made_for_it = "add_too_high_first";
+    let is_there = set.rules.iter().any(|rule| rule.name == made_for_it);
+    assert_eq!(checked.contains(&made_for_it), is_there);
+}
+
+/// The constant of a rule that adds any constant to any value.
+fn far_constant(rule: &Rule) -> Option<&str> {
+    let Node::Operation(Operation::Binary(Binary::Add), operands) = &rule.pattern else {
+        return None;
+    };
+    match &operands[..] {
+        [Node::Register(_), Node::Constant(name)] => Some(name),
+        _ => None,
+    }
+}
+
+fn check_steps_of(
+    model: &TargetModel,
+    tools: &Tools,
+    rule: &Rule,
+    size: i64,
+    constants: &Constants,
+    [level, option]: [&str; 2],
+) {
+    let run = |kind: &str, source: &str| {
+        let name = format!("{kind}-{}{level}.ll", rule.name);
+        let arguments = [level, "-verify-machineinstrs", option];
+        let program = compile(model, tools, &name, source, &arguments, &[]);
+        let object = ElfFile::read(&tools.path(&format!("{name}.o")));
+        let uses = rule_files::count_uses(model, rule, constants, &object.text);
+        (program, uses)
+    };
+    let value = format!("define i32 @value(i32 %a) {{ %b = add i32 %a, -{size} ret i32 %b }}");
+    let (program, uses) = run("value", &value);
+    assert!(uses > 0, "{} is not used at {level}", rule.name);
+    let results = call(&program, &mut program.caller(), "value", &[size as u32 + 7]);
+    assert_eq!(results[0], 7);
+
+    // LLVM can add spill slots to the object, so one of these frames has the size
+    // that the rule is for.
+    let sizes = (0..=64).step_by(4).map(|less| size - less);
+    let functions = sizes.clone().map(|size| {
+        format!(
+            "define i32 @frame{size}(i32 %a, i32 %b) {{
+               %array = alloca [{size} x i8], align 4
+               %last = getelementptr i8, ptr %array, i32 {}
+               store volatile i32 %a, ptr %array
+               store volatile i32 %b, ptr %last
+               %x = load volatile i32, ptr %array
+               %y = load volatile i32, ptr %last
+               %difference = sub i32 %x, %y
+               ret i32 %difference
+             }}\n",
+            size - 4
+        )
+    });
+    let (program, uses) = run("frame", &functions.collect::<String>());
+    assert_eq!(uses, 0, "{} moves the stack pointer at {level}", rule.name);
+    let mut caller = program.caller().with_interrupts();
+    for size in sizes {
+        let results = call(&program, &mut caller, &format!("frame{size}"), &[50, 8]);
+        assert_eq!(results[0], 42, "{size} {} {level}", rule.name);
+    }
+
+    // Before register allocation, the new stack pointer is a value like any other,
+    // which LLVM then copies.
+    let dynamic = format!(
+        "define i32 @dynamic(i32 %a, i1 %again) {{
+         entry:
+           br label %loop
+         loop:
+           %memory = alloca i8, i32 {size}, align 4
+           %last = getelementptr i8, ptr %memory, i32 {}
+           store volatile i32 %a, ptr %memory
+           store volatile i32 1, ptr %last
+           %x = load volatile i32, ptr %memory
+           %y = load volatile i32, ptr %last
+           %sum = add i32 %x, %y
+           br i1 %again, label %loop, label %end
+         end:
+           ret i32 %sum
+         }}",
+        size - 4
+    );
+    let (program, _) = run("dynamic", &dynamic);
+    let mut caller = program.caller().with_interrupts();
+    let results = call(&program, &mut caller, "dynamic", &[41, 0]);
+    assert_eq!(results[0], 42, "{} {level}", rule.name);
+}
+
+/// Copies of the stack pointer in registers that LLVM chooses.
+fn check_stack_pointer(isa: &str, tester: &Tester, tools: &Tools) {
+    fn few(n: u32, seed: u32) -> u32 {
+        (0..n).fold(seed, |seed, i| {
+            let first = if i == 0 { 3 } else { 0 };
+            (((seed.wrapping_add(i)) ^ first) << 1) ^ i
+        })
+    }
+    fn many(n: u32, seed: u32) -> u32 {
+        let mut v: [u32; 8] = std::array::from_fn(|i| seed.wrapping_add(i as u32));
+        for i in 0..n {
+            let stored = v[0].wrapping_add(i);
+            v[0] = v[0].wrapping_add(v[1] ^ stored);
+            for k in 1..7 {
+                let other = if k % 2 == 1 { i } else { v[k - 2] };
+                v[k] = v[k].wrapping_add(v[k + 1] ^ other);
+            }
+            v[7] = v[7].wrapping_add(stored);
+        }
+        v.into_iter().fold(0, |a, b| a ^ b)
+    }
+    fn frame(n: u32, seed: u32) -> u32 {
+        let fixed = (0..n).fold(seed, |fixed, i| {
+            let more = fixed.wrapping_add(i);
+            (more ^ 5).wrapping_add(more)
+        });
+        fixed ^ seed
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codegen/stack_pointer.c");
+    let library = library(tools, "frames-", &[]);
+    for level in ["-O0", "-O1", "-O2", "-Os"] {
+        let output = tools.path(&format!("stack_pointer{level}.ll"));
+        let options = ["-S", "-emit-llvm", level, "-o", output.to_str().unwrap()];
+        tools.clang(&options, &source).succeeded();
+        check_copied_class(isa, tester.model, tools, &output);
+        let ir = fs::read_to_string(&output).unwrap();
+        for allocator in ALLOCATORS {
+            let arguments = [allocator, &["-verify-machineinstrs"]].concat();
+            let name = format!("stack_pointer{level}.ll");
+            let program = compile(tester.model, tools, &name, &ir, &arguments, &library);
+            let functions: [(&str, fn(u32, u32) -> u32); 3] =
+                [("few", few), ("many", many), ("frame", frame)];
+            for (name, expected) in functions {
+                for arguments in [[0, 7], [1, 9], [13, 0x8765_4321]] {
+                    let results = call(&program, &mut program.caller(), name, &arguments);
+                    let [n, seed] = arguments;
+                    assert_eq!(
+                        results[0],
+                        expected(n, seed),
+                        "{name} {level} {allocator:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Once registers are chosen, LLVM replaces only operands that it marks `renamable`. It
+/// marks none for our targets, because they do not set `AllowRegisterRenaming`. So a
+/// register that a rule names stays that register, and two different ones stay different.
+fn check_no_renaming(tools: &Tools) {
+    let ir = "
+        declare void @use(ptr)
+        define i32 @near(i32 %a) {
+          %x = alloca i32
+          store volatile i32 %a, ptr %x
+          call void @use(ptr %x)
+          %b = load volatile i32, ptr %x
+          %c = icmp eq i32 %b, 0
+          %d = zext i1 %c to i32
+          ret i32 %d
+        }
+        ";
+    let input = tools.write("renaming.ll", ir);
+    for allocator in ALLOCATORS {
+        let arguments = [allocator, &["-print-after-all", "-o", "/dev/null"]].concat();
+        let run = tools.llc(&arguments, &input);
+        assert!(run.success, "{}", run.errors);
+        // This pass gives the marks, or the fast allocator, which has no such pass.
+        let is_allocated = ["(virtregrewriter)", "(regallocfast)"];
+        assert!(is_allocated.iter().any(|pass| run.errors.contains(pass)));
+        let marked = run.errors.lines().find(|line| line.contains("renamable "));
+        assert_eq!(
+            marked, None,
+            "{allocator:?}: LLVM can replace registers now. Check that it never does so for \
+             those that a rule names (Q179), and that the prover still covers two operands \
+             with the same value (Q180, docs/prover.md)"
+        );
+    }
+}
+
+/// Rules may name the stack pointer, but no value that is copied to or from it may
+/// have a register class with it. LLVM could then use it for that value.
+fn check_copied_class(isa: &str, model: &TargetModel, tools: &Tools, input: &Path) {
+    let files = emit::emit(model, 0, Some(&rule_files::read(isa, model))).unwrap();
+    let mut classes = HashMap::new();
+    for definition in files["Target.td"].split("\ndef ").skip(1) {
+        if let Some((name, rest)) = definition.split_once(" : RegisterClass<") {
+            let (registers, _) = rest.split_once(")>").unwrap();
+            classes.insert(name.to_lowercase(), registers.to_lowercase());
+        }
+    }
+    let run = tools.llc(&["-stop-after=instruction-select", "-o", "-"], input);
+    run.succeeded();
+    let sp = mir_reg_of(model, model.abi.registers.stack_pointer);
+    let words = |line: &str| -> Vec<String> {
+        let words = line.split(|c: char| !(c.is_alphanumeric() || "%$_:".contains(c)));
+        words.map(String::from).collect()
+    };
+    let mut copies = 0;
+    // Each function has its own numbers.
+    for function in run.output.split("\n...\n") {
+        let with_sp = function.lines().map(words);
+        for words in with_sp.filter(|words| words.contains(&sp)) {
+            for value in words.iter().filter_map(|word| word.strip_prefix('%')) {
+                let id = value.split(':').next().unwrap();
+                let start = format!("- {{ id: {id}, class: ");
+                let Some((_, rest)) = function.split_once(&start) else {
+                    continue;
+                };
+                let class = &classes[rest.split(',').next().unwrap()];
+                let register = sp.trim_start_matches('$');
+                let has_sp = class.split([',', ' ']).any(|r| r.trim() == register);
+                assert!(!has_sp, "{isa}: {words:?}");
+                copies += 1;
+            }
+        }
+    }
+    assert!(copies >= 6, "{copies} copies");
 }
 
 fn check_alignment(tester: &Tester, tools: &Tools) {
@@ -1194,6 +1508,8 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
         };
         [those(|a| a.read), those(|a| a.write != model::Write::Never)]
     };
+    // Other instructions can have the same form, such as an addition of 0.
+    let nop = nop(model);
     let mut used = 0;
     for (index, jump) in code.iter().enumerate() {
         let slots = usize::from(model.instructions[jump.form].delay_slots);
@@ -1206,7 +1522,7 @@ fn check_slots(model: &TargetModel, mut text: &[u8]) -> usize {
                     && reads.is_disjoint(&jump_writes),
                 "{slot:?} is in a slot of {jump:?}"
             );
-            used += usize::from(slot.form != model.idioms.nop.form);
+            used += usize::from(*slot != nop);
         }
     }
     used
@@ -1378,5 +1694,9 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_call_register(&tester, tools);
     check_delay_slots(&tester, tools, &mut rng);
     check_distinct(isa, model, tools);
-    check_large_frame(&tester, tools);
+    check_small_frames(&tester, tools);
+    check_stack_pointer(isa, &tester, tools);
+    check_large_frames(&tester, tools);
+    check_no_renaming(tools);
+    check_steps(isa, model, tools);
 }

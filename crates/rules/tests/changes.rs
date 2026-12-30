@@ -617,6 +617,40 @@ fn changed_rules_of_toyshort() {
         "select_masked: 1 XOR: rd and rs swapped",
         "select_masked: 2 AND: rd and rs swapped",
         "select_masked: 3 XOR: rd and rs swapped",
+        // One of the two terms is 0, because one mask is 0 and the other one has all
+        // bits.
+        "select_once: add to or",
+        "select_once: add to xor",
+        "select_once: add to maxu",
+        "select_once: add to abdu",
+        "select_once: add to addsatu",
+        "select_once: add to addsats",
+        "select_once: add with swapped operands",
+        // The smaller one of a number and such a mask, for each of the two.
+        "select_once: and to minu",
+        "select_once: and with swapped operands",
+        "select_once: and to minu",
+        "select_once: and with swapped operands",
+        // For a mask, these also give the other one.
+        "select_once: xor to abdu",
+        "select_once: xor to cmpu",
+        "select_once: xor with swapped operands",
+        "masked_shl: 2 OR: rd and rs swapped",
+        // `$sign` is 0, or both operands have all bits.
+        "masked_shl: 3 XOR: SUB",
+        "masked_shl: 3 XOR: rd and rs swapped",
+        // `$far` is 0 for every distance whose result is defined.
+        "masked_shl: 4 SRLI: SRAI",
+        "masked_shl: 4 SRLI: shamt + 1",
+        "masked_shl: 5 ADD: SUB",
+        "masked_shl: 5 ADD: OR",
+        "masked_shl: 5 ADD: XOR",
+        "masked_shl: 5 ADD: SLL",
+        "masked_shl: 5 ADD: rd and rs swapped",
+        "branch_ne_is_0: 0 CMP: rs and rb swapped",
+        // `$copy` has the value of `$a`.
+        "branch_ne_is_not_0: 1 CMP: rs Virtual(\"a\")",
+        "branch_ne_is_not_0: 1 CMP: rs and rb swapped",
     ];
     assert_eq!(proved, harmless);
 }

@@ -1,5 +1,8 @@
+//! Which registers instructions use besides those that LLVM chooses.
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
+
+use crate::{Node, Operand, Place, Rule, operation::Operation};
 
 /// What instructions in a row do with registers that LLVM does not choose.
 /// Registers with a hard-wired value don't count.
@@ -37,5 +40,41 @@ impl Sequence {
                 self.defs.push(register);
             }
         }
+    }
+}
+
+impl Rule {
+    /// What its instructions do with the registers that it fixes.
+    pub fn sequence(&self, model: &TargetModel) -> Sequence {
+        let mut sequence = Sequence::default();
+        for step in self.steps() {
+            let (mut reads, mut writes) = (vec![], vec![]);
+            for operand in &step.operands {
+                if let Operand::Register { input, output } = operand {
+                    for (place, registers) in [(input, &mut reads), (output, &mut writes)] {
+                        if let Some(Place::Fixed(register)) = place {
+                            registers.push(*register);
+                        }
+                    }
+                }
+            }
+            sequence.add(model, step.form, reads, writes);
+        }
+        sequence
+    }
+
+    /// The fixed registers that it changes besides its result, such as flags.
+    pub fn changes(&self, model: &TargetModel) -> Vec<ArchitecturalRegister> {
+        let mut changed = self.sequence(model).defs;
+        changed.retain(|register| self.into != Some(*register));
+        changed
+    }
+
+    /// Whether its instructions stay one pseudo-instruction until registers are
+    /// allocated: if they pass a value in a fixed register or in flags, and for
+    /// each branch, because later passes reverse and move whole branches.
+    pub fn is_pseudo(&self, model: &TargetModel) -> bool {
+        matches!(self.pattern, Node::Operation(Operation::Branch, _))
+            || self.sequence(model).passes_value
     }
 }

@@ -4,17 +4,20 @@
 #   scripts/e2e.sh ISA model            compare the printed model with the expected one
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
+#   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
+#   scripts/e2e.sh toyshort rules       compare how Rules.cpp and crates/rules treat extra test rules
 #
-# mc builds the targets of all known ISAs at once, so testing the next ISA
-# builds nothing. llvm/README.md and build-llvm.sh explain the build. It waits
-# for its turn, and has a memory limit: see heavy.sh.
+# mc and required build the targets of all known ISAs at once, so testing the next
+# ISA builds nothing. Each stage has an LLVM build of its own. llvm/README.md and
+# build-llvm.sh explain the build. They wait for their turn, and have a memory
+# limit: see heavy.sh.
 #
 # VB_BUILD  the name of the LLVM build, by default that of this directory
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 usage() {
-    sed -n '4,6s/^# *//p' "$0" >&2
+    sed -n '4,8s/^# *//p' "$0" >&2
     exit 2
 }
 
@@ -42,7 +45,7 @@ model)
         echo "$isa model: ok"
     fi
     ;;
-mc)
+mc | required)
     [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
     cargo build --quiet --package cli
     vb=${CARGO_TARGET_DIR:-target}/debug/vb
@@ -52,9 +55,17 @@ mc)
         exit 1
     }
     targets=target/llvm-targets
-    # shellcheck disable=SC2086 # one argument for each ISA
-    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved $known
     build=${VB_BUILD:-$(basename "$PWD")}
+    only=()
+    if [[ $stage == required ]]; then
+        targets+=-required
+        build+=-required
+        only=(--only-required)
+        # The tests read the rules too.
+        export VB_ONLY_REQUIRED=1
+    fi
+    # shellcheck disable=SC2086 # one argument for each ISA
+    "$vb" generate "$targets" --rules tests/unproved-rules --allow-unproved "${only[@]}" $known
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-embench.sh
@@ -63,10 +74,24 @@ mc)
     VB_ISA=$isa \
         VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
         cargo test --quiet --package cli --test mc -- --ignored --nocapture
-    echo "$isa mc: ok"
+    echo "$isa $stage: ok"
+    ;;
+rules)
+    [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
+    [[ $isa == toyshort ]] || {
+        echo "the extra test rules are only for toyshort" >&2
+        exit 1
+    }
+    build=${VB_BUILD:-$(basename "$PWD")}-rules
+    run() { cargo test --quiet --package cli --test rule_regressions "$@"; }
+    run generate_rule_regression_target -- --ignored --exact
+    scripts/build-llvm.sh --targets target/rule-regression-targets "$build" llc
+    export VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin
+    run -- --ignored --nocapture --skip generate_rule_regression_target
+    echo "$isa $stage: ok"
     ;;
 *)
-    echo "unknown stage $stage, expected: model or mc" >&2
+    echo "unknown stage $stage, expected: model, mc, required or rules" >&2
     exit 2
     ;;
 esac

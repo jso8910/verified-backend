@@ -2,15 +2,19 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
 };
 
 const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/unproved-rules");
 
+fn vb(arguments: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    command.args(arguments).output().unwrap()
+}
+
 /// Runs `vb` and gives its error, if there is one.
 fn run(arguments: &[&str]) -> Result<(), String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
-    let output = command.args(arguments).output().unwrap();
+    let output = vb(arguments);
     match output.status.success() {
         true => Ok(()),
         false => Err(String::from_utf8(output.stderr).unwrap()),
@@ -19,14 +23,22 @@ fn run(arguments: &[&str]) -> Result<(), String> {
 
 /// Runs `vb generate` for toymin, and gives the target's directory or the error.
 fn generate(name: &str, options: &[&str]) -> Result<PathBuf, String> {
+    let (directory, messages) = generate_all(name, options);
+    directory.ok_or(messages)
+}
+
+/// The target's directory if there is no error, and all messages.
+fn generate_all(name: &str, options: &[&str]) -> (Option<PathBuf>, String) {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    run(&[
+    let output = vb(&[
         &["generate", directory.to_str().unwrap()],
         options,
         &["toymin"],
     ]
-    .concat())?;
-    Ok(directory.join("VBToymin"))
+    .concat());
+    let is_done = output.status.success();
+    let messages = String::from_utf8(output.stderr).unwrap();
+    (is_done.then(|| directory.join("VBToymin")), messages)
 }
 
 #[test]
@@ -38,19 +50,45 @@ fn refuses_unproved_rules() {
 #[test]
 fn refuses_incomplete_rules() {
     let rules = fs::read_to_string(Path::new(RULES).join("toymin.rules")).unwrap();
-    let is_sub = |rule: &&str| rule.starts_with("select sub\n");
-    assert_eq!(rules.split("\n\n").filter(is_sub).count(), 1);
-    let rest: Vec<_> = rules.split("\n\n").filter(|rule| !is_sub(rule)).collect();
+    // One for programs, and one for stack frames.
+    let removed = ["select sub", "select load32_offset"];
+    let is_removed = |rule: &&str| removed.contains(&rule.lines().next().unwrap_or_default());
+    assert_eq!(rules.split("\n\n").filter(is_removed).count(), 2);
+    let rest: Vec<_> = rules.split("\n\n").filter(|r| !is_removed(r)).collect();
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("incomplete-rules");
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join("toymin.rules"), rest.join("\n\n")).unwrap();
 
     let options = ["--rules", directory.to_str().unwrap(), "--allow-unproved"];
     let error = generate("incomplete", &options).unwrap_err();
+    for name in ["`sub`", "loading a register near `r14`"] {
+        let line = format!("no rule covers {name}");
+        assert!(error.contains(&line), "{error}");
+    }
+    assert!(!error.contains("no rule covers `add`"), "{error}");
+}
+
+#[test]
+fn shows_what_is_only_optional() {
+    let options = ["--rules", RULES, "--allow-unproved"];
+    let (directory, messages) = generate_all("optional", &options);
+    assert!(directory.is_some(), "{messages}");
+    let mut lines = messages.lines();
+    let open = lines.next().unwrap();
     assert!(
-        error.contains("no rule covers") && error.contains("sub"),
-        "{error}"
+        open.contains("which is allowed") && open.contains("`mul`") && !open.contains("`ne`"),
+        "{open}"
     );
+    assert!(lines.any(|line| line.contains("the rule `load32`: it is never used")));
+
+    let has_optional = |directory: PathBuf| {
+        let table = fs::read_to_string(directory.join("Rules.inc")).unwrap();
+        assert!(table.contains(r#"{"sub", "#));
+        table.contains(r#"{"eq_zero", "#)
+    };
+    assert!(has_optional(directory.unwrap()));
+    let options = [&options[..], &["--only-required"]].concat();
+    assert!(!has_optional(generate("only-required", &options).unwrap()));
 }
 
 #[test]
@@ -125,4 +163,49 @@ fn refuses_rules_that_need_a_clean_copy() {
         .filter(|rule| !rule.contains(needs_copy));
     let others = others.collect::<Vec<_>>().join("\n\n");
     assert_eq!(generate("no-need-for-a-copy", &others), Ok(()));
+}
+
+/// Rules that could be proved, but gave a wrong program. The first one loads its
+/// constant from a word near the code, the second one has too many parts for the
+/// compiler, and the third one relies on a register that other code can change.
+#[test]
+fn every_command_refuses_rules_that_give_wrong_programs() {
+    let complete = fs::read_to_string(Path::new(RULES).join("toyshort.rules")).unwrap();
+    let sum = format!("{}$a{}", "(add ".repeat(16), " $b)".repeat(16));
+    let wrong = [
+        (
+            "select branch_eq_pool\n (branch (eq $a #c) @l)\n LDPC rd=$t target=pool(c)\n \
+             CMP rs=$a rb=$t\n BEQ target=@l"
+                .to_owned(),
+            "cannot be `pool(...)` in a rule for `branch`",
+        ),
+        (
+            format!("rewrite sum\n {sum}\n (add $a (shl $b 4))"),
+            "the pattern has 33 parts",
+        ),
+        (
+            "rewrite copy_via_r0\n (copy $a)\n (sub (add r0 $a) r0)".to_owned(),
+            "`r0` has no known value",
+        ),
+    ];
+    for (index, (rule, reason)) in wrong.into_iter().enumerate() {
+        let name = format!("wrong-program-{index}");
+        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("toyshort.rules");
+        fs::write(&file, format!("{complete}\n{rule}\n")).unwrap();
+        let target = directory.join("target");
+        let [target, directory, file] =
+            [&target, &directory, &file].map(|path| path.to_str().unwrap());
+        let generate = ["generate", target, "--rules", directory];
+        for arguments in [
+            &["check-rules", "toyshort", file][..],
+            &["work-list", "toyshort", file],
+            &["prove", "toyshort", file, "--seconds", "10"],
+            &[&generate[..], &["--allow-unproved", "toyshort"]].concat(),
+        ] {
+            let error = run(arguments).unwrap_err();
+            assert!(error.contains(reason), "{arguments:?}: {error}");
+        }
+    }
 }

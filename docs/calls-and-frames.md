@@ -35,6 +35,10 @@ An instruction's size includes its free delay slots from the start, so distances
 
 Decisions about [C calls](decisions.md#c-calls-), [frames and delay slots](decisions.md#code-generation-), and [branches and words near the code](decisions.md#branches-and-words-near-the-code-) have the details.
 
+### The size of a frame
+
+Every function with a frame keeps the stack pointer aligned as the ABI requires, also one that calls nothing. A function that has nothing on the stack and calls nothing leaves the stack pointer where it is. This makes a difference only if calls push the return address, as on Lanai: there, it is not aligned at the start of a function. LLVM makes such frames smaller unless `FrameLowering.h` gives it the same number for them. A large frame can take two steps, one before the registers are saved and one after. The first is rounded, so that the stack pointer is aligned in between, too.
+
 ## What is trusted
 
 The ABI, the idioms that the model found, and all of this C++. It is tested, not proved, also after every rule has a proof.
@@ -47,6 +51,27 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 |---|---|
 | `clang_calls` | The IR that Clang writes for random C calls, compared with the ABI |
 | `lowered_calls` | LLVM's code for random calls and functions, run in a small interpreter. Every word must be where `Abi::assign` puts it. |
-| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. A function with an array of 100,004 bytes is compiled with each of LLVM's three register allocators. |
+| `stack_frames` | Random functions in LLVM's machine code text, run in the simulator. It also checks saved registers, the stack pointer and the caller's stack, as well as copies, long jumps and delay slots. LLVM prefers rules there that must [never move the stack pointer](prover.md#the-stack-pointer-between-two-instructions), and the test checks that it uses them only for other values. It decodes the code, too, and checks that no slot changes what its jump reads. If a rule adds a constant with an instruction whose registers must differ, it checks stack addresses with it. Functions with small frames of all sizes keep the stack pointer aligned, and one without a frame does not move it. Functions with [arrays of variable length](../tests/codegen/stack_pointer.c), and one with an array of 100,004 bytes, are compiled with each of LLVM's three register allocators. No value that is copied to or from the stack pointer may have a register class with it. |
 | `distances` | Branches and loads of nearby words, close to the limit of their reach |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |
+
+### Compilers that are wrong on purpose
+
+Tried by hand on 29 December 2026, for the check of the stack pointer. The first seven ran on fa8aae8, and the last two on 464dda0.
+
+| Mistake | ISA | Noticed by |
+|---|---|---|
+| Rules that must never move the stack pointer are used for it | ARM | `stack_frames`, because LLVM's own checks refuse the register |
+| The same, and these rules also get the stack pointer in their register classes. Only the simulated interrupts can notice it | ARM | `stack_frames`: the stack pointer is outside the stack |
+| A function that calls others gets no frame | Lanai | `stack_frames` |
+| No function gets a frame, or every function gets one | Lanai | `stack_frames` |
+| The first part of a large frame ignores the bytes that a call pushed | Lanai | `stack_frames` |
+| A long jump borrows the frame pointer | OpenRISC | `stack_frames` |
+| The epilogue moves the stack pointer above the saved registers before it restores them | toyshort | `c_programs`, only because of the interrupts |
+| The second part of a large frame is 4 bytes too large, also when it is removed | Lanai | `stack_frames`: the stack pointer is not aligned. `c_programs` does not notice it |
+| Rules that must never move the stack pointer still get it in their register classes | ARM | `cargo test -p rules` (`results_that_are_never_the_stack_pointer`). `stack_frames` does not notice it, because no program there makes LLVM join such a result with the stack pointer |
+
+Two of them are harmless on another ISA:
+
+- **The epilogue on OpenRISC.** No test notices it there, because the ABI protects 128 bytes below the stack pointer, and the simulated interrupts leave them alone. Only the saved registers are still needed at that moment. They are at the top of the frame, at most 11 registers or 44 bytes, however large the frame is. This was read in the code (`outerSize` in `FrameLowering.cpp`, and the ABI in `isa-spec`), and not measured.
+- **The long jump on toymixed.** A jump borrows the first two registers, which are never the frame pointer there. The printed code of all 36 test files is the same.

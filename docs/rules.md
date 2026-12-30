@@ -15,8 +15,8 @@ A rule goes through these steps:
 1. **Parsing** (`parse.rs`). An error names the line.
 2. **Checks** (`check.rs`) that hold whatever the rule calculates. For example, every name must be defined, and an instruction may not change a register that the rule does not mention, unless the ABI allows it.
 3. **The random tester** (`test.rs`), in `vb check-rules` and [first in `vb prove`](prover.md#random-inputs-come-first). For each rule it chooses registers as LLVM's allocator or the generated compiler may, constants, addresses and memory, many of them values that are easy to get wrong. It evaluates the pattern (`tree.rs`), runs the instructions through the ISA specification, and compares the results and everything else that changed. [Some inputs are skipped](#random-inputs).
-4. **The proof**, only in `vb prove`. [The prover](prover.md) decides whether the rule is correct for all inputs. The generator does not ask for it yet.
-5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules).
+4. **The proof**, only in `vb prove`. [The prover](prover.md) tries to show that the rule is correct for all inputs. It can also find a counterexample or give up. The generator does not ask for a proof yet.
+5. **The generator** writes the rules as tables, and [the compiler applies them](instruction-selection.md#applying-rules). Using the rules with `vb generate` currently requires `--allow-unproved`.
 
 What an operation means is in `operation.rs`, as expressions of `isa-spec`. So both sides of a rule are in the same language. The file also says when a result is undefined, and where LLVM's documentation describes each special operation.
 
@@ -51,6 +51,8 @@ rewrite sext8
 | `sp` | A register by its name in the ABI |
 | `@s` | The address of a symbol. The label, in `branch` |
 
+A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, symbol and label is a part: `(add $a #c)` has three. A larger pattern is refused.
+
 A rewrite can calculate constants, as in `#(c + 1)`.
 
 ### Operations
@@ -62,7 +64,7 @@ All values have 32 bits, because LLVM has already split or extended the others. 
 - **Result**: the result has no meaning, and neither has anything calculated from it, except by a `select` that does not choose it. The operation does nothing else. A rule for it may give any result there too, but must not trap or write to memory.
 - **Behavior**: the program must never do this, and an instruction may trap. For unaligned accesses, this is so only if the ISA has `strict_alignment`. Then the compiler has split all others. Otherwise a rule must be right for unaligned addresses too.
 
-[Decisions](decisions.md) says how a rewrite must treat both. For `bfxu` and `bfxs`, LLVM's documentation gives the allowed range, but not what happens outside it, and LLVM only makes constants inside. That only the result is undefined there is our choice, which the designer has not confirmed yet.
+[Decisions](decisions.md) says how a rewrite must treat both. For `bfxu` and `bfxs`, LLVM's documentation gives the allowed range, but not what happens outside it, and LLVM only makes constants inside. The designer decided that only the result is undefined outside that range.
 
 [The work list](work-list.md#the-catalogue) says which operations need a rule, and what LLVM does without one for the others.
 
@@ -162,11 +164,19 @@ Numbers are 64 bits wide while they are calculated. Constants start sign-extende
 
 ### What the tool works out itself
 
-- **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. Nor does it apply where the condition or a number of an operand shifts by less than 0 or more than 63.
+- **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. A shift by less than 0 or more than 63 in a condition or numeric instruction operand can keep a rule from applying. The rule check already refuses such a shift in an instruction operand that uses no pattern constants. In `pool(...)` and `#(...)`, such a shift makes the rule wrong if the rule applies to those constants.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.
 - **Registers that must differ.** Some instructions forbid the same register in two operands, such as the result and the first factor of ARM's `mul`. The ISA specification says so, and LLVM then chooses different registers. A rule is refused if it forces one register on both, which means the same `$name` or fixed register. In `rd=$a -> $dst rm=$a` only `$dst` counts for `rd`, because LLVM copies `$a` to another register first.
+- **One value in a fixed register.** A rule is refused if an instruction replaces the value of a fixed register and also needs the old one, as in `ADD rd=$a -> r5 ra=r5 rb=$b`, because `r5` would need two values at the same time ([decision](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it)). The error names the way out:
+  - If an operand reads `r5`, copy the old value in an instruction before, and read the copy. This includes `ra=r5 -> $x`, which reads `r5` and leaves another value elsewhere.
+  - If the instruction reads `r5` by itself, or may leave it as it is, write a new value, and copy that to `r5` in an instruction after it.
+  - If two operands put different values in `r5`, as in `rd=$a -> r5 ra=$b -> r5`, write one of the results to a new value.
+
+  `rd=r5 -> r5 ra=r5` is allowed, because all of them are the same value.
+- **Which fixed registers keep their value.** The instructions of a rule and the replacement of a `rewrite` can read the stack pointer, registers that the pattern names, and registers that the hardware never changes. Other code can change any other register in between, so a rule that reads one is refused. The PC is always refused, also if the pattern names it, because it has another value at each instruction ([decision](decisions.md#mistakes-found-by-a-review-of-main)).
+- **Words near the code.** A rule for `branch` cannot use `pool(...)`, because branches become instructions after these words have got their places. Use a register in the pattern, and load the constant or address in a rule of its own, for `(value #c)` or `(value @s)`.
 - **Copies inside a rule.** If an instruction changes a register whose old value must stay, or must come from another register, the compiler copies it first. After the rule's first instruction, flags can be in use. So some rule must copy these registers and change nothing else, not even flags: a rule for `copy`, or one for `add` that fits 0. Otherwise `vb generate` and `vb check-rules` refuse the rule set, and name the rule, the instruction and the registers ([decision](decisions.md#details-of-proofs)). They never take another copy. If no rule needs such a copy, it does not matter that all of them change flags.
-- **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. LLVM replaces multiplication, division and the special operations if no rule matches them for any operands. This happens before rules are applied, so a rewrite may only use an operation that has a rule.
+- **Coverage.** A branch counts for its swapped and opposite comparisons. `select` and comparisons can fall back to a branch, also inside a rewrite. For multiplication, division and the special operations, LLVM needs a rule for any registers to keep the operation. Otherwise it expands it, calls a library function or cannot legalize it. This happens before rules are applied. A rewrite that introduces one of these operations needs a rule that fits the operands it supplies.
 
 Refused with an error: instructions with an effect that the ISA specification does not describe, or with numbers in the rule that the ISA does not allow, [loads into a register that never changes](target-model.md#accesses-that-a-specification-leaves-out), jumps other than the last instruction of a `branch` rule, writes to registers that a rule may not change, and flags as values, because they have fewer than 32 bits. A symbol and a label cannot have the same name.
 
@@ -176,19 +186,19 @@ The error for an undescribed effect gives the reason from the specification: "`S
 
 ### Random inputs
 
-A rule gets random inputs until it has passed for 1000. An input is skipped, and counted with the reason, if
+`vb check-rules` and `vb prove` aim for 1000 passed inputs per rule. `vb prove` gives random testing about one second per rule. An input is skipped, and counted with the reason, if
 
 - a constant does not meet the rule's condition or does not fit an operand,
 - the behavior of the pattern is not defined, or its result is not. Without a defined result, everything else is still tested,
 - the linker would refuse the distance to a label or symbol, or
-- a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler gives each word a place of its own.
+- a word near the code is not aligned, or lies where the pattern or another such word has other bytes. The compiler places the words in separate slots from the code and can share a slot for identical operands.
 
 A rule that was hardly tested must not look like one that passed. So there are two more answers, which say neither that the rule is right nor that it is wrong:
 
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
-- **Nearly all inputs were skipped:** more than 1000 for each one that passed ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
+- **Nearly all inputs were skipped:** more than 1000 per requested pass, or more than 1000 per actual pass if the time runs out ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
 
-For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 581 hand-written rules, 241 skip nothing. All others except one skip at most 88 inputs for each one that passes. `add_inverted` on ARM skips 252, because its constant must fit after inverting all bits. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
+For `vb check-rules` both are errors. Otherwise it names the rule that skipped the most inputs, with the reasons. Of the 622 hand-written rules, 257 skip nothing. All others except two on ARM skip at most 88 inputs for each one that passes. `add_inverted` skips 252, because its constant must fit after inverting all bits, and `add_too_high_first` skips 268, because its constant must fit after subtracting it from 1024. A rule with `if c == 50` on RV32IM skips over 3000 (measured on 29 December 2026).
 
 ## What is trusted
 
@@ -198,9 +208,9 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
-- `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists operations that no rule covers.
+- `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists what [no rule covers](work-list.md). It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).
 
 ## Known gaps
 
-- The random tester uses only aligned addresses in the stack pointer. A rule may not rely on that, and the prover refuses one that does.
-- A rule cannot use an instruction that needs two different registers for operands that it only reads. LLVM cannot guarantee this, because both can be the same value. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
+- The random tester uses only values in the stack pointer that it can have between two functions: aligned addresses, and where calls push the return address, as on Lanai, also addresses that are the pushed bytes below one, for half of the inputs. A rule may not rely on that, and the prover refuses one that does.
+- A rule can use an instruction that needs two different registers for operands that it only reads only with two different fixed registers. LLVM cannot keep two values apart, because both can be the same one. The rule check names the two operands. No known ISA has such an instruction. [Decision](decisions.md#rule-files-).
