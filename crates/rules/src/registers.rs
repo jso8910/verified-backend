@@ -358,7 +358,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
     });
     // The place, the step, and what it replaces.
     let mut writes = vec![];
-    // The place and the step, if the instruction only reads it.
+    // The place and the step, if the instruction reads it there.
     let mut reads = vec![];
     for (index, step) in (0..).zip(rule.steps()) {
         for operand in &step.operands {
@@ -369,7 +369,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
                 read(&mut lives, input, index);
             }
             match (input, output) {
-                (Some(input), None) => reads.push((input, index)),
+                (Some(input), None) => reads.push((input.clone(), index)),
                 (input, Some(output)) => writes.push((output.clone(), index, input.as_ref())),
                 (None, None) => {}
             }
@@ -382,6 +382,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
             if access.needs_old_value() {
                 live(&mut lives, &place, -1);
                 read(&mut lives, &place, index);
+                reads.push((place.clone(), index));
             }
             if access.write != Write::Never {
                 writes.push((place, index, None));
@@ -417,7 +418,7 @@ fn overlaps(model: &TargetModel, rule: &Rule) -> Vec<Overlap> {
                 Some(old) if *last == step && old != other => Some(old.clone()),
                 _ => continue,
             };
-            let is_replaced = copied.is_some() && !reads.contains(&(other, step));
+            let is_replaced = copied.is_some() && !reads.contains(&(other.clone(), step));
             overlaps.push(Overlap {
                 written: written.clone(),
                 other: other.clone(),

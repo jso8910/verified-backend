@@ -158,6 +158,85 @@ fn old_values_that_the_result_replaces() {
     }
 }
 
+/// An instruction that puts a new value in `r5` cannot also read the old one. The
+/// prover took both as equal, and proved the first two rules, where they differ.
+#[test]
+fn registers_that_need_two_values() {
+    let pattern = "select wrong\n (and (divu 1 (or (xor r5 $a) (eq $a 0))) 0) -> r5\n \
+                   ORI rd=$t ra=$a imm=0\n";
+    let old = "`ADD`: `rd` replaces the value of `r5`, which `ra` reads. Copy the old value in an \
+               instruction before, as in `$old`, and read `$old` instead of `r5`";
+    let toy = toymin_that_may_keep_a_register;
+    fails(
+        toy(),
+        &format!("{pattern} ADD rd=$t -> r5 ra=r5 rb=$a"),
+        old,
+    );
+    let copied = format!("{pattern} ORI rd=$u ra=$a imm=0\n ADD rd=$t -> r5 ra=r5 rb=$u");
+    fails(toy(), &copied, old);
+    fails(
+        toy(),
+        "select wrong\n (sub $a r5) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$a",
+        old,
+    );
+
+    // The way out. The instruction also changes its register in place if all of
+    // them are the same value.
+    let difference = |implicit: Option<Register>| {
+        let (mut machine, abi) = toymin();
+        let [a, b, old] = ["ra", "rb", "rd"].map(|field| read_register_field(field, 32));
+        let old = match implicit {
+            Some(register) => sub(old, read_fixed_register(register, 4, 32)),
+            None => old,
+        };
+        let result = Effect::write_register(register_field("rd"), sub(sub(old, a), b));
+        instruction(&mut machine, "add").effects = vec![result];
+        (machine, abi)
+    };
+    fails(
+        difference(None),
+        "select wrong\n (sub (sub $a r5) $b) -> r5\n ADD rd=$a -> r5 ra=r5 rb=$b",
+        old,
+    );
+    passes(
+        difference(None),
+        "select copied
+          (sub (sub $a r5) $b) -> r5
+          ORI rd=$old ra=r5 imm=0
+          ADD rd=$a -> r5 ra=$old rb=$b
+
+        select same
+          (sub (sub r5 r5) $b) -> r5
+          ADD rd=r5 -> r5 ra=r5 rb=$b",
+    );
+
+    // If the instruction reads the register by itself, only its result can move.
+    let by_itself = || difference(Some(Register(5)));
+    let reason = "`ADD`: `rd` replaces the value of `r5`, which the instruction needs without an \
+                  operand for it. \
+                  Write a new value instead, as in `rd=$a -> $new`, and copy `$new` to `r5` in an \
+                  instruction after it";
+    let pattern = "(sub (sub (sub $a r5) $b) $c) -> r5";
+    fails(
+        by_itself(),
+        &format!("select wrong\n {pattern}\n ADD rd=$a -> r5 ra=$b rb=$c"),
+        reason,
+    );
+    passes(
+        by_itself(),
+        &format!(
+            "select copied
+              {pattern}
+              ADD rd=$a -> $new ra=$b rb=$c
+              ORI rd=r5 ra=$new imm=0
+
+            select same
+              (sub (sub (sub r5 r5) $b) $c) -> r5
+              ADD rd=r5 -> r5 ra=$b rb=$c"
+        ),
+    );
+}
+
 /// Each of these is wrong for a single constant.
 #[test]
 fn constants() {

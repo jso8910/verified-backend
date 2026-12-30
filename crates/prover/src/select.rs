@@ -64,6 +64,7 @@ pub fn prove(
     limit: Duration,
 ) -> Result<(), Failure> {
     let deadline = Instant::now().checked_add(limit);
+    check_values(model, steps)?;
     check_implicit_writes(model, rule, steps)?;
     let registers = about.registers(model, rule)?;
     let names_sp = rule.into == Some(model.abi.registers.stack_pointer);
@@ -88,6 +89,42 @@ pub fn prove(
             instructions: vec![],
         };
         run.prove(deadline)?;
+    }
+    Ok(())
+}
+
+/// Each place needs only one value at the start of an instruction. Otherwise
+/// [`Sequence::place`] would take the two values as equal, and a proof would leave
+/// out all other inputs. The rule check refuses such rules too, with the way out.
+/// This does not rely on it.
+fn check_values(model: &TargetModel, steps: &[Step]) -> Result<(), Failure> {
+    for step in steps {
+        // A place, and the one whose value must be there.
+        let mut needed: Vec<(Place, Place)> = vec![];
+        for operand in &step.operands {
+            if let Operand::Register {
+                input: Some(input),
+                output,
+            } = operand
+            {
+                let destination = output.as_ref().unwrap_or(input);
+                needed.push((destination.clone(), input.clone()));
+                // The compiler copies it from here.
+                needed.push((input.clone(), input.clone()));
+            }
+        }
+        let implicit = model.instructions[step.form].implicit.iter();
+        let implicit = implicit.filter(|(_, access)| access.needs_old_value());
+        needed.extend(implicit.map(|(r, _)| (Place::Fixed(*r), Place::Fixed(*r))));
+        for (index, (place, value)) in needed.iter().enumerate() {
+            let others = &mut needed[index + 1..].iter();
+            if others.any(|(known, other)| known == place && other != value) {
+                return Err(Failure::Unsupported(format!(
+                    "`{}` needs two values in one register",
+                    model.syntax.forms[step.form].form.name,
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -790,5 +827,109 @@ impl Run<'_> {
             registers: named.collect::<Result<_, String>>()?,
             pool: pool.transpose()?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use isa_spec::instruction_semantics::{
+        Effect, Register, constant, fixed_register, read_register, read_register_field,
+        register_field,
+    };
+    use rules::{Action, RuleSet};
+
+    use super::*;
+
+    /// The prover refuses them by itself, even if the rule check misses them.
+    #[test]
+    fn two_values_in_one_register() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let [rd, ra, rb] = ["rd", "ra", "rb"].map(|field| read_register_field(field, 32));
+        let r5 = || fixed_register(Register(5), 4);
+        let write = |field, value| Effect::write_register(register_field(field), value);
+        let sum = isa_spec::instruction_semantics::add;
+        let in_place = write("rd", sum(sum(rd.clone(), ra.clone()), rb.clone()));
+        let is_0 = equal(rb.clone(), constant(0, 32));
+
+        // What `add` does, and its operands.
+        let [a, b, c, new] = ["a", "b", "c", "t"].map(|name| Place::Virtual(name.into()));
+        let fixed = Place::Fixed({
+            let mut roles = abi.registers.roles.iter();
+            roles.find(|role| role.name == "r5").unwrap().register
+        });
+        let read = |place: &Place| Operand::Register {
+            input: Some(place.clone()),
+            output: None,
+        };
+        let replace = |old: &Place, new: &Place| Operand::Register {
+            input: Some(old.clone()),
+            output: Some(new.clone()),
+        };
+        let cases = [
+            // Another operand reads it.
+            (
+                vec![in_place.clone()],
+                [replace(&a, &fixed), read(&fixed), read(&b)],
+                "which `ra` reads",
+            ),
+            // The instruction reads it by itself, or only sometimes writes it.
+            (
+                vec![write(
+                    "rd",
+                    sum(
+                        sum(rd.clone(), ra.clone()),
+                        sum(rb.clone(), read_register(r5(), 32)),
+                    ),
+                )],
+                [replace(&a, &fixed), read(&b), read(&c)],
+                "without an operand for it",
+            ),
+            (
+                vec![
+                    in_place.clone(),
+                    Effect::write_register_if(is_0, r5(), constant(0, 32)),
+                ],
+                [replace(&a, &fixed), read(&b), read(&c)],
+                "without an operand for it",
+            ),
+            // An operand reads it and leaves another value in another register.
+            (
+                vec![in_place.clone(), write("ra", sum(ra.clone(), rb.clone()))],
+                [replace(&a, &fixed), replace(&fixed, &new), read(&c)],
+                "which `ra` reads",
+            ),
+            // Two operands replace it.
+            (
+                vec![in_place, write("ra", sum(ra, rb))],
+                [replace(&a, &fixed), replace(&b, &fixed), read(&c)],
+                "different values",
+            ),
+        ];
+        for (effects, operands, reason) in cases {
+            let (mut machine, abi) = (machine.clone(), abi.clone());
+            let mut instructions = machine.isa.instructions.iter_mut();
+            instructions.find(|i| i.name == "add").unwrap().effects = effects;
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let text = "select wrong\n (add (add (add $a $b) $c) r5) -> r5\n ORI rd=r5 ra=$a imm=0";
+            let mut rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+            let mut forms = model.syntax.forms.iter();
+            let form = forms.position(|form| form.form.name == "ADD").unwrap();
+            let step = Step {
+                form,
+                operands: operands.into(),
+            };
+            rule.action = Action::Select(vec![step]);
+            let error = rules::check(&model, &rule).expect_err("no rule may do this");
+            assert!(error.contains(reason), "{error}");
+            let limit = Duration::from_secs(60);
+            let answer = prove(&model, &rule, rule.steps(), About::Rule, limit);
+            let Err(Failure::Unsupported(reason)) = answer else {
+                panic!(
+                    "the prover must refuse {operands:?}",
+                    operands = rule.steps()
+                );
+            };
+            assert!(reason.contains("two values in one register"), "{reason}");
+        }
     }
 }

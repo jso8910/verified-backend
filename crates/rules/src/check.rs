@@ -243,6 +243,7 @@ fn check_steps(
                 ));
             }
         }
+        check_replaced(model, step).or_else(error)?;
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
             match operand {
@@ -307,6 +308,64 @@ fn check_steps(
             true => format!("`{}` has no value to store", operation.name()),
             false => "no instruction writes the result".into(),
         });
+    }
+    Ok(())
+}
+
+/// Refuses to replace the value of a fixed register before an instruction that
+/// also needs the old one there. The register would need two values at once.
+/// Without this, the prover would take the two as equal.
+fn check_replaced(model: &TargetModel, step: &Step) -> Result<(), String> {
+    let facts = &model.instructions[step.form];
+    let operand_name = |index: usize| &model.syntax.forms[step.form].operands[index].operand.name;
+    for (index, operand) in step.operands.iter().enumerate() {
+        let Operand::Register {
+            input: Some(value),
+            output: Some(place @ Place::Fixed(register)),
+        } = operand
+        else {
+            continue;
+        };
+        if value == place {
+            continue;
+        }
+        let ours = operand_name(index);
+        let fixed = name(model, *register);
+        let mut implicit = facts.implicit.iter();
+        // An instruction that writes the register only sometimes needs its old
+        // value too.
+        if implicit.any(|(known, access)| known == register && access.needs_old_value()) {
+            return Err(format!(
+                "`{ours}` replaces the value of {fixed}, which the instruction needs without \
+                 an operand for it. \
+                 Write a new value instead, as in `{ours}=$a -> $new`, and copy `$new` to \
+                 {fixed} in an instruction after it"
+            ));
+        }
+        for (other, operand) in step.operands.iter().enumerate() {
+            let Operand::Register {
+                input: Some(read), ..
+            } = operand
+            else {
+                continue;
+            };
+            let theirs = operand_name(other);
+            // Even if the value then goes to another register: LLVM makes one
+            // copy after the other, so it can be replaced before it is copied.
+            if read == place {
+                return Err(format!(
+                    "`{ours}` replaces the value of {fixed}, which `{theirs}` reads. Copy the \
+                     old value in an instruction before, as in `$old`, and read `$old` instead \
+                     of {fixed}"
+                ));
+            }
+            if operand.register() == Some(place) && read != value {
+                return Err(format!(
+                    "`{ours}` and `{theirs}` put different values in {fixed}. Write one of the \
+                     results to a new value instead"
+                ));
+            }
+        }
     }
     Ok(())
 }

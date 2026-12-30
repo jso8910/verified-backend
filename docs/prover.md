@@ -175,9 +175,10 @@ A rule that can never apply, because its condition is never true or no operand c
 The prover refuses these rules although they can be correct:
 
 - **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
+- **An instruction that needs two values in one register is unsupported.** The rule check refuses it first, and [names the way out](rules.md#what-the-tool-works-out-itself). The prover has a check of its own, because it would otherwise take both values as equal.
 - **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
 
-Both are [decided](decisions.md#details-of-proofs).
+The first and the third are [decided](decisions.md#details-of-proofs), and the second [on its own](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it).
 
 ### Stored proofs
 
