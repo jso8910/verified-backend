@@ -290,7 +290,7 @@ fn finds_the_instructions_of_hand_written_rules() {
                 }
             }
             if machine.name == "arm7tdmi" {
-                // The pairs for its other patterns take minutes to hours.
+                // Its other patterns, `copy` and `select`, each take more than a minute.
                 let is_quick = |pattern: &Pattern| pattern.shape.kind == Kind::Branch;
                 let all = limits.iter_mut().zip(&patterns);
                 all.filter(|(_, pattern)| !is_quick(pattern))
