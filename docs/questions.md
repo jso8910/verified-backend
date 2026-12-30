@@ -12,7 +12,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 **What waits:** the merge of the prover's corrections and the stack pointer check, in the night to 30 December 2026.
 
-**The new test found a fourth way to prove a wrong rule,** on 29 December, with a small ISA that exists only for this test. No rule of our eight ISAs is known to be affected, but this is still being checked. An example:
+**The new test found a fourth way to prove a wrong rule,** on 29 December, with a small ISA that exists only for this test. No rule of our eight ISAs can be affected: the agent went through all their instructions. Only ARM's `ldm` and `stm` compare the numbers of two registers that they read, and rules cannot use lists of registers. ARM's `swp` forbids equal registers, and the rule check refuses it already. A new ISA could have such an instruction. An example:
 
 ```text
 select s
@@ -26,7 +26,7 @@ select s
 
 This only matters for an instruction that does something else for two equal registers.
 
-- **a. The prover gives each operand that an instruction reads a register of its own, always with the right value (recommended).** They may still be the same one. A rule must then be right in both cases. This does not depend on how exactly LLVM's pass decides. A rule that only looks at values stays right, so no useful rule should be lost. The agent checks this with all hand-written rules.
+- **a. The prover gives each operand that an instruction reads a register of its own, always with the right value (recommended).** They may still be the same one. A rule must then be right in both cases. This does not depend on how exactly LLVM's pass decides. A rule that only looks at values stays right, so no useful rule should be lost. 5 of the 622 hand-written rules name a value in two operands of one instruction, and the proofs show whether they stay right.
 - **b. The same, but only if the two operands can have different registers.** This is closer to what LLVM does today, but a change of LLVM could make it wrong. The same pass also skips an operand for other reasons.
 - **c. The rule check refuses the same name twice in an instruction that does something else for equal registers.** This is simple, but it also refuses rules that are right in both cases.
 
