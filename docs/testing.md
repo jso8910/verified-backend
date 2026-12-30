@@ -160,8 +160,9 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 
 - `generated_calculations` checks all calculation operators with a fixed seed. It checks the full result in conditions and checks pieces of the result in instruction operands. It includes negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place.
 - `opposite_branch_condition` checks which pseudo-instruction the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
+- `scavenger_slots` prefers a rule for stores to the stack that needs another register, while all registers are in use. LLVM's scavenger must save registers without that rule.
 
-These rules are not proved, and exist only for these tests. `scripts/e2e.sh toyshort rules` writes the target with them, builds its `llc`, and runs both tests. Run it after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
+These rules are not proved, and exist only for these tests. `scripts/e2e.sh toyshort rules` writes the target with them, builds its `llc`, and runs these tests. Run it after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
 ### Lanai programs from another backend
 
