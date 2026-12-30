@@ -90,6 +90,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
 | [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
+| The rules of a run, `crates/harness/src/proved.rs` | That only a proved rule is added, and with exactly the text that was proved. The log does not count as a proof: a run that continues or ends proves its rules again. So nobody has to trust the log, or the other parts of the [harness](harnesses.md#the-state-of-a-run). |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
@@ -177,6 +178,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- **A proved rule can give a wrong program in one known case:** its instructions stay together as one pseudo-instruction, its result is a fixed register that the last instruction changes, such as `rd=$t -> r4`, and the same instruction reads an operand of the pattern. LLVM is not told that this register is overwritten early, so it can choose the same one for that operand. The compiler uses such rules only for copies, and only without a cheaper one. Found by reading on 30 December 2026. No program shows it yet, and none of our hand-written rules is like this.
 - **What the prover assumes about registers has no independent check yet.** Until 30 December 2026, it could prove a wrong rule in five ways: four because it counted a value as in a register where it need not be, and one because a condition for the stack pointer was missing. Reviews and a new test found them, and all are corrected. [A test that tries every choice of registers](decisions.md#the-random-tester-and-the-choice-of-registers) is not finished, and the random tester still keeps each value in one register for the whole rule.
 - On a new ISA, two things could give wrong results: a return address on the stack with a negative offset, and a list of registers whose bits are not the numbers of the registers.
 - [The check of the stack pointer](prover.md#the-stack-pointer-between-two-instructions) is only about steps inside one rule. It compares signed distances, which is exact if the first and the last value are less than 2 GB apart, and it assumes that both are aligned. That the code for stack frames never exposes data in use is not proved.

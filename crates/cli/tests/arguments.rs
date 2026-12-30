@@ -1,12 +1,23 @@
 use std::{
     fs,
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
     path::Path,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
-fn vb(arguments: &[&str]) -> Output {
+#[allow(dead_code, reason = "the tests of the server need more of it")]
+#[path = "../../server/tests/common/mod.rs"]
+mod client;
+
+fn command(arguments: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
-    command.args(arguments).output().unwrap()
+    command.args(arguments);
+    command
+}
+
+fn vb(arguments: &[&str]) -> Output {
+    command(arguments).output().unwrap()
 }
 
 #[test]
@@ -185,4 +196,111 @@ fn stand_in_rules_are_complete() {
             });
         }
     });
+}
+
+#[test]
+fn prints_what_an_agent_gets() {
+    let output = vb(&["prompt", "rv32im", "`add`", "`mul`"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in ["(mul $a $b)", "submit_rule", "`rv32im`", "# Rule format"] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert!(!vb(&["prompt", "rv32im", "nothing"]).status.success());
+    assert!(!vb(&["prompt", "rv32im"]).status.success());
+}
+
+#[test]
+fn answers_a_client_until_the_input_ends() {
+    let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
+    let _ = fs::remove_dir_all(&runs);
+    let mut command = command(&["mcp", "selection", "toymin", "test", "--seconds", "10"]);
+    command
+        .env("VB_RUNS", &runs)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut server = command.spawn().unwrap();
+    let mut file = String::new();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    output.read_line(&mut file).unwrap();
+    let file = Path::new(file.trim_end());
+    let mode = fs::metadata(file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "nobody else may read the key");
+    let client = client::Client::new(&fs::read_to_string(file).unwrap());
+    let list = client.call("work_list", serde_json::json!({})).unwrap();
+    assert_eq!(list["yours"].as_array().unwrap().len() as u64, list["all"]);
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+    assert!(!file.exists() && runs.join("test/log.jsonl").exists());
+}
+
+/// With the program that pretends to be Claude Code. The tests of the runner cover the rest.
+#[test]
+fn starts_and_continues_a_run() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agents");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("steps")).unwrap();
+    let claude = concat!(env!("CARGO_MANIFEST_DIR"), "/../runner/tests/claude.sh");
+    let step = |last: &str| {
+        let first = r#"{"type": "system", "subtype": "init", "session_id": "s",
+            "model": "claude-haiku-5-5", "claude_code_version": "1.2.3",
+            "tools": ["mcp__vb__check"], "mcp_servers": [{"name": "vb", "status": "connected"}]}"#;
+        let [first, last] = [first, last].map(|message| message.replace('\n', " "));
+        let script = format!("echo '{first}'\necho '{last}'\n");
+        fs::write(folder.join("steps/default.sh"), script).unwrap();
+    };
+    let options = |options: &str| {
+        let start = ["run", "selection", "toymin", "test", "--claude", claude];
+        let options = options.split_whitespace();
+        let mut command = command(&start.into_iter().chain(options).collect::<Vec<_>>());
+        command.env("VB_RUNS", &folder).current_dir(&folder);
+        command.output().unwrap()
+    };
+    const ALL: &str = "--claude-version 1.2.3 --model claude-haiku-5-5 --budget 1000 \
+        --entry-limit 100 --agents 1 --group-size 1 --attempts 2 --stuck-seconds 60 \
+        --stop-seconds 60 --seconds 10";
+    let error = |arguments: &str| {
+        let output = options(arguments);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    // No value is assumed, and nothing starts with a wrong one.
+    let words: Vec<_> = ALL.split_whitespace().collect();
+    for pair in words.chunks(2) {
+        let others = ALL.replace(&pair.join(" "), "");
+        assert!(error(&others).contains(&format!("{} is missing", pair[0])));
+    }
+    for (change, message) in [
+        ("--other 1", "no option --other"),
+        ("--agents 2", "--agents is there twice"),
+        ("--agents", "--agents needs a value"),
+        ("--entries", "at least one entry"),
+    ] {
+        assert!(
+            error(&format!("{ALL} {change}")).contains(message),
+            "{change}"
+        );
+    }
+    let without_budget = ALL.replace("--budget 1000", "--budget 0");
+    assert!(error(&without_budget).contains("--budget must be"));
+    assert!(error(&ALL.replace("haiku", "other")).contains("nobody wrote down"));
+    assert!(!folder.join("test").exists());
+
+    // The run is there now, but no agent has started.
+    let unknown = format!("{ALL} --entries add");
+    assert!(error(&unknown).contains("no entry named add"));
+    assert!(error(ALL).contains("has already started"));
+    step(r#"{"type": "result", "subtype": "success", "is_error": true, "api_error_status": 401}"#);
+    let continued = format!("--continue {ALL} --entries `add`");
+    let stopped = error(&continued);
+    assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
+    step(
+        r#"{"type": "result", "subtype": "success", "is_error": false, "result": "",
+            "modelUsage": {"claude-haiku-5-5": {"inputTokens": 0, "outputTokens": 0}}}"#,
+    );
+    let output = options(&continued);
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success() && report.contains("Agents worked on all entries."));
+    assert!(report.contains("no rule covers `add`") && report.contains("0 of 1 entries solved"));
+    assert!(folder.join("rules/toymin/test/INCOMPLETE.txt").exists());
 }

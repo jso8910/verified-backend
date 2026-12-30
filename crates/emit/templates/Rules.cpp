@@ -823,6 +823,9 @@ unsigned RuleSelector::oppositeBranch(const TargetInstrInfo &TII,
       if (Operands[I].getReg().isVirtual())
         Fits &= TII.getRegClass(New, I)->hasSubClassEq(TII.getRegClass(Old, I));
     }
+    // Other can have more operands than there are.
+    if (!Fits)
+      continue;
     SmallVector<Register, 8> Slots;
     for (auto [Slot, Operand] : enumerate(Other.PseudoOperands)) {
       Slots.push_back(Operands[Operand].getReg());

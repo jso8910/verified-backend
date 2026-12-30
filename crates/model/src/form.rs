@@ -582,6 +582,13 @@ fn patterns(syntax: &ResolvedForm, index: usize) -> HashSet<BitPattern> {
     encodings.map(|e| pattern(syntax, e, index)).collect()
 }
 
+/// Whether some encoding has a raw value of an operand, whatever the others are.
+pub(crate) fn is_allowed(syntax: &ResolvedForm, index: usize) -> impl Fn(u64) -> bool + use<> {
+    let patterns = patterns(syntax, index);
+    let required: Vec<_> = patterns.iter().map(required).collect();
+    move |raw| required.iter().any(|(mask, value)| raw & mask == *value)
+}
+
 /// Whether an operand always has the same value, such as the number of a plain
 /// no-operation.
 pub(crate) fn has_one_value(syntax: &ResolvedForm, index: usize) -> bool {

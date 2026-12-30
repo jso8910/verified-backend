@@ -11,17 +11,28 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 emit = { path = "crates/emit" }
+harness = { path = "crates/harness" }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 model = { path = "crates/model" }
+nix = { version = "0.30", default-features = false, features = ["signal"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 prover = { path = "crates/prover" }
 rand = "0.10.2"
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rules = { path = "crates/rules" }
+runner = { path = "crates/runner" }
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
+schemars = "1"
 search = { path = "crates/search" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+server = { path = "crates/server" }
 sha2 = "0.11"
+signal-hook = { version = "0.3", default-features = false }
 sim = { path = "crates/sim" }
 source-hash = { path = "crates/source-hash" }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
 toy-isas = { path = "crates/toy-isas" }
 z3 = "0.20"
 isa-abi = { git = "https://github.com/jso8910/isa-spec", rev = "04ac3ec669395c71efccd4fe4341a724299dfc73" }

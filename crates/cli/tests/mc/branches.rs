@@ -66,11 +66,13 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
         format!("  %m = add i32 %x, 85\n  %c = icmp {comparison} i32 %m, {constant}\n")
     };
     type Expected = fn(i32, i32) -> bool;
-    let cases: [(&str, String, Expected); 8] = [
+    let cases: [(&str, String, Expected); 10] = [
         ("lts_is_0", nested("slt", "eq"), |x, y| x >= y),
         ("ges_is_not_0", nested("sge", "ne"), |x, y| x >= y),
         ("ges_is_0", nested("sge", "eq"), |x, y| x < y),
         ("lts_is_not_0", nested("slt", "ne"), |x, y| x < y),
+        ("ne_is_0", nested("ne", "eq"), |x, y| x == y),
+        ("ne_is_not_0", nested("ne", "ne"), |x, y| x != y),
         ("moved_eq_7", moved("eq", 7), |x, _| x + 85 == 7),
         ("moved_ne_7", moved("ne", 7), |x, _| x + 85 != 7),
         ("moved_eq_0", moved("eq", 0), |x, _| x + 85 == 0),
@@ -104,6 +106,7 @@ pub fn check_opposites(isa: &str, model: &TargetModel, tools: &Tools) {
         for (name, rule) in [
             ("lts_is_0", "branch_lts_is_0"),
             ("ges_is_not_0", "branch_ges_is_not_0"),
+            ("ne_is_0", "branch_ne_is_0"),
             ("moved_eq_7", "branch_moved_eq"),
             ("moved_eq_0", "branch_moved_ne"),
             ("moved_ne_0", "branch_moved_eq"),

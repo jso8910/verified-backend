@@ -1,0 +1,1520 @@
+//! A run: its folder, its rules, its agents and the answers of the tools.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use emit::Files;
+use model::TargetModel;
+use prover::STACK_POINTER_LIMIT;
+use rules::{
+    Rule, RuleSet,
+    test::{About, Failure},
+    work_list::{State as EntryState, WorkList},
+};
+use serde_json::Value;
+
+use crate::{
+    instructions::Catalog,
+    log::{Contradiction, Event, Limit, Line, Log, Notes, Proof, Reason, RunnerEvent},
+    proved::{
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
+        prove, set_of,
+    },
+    review::{differences, endless, missing, objections, review},
+    tools::{
+        Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
+        FindInstructionsArguments, ForOthers, Overview, ProblemKind, ReportProblemArguments,
+        Reported, RuleId, RuleResult, SubmitRuleArguments, WorkListArguments,
+    },
+};
+
+/// Where the logs of all runs are: `$VB_RUNS`, or a folder beside LLVM.
+pub fn default_folder() -> Result<PathBuf, String> {
+    if let Some(folder) = env::var_os("VB_RUNS") {
+        return Ok(folder.into());
+    }
+    let home = env::home_dir().ok_or("there is no home folder, so VB_RUNS must be set")?;
+    Ok(home.join("Research/compiler/vb-runs"))
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The time of the solver for each rule. It gets a default as soon as one is chosen
+    /// from measured times.
+    pub proof_limit: Duration,
+    /// The time of the solver for the question whether a rule may move the stack pointer.
+    /// Only tests change it.
+    pub stack_pointer_limit: Duration,
+    /// How many instructions `find_instructions` shows with their full meaning.
+    pub full_matches: usize,
+    /// How long the text of the rules in one submission can be.
+    pub submission_bytes: usize,
+    /// How many rules one submission can have. Each can use the whole time of the solver.
+    pub submission_rules: usize,
+    pub report_characters: usize,
+    /// For each agent.
+    pub calls_at_once: usize,
+}
+
+impl Settings {
+    pub fn new(proof_limit: Duration) -> Self {
+        Self {
+            proof_limit,
+            stack_pointer_limit: STACK_POINTER_LIMIT,
+            full_matches: 20,
+            submission_bytes: 64 << 10,
+            submission_rules: 50,
+            report_characters: 10_000,
+            calls_at_once: 4,
+        }
+    }
+}
+
+/// Many threads can call the tools of one run at the same time.
+pub struct Run<'m> {
+    model: &'m TargetModel<'m>,
+    name: String,
+    settings: Settings,
+    catalog: Catalog<'m>,
+    /// How many calls of each agent have no answer yet.
+    calls: Mutex<BTreeMap<String, usize>>,
+    /// What a test does when a call reaches this place, once.
+    #[cfg(test)]
+    hook: Mutex<Option<(Step, tests::Hook<'m>)>>,
+    /// The question and the name of a rule about which a test lets two answers contradict
+    /// each other.
+    #[cfg(test)]
+    contradicts: Mutex<Option<(About, String)>>,
+    state: Mutex<State<'m>>,
+}
+
+/// A place in a call, or in [`Run::finish`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Called,
+    /// The submission fits the other rules.
+    Checked,
+    Proved,
+    /// The state is locked, and the change comes next.
+    Locked,
+    /// The run ends, and all of its rules are proved again.
+    ProvedAgain,
+}
+
+/// Everything here follows from the lines of the log.
+struct State<'m> {
+    log: Log,
+    rules: Rules<'m>,
+    /// Belongs to these rules.
+    list: Arc<WorkList>,
+    history: History,
+}
+
+/// Why a run accepts nothing more.
+enum End {
+    /// See [`Event::Ending`].
+    Ending,
+    /// Its rules are fixed. Everybody can still look at them.
+    Finished,
+    /// See [`Event::Contradicted`]. With its reason.
+    Contradicted(String),
+}
+
+#[derive(Default)]
+struct History {
+    /// The entries of each agent.
+    agents: BTreeMap<String, BTreeSet<String>>,
+    /// By the line of the call.
+    submissions: BTreeMap<u64, Submission>,
+    /// The entry that an agent gave up, with the reason, by the line of the call.
+    given_up: BTreeMap<u64, (String, String)>,
+    end: Option<End>,
+    /// No tool may show this.
+    runner: Vec<RunnerEvent>,
+}
+
+struct Submission {
+    rules: String,
+    replaces: Vec<RuleId>,
+    /// The entries that the submitted rules are for. Empty if nobody can read them.
+    entries: BTreeSet<String>,
+    answer: Option<Result<Value, String>>,
+}
+
+impl<'m> Run<'m> {
+    /// Starts a run that nobody has started before. The name becomes a folder.
+    pub fn start(
+        model: &'m TargetModel<'m>,
+        folder: &Path,
+        name: &str,
+        settings: Settings,
+    ) -> Result<Self, String> {
+        let (mut log, lines) = Log::open(&folder_of(folder, name)?)?;
+        if !lines.is_empty() {
+            return Err(format!("the run {name} has already started"));
+        }
+        log.append(Event::Started {
+            isa: model.machine.name.clone(),
+            proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
+        })?;
+        let rules = Rules::new(model);
+        Self::with(model, name, settings, log, rules, vec![])
+    }
+
+    /// Continues a run from its log, whenever it stopped. All of its rules are proved
+    /// again, until proofs are stored.
+    pub fn resume(
+        model: &'m TargetModel<'m>,
+        folder: &Path,
+        name: &str,
+        settings: Settings,
+    ) -> Result<Self, String> {
+        let folder = folder_of(folder, name)?;
+        if !folder.exists() {
+            return Err(format!("there is no run {name}"));
+        }
+        let (mut log, lines) = Log::open(&folder)?;
+        let isa = &model.machine.name;
+        match lines.first().map(|line| &line.event) {
+            Some(Event::Started { isa: started, .. }) if started == isa => {}
+            Some(Event::Started { isa: other, .. }) => {
+                return Err(format!("the run {name} is for {other}, not {isa}"));
+            }
+            _ => return Err(format!("the run {name} has not started")),
+        }
+        for line in &lines {
+            if let Event::Contradicted(why) = &line.event {
+                return Err(why.reason.clone());
+            }
+        }
+        let rules = Rules::restore(model, &lines, &settings);
+        let rules = rules.map_err(|why| not_again(&mut log, why))?;
+        log.append(Event::Continued {
+            proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
+        })?;
+        let unanswered = unanswered(&lines);
+        let run = Self::with(model, name, settings, log, rules, lines)?;
+        for (call, (answer, refused)) in unanswered {
+            run.state()?.record(
+                model,
+                Event::Answered {
+                    call,
+                    answer: Err(answer),
+                    milliseconds: 0,
+                    proofs: vec![],
+                    refused,
+                    limit: None,
+                },
+            )?;
+        }
+        Ok(run)
+    }
+
+    fn with(
+        model: &'m TargetModel<'m>,
+        name: &str,
+        settings: Settings,
+        log: Log,
+        rules: Rules<'m>,
+        lines: Vec<Line>,
+    ) -> Result<Self, String> {
+        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+        // Only another version of the tool can say something else than before.
+        if let Some(reason) = &list.refused {
+            return Err(format!(
+                "`vb generate` refuses the rules of this run: {reason}"
+            ));
+        }
+        let mut history = History::default();
+        for Line { number, event, .. } in lines {
+            history.add(model, &list, number, &event);
+        }
+        Ok(Self {
+            model,
+            name: name.into(),
+            settings,
+            catalog: Catalog::new(model),
+            calls: Mutex::default(),
+            #[cfg(test)]
+            hook: Mutex::default(),
+            #[cfg(test)]
+            contradicts: Mutex::default(),
+            state: Mutex::new(State {
+                log,
+                rules,
+                list: Arc::new(list),
+                history,
+            }),
+        })
+    }
+
+    /// Gives an agent these entries, and takes away the ones that it had.
+    pub fn assign(&self, agent: &str, entries: &[String]) -> Result<(), String> {
+        let mut state = self.state()?;
+        for name in entries {
+            state.entry(name)?;
+        }
+        state.record(
+            self.model,
+            Event::Assigned {
+                agent: agent.into(),
+                entries: entries.to_vec(),
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn model(&self) -> &'m TargetModel<'m> {
+        self.model
+    }
+
+    /// The text of all rules, as a rule file.
+    pub fn rules(&self) -> Result<String, String> {
+        Ok(self.state()?.text())
+    }
+
+    pub fn work_list(&self) -> Result<Arc<WorkList>, String> {
+        Ok(Arc::clone(&self.state()?.list))
+    }
+
+    /// The entries that agents gave up, with the reason. The rules may cover one now.
+    pub fn given_up(&self) -> Result<Vec<(String, String)>, String> {
+        let state = self.state()?;
+        Ok(state.history.given_up.values().cloned().collect())
+    }
+
+    /// Writes what the program that starts the agents did.
+    pub fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
+        self.state()?.record(self.model, Event::Runner(event))
+    }
+
+    /// All of these events since the run started, also before it was continued. Without
+    /// the messages, which are only in the log.
+    pub fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
+        Ok(self.state()?.history.runner.clone())
+    }
+
+    /// Answers a call in JSON. The error is for the agent, too.
+    pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
+        match Call::read(tool, arguments) {
+            Ok(call) => self.call(agent, call),
+            Err(error) => {
+                let is_change = matches!(tool, "submit_rule" | "remove_rule");
+                self.state()?.log.append(Event::Malformed {
+                    agent: agent.into(),
+                    tool: tool.into(),
+                    arguments: arguments.to_string(),
+                    error: error.clone(),
+                    refused: is_change.then_some(Reason::Arguments).into_iter().collect(),
+                })?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Answers a call of a tool. The call and the answer are in the log before the
+    /// agent gets it.
+    pub fn call(&self, agent: &str, call: Call) -> Result<Answer, String> {
+        let start = Instant::now();
+        let running = Running::begin(self, agent).map_err(|error| (Limit::CallsAtOnce, error));
+        let allowed = running.and_then(|running| self.is_short(&call).map(|()| running));
+        let _running = match allowed {
+            Ok(running) => running,
+            Err((limit, error)) => {
+                let refused = call.is_change().then_some(Reason::Limit);
+                self.state()?.log.append(Event::Refused {
+                    agent: agent.into(),
+                    tool: call.tool().into(),
+                    error: error.clone(),
+                    refused: refused.into_iter().collect(),
+                    limit,
+                })?;
+                return Err(error);
+            }
+        };
+        let event = Event::Called {
+            agent: agent.into(),
+            call: call.clone(),
+        };
+        let number = self.state()?.record(self.model, event)?;
+        let is_change = call.is_change();
+        let mut notes = Notes::default();
+        let work = || {
+            self.reach(Step::Called);
+            match call {
+                Call::WorkList(arguments) => self.show(agent, arguments),
+                Call::FindInstructions(arguments) => self.find(&arguments),
+                Call::Check(arguments) => self.check(&arguments.rules, &mut notes),
+                Call::SubmitRule(arguments) => {
+                    let rules = self.read(&arguments.rules, &mut notes).and_then(|rules| {
+                        let none = "there is no rule in the submission";
+                        match rules.is_empty() {
+                            true => Err((Reason::Format, none.into())),
+                            false => Ok(rules),
+                        }
+                    });
+                    let rules = rules.map_err(|(reason, text)| {
+                        notes.refused.insert(reason);
+                        text
+                    })?;
+                    self.change(number, agent, &arguments.replaces, rules, &mut notes)
+                }
+                Call::RemoveRule(arguments) => {
+                    self.change(number, agent, &[arguments.rule], vec![], &mut notes)
+                }
+                Call::ReportProblem(arguments) => self.report(number, agent, &arguments),
+            }
+        };
+        // A change is the last thing that a tool does, so a crash is always before it. If
+        // the state was locked, the next line fails, and continuing the run answers this
+        // call.
+        let answer = catch_unwind(AssertUnwindSafe(work));
+        let answer = answer.unwrap_or_else(|_| {
+            Err("the tool crashed. Nothing was changed. Please report this problem".into())
+        });
+        let is_refused = match &answer {
+            Ok(Answer::Change(changed)) => !changed.is_done,
+            Ok(_) => false,
+            Err(_) => is_change,
+        };
+        if is_refused && notes.refused.is_empty() {
+            // Every other reason was noted where it was found.
+            notes.refused.insert(Reason::ToolFailed);
+        }
+        let logged = match &answer {
+            Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
+            Err(error) => Err(error.clone()),
+        };
+        // Also if the run has stopped in the meantime.
+        self.locked()?.record(
+            self.model,
+            Event::Answered {
+                call: number,
+                answer: logged,
+                milliseconds: start.elapsed().as_millis() as u64,
+                proofs: notes.proofs,
+                refused: notes.refused,
+                limit: notes.limit,
+            },
+        )?;
+        answer
+    }
+
+    /// Refuses a text that is too long. The log does not get it either.
+    fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let (limit, what, unit, length, most, advice) = match call {
+            Call::Check(CheckArguments { rules })
+            | Call::SubmitRule(SubmitRuleArguments { rules, .. }) => {
+                let most = self.settings.submission_bytes;
+                (
+                    Limit::SubmissionBytes,
+                    "submission",
+                    "bytes",
+                    rules.len(),
+                    most,
+                    "Submit it in parts",
+                )
+            }
+            Call::ReportProblem(arguments) => {
+                let most = self.settings.report_characters;
+                let length = arguments.text.chars().count();
+                (
+                    Limit::ReportCharacters,
+                    "report",
+                    "characters",
+                    length,
+                    most,
+                    "Say it in fewer words",
+                )
+            }
+            _ => return Ok(()),
+        };
+        match length > most {
+            true => {
+                let error = format!(
+                    "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
+                );
+                Err((limit, error))
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// The rules of a submission, each with its text.
+    fn read(&self, text: &str, notes: &mut Notes) -> Result<Vec<(String, Rule)>, (Reason, String)> {
+        let rules = RuleSet::split(self.model, text).map_err(|error| {
+            let hint = match error.contains("has no instruction form") {
+                true => ". `find_instructions` shows which names there are",
+                false => "",
+            };
+            (Reason::Format, error + hint)
+        })?;
+        let most = self.settings.submission_rules;
+        match rules.len() > most {
+            true => {
+                let text = format!(
+                    "the submission has {} rules, and at most {most} are allowed. Submit them in \
+                     parts",
+                    rules.len()
+                );
+                notes.limit = Some(Limit::SubmissionRules);
+                Err((Reason::Limit, text))
+            }
+            false => Ok(rules),
+        }
+    }
+
+    /// Only does something in tests that want it.
+    fn reach(&self, step: Step) {
+        #[cfg(test)]
+        {
+            let hook = self.hook.lock().unwrap().take_if(|(at, _)| *at == step);
+            if let Some((_, act)) = hook {
+                act(self);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = step;
+    }
+
+    /// The state, whether the run goes on or not.
+    fn locked(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
+        // After a crash in the middle of a change, only the log is right.
+        let state = self.state.lock();
+        state.map_err(|_| "the tool crashed, so the run must be continued again".into())
+    }
+
+    /// The state of a run that nobody has to look at first.
+    fn state(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
+        let state = self.locked()?;
+        match &state.history.end {
+            Some(End::Contradicted(reason)) => Err(reason.clone()),
+            _ => Ok(state),
+        }
+    }
+
+    /// Ends the run: proves all rules again, and writes them to `ISA/RUN` inside of
+    /// `folder`. Returns why the compiler would fail, which the folder says too.
+    ///
+    /// If a rule is not proved again, nothing is written, and this can be repeated.
+    pub fn finish(&self, folder: &Path) -> Result<Vec<String>, String> {
+        let isa = &self.model.machine.name;
+        let rules = self.state()?.rules.clone();
+        let text = rules.prove_again(self.settings.proof_limit);
+        self.reach(Step::ProvedAgain);
+        let mut state = self.state()?;
+        let text = match text {
+            Ok(text) => text,
+            Err(why) => {
+                if let NotAgain::Wrong(why) = &why {
+                    state.history.end = Some(End::Contradicted(why.reason.clone()));
+                }
+                return Err(not_again(&mut state.log, why));
+            }
+        };
+        if state.rules.version() != rules.version() {
+            return Err("the rules changed while the run was ending".into());
+        }
+        let missing = missing(&state.list);
+        // The file with the proofs (unit 7 of phase A) belongs here, too.
+        let mut files = Files::from([(format!("{isa}.rules"), text)]);
+        if !missing.is_empty() {
+            let title = "These rules are INCOMPLETE. Programs that need one of these entries of \
+                         the work list do not compile:";
+            let text = format!("{title}\n\n{}\n", missing.join("\n"));
+            files.insert("INCOMPLETE.txt".into(), text);
+        }
+        let is_new = state.history.end.is_none();
+        if is_new {
+            state.record(self.model, Event::Ending)?;
+        }
+        if let Err(error) = write_once(&folder.join(isa).join(&self.name), &files) {
+            // Nothing is written, so the run can go on.
+            if is_new {
+                state.history.end = None;
+            }
+            return Err(error);
+        }
+        if !matches!(state.history.end, Some(End::Finished)) {
+            state.record(self.model, Event::Finished)?;
+        }
+        Ok(missing)
+    }
+
+    fn show(&self, agent: &str, arguments: WorkListArguments) -> Result<Answer, String> {
+        let state = self.state()?;
+        let entries = state.list.entries.iter();
+        if let Some(name) = arguments.entry {
+            let entry = state.entry(&name)?;
+            let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
+            let submissions = state.history.submissions.values();
+            let attempts = submissions.filter(|submission| submission.entries.contains(&name));
+            return Ok(Answer::Entry(Box::new(EntryDetails {
+                entry: entry.clone(),
+                rules: rules.map(current).collect(),
+                attempts: attempts.map(Submission::show).collect(),
+            })));
+        }
+        let entries = entries.filter(|entry| arguments.section.is_none_or(|s| s == entry.section));
+        let (covered, missing): (Vec<_>, Vec<_>) =
+            entries.partition(|entry| entry.state == EntryState::Covered);
+        let yours = state.history.agents.get(agent);
+        Ok(Answer::WorkList(Overview {
+            yours: yours.into_iter().flatten().cloned().collect(),
+            covered: covered.len(),
+            all: covered.len() + missing.len(),
+            missing: missing.into_iter().cloned().collect(),
+            warnings: state.list.warnings.clone(),
+        }))
+    }
+
+    fn find(&self, wanted: &FindInstructionsArguments) -> Result<Answer, String> {
+        let list = self.state()?.list.clone();
+        let most = self.settings.full_matches;
+        let found = self.catalog.find(wanted, &list.instructions, most)?;
+        Ok(Answer::Instructions(found))
+    }
+
+    fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
+        let rules = self.read(text, notes).map_err(|(_, error)| error)?;
+        let results = self.prove_all(&rules, &mut notes.proofs, |index| {
+            Ok(match self.mark(&rules[index])? {
+                Ok(marked) => prove(&marked, self.settings.proof_limit),
+                Err(why) => (Err(why), String::new()),
+            })
+        })?;
+        Ok(Answer::Check(Checked {
+            rules: results_of(&notes.proofs, &results),
+            not_checked: "This tool cannot yet compare instructions with other instructions, or \
+                          run them on given values and show each step.",
+        }))
+    }
+
+    /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
+    /// does.
+    fn mark(&self, (text, rule): &(String, Rule)) -> Result<Result<Marked<'m>, NotProved>, String> {
+        let marked = Marked::new(self.model, text, self.settings.stack_pointer_limit);
+        #[cfg(test)]
+        let marked = self.contradict(About::StackPointer, rule, marked);
+        self.stop_if_contradicted(text, rule, marked)
+    }
+
+    /// Proves each rule with `prove`, which gets its index. Goes on after one that is not
+    /// proved, so that the agent hears about all of them. If two answers contradict each
+    /// other, the whole run stops, and nobody uses any of these rules.
+    fn prove_all(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &mut Vec<Proof>,
+        prove: impl Fn(usize) -> Result<(Result<ProvedRule<'m>, NotProved>, String), String>,
+    ) -> Result<Vec<Result<ProvedRule<'m>, NotProved>>, String> {
+        let results = rules.iter().enumerate().map(|(index, (text, rule))| {
+            let start = Instant::now();
+            let (result, tested) = prove(index)?;
+            #[cfg(test)]
+            let result = self.contradict(About::Rule, rule, result);
+            proofs.push(Proof {
+                rule: rule.name.clone(),
+                milliseconds: start.elapsed().as_millis() as u64,
+                tested,
+                hidden_steps: vec![],
+            });
+            self.stop_if_contradicted(text, rule, result)
+        });
+        results.collect()
+    }
+
+    fn stop_if_contradicted<T>(
+        &self,
+        text: &str,
+        rule: &Rule,
+        result: Result<T, NotProved>,
+    ) -> Result<Result<T, NotProved>, String> {
+        match result {
+            Err(NotProved::Contradicted(both)) => {
+                Err(self.stop(contradiction(&rule.name, text, &both)))
+            }
+            result => Ok(result),
+        }
+    }
+
+    #[cfg(test)]
+    fn contradict<T>(
+        &self,
+        about: About,
+        rule: &Rule,
+        result: Result<T, NotProved>,
+    ) -> Result<T, NotProved> {
+        match &*self.contradicts.lock().unwrap() {
+            Some((wanted, name)) if (*wanted, name) == (about, &rule.name) => {
+                Err(NotProved::Contradicted("both answers".into()))
+            }
+            _ => result,
+        }
+    }
+
+    /// Ends the run without its result, because the prover may have a mistake. Returns
+    /// what everybody gets as an answer from now on.
+    fn stop(&self, why: Contradiction) -> String {
+        match self.locked() {
+            Ok(mut state) => {
+                state.history.end = Some(End::Contradicted(why.reason.clone()));
+                not_again(&mut state.log, NotAgain::Wrong(why))
+            }
+            // The run has to be continued. The rule is not in it, whatever happens then.
+            Err(error) => format!("{}. Also, {error}", why.reason),
+        }
+    }
+
+    /// The rules that are wrong for random inputs, with a line for the log for each.
+    fn test_all(&self, rules: &[Rule], proofs: &mut Vec<Proof>) -> Vec<NotProved> {
+        let mut problems = vec![];
+        for rule in rules {
+            let start = Instant::now();
+            // Every other result leaves the answer to the solver.
+            if let Err(Failure::Example(example)) =
+                prover::random_inputs(self.model, rule, About::Rule)
+            {
+                proofs.push(Proof {
+                    rule: rule.name.clone(),
+                    milliseconds: start.elapsed().as_millis() as u64,
+                    tested: example.clone(),
+                    hidden_steps: vec![],
+                });
+                problems.push(NotProved::Wrong(example));
+            }
+        }
+        problems
+    }
+
+    /// Asks about the stack pointer for each rule. If there is no answer for a reason that
+    /// is not the time, returns that, with a line for the log for each.
+    fn mark_all(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &mut Vec<Proof>,
+    ) -> Result<Result<Vec<Marked<'m>>, Vec<NotProved>>, String> {
+        let mut marked = vec![];
+        let mut problems = vec![];
+        for rule in rules {
+            let start = Instant::now();
+            match self.mark(rule)? {
+                Ok(rule) => marked.push(rule),
+                Err(problem) => {
+                    proofs.push(Proof {
+                        rule: rule.1.name.clone(),
+                        milliseconds: start.elapsed().as_millis() as u64,
+                        tested: String::new(),
+                        hidden_steps: vec![],
+                    });
+                    problems.push(problem);
+                }
+            }
+        }
+        Ok(match problems.is_empty() {
+            true => Ok(marked),
+            false => Err(problems),
+        })
+    }
+
+    /// Makes a change of the rules, if everything about it is right. Nobody waits for
+    /// the proofs of others: they do not depend on the other rules. Everything that does
+    /// is checked again if the rules have changed in the meantime.
+    fn change(
+        &self,
+        call: u64,
+        agent: &str,
+        replaced: &[RuleId],
+        added: Vec<(String, Rule)>,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        let refuse = |notes: &mut Notes, reasons: Vec<(Reason, String)>| {
+            let (reasons, refused): (Vec<_>, _) = reasons.into_iter().unzip();
+            notes.refused.extend(reasons);
+            Ok(Answer::Change(Changed {
+                refused,
+                ..Changed::default()
+            }))
+        };
+        let removed: Vec<_> = replaced.iter().map(|id| id.name.clone()).collect();
+        let new: Vec<Rule> = added.iter().map(|(_, rule)| rule.clone()).collect();
+        // The answers do not depend on the other rules, so they are asked for only once. The
+        // work list and the proved rules must have the same marks.
+        let mut marked: Option<Vec<Marked>> = None;
+        let mut proved: Option<Vec<ProvedRule>> = None;
+        loop {
+            let (rules, before, own) = {
+                let state = self.locked()?;
+                if let Some(why) = state.why_ended() {
+                    return refuse(notes, vec![(Reason::Ended, why)]);
+                }
+                let own = state.history.agents.get(agent).cloned();
+                (state.rules.clone(), Arc::clone(&state.list), own)
+            };
+            let own = own.unwrap_or_default();
+            let is_own = |rule: &Rule| {
+                let mut entries = before.entries.iter().filter(|entry| entry.is_for(rule));
+                entries.any(|entry| own.contains(&entry.name))
+            };
+            let reasons = replaced.iter().filter_map(|id| {
+                let Some(view) = rules.views().find(|view| view.rule.name == id.name) else {
+                    let text = format!("there is no rule named `{}`", id.name);
+                    return Some((Reason::NoSuchRule, text));
+                };
+                if view.number != id.number {
+                    let text = format!(
+                        "the rule `{}` has changed. It has the number {} now:\n{}",
+                        id.name, view.number, view.text
+                    );
+                    return Some((Reason::Outdated, text));
+                }
+                let text = || format!("the rule `{}` is for none of your entries", id.name);
+                (!is_own(view.rule)).then(|| (Reason::NotYours, text()))
+            });
+            let reasons: Vec<_> = reasons.collect();
+            if !reasons.is_empty() {
+                return refuse(notes, reasons);
+            }
+            // The order is in "Costs before the proof" in docs/decisions.md.
+            let marked = match &marked {
+                Some(marked) => marked.clone(),
+                None => {
+                    // Before the solver hears about them. They can only refuse a rule: `prove`
+                    // tries the same inputs again, so that no rule is proved without them.
+                    let problems = self.test_all(&new, &mut notes.proofs);
+                    if !problems.is_empty() {
+                        return Ok(not_every_rule(
+                            "random inputs show that not every rule is right",
+                            &problems.into_iter().map(Err).collect::<Vec<_>>(),
+                            notes,
+                        ));
+                    }
+                    // The work list needs the answers. "No answer in time" is one, too.
+                    let results = self.mark_all(&added, &mut notes.proofs);
+                    let results = results.inspect_err(|_| {
+                        notes.refused.insert(Reason::ProofError);
+                    })?;
+                    match results {
+                        Ok(rules) => marked.insert(rules).clone(),
+                        Err(problems) => {
+                            return Ok(not_every_rule(
+                                "the tool cannot say whether every rule may move the stack pointer",
+                                &problems.into_iter().map(Err).collect::<Vec<_>>(),
+                                notes,
+                            ));
+                        }
+                    }
+                }
+            };
+            let number_of = |name: &str| {
+                let mut views = rules.views();
+                views
+                    .find(|view| view.rule.name == name)
+                    .map(|view| view.number)
+            };
+            let mut try_with = |new: Vec<Marked<'m>>| -> Result<_, String> {
+                let all = match preview(rules.marked(), &removed, new.clone()) {
+                    Ok(all) => all,
+                    Err(text) => {
+                        let mut names = new.iter().map(|marked| &marked.rule().name);
+                        let taken = names.find_map(|name| {
+                            let number = number_of(name).filter(|_| !removed.contains(name))?;
+                            Some(format!(
+                                "there is already a rule named `{name}`, with the number \
+                                 {number}. If yours is better, name the old one in `replaces`. \
+                                 Otherwise, give yours another name"
+                            ))
+                        });
+                        return Ok(Err(vec![(Reason::Names, taken.unwrap_or(text))]));
+                    }
+                };
+                let mut no_list = |(reason, error)| {
+                    notes.refused.insert(reason);
+                    format!("{error}. Nothing was changed")
+                };
+                let (after, reason) = review(self.model, &all).map_err(&mut no_list)?;
+                let new = set_of(&new).rules;
+                let endless = endless(self.model, &set_of(&all), &new, number_of);
+                let mut reasons = endless.map_err(&mut no_list)?;
+                reasons.extend(objections(&before, (&after, reason)));
+                Ok(match reasons.is_empty() {
+                    true => Ok(after),
+                    false => Err(reasons),
+                })
+            };
+            let after = match try_with(marked.clone())? {
+                Ok(after) => after,
+                Err(reasons) => return refuse(notes, reasons),
+            };
+            let mut reasons = vec![];
+            let mut for_others = vec![];
+            for (index, rule) in new.iter().enumerate().filter(|(_, rule)| !is_own(rule)) {
+                let mut without = marked.clone();
+                without.remove(index);
+                if try_with(without)?.is_ok() {
+                    let text = format!(
+                        "the rule `{}` is for none of your entries, and the rest of the \
+                         submission does not need it. Leave it out",
+                        rule.name
+                    );
+                    reasons.push((Reason::NotYours, text));
+                }
+                let filled = before.entries.iter().zip(&after.entries);
+                let filled = filled.filter(|(before, after)| {
+                    after.is_for(rule)
+                        && before.state != EntryState::Covered
+                        && after.state == EntryState::Covered
+                });
+                for_others.push(ForOthers {
+                    rule: rule.name.clone(),
+                    filled: filled.map(|(entry, _)| entry.name.clone()).collect(),
+                });
+            }
+            if !reasons.is_empty() {
+                return refuse(notes, reasons);
+            }
+            self.reach(Step::Checked);
+            // Comparing costs (unit 9 of phase A) belongs here, before the first proof.
+            // "Costs before the proof" in docs/decisions.md says what waits.
+            let ready = match &proved {
+                Some(rules) => rules.clone(),
+                None => {
+                    let limit = self.settings.proof_limit;
+                    let prove = |index: usize| Ok(prove(&marked[index], limit));
+                    let results = self.prove_all(&added, &mut notes.proofs, prove);
+                    let results = results.inspect_err(|_| {
+                        notes.refused.insert(Reason::ProofError);
+                    })?;
+                    if results.iter().any(Result::is_err) {
+                        return Ok(not_every_rule("not every rule is proved", &results, notes));
+                    }
+                    let rules: Vec<_> = results.into_iter().flatten().collect();
+                    proved.insert(rules).clone()
+                }
+            };
+            let entries = differences(&before, &after);
+            let warnings = after
+                .warnings
+                .iter()
+                .filter(|w| !before.warnings.contains(w));
+            let warnings = warnings.cloned().collect();
+            // Everything that can crash is before the change.
+            let answer = Answer::Change(Changed {
+                is_done: true,
+                refused: vec![],
+                rules: results_of(
+                    &notes.proofs,
+                    &ready.iter().cloned().map(Ok).collect::<Vec<_>>(),
+                ),
+                number: (!new.is_empty()).then_some(call),
+                entries,
+                for_others,
+                warnings,
+            });
+            let after = Arc::new(after);
+            self.reach(Step::Proved);
+            let mut state = self.locked()?;
+            // It can end during the proofs, and then its rules are written already.
+            if let Some(why) = state.why_ended() {
+                return refuse(notes, vec![(Reason::Ended, why)]);
+            }
+            self.reach(Step::Locked);
+            let State {
+                log,
+                rules: current,
+                ..
+            } = &mut *state;
+            match current.commit(rules.version(), call, &removed, ready, log) {
+                Ok(()) => {
+                    state.list = after;
+                    return Ok(answer);
+                }
+                Err(NotChanged::Outdated) => {}
+                Err(NotChanged::Refused(reason)) => return Err(reason),
+            }
+        }
+    }
+
+    fn report(
+        &self,
+        number: u64,
+        agent: &str,
+        arguments: &ReportProblemArguments,
+    ) -> Result<Answer, String> {
+        let state = self.state()?;
+        if let Some(name) = &arguments.entry {
+            state.entry(name)?;
+        }
+        if arguments.kind == ProblemKind::GivingUp {
+            let entry = arguments.entry.as_ref();
+            let entry = entry.ok_or("giving up needs the name of the entry")?;
+            let own = state.history.agents.get(agent);
+            if !own.is_some_and(|own| own.contains(entry)) {
+                return Err(format!("{entry} is not one of your entries"));
+            }
+        }
+        Ok(Answer::Report(Reported { number }))
+    }
+}
+
+const HAS_ENDED: &str = "the run has ended, and its rules do not change any more. Stop here";
+
+/// A call that has no answer yet.
+struct Running<'r> {
+    calls: &'r Mutex<BTreeMap<String, usize>>,
+    agent: &'r str,
+}
+
+impl<'r> Running<'r> {
+    fn begin(run: &'r Run, agent: &'r str) -> Result<Self, String> {
+        let most = run.settings.calls_at_once;
+        let mut calls = run.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = calls.entry(agent.into()).or_default();
+        if *count >= most {
+            return Err(format!(
+                "{count} of your calls have no answer yet, and at most {most} can run at once. \
+                 Wait for an answer"
+            ));
+        }
+        *count += 1;
+        Ok(Self {
+            calls: &run.calls,
+            agent,
+        })
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = calls.get_mut(self.agent) {
+            *count -= 1;
+        }
+    }
+}
+
+/// What an agent may know about these proofs, in the same order.
+fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Vec<RuleResult> {
+    let results = proofs
+        .iter()
+        .zip(results)
+        .map(|(proof, result)| RuleResult {
+            name: proof.rule.clone(),
+            is_proved: result.is_ok(),
+            problem: result.as_ref().err().cloned(),
+            note: (result.is_ok() && !proof.hidden_steps.is_empty())
+                .then_some("proved, with additional steps that you cannot see"),
+            stack_pointer: result
+                .as_ref()
+                .ok()
+                .and_then(|rule| rule.marked().stack_pointer()),
+        });
+    results.collect()
+}
+
+/// The answer to a submission that changes nothing because of these results.
+fn not_every_rule(
+    refused: &str,
+    results: &[Result<ProvedRule, NotProved>],
+    notes: &mut Notes,
+) -> Answer {
+    let problems = results.iter().filter_map(|result| result.as_ref().err());
+    notes.refused.extend(problems.map(Reason::from));
+    Answer::Change(Changed {
+        refused: vec![refused.into()],
+        rules: results_of(&notes.proofs, results),
+        ..Changed::default()
+    })
+}
+
+fn current(view: View) -> CurrentRule {
+    CurrentRule {
+        id: RuleId {
+            name: view.rule.name.clone(),
+            number: view.number,
+        },
+        text: view.text.into(),
+    }
+}
+
+/// The error if rules are not proved again. A contradiction also goes into the log, so
+/// that nobody can try again.
+fn not_again(log: &mut Log, why: NotAgain) -> String {
+    match why {
+        NotAgain::Unproved(reason) => reason,
+        NotAgain::Wrong(why) => {
+            let reason = why.reason.clone();
+            let written = log.append(Event::Contradicted(why));
+            match written {
+                Ok(_) => reason,
+                Err(error) => format!("{reason}. Also, {error}"),
+            }
+        }
+    }
+}
+
+/// Writes a folder completely or not at all. It may exist already with the same files,
+/// if the program was killed right after it had written them.
+fn write_once(folder: &Path, files: &Files) -> Result<(), String> {
+    let explain = |error| format!("cannot write {}: {error}", folder.display());
+    if folder.exists() {
+        let is_same = |(name, text): (&String, &String)| {
+            fs::read_to_string(folder.join(name)).is_ok_and(|old| old == *text)
+        };
+        let count = fs::read_dir(folder).map_err(explain)?.count();
+        return match count == files.len() && files.iter().all(is_same) {
+            true => Ok(()),
+            false => Err(format!("{} has other files already", folder.display())),
+        };
+    }
+    let name = folder.file_name().expect("it is the name of the run");
+    let new = folder.with_file_name(format!(".{}.new", name.display()));
+    emit::write(&new, files).map_err(explain)?;
+    fs::rename(&new, folder).map_err(explain)
+}
+
+/// A run is a folder inside of the folder of all runs, and nothing else.
+fn folder_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if name.is_empty() || !name.chars().all(is_plain) {
+        return Err(format!(
+            "`{name}` cannot be the name of a run: use letters, digits, `-` and `_`"
+        ));
+    }
+    Ok(folder.join(name))
+}
+
+impl State<'_> {
+    /// Writes a line, and remembers what follows from it.
+    fn record(&mut self, model: &TargetModel, event: Event) -> Result<u64, String> {
+        let number = self.log.append(event.clone())?;
+        self.history.add(model, &self.list, number, &event);
+        Ok(number)
+    }
+
+    /// Why the rules cannot change any more, if they cannot.
+    fn why_ended(&self) -> Option<String> {
+        self.history.end.as_ref().map(|end| match end {
+            End::Ending | End::Finished => HAS_ENDED.into(),
+            End::Contradicted(reason) => reason.clone(),
+        })
+    }
+
+    fn entry(&self, name: &str) -> Result<&rules::work_list::Entry, String> {
+        let mut entries = self.list.entries.iter();
+        let entry = entries.find(|entry| entry.name == name);
+        entry.ok_or_else(|| {
+            let quoted = format!("`{name}`");
+            let hint = match self.list.entries.iter().any(|entry| entry.name == quoted) {
+                true => format!("Its name is {quoted}, with the backticks"),
+                false => "Copy the name from the list, with the backticks that are in it".into(),
+            };
+            format!("the work list has no entry named {name}. {hint}")
+        })
+    }
+
+    fn text(&self) -> String {
+        let texts: Vec<_> = self.rules.views().map(|view| view.text).collect();
+        texts.join("\n\n") + "\n"
+    }
+}
+
+impl History {
+    /// Remembers what follows from a line of the log.
+    fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
+        match event {
+            Event::Assigned { agent, entries } => {
+                let entries = entries.iter().cloned().collect();
+                self.agents.insert(agent.clone(), entries);
+            }
+            Event::Called { call, .. } => match call {
+                Call::SubmitRule(arguments) => {
+                    // The answer says what is wrong with rules that nobody can read.
+                    let rules = RuleSet::split(model, &arguments.rules).unwrap_or_default();
+                    let entries = list.entries.iter();
+                    let entries =
+                        entries.filter(|entry| rules.iter().any(|(_, rule)| entry.is_for(rule)));
+                    let submission = Submission {
+                        rules: arguments.rules.clone(),
+                        replaces: arguments.replaces.clone(),
+                        entries: entries.map(|entry| entry.name.clone()).collect(),
+                        answer: None,
+                    };
+                    self.submissions.insert(number, submission);
+                }
+                Call::ReportProblem(arguments) if arguments.kind == ProblemKind::GivingUp => {
+                    let entry = arguments.entry.clone().unwrap_or_default();
+                    self.given_up
+                        .insert(number, (entry, arguments.text.clone()));
+                }
+                _ => {}
+            },
+            Event::Ending => self.end = Some(End::Ending),
+            // The rules could not be written then, and the run went on.
+            Event::Changed(_) => self.end = None,
+            Event::Finished => self.end = Some(End::Finished),
+            // Nobody reads these again during a run, and they are long.
+            Event::Runner(RunnerEvent::Message { .. }) => {}
+            Event::Runner(event) => self.runner.push(event.clone()),
+            // What only the log says about proofs is not remembered, so that no tool can
+            // show it by accident.
+            Event::Answered { call, answer, .. } => {
+                if let Some(submission) = self.submissions.get_mut(call) {
+                    submission.answer = Some(answer.clone());
+                }
+                if answer.is_err() {
+                    self.given_up.remove(call);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Submission {
+    fn show(&self) -> Attempt {
+        let (answer, error) = match self.answer.clone() {
+            Some(Ok(answer)) => (Some(answer), None),
+            Some(Err(error)) => (None, Some(error)),
+            None => (None, None),
+        };
+        Attempt {
+            rules: self.rules.clone(),
+            replaces: self.replaces.clone(),
+            answer,
+            error,
+        }
+    }
+}
+
+/// The calls that the program did not answer before it stopped, with an answer that
+/// says what happened, and the reason if this was a refused change.
+fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
+    let mut calls = BTreeMap::new();
+    for line in lines {
+        match &line.event {
+            Event::Called { call, .. } => {
+                let answer = "the tool stopped before it could answer. Nothing was changed";
+                let refused = call.is_change().then_some(Reason::Stopped);
+                calls.insert(line.number, (answer.into(), refused.into_iter().collect()));
+            }
+            Event::Changed(change) => {
+                let answer = "the tool stopped before it could answer. The change was made";
+                calls.insert(change.call(), (answer.into(), BTreeSet::new()));
+            }
+            Event::Answered { call, .. } => {
+                calls.remove(call);
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::common::{LIMIT, folder, model};
+
+    const RUN: &str = "run";
+
+    pub type Hook<'m> = Box<dyn FnOnce(&Run<'m>) + Send + 'm>;
+
+    /// Does something as soon as a call, or the end of the run, reaches this place.
+    fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
+        *run.hook.lock().unwrap() = Some((step, Box::new(act)));
+    }
+
+    fn crash_at(run: &Run, step: Step) {
+        at(run, step, move |_| panic!("a crash for a test: {step:?}"));
+    }
+
+    fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
+        let rule = format!("select {name}\n  ({name} $a $b)\n  {form} rd=$dst ra=$a rb=$b");
+        run.call_json("a", "submit_rule", &json!({ "rules": rule }))
+    }
+
+    fn names(run: &Run) -> Vec<String> {
+        let state = run.state().unwrap();
+        state
+            .rules
+            .views()
+            .map(|view| view.rule.name.clone())
+            .collect()
+    }
+
+    /// The calls in the log, and the answers of those that have one.
+    fn answers(folder: &Path) -> Vec<Option<Result<Value, String>>> {
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let mut answers = BTreeMap::new();
+        for line in lines {
+            match line.event {
+                Event::Called { .. } => _ = answers.insert(line.number, None),
+                Event::Answered { call, answer, .. } => {
+                    assert!(matches!(answers.insert(call, Some(answer)), Some(None)));
+                }
+                _ => {}
+            }
+        }
+        answers.into_values().collect()
+    }
+
+    /// Why the calls in the log were refused, in the order of the answers.
+    fn reasons(folder: &Path) -> Vec<Vec<Reason>> {
+        let (_, lines) = Log::open(&folder.join(RUN)).unwrap();
+        let reasons = lines.into_iter().filter_map(|line| match line.event {
+            Event::Answered { refused, .. } => Some(refused.into_iter().collect()),
+            _ => None,
+        });
+        reasons.collect()
+    }
+
+    #[test]
+    fn a_crash_adds_no_rule() {
+        let model = model("toymin");
+        for step in [Step::Called, Step::Checked, Step::Proved, Step::Locked] {
+            let folder = folder(&format!("crash-{step:?}"));
+            let settings = Settings::new(LIMIT);
+            let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
+            run.assign("a", &["`add`", "`sub`", "`xor`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+
+            crash_at(&run, step);
+            let error = submit(&run, "sub", "SUB").unwrap_err();
+            let is_locked = step == Step::Locked;
+            let expected = match is_locked {
+                true => "the run must be continued again",
+                false => "the tool crashed. Nothing was changed",
+            };
+            assert!(error.contains(expected), "{step:?}: {error}");
+            let next = submit(&run, "xor", "XOR");
+            match is_locked {
+                true => assert_eq!(next.unwrap_err(), error),
+                false => {
+                    assert!(matches!(next, Ok(Answer::Change(changed)) if changed.is_done));
+                    assert_eq!(names(&run), ["add", "xor"]);
+                }
+            }
+            drop(run);
+            let before = answers(&folder);
+            match is_locked {
+                true => assert!(matches!(&before[..], [Some(Ok(_)), None]), "{before:?}"),
+                false => assert_eq!(before[1], Some(Err(error))),
+            }
+
+            // Not after the run continues, either.
+            let run = Run::resume(model, &folder, RUN, settings).unwrap();
+            let expected = if is_locked {
+                &["add"][..]
+            } else {
+                &["add", "xor"]
+            };
+            assert_eq!(names(&run), expected);
+            submit(&run, "sub", "SUB").unwrap();
+            assert_eq!(names(&run).len(), expected.len() + 1);
+            drop(run);
+            let after = answers(&folder);
+            assert!(matches!(&after[1], Some(Err(error)) if error.contains("Nothing was changed")));
+            assert!(after.iter().all(Option::is_some));
+            let expected = match is_locked {
+                true => [vec![], vec![Reason::Stopped], vec![]].to_vec(),
+                false => [vec![], vec![Reason::ToolFailed], vec![], vec![]].to_vec(),
+            };
+            assert_eq!(reasons(&folder), expected);
+        }
+    }
+
+    /// Its rules are in the folder of finished runs then, and do not change any more.
+    #[test]
+    fn a_run_that_ends_during_a_proof_gets_no_rule() {
+        let model = model("toymin");
+        for step in [Step::Called, Step::Checked, Step::Proved] {
+            let folder = folder(&format!("ends-{step:?}"));
+            let rules = folder.join("rules");
+            let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            run.assign("a", &["`add`", "`sub`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            let end_in = rules.clone();
+            at(&run, step, move |run| _ = run.finish(&end_in).unwrap());
+            let Ok(Answer::Change(late)) = submit(&run, "sub", "SUB") else {
+                panic!("a refusal is no error");
+            };
+            assert!(!late.is_done && late.number.is_none(), "{step:?}: {late:?}");
+            assert_eq!(late.refused, [HAS_ENDED]);
+            assert_eq!(names(&run), ["add"]);
+            let text = run.rules().unwrap();
+            drop(run);
+
+            assert_eq!(reasons(&folder), [vec![], vec![Reason::Ended]]);
+            let run = Run::resume(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            assert_eq!(names(&run), ["add"]);
+            run.finish(&rules).unwrap();
+            let file = rules.join("toymin").join(RUN).join("toymin.rules");
+            assert_eq!(fs::read_to_string(file).unwrap(), text);
+        }
+    }
+
+    /// Then nobody can trust the prover, so nothing is added any more, not even what was
+    /// proved at the same time.
+    #[test]
+    fn a_contradiction_stops_the_run() {
+        let model = model("toymin");
+        let questions = [About::Rule, About::StackPointer];
+        let cases = ["submit_rule", "check"].map(|tool| questions.map(|about| (tool, about)));
+        for (tool, about) in cases.into_iter().flatten() {
+            let folder = folder(&format!("contradiction-{tool}-{about:?}"));
+            let rules = folder.join("rules");
+            let settings = Settings::new(LIMIT);
+            let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
+            run.assign("a", &["`add`", "`sub`", "`or`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            *run.contradicts.lock().unwrap() = Some((about, "or".into()));
+            let own = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+            let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+            let both = json!({ "rules": format!("{sub}\n{own}") });
+            // It happens while another call is ready to change the rules.
+            let (sender, stopped) = std::sync::mpsc::channel();
+            at(&run, Step::Proved, move |run| {
+                sender.send(run.call_json("a", tool, &both)).unwrap();
+            });
+            let Ok(Answer::Change(late)) = submit(&run, "sub", "SUB") else {
+                panic!("a refusal is no error");
+            };
+            let error = stopped.recv().unwrap().unwrap_err();
+            for part in [
+                "SERIOUS MISTAKE",
+                "`or`",
+                "both answers",
+                "tell the designer",
+            ] {
+                assert!(error.contains(part), "{error}");
+            }
+            assert_eq!((late.is_done, late.refused), (false, vec![error.clone()]));
+            // Nobody gets anything else from this run.
+            assert_eq!(submit(&run, "sub", "SUB").unwrap_err(), error);
+            assert_eq!(run.finish(&rules).unwrap_err(), error);
+            assert_eq!(run.rules().unwrap_err(), error);
+            assert_eq!(run.record_runner(RunnerEvent::Unpaused).unwrap_err(), error);
+            assert!(!rules.exists());
+            drop(run);
+
+            let refused: &[_] = match tool {
+                "check" => &[],
+                _ => &[Reason::ProofError],
+            };
+            assert_eq!(
+                reasons(&folder),
+                [vec![], refused.to_vec(), vec![Reason::Ended]]
+            );
+            let lines = Log::open(&folder.join(RUN)).unwrap().1;
+            let changes = lines
+                .iter()
+                .filter(|l| matches!(l.event, Event::Changed(_)));
+            assert_eq!(changes.count(), 1);
+            let why: Vec<_> = lines
+                .iter()
+                .filter_map(|line| match &line.event {
+                    Event::Contradicted(why) => Some((&*why.reason, &*why.rule)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(why, [(&*error, own)]);
+            for _ in 0..2 {
+                let again = Run::resume(model, &folder, RUN, settings.clone());
+                assert_eq!(again.err(), Some(error.clone()));
+            }
+        }
+    }
+
+    /// What is written must be the rules that the run has at the end.
+    #[test]
+    fn a_change_while_the_run_ends_is_not_lost() {
+        let folder = folder("changes-while-ending");
+        let rules = folder.join("rules");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
+        run.assign("a", &["`add`", "`sub`"].map(String::from))
+            .unwrap();
+        submit(&run, "add", "ADD").unwrap();
+        at(&run, Step::ProvedAgain, |run| {
+            let late = submit(run, "sub", "SUB");
+            assert!(matches!(late, Ok(Answer::Change(changed)) if changed.is_done));
+        });
+        let error = run.finish(&rules).unwrap_err();
+        assert!(error.contains("the rules changed"), "{error}");
+        assert!(!rules.exists());
+        run.finish(&rules).unwrap();
+        let file = rules.join("toymin").join(RUN).join("toymin.rules");
+        let written = fs::read_to_string(file).unwrap();
+        assert_eq!(written, run.rules().unwrap());
+        assert!(written.contains("select sub"), "{written}");
+    }
+
+    /// The proof helper does not exist yet, so nothing else makes such a proof.
+    #[test]
+    fn says_only_that_there_are_hidden_steps() {
+        let proof = |hidden_steps: &[&str]| Proof {
+            rule: "add".into(),
+            milliseconds: 1,
+            tested: "tested".into(),
+            hidden_steps: hidden_steps.iter().map(|step| (*step).into()).collect(),
+        };
+        // The helper can also try steps that do not help.
+        let proofs = [proof(&["SECRET"]), proof(&[]), proof(&["SECRET"])];
+        let late = NotProved::Unknown("late".into());
+        let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let add = Marked::new(model("toymin"), add, LIMIT).ok().unwrap();
+        let proved = || prove(&add, LIMIT).0;
+        let results = results_of(&proofs, &[proved(), proved(), Err(late)]);
+        let note = "proved, with additional steps that you cannot see";
+        let notes: Vec<_> = results.iter().map(|result| result.note).collect();
+        assert_eq!(notes, [Some(note), None, None]);
+        assert!(!format!("{results:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn an_agent_has_few_calls_at_once() {
+        let folder = folder("calls-at-once");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
+        let call = |agent| run.call_json(agent, "work_list", &json!({}));
+        let mut running: Vec<_> = (0..4).map(|_| Running::begin(&run, "a").unwrap()).collect();
+        let error = call("a").unwrap_err();
+        assert!(error.contains("at most 4 can run at once"), "{error}");
+        let text = fs::read_to_string(folder.join(RUN).join("log.jsonl")).unwrap();
+        let limit = r#""refused":[],"limit":"calls_at_once"}"#;
+        assert!(text.lines().last().unwrap().contains(limit), "{text}");
+        call("b").unwrap();
+        running.pop();
+        // Each call ends before its answer comes, also one that fails.
+        for _ in 0..5 {
+            call("a").unwrap();
+            let unknown = json!({ "entry": "unknown" });
+            run.call_json("a", "work_list", &unknown).unwrap_err();
+        }
+    }
+
+    /// Also for a tool that changes nothing.
+    #[test]
+    fn every_crash_has_an_answer() {
+        let model = model("toymin");
+        let folder = folder("crash-list");
+        let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+        crash_at(&run, Step::Called);
+        let error = run.call_json("a", "work_list", &json!({})).unwrap_err();
+        assert!(error.contains("the tool crashed"), "{error}");
+        drop(run);
+        assert_eq!(answers(&folder), [Some(Err(error))]);
+        assert_eq!(reasons(&folder), [vec![]]);
+    }
+}
