@@ -1,0 +1,243 @@
+//! The same check of a whole rule set as in `vb generate`, and what a change of the
+//! rules does to the work list.
+use emit::Refusal;
+use model::TargetModel;
+use rules::{
+    Action, Rule, RuleSet,
+    work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
+};
+
+use crate::{
+    log::Reason,
+    proved::{Marked, set_of},
+    tools::EntryChange,
+};
+
+/// The work list, and why the generator refuses the rules, if it does.
+pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, String> {
+    let mut list = WorkList::new(model, rules)?;
+    ask_generator(model, rules, &mut list);
+    Ok(list)
+}
+
+/// The same for a run, and whether the generator refuses the rules because of a missing
+/// copy or something else. A run must not decide anything because the solver was too slow,
+/// so this is an error with a kind of its own.
+pub fn review(
+    model: &TargetModel,
+    rules: &[Marked],
+) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
+    let set = set_of(rules);
+    let mut list = WorkList::decided(model, &set).map_err(no_list)?;
+    let reason = ask_generator(model, &set, &mut list);
+    // This only explains why an entry is open. So a submission is not refused if this has
+    // no answer: the answer about the rule itself says the same.
+    for (index, names) in waiting(model, rules, &list).unwrap_or_default() {
+        let entry = &mut list.entries[index];
+        let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+        let problem = entry.problem.take();
+        let problem = problem.map(|problem| format!(". Without this: {problem}"));
+        entry.problem = Some(format!(
+            "it would be covered if the result of {} could be in the stack pointer. The solver \
+             had no answer in time whether that is right, so the compiler never does it. Help \
+             the proof to make it faster, or submit another rule{}",
+            names.join(", "),
+            problem.unwrap_or_default()
+        ));
+    }
+    Ok((list, reason))
+}
+
+/// The entries of the list of these rules that would be covered if every rule without an
+/// answer about the stack pointer could move it, with the names of these rules.
+pub fn waiting(
+    model: &TargetModel,
+    rules: &[Marked],
+    list: &WorkList,
+) -> Result<Vec<(usize, Vec<String>)>, (Reason, String)> {
+    let late = rules.iter().filter(|marked| marked.is_late());
+    let late: Vec<_> = late.map(Marked::rule).collect();
+    if late.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut set = set_of(rules);
+    for (rule, marked) in set.rules.iter_mut().zip(rules) {
+        if marked.is_late() {
+            rule.moves_sp = Some(true);
+        }
+    }
+    let best = WorkList::decided(model, &set).map_err(no_list)?;
+    let entries = pairs(list, &best)
+        .enumerate()
+        .filter(|(_, (now, best))| now.state != State::Covered && best.state == State::Covered);
+    let entries = entries.map(|(index, (entry, _))| {
+        let own = late.iter().filter(|rule| entry.is_for(rule));
+        let mut names: Vec<_> = own.map(|rule| rule.name.clone()).collect();
+        // Only through a rewrite of another entry.
+        if names.is_empty() {
+            names = late.iter().map(|rule| rule.name.clone()).collect();
+        }
+        (index, names)
+    });
+    Ok(entries.collect())
+}
+
+pub fn no_list(why: NoList) -> (Reason, String) {
+    match why {
+        NoList::NoAnswer(error) => (Reason::NoAnswer, error),
+        NoList::Failed(error) => {
+            let error = format!("the tool failed, which is not your mistake: {error}");
+            (Reason::ToolFailed, error)
+        }
+        NoList::Refused(error) => (Reason::RuleSet, error),
+    }
+}
+
+/// Why the new rules are refused because rewrites surely lead back to each other, also if
+/// nobody covers their entries yet. Otherwise, they would stand in the way of a right
+/// rule later. `rules` has the new ones already, and `number_of` knows the others.
+pub fn endless(
+    model: &TargetModel,
+    rules: &RuleSet,
+    new: &[Rule],
+    number_of: impl Fn(&str) -> Option<u64>,
+) -> Result<Vec<(Reason, String)>, (Reason, String)> {
+    // Without a new one, no cycle is the fault of this change.
+    if !new
+        .iter()
+        .any(|rule| matches!(rule.action, Action::Rewrite(_)))
+    {
+        return Ok(vec![]);
+    }
+    let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);
+    let cycles = cycles(model, rules).map_err(no_list)?;
+    let cycles = cycles
+        .into_iter()
+        .filter(|cycle| cycle.rules.iter().any(is_new));
+    let explain = |Cycle {
+                       rules,
+                       start,
+                       values,
+                   }: Cycle| {
+        let quoted = |names: &[String]| {
+            let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+            names.join(", ")
+        };
+        let mut text = match &rules[..] {
+            [name] => format!("the rewrite `{name}` leads back to itself"),
+            _ => format!(
+                "the rewrites {} lead back to each other, in this order",
+                quoted(&rules)
+            ),
+        };
+        if let Some(values) = values {
+            text += &format!(", for example the pattern of `{start}` {values}");
+        }
+        text += ". The compiler would never finish";
+        let others = rules
+            .iter()
+            .filter(|name| !is_new(name))
+            .map(|name| match number_of(name) {
+                Some(number) => format!("`{name}` with the number {number}"),
+                None => format!("`{name}`"),
+            });
+        let others: Vec<_> = others.collect();
+        if !others.is_empty() {
+            text += &format!(
+                ". In the run already: {}. Submit something else, or remove or replace one of \
+                 these first, if it is for one of your entries",
+                others.join(", ")
+            );
+        }
+        (Reason::Breaks, text)
+    };
+    Ok(cycles.map(explain).collect())
+}
+
+fn ask_generator(model: &TargetModel, rules: &RuleSet, list: &mut WorkList) -> Option<Reason> {
+    let refusal = emit::check_rules(model, rules).err();
+    let reason = refusal.as_ref().map(|refusal| match refusal {
+        Refusal::MissingCopy(_) => Reason::MissingCopy,
+        Refusal::Other(_) => Reason::RuleSet,
+    });
+    list.refused = refusal.map(String::from);
+    reason
+}
+
+/// What the compiler would fail for.
+pub fn missing(list: &WorkList) -> Vec<String> {
+    let missing = list.errors().map(|entry| {
+        let problem = entry.problem.iter().map(|problem| format!(": {problem}"));
+        format!(
+            "no rule covers {}{}",
+            entry.name,
+            problem.collect::<String>()
+        )
+    });
+    missing.collect()
+}
+
+/// Why a run does not accept a change: `vb generate` would refuse the rules because of
+/// it, or it takes away what was covered. A required entry that is still open is no
+/// reason, because a run starts without rules.
+pub fn objections(
+    before: &WorkList,
+    (after, reason): (&WorkList, Option<Reason>),
+) -> Vec<(Reason, String)> {
+    let refused = reason.into_iter().zip(after.refused.iter().cloned());
+    let worse = pairs(before, after).filter_map(|(before, after)| {
+        let (reason, what) = match (before.state, after.state) {
+            (old, State::Broken) if old != State::Broken => (Reason::Breaks, "would break"),
+            (State::Covered, State::Open) => (Reason::Uncovers, "would no longer be covered"),
+            // Its problem has the chain of rewrites. What was not covered may become this.
+            (State::Covered, State::Undecided) => (
+                Reason::Uncovers,
+                "is covered now, and the tool could no longer decide whether it is",
+            ),
+            _ => return None,
+        };
+        let problem = after.problem.iter().map(|problem| format!(": {problem}"));
+        let text = format!("{} {what}{}", after.name, problem.collect::<String>());
+        Some((reason, text))
+    });
+    refused.chain(worse).collect()
+}
+
+/// The entries whose state is another one.
+pub fn differences(before: &WorkList, after: &WorkList) -> Vec<EntryChange> {
+    let changed = pairs(before, after)
+        .filter(|(before, after)| before.state != after.state || before.problem != after.problem);
+    let changed = changed.map(|(_, after)| EntryChange {
+        name: after.name.clone(),
+        state: after.state,
+        problem: after.problem.clone(),
+    });
+    changed.collect()
+}
+
+/// The entries of an ISA are always the same ones, in the same order.
+fn pairs<'a>(
+    before: &'a WorkList,
+    after: &'a WorkList,
+) -> impl Iterator<Item = (&'a Entry, &'a Entry)> {
+    let pairs = before.entries.iter().zip(&after.entries);
+    pairs.inspect(|(before, after)| assert_eq!(before.name, after.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_of_the_tool_is_not_called_late() {
+        for (why, expected) in [
+            (NoList::NoAnswer("text".into()), Reason::NoAnswer),
+            (NoList::Failed("text".into()), Reason::ToolFailed),
+            (NoList::Refused("text".into()), Reason::RuleSet),
+        ] {
+            let (reason, error) = no_list(why);
+            assert_eq!(reason, expected);
+            assert!(error.ends_with("text"), "{error}");
+        }
+    }
+}

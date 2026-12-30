@@ -90,6 +90,7 @@ If one of these parts has a mistake, a wrong rule can count as proved.
 | The translation to whole numbers, in `crates/prover` (decided, not built) | Exactly the same value as with 32 bits, also when a result wraps around. It is right because [SMT-LIB](https://smt-lib.org/theories-FixedSizeBitVectors.shtml) defines these operations on bits by whole numbers. |
 | [Intermediate steps](harnesses.md#intermediate-steps) (decided, not built) | That the steps together prove exactly the claim of the rule |
 | [The file with stored proofs](decisions.md#stored-proofs) (decided, not built) | That nobody wrote "proved" into it by hand. Only a repetition of all proofs finds that. |
+| The rules of a run, `crates/harness/src/proved.rs` | That only a proved rule is added, and with exactly the text that was proved. The log does not count as a proof: a run that continues or ends proves its rules again. So nobody has to trust the log, or the other parts of the [harness](harnesses.md#the-state-of-a-run). |
 | Z3 | That "no counterexample exists" is true. Z3 gives no proof that another program checks. |
 | Rust's compiler, its libraries and the computer | |
 
