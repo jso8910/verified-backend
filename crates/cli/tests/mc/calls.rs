@@ -1,6 +1,6 @@
 //! Runs LLVM's code for random calls and functions in a small interpreter, and
 //! checks that every word is where [`Abi::assign`] puts it.
-use std::{collections::HashMap, fmt::Write};
+use std::{collections::HashMap, fmt::Write, ops::Range};
 
 use isa_abi::{
     Abi,
@@ -66,6 +66,8 @@ struct Interpreter<'a> {
     memory: HashMap<u32, u32>,
     lines: std::vec::IntoIter<&'a str>,
     fixed_stack: HashMap<&'a str, u32>,
+    /// The addresses in objects that LLVM may take for constant.
+    constant: Vec<Range<u32>>,
 }
 
 /// Bits of a type such as `s32`, `p0` or `i8`.
@@ -101,13 +103,14 @@ impl<'a> Interpreter<'a> {
         let text = &text[..text.find("\n...").unwrap()];
         let (header, body) = text.split_once("body:").unwrap();
         let mut fixed_stack = HashMap::new();
+        let mut constant = vec![];
         let before_call = STACK + model.abi.registers.return_address.pushed_bytes();
         let objects = header
             .split_once("fixedStack:")
             .map_or("", |(_, text)| text);
         // The other objects on the stack have numbers of their own.
         let objects = objects.split("\nstack:").next().unwrap();
-        for object in objects.lines().filter(|line| line.contains("- { id:")) {
+        for object in objects.split("- {").skip(1) {
             let field = |name| {
                 let text = object.split_once(name)?.1;
                 text.split([',', ' ']).next()
@@ -115,6 +118,10 @@ impl<'a> Interpreter<'a> {
             let offset = field(" offset: ").map_or(0, |offset| offset.parse().unwrap());
             let address = before_call.wrapping_add_signed(offset);
             fixed_stack.insert(field(" id: ").unwrap(), address);
+            if field(" isImmutable: ") != Some("false") {
+                let size: u32 = field(" size: ").unwrap().parse().unwrap();
+                constant.push(address..address + size);
+            }
         }
         let lines: Vec<_> = body.lines().map(str::trim).collect();
         Self {
@@ -130,6 +137,7 @@ impl<'a> Interpreter<'a> {
             memory: HashMap::new(),
             lines: lines.into_iter(),
             fixed_stack,
+            constant,
         }
     }
 
@@ -237,6 +245,8 @@ impl<'a> Interpreter<'a> {
             }
             "G_STORE" => {
                 let (stored, address) = (value(operands[0]), value(operands[1]) as u32);
+                let is_constant = self.constant.iter().any(|range| range.contains(&address));
+                assert!(!is_constant, "changes a constant: {line}");
                 let words = words(stored, typed(operands[0]).1, self.order);
                 self.memory.extend((address..).step_by(4).zip(words));
                 return;
@@ -395,6 +405,12 @@ pub fn check(model: &TargetModel, tools: &Tools) {
         let mut stores = String::new();
         for (index, ty) in types[..named].iter().enumerate() {
             stores += &store(ty, &format!("%a{index}"), OUTPUT + DISTANCE * index as u32);
+        }
+        // The function may change its own copies.
+        for (index, ty) in types[..named].iter().enumerate() {
+            if in_memory(ty).is_some() {
+                writeln!(stores, "  store i32 0, ptr %a{index}, align 4").unwrap();
+            }
         }
         let function_type: Vec<_> = types[..named].iter().map(|ty| bare(ty)).collect();
         writeln!(
