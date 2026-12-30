@@ -22,7 +22,7 @@ use isa_spec::{
     semantic_matching::BitWord,
 };
 use z3::{
-    Config, Params, SatResult, Solver,
+    AstKind, Config, Params, SatResult, Solver,
     ast::{Ast, Bool, Int},
     with_z3_config,
 };
@@ -356,7 +356,10 @@ fn signed(Number { value, width }: &Number) -> Int {
 
 /// The value, if it is the same in every state and Z3 sees that at once.
 fn fixed_value(value: &Int) -> Option<u128> {
-    value.simplify().to_string().parse().ok()
+    let value = value.simplify();
+    // Only numbers are printed. The text of other terms can grow exponentially with
+    // their depth, because it repeats what they share.
+    (value.kind() == AstKind::Numeral).then(|| value.to_string().parse().ok())?
 }
 
 /// How many bits a mask keeps, if they are the lowest ones.
@@ -465,7 +468,7 @@ impl Query<'_> {
                 for register in &self.numbers.inputs {
                     let Number { value, width } = &self.numbers.known[register];
                     let value = model.eval(value, true);
-                    let value = value.and_then(|value| value.to_string().parse().ok());
+                    let value = value.and_then(|value| fixed_value(&value));
                     let value = value.ok_or_else(|| {
                         disagreement(format!("Z3 has no value for register {register:?}"))
                     })?;
@@ -637,6 +640,18 @@ mod tests {
     fn not_equal(value: &Expr) -> Expr {
         let BitWord { value, width } = evaluated(value);
         constant(value ^ 1, width)
+    }
+
+    /// Terms that share a lot are never printed to see whether they are constants. The
+    /// text gets about 3 times as long with each shift, so this would never end.
+    #[test]
+    fn nested_shifts_stay_small() {
+        let one = || constant(1, 32);
+        let shifted = |value, _| arithmetic_shift_right(value, one());
+        let value = (0..60).fold(register(0, 32), shifted);
+        let low = and_expr(value.clone(), constant(255, 32));
+        let rest = unsigned_remainder(value, constant(256, 32));
+        assert_eq!(ask(&[], &equal(low, rest)), Ok(Answer::AlwaysTrue));
     }
 
     /// Exactly the masks of the lowest bits are known, on either side.
