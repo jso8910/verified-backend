@@ -6,11 +6,13 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 
 ## 1. Current state
 
-*29 December 2026*
+*30 December 2026*
 
 - **Phase:** A, steps 1 to 3. [This list](#before-phase-b) says how far it is.
 - **At most three agents write code for now,** and two review (the designer, 29 December 2026, 18:50). Phase A goes first. From Thursday, 31 December, 9:00, [at most two write and one reviews](#the-usage-limit). **What [the first small test with a real LLM](decisions.md#order-of-the-work-and-long-tests) needs goes first:** 5 with the prover's corrections, the mistakes of main that can give a wrong program, B2, B4 and B5.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4 and B5 may start as soon as a place for a writer is free that phase A does not need.
+- **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real job is `mc` for #42, the faster simulator. Measurements of time stay on the designer's computer.
+- **Waiting for a merge:** #41 (B2), #42 (faster simulator, part A), #39 (operations that one instruction can do; its review found right candidates that the search loses), #38 with the clear errors (its review found two mistakes from merging main), #35, and the stack pointer check with the corrections of the prover.
 - After a merge, other branches merge a local branch such as `joined-32`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
 ### How the work goes on
