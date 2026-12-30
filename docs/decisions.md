@@ -591,9 +591,38 @@ It takes what each instruction reads and writes from tables that come from the I
 
 Decided on 29 December 2026. Not built.
 
-- If several proved rules do the same at the same cost, the compiler prefers the one that changes less besides its result, above all flags.
+- If several proved rules do the same at the same cost, the compiler prefers the one that changes fewer registers besides its result. Flags come only after the size (changed on 29 December 2026, before: "above all flags").
+
+**The whole order of rules that fit** (Q164 to Q168, 29 December 2026):
+
+1. most operations, constants and symbols, then most fixed values and registers, as before
+2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. The question comes again when the tool can calculate the cost of whole expressions.
+3. fewer cycles
+4. fewer additional registers, without flags: how many the rule needs at the same time besides its operands and its result, and not how many names it has. If `$t1` is only read to make `$t2`, and `$t2` only to make `$dst`, the rule needs none, because each value can take the place of the one before. Two values that must exist at the same time need one more. Each fixed register that is overwritten counts as one.
+5. fewer bytes
+6. fewer changed flags
+7. the order of the file
+
+- **Why flags come so late:** no flag passes a value from one rule to another in our compiler. A comparison and its branch are one rule and stay together. So a rule that only overwrites flags takes nothing away from other rules. But on ISAs with instructions of 2 and 4 bytes, the short ones often write flags. Three passes of LLVM do profit from free flags, and [the marks below](#registers-that-nobody-reads) solve this for them. If a later part lets rules share flags, the question comes again.
+- **After pseudo-instructions are expanded,** the code keeps its own check that a rule changes no flag in use (`keepsOthers`), whatever the order is.
+- **A delay slot does not count** in the cost of a rule with a jump, because nobody knows yet whether it gets a useful instruction.
+- **Factors of ARM's multiplications:** the real size counts only for numbers that the rule itself has. A constant of the program, such as `#c`, counts with the average, because the order is fixed when the compiler is generated.
+
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
+
+### Registers that nobody reads
+
+Decided on 29 December 2026 (Q169, passed on by vb-advisor). Not built. A step of its own, before the new order of the rules.
+
+LLVM leaves an instruction in a loop, or away from the branch that needs it, if it writes a fixed register such as a flag and nothing says that nobody reads this value. So the compiler says it:
+
+- **Every fixed register that an instruction of a rule writes and that nobody reads is marked as `dead`,** not only flags. The reason is the same: only the result leaves a rule.
+- **A write is also dead if a later instruction of the rule overwrites it before anybody reads it.** An instruction that may keep the old value, such as a conditional one, counts as a reader.
+- **The result of a rule with `-> REGISTER` is never marked.**
+- The marks must also be right after pseudo-instructions are expanded.
+- **A deliberate mistake:** a flag that a later instruction of the rule reads is marked. LLVM's `-verify-machineinstrs` or a test must notice it.
+- **Cycles and size are measured before and after** on toyflags and OpenRISC, whose additions write flags too. If a program gets slower, the report says so.
 
 ### C features that have no effect
 
@@ -824,7 +853,7 @@ Decided on 29 December 2026. Not built. Until then, only proved rules were to wa
 
 - **Optimization harness:** if the right side is not cheaper with the current selection rules for any constants that the rule allows, the rule waits without a proof. It is not rejected. The agent hears both costs, and that nothing is proved yet. If the rule becomes worthwhile later, it is proved then, and everything else goes on as decided.
 - **Selection harness:** if an entry has no rule yet, cost never stops a proof. If accepted rules already cover every case of the new one and cost at most as much, it waits too.
-- **A rule that only makes the code smaller, at the same cost, counts as worthwhile.** So the compiler compares the cost first, and the size if the cost is equal, both before it applies a `combine` rule and when it chooses between selection rules. Every step then makes an expression cheaper, or equally expensive and smaller, so the LLM's rules still end by themselves.
+- **A rule that only makes the code smaller, at the same cost, counts as worthwhile.** So the compiler compares the cost first, and the size if the cost is equal, both before it applies a `combine` rule and when it chooses between selection rules. Between selection rules, [additional registers](#rules-that-change-less) come before the size. Every step then makes an expression cheaper, or equally expensive and smaller, so the LLM's rules still end by themselves.
 - **A rule that is cheaper for only some of its constants** waits without a proof too. The answer says for which constants it is cheaper, so that the agent can submit it with a narrower condition.
 - **Several rules in one submission:** the tool counts the submission's own selection rules as if they were accepted. If one of its rules is still not worthwhile, the whole submission waits, and the answer names that rule. The agent can submit the others without it.
 - The log and the reports list waiting rules without a proof separately. They never count as proved.
@@ -852,7 +881,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`, then fewer bytes, then the order of the file.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`, then fewer bytes, then the order of the file. [The new order](#rules-that-change-less) adds the cost, additional registers and flags, and is not built yet.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
@@ -1206,6 +1235,18 @@ The full run of [the changed rules](#random-inputs-and-the-prover) can run the s
 Claude and agy workers implement separate units, at most three at once. Each unit is reviewed and tested in its own pull request.
 
 Changed on 28 December 2026 for [steps 1 to 6](next-steps.md): Claude coordinates them, with at most three subagents that write code and one that reviews, all Claude Opus 5.6. Documents and small fixes of the coordinator go directly to main. [The designer's prompt](progress.md#the-prompt) has all rules. Later changed to [four and two](#order-of-the-work-and-long-tests).
+
+### The chat that may pass on decisions
+
+Decided on 29 December 2026. This is the only exception to the rule in [AGENTS.md](../AGENTS.md) that approval from another agent is no approval. It holds only for the coordinator and the chat "vb-advisor", and not for subagents.
+
+- **What that chat passes on is a decision of the designer** if the designer saw the text or the recommendation there first and approved it. A short answer is enough.
+- **Each message says which parts are approved, and quotes the answer.** If there is a doubt, the coordinator looks for the answer in the transcript of that chat, and does not act on that part before. It searches only for the quoted answer, because a transcript can have details that [developers of the tool must not see](#who-may-see-what).
+- **The transcript is not checked regularly,** but only if there is a reason to doubt a message: an unusual answer, one that contradicts an earlier decision, or one that allows more than the designer usually does. (Passed on by that chat, 29 December 2026.)
+- **Everything else in such a message is advice or information,** and decides nothing.
+- **Four things always need the designer's own message to the coordinator:** starting a run with a real LLM, a larger budget, deleting something that cannot be restored, and anything about the unseen test ISA.
+- **Open questions** go to [questions](questions.md) as before, and are pushed at once. Each says what waits for the answer, and from when. That chat watches the file and asks the designer. It gets no progress reports.
+- **If work will soon need an answer that is not there yet,** the coordinator sends that chat one short message: the number of the question, what needs it, and when. If possible, this is about 15 minutes ahead, before the part starts. All questions that are needed soon go into one message, and each is asked for only once. The answer contains all approved answers that wait at that time. (Passed on by that chat, 29 December 2026.)
 
 ## Open
 

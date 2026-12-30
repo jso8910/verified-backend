@@ -172,6 +172,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 
 ## 5. Known gaps today
 
+- **The prover can prove a wrong rule** (found by a review on 29 December 2026, not corrected yet). It needs three things together: the pattern reads a fixed register that the rule writes, such as `sp`, one instruction changes a value in place and puts it there (`rd=$t -> sp`), and this instruction does something else if two of its registers are the same than if only their values are. The example uses a toy ISA that was changed for it. No hand-written rule has this form.
 - **Proved rules can give wrong programs in five cases,** which [two reviews found](decisions.md#mistakes-found-by-a-review-of-main) by reading the code. They are not corrected yet, and no test shows them yet. None of our hand-written rules is known to do this.
   - a branch rule with `pool(...)`
   - two branch rules with several comparisons that wrongly count as opposites
