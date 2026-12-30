@@ -606,6 +606,45 @@ fn check_ignored(tools: &Tools) {
             assert_eq!(both, unrolled, "{hint}");
         }
     }
+    // Hints that LLVM hands on: at a loop that has two entries until its function is
+    // inlined, and at one that LLVM splits. The third hint would only change how a
+    // sum is rounded, without any error.
+    let code = "#define P(x) _Pragma(#x)\n#define LOOP(x) P(clang loop x)\n\
+                static float two(const float *x, int n, int c) {\n\
+                int i = 0;\n  float s = 0;\n  if (c)\n    goto in;\n\
+                LOOP(OTHER HINT)\n  for (; i < n; i++) {\n  in:\n    s += x[i];\n  }\n\
+                return s;\n}\n\
+                float one(const float *x, int n) { return two(x, n, 0); }\n\
+                void split(int *restrict a, int *restrict b, int *restrict c,\n\
+                int *restrict d, int n) {\n\
+                LOOP(distribute(enable) HINT)\n  for (int i = 0; i < n; i++) {\n\
+                a[i + 1] = a[i] + b[i];\n    c[i] = d[i] * b[i];\n  }\n}\n\
+                float sum(int *restrict a, int *restrict b, float *restrict x, int n) {\n\
+                float s = 0;\n  LOOP(distribute(enable) HINT)\n\
+                for (int i = 0; i < n; i++) {\n    a[i + 1] = a[i] + b[i];\n\
+                s += x[i];\n  }\n  return s;\n}\n";
+    let handed_on = tools.write("handed-on.c", code);
+    for level in ["-O1", "-O2", "-Os"] {
+        let assembly = |hint: &str| {
+            // Without unrolling, the plain program has a hint at each loop too.
+            let hint = format!("-DHINT={hint}");
+            let options = [level, "-DOTHER=unroll(disable)", &hint, "-S", "-o", "-"];
+            let run = tools.clang(&options, &handed_on);
+            assert!(run.success, "{level} {hint}: {}", run.errors);
+            run
+        };
+        let plain = assembly("").output;
+        for hint in [
+            "vectorize_width(4)",
+            "vectorize(assume_safety)",
+            "vectorize(enable) vectorize_width(1) interleave_count(4)",
+        ] {
+            let run = assembly(hint);
+            assert_eq!(run.output, plain, "{level} {hint} changes the code");
+            let says_so = run.errors.contains("warning: loop not vectorized");
+            assert!(says_so, "{hint}: {}", run.errors);
+        }
+    }
     // LLVM counts the instructions by their names for this.
     let record = format!(
         "-foptimization-record-file={}",

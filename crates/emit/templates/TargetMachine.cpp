@@ -17,8 +17,10 @@
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/IR/Constants.h"
 #include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/PassRegistry.h"
@@ -55,10 +57,53 @@ using namespace llvm;
 
 namespace {
 
+/// Copies a list of hints for a loop to To, without those that ask for vectors, and
+/// says there that LLVM must make none. List is the loop's own, one inside it, or
+/// null.
+void copyScalarHints(LLVMContext &Context, const MDNode *List,
+                     SmallVectorImpl<Metadata *> &To) {
+  static constexpr StringLiteral ForVectors[] = {
+      "llvm.loop.vectorize.", "llvm.loop.interleave.",
+      "llvm.loop.isvectorized", "llvm.loop.parallel_accesses"};
+  // The lists inside repeat hints of the loop.
+  auto Add = [&To](Metadata *Hint) {
+    if (!is_contained(To, Hint))
+      To.push_back(Hint);
+  };
+  for (unsigned I = 1, E = List ? List->getNumOperands() : 0; I < E; ++I) {
+    auto *Hint = dyn_cast<MDNode>(List->getOperand(I));
+    auto *Name = Hint && Hint->getNumOperands() != 0
+                     ? dyn_cast_or_null<MDString>(Hint->getOperand(0))
+                     : nullptr;
+    StringRef Text = Name ? Name->getString() : "";
+    if (Text == "llvm.loop.vectorize.followup_all") {
+      // Here, Clang puts the other hints of a loop that shall have vectors.
+      copyScalarHints(Context, Hint, To);
+    } else if (Text.starts_with("llvm.loop.distribute.followup_")) {
+      // LLVM can split a loop just before it makes vectors. The new loops get only
+      // these hints.
+      SmallVector<Metadata *, 4> New = {Name};
+      copyScalarHints(Context, Hint, New);
+      Add(MDNode::get(Context, New));
+    } else if (none_of(ForVectors, [Text](StringRef Prefix) {
+                 return Text.starts_with(Prefix);
+               })) {
+      Add(List->getOperand(I));
+    }
+  }
+  auto *No = ConstantInt::get(Type::getInt32Ty(Context), 0);
+  Add(MDNode::get(Context,
+                  {MDString::get(Context, "llvm.loop.vectorize.enable"),
+                   ConstantAsMetadata::get(No)}));
+}
+
 /// Marks every loop as one that LLVM must not turn into vectors or interleave, also
 /// if the user asks for it. No rule calculates with vectors, and such a loop could
-/// also round a sum differently. It runs before LLVM's optimizer, so that a hint has
-/// no other effect either.
+/// also round a sum differently.
+///
+/// It runs before LLVM's optimizer, so that a hint has no other effect either, and
+/// again before LLVM makes vectors: a loop with two entries, which `goto` can make,
+/// is no loop for LLVM until inlining or another pass removes one of them.
 struct @ID@KeepLoopsScalarPass : PassInfoMixin<@ID@KeepLoopsScalarPass> {
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &FAM) {
     OptimizationRemarkEmitter ORE(&F);
@@ -69,14 +114,12 @@ struct @ID@KeepLoopsScalarPass : PassInfoMixin<@ID@KeepLoopsScalarPass> {
                      "transform-warning", "FailedRequestedVectorization",
                      L->getStartLoc(), L->getHeader())
                  << "loop not vectorized: vectors are not supported");
-      // With such a hint, Clang puts the other hints of the loop in a list for the
-      // loop with vectors.
-      if (std::optional<MDNode *> Others = makeFollowupLoopID(
-              L->getLoopID(), {"llvm.loop.vectorize.followup_all"}))
-        L->setLoopID(*Others);
-      L->addIntLoopAttribute("llvm.loop.vectorize.enable", 0,
-                             {"llvm.loop.vectorize.", "llvm.loop.interleave.",
-                              "llvm.loop.isvectorized"});
+      // The first operand is the list itself, so that each loop has its own.
+      SmallVector<Metadata *, 4> Hints = {nullptr};
+      copyScalarHints(F.getContext(), L->getLoopID(), Hints);
+      MDNode *New = MDNode::getDistinct(F.getContext(), Hints);
+      New->replaceOperandWith(0, New);
+      L->setLoopID(New);
     }
     return PreservedAnalyses::all();
   }
@@ -227,12 +270,17 @@ public:
 } // namespace
 
 void @ID@TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
+  // Without optimization, LLVM makes no vectors.
   PB.registerPipelineStartEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel Level) {
-        // Without optimization, LLVM makes no vectors.
         if (Level != OptimizationLevel::O0)
           MPM.addPass(createModuleToFunctionPassAdaptor(
               @ID@KeepLoopsScalarPass()));
+      });
+  PB.registerVectorizerStartEPCallback(
+      [](FunctionPassManager &FPM, OptimizationLevel Level) {
+        if (Level != OptimizationLevel::O0)
+          FPM.addPass(@ID@KeepLoopsScalarPass());
       });
 }
 
