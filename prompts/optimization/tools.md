@@ -26,7 +26,7 @@ The left side of a rule, with `_` for any value and `#_` for any constant, such 
 
 ### list_rules
 
-Shows the accepted rules of your area, with their numbers and costs, such as `5 (8 bytes)`: 5 cycles, and the size. For a `combine` rule, these are the costs of its pattern and of its replacement with the rules that are accepted now. The compiler uses all accepted rules.
+Shows the accepted rules of your area, with their numbers and costs, such as `5 (8 bytes)`: 5 cycles, and the size. For a `combine` rule, these are the costs of its pattern and of its replacement with the rules that are accepted now. If they are `not calculated yet`, call this again later, and it goes on with them. The compiler uses all accepted rules.
 
 ### list_rules.pattern
 
@@ -38,7 +38,7 @@ Also show the accepted rules outside of your area. Comments are only shown in ru
 
 ### list_rules.orchestrator
 
-Shows the accepted rules, with their numbers and costs, such as `5 (8 bytes)`: 5 cycles, and the size. For a `combine` rule, these are the costs of its pattern and of its replacement with the rules that are accepted now. The compiler uses all of them.
+Shows the accepted rules, with their numbers and costs, such as `5 (8 bytes)`: 5 cycles, and the size. For a `combine` rule, these are the costs of its pattern and of its replacement with the rules that are accepted now. If they are `not calculated yet`, call this again later, and it goes on with them. The compiler uses all of them.
 
 ### submit_change
 

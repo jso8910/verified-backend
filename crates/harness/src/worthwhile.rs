@@ -1,7 +1,11 @@
 //! Whether a `combine` rule makes expressions cheaper with a set of selection rules, so that it
 //! is worth a proof. **Nothing here says that a rule is right.** The numbers come from
 //! `Compiler::compare_sides`, and only `Cost::is_cheaper_step` compares them.
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    time::{Duration, Instant},
+};
 
 use model::TargetModel;
 use rules::{
@@ -301,9 +305,83 @@ pub fn costs_of_sides(model: &TargetModel, selection: &RuleSet, combine: &Rule) 
     (!all.is_empty()).then(|| self::sides(&all))
 }
 
+/// The costs of the accepted `combine` rules for one version of the accepted rules, as far as
+/// somebody has calculated them.
+#[derive(Clone, Default)]
+pub struct Known {
+    version: Option<u64>,
+    /// By the number and the name of the rule, because one change can add several.
+    costs: BTreeMap<(u64, String), String>,
+}
+
+impl Known {
+    pub fn of(&self, version: u64, number: u64, name: &str) -> Option<&String> {
+        let costs = self.costs.get(&(number, name.into()));
+        costs.filter(|_| self.version == Some(version))
+    }
+}
+
+/// Calculates them one after the other, for whoever looks at them.
+#[derive(Default)]
+pub struct ShownCosts {
+    /// Only locked to take the next rule or to store a result.
+    known: Mutex<Known>,
+    /// Whoever holds this calculates. It is free again after each error and panic.
+    turn: Mutex<()>,
+}
+
+impl ShownCosts {
+    /// Everything that is known now. If nobody else calculates, this first goes on with what is
+    /// missing, until `most` has passed: at least one rule, and it never stops within one.
+    /// `rules` gives the version of the accepted rules now, and their `combine` rules by number
+    /// and name.
+    pub fn look<R>(
+        &self,
+        most: Duration,
+        rules: impl Fn() -> Result<(u64, BTreeMap<(u64, String), R>), String>,
+        costs: impl Fn(&R) -> String,
+    ) -> Result<Known, String> {
+        let _turn = match self.turn.try_lock() {
+            Ok(turn) => turn,
+            Err(TryLockError::Poisoned(turn)) => turn.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(self.known().clone()),
+        };
+        let start = Instant::now();
+        loop {
+            let (version, all) = rules()?;
+            let next = {
+                let mut known = self.known();
+                if known.version != Some(version) {
+                    *known = Known {
+                        version: Some(version),
+                        costs: BTreeMap::new(),
+                    };
+                }
+                all.iter().find(|(id, _)| !known.costs.contains_key(*id))
+            };
+            let Some((id, rule)) = next else {
+                break;
+            };
+            let costs = costs(rule);
+            // Otherwise it is about rules that are not the accepted ones any more.
+            if rules()?.0 == version {
+                self.known().costs.insert(id.clone(), costs);
+            }
+            if start.elapsed() >= most {
+                break;
+            }
+        }
+        Ok(self.known().clone())
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{cell::Cell, panic, time::Duration};
 
     use super::*;
     use crate::common::{model, model_within};
@@ -437,6 +515,73 @@ mod tests {
         assert!(cheaper.contains("Pattern: 2 cycles and 8 bytes"), "{costs}");
         let far = "combine far\n(mul $a 0x40000000)\n(add $a $a)\n";
         assert_eq!(shown(&[ADDITION, QUARTER].concat(), far), None);
+    }
+
+    /// Two rules of the same change.
+    fn two_rules() -> BTreeMap<(u64, String), &'static str> {
+        ["a", "b"].map(|name| ((1, name.into()), name)).into()
+    }
+
+    fn names(known: &Known, version: u64) -> Vec<&'static str> {
+        let is_known = |name: &&str| known.of(version, 1, name).is_some();
+        ["a", "b"].into_iter().filter(is_known).collect()
+    }
+
+    /// One answer does not have to calculate everything, and nobody waits for another one.
+    #[test]
+    fn a_later_look_goes_on_with_the_costs() {
+        let shown = ShownCosts::default();
+        let rules = || Ok((7, two_rules()));
+        let meanwhile = Cell::new(vec![]);
+        let look = || {
+            let costs = |rule: &&str| {
+                // If this waited for the first one, the test would never end.
+                let never = |_: &&str| panic!("two calculate at the same time");
+                let second = shown.look(Duration::MAX, rules, never).unwrap();
+                meanwhile.set(names(&second, 7));
+                rule.to_string()
+            };
+            shown.look(Duration::ZERO, rules, costs).unwrap()
+        };
+        assert_eq!(names(&look(), 7), ["a"]);
+        assert_eq!(meanwhile.take(), [""; 0]);
+        let known = look();
+        assert_eq!(names(&known, 7), ["a", "b"]);
+        assert_eq!(meanwhile.take(), ["a"]);
+        assert_eq!(known.of(7, 1, "b").unwrap(), "b");
+        assert_eq!(names(&known, 8), [""; 0], "for other accepted rules");
+    }
+
+    #[test]
+    fn costs_for_rules_that_have_changed_are_not_stored() {
+        let shown = ShownCosts::default();
+        let version = Cell::new(1);
+        let rules = || Ok((version.get(), two_rules()));
+        let costs = |rule: &&str| {
+            version.set(2);
+            rule.to_string()
+        };
+        let known = shown.look(Duration::ZERO, rules, costs).unwrap();
+        assert_eq!(names(&known, 1), [""; 0]);
+        assert_eq!(names(&known, 2), [""; 0]);
+        let known = shown.look(Duration::MAX, rules, costs).unwrap();
+        assert_eq!(names(&known, 2), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_look_goes_on_after_a_failure() {
+        let shown = ShownCosts::default();
+        let rules = || Ok((1, two_rules()));
+        let look = |costs: fn(&&str) -> String| shown.look(Duration::MAX, rules, costs).unwrap();
+        let fails = panic::AssertUnwindSafe(|| look(|_| panic!("a mistake")));
+        assert!(panic::catch_unwind(fails).is_err());
+        let error = shown.look(
+            Duration::MAX,
+            || Err("no state".into()),
+            |_: &&str| "".into(),
+        );
+        assert_eq!(error.err().unwrap(), "no state");
+        assert_eq!(names(&look(|rule| rule.to_string()), 1), ["a", "b"]);
     }
 
     /// Neither cheaper nor not cheaper, whichever side has no answer.

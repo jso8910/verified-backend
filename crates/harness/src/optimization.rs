@@ -30,7 +30,7 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
-    costs::UNKNOWN,
+    costs::{NOT_YET, UNKNOWN},
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
     },
@@ -60,13 +60,19 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
-    worthwhile::{ComparedSides, Costs, compare, costs_of_sides, is_combine, is_rewrite},
+    worthwhile::{
+        ComparedSides, Costs, Known, ShownCosts, compare, costs_of_sides, is_combine, is_rewrite,
+    },
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
 
 /// How long to wait before the next look whether LLVM is built.
 const MEASURE_AGAIN: Duration = Duration::from_millis(500);
+
+/// How long one answer of `list_rules` calculates the costs of `combine` rules. One comparison
+/// that has started is not stopped.
+const COSTS_IN_A_LIST: Duration = Duration::from_secs(10);
 
 /// An optimization of the rules of one run.
 pub type Optimization<'m> = Shared<'m, Improvement<'m>>;
@@ -105,8 +111,8 @@ pub struct Improvement<'m> {
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
     outside: Mutex<leading::Outside>,
-    /// The costs of the accepted `combine` rules, and for which version of the rules.
-    sides: Mutex<(Option<u64>, Arc<BTreeMap<u64, String>>)>,
+    /// The costs of the accepted `combine` rules, for `list_rules`.
+    sides: ShownCosts,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -1953,22 +1959,25 @@ impl<'m> Optimization<'m> {
         }))
     }
 
-    /// What both sides of each accepted `combine` rule cost with the accepted rules, by its
-    /// number. Calculated once for each version of the rules. Whoever asks meanwhile waits.
-    fn costs_of_combining(&self) -> Result<Arc<BTreeMap<u64, String>>, String> {
-        let known = self.harness.sides.lock();
-        let mut known = known.unwrap_or_else(PoisonError::into_inner);
-        let rules = self.state()?.rules.clone();
-        if known.0 != Some(rules.version()) {
-            let selection = set_of(&selection(&rules.marked()));
+    /// What both sides of the accepted `combine` rules cost with the accepted rules, as far as
+    /// it is known.
+    fn costs_of_combining(&self) -> Result<Known, String> {
+        let rules = || {
+            let rules = Arc::new(self.state()?.rules.clone());
             let combining = rules.views().filter(|view| is_combine(view.rule));
-            let costs = combining.map(|View { rule, number, .. }| {
-                let costs = costs_of_sides(self.model, &selection, rule);
-                (number, costs.unwrap_or_else(|| UNKNOWN.into()))
+            let combining = combining.map(|View { rule, number, .. }| {
+                let id = (number, rule.name.clone());
+                (id, (Arc::clone(&rules), rule.clone()))
             });
-            *known = (Some(rules.version()), Arc::new(costs.collect()));
-        }
-        Ok(Arc::clone(&known.1))
+            Ok((rules.version(), combining.collect()))
+        };
+        self.harness
+            .sides
+            .look(COSTS_IN_A_LIST, rules, |(rules, rule)| {
+                let selection = set_of(&selection(&rules.marked()));
+                let costs = costs_of_sides(self.model, &selection, rule);
+                costs.unwrap_or_else(|| UNKNOWN.into())
+            })
     }
 
     /// For the orchestrator or for this agent, which can also want those of others.
@@ -2006,8 +2015,9 @@ impl<'m> Optimization<'m> {
             let cost = self.catalog.costs.of_rule(view.rule);
             let cost = cost.or_else(|| {
                 // Another rule can have been accepted a moment ago.
-                let known = sides.get(&view.number).cloned();
-                is_combine(view.rule).then(|| known.unwrap_or_else(|| UNKNOWN.into()))
+                let known = sides.of(state.rules.version(), view.number, &view.rule.name);
+                let known = known.cloned();
+                is_combine(view.rule).then(|| known.unwrap_or_else(|| NOT_YET.into()))
             });
             let mut rule = current(view);
             if !is_author {
