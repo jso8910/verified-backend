@@ -20,7 +20,9 @@
 //! real LLM. It first searches like `vb run search`, except with
 //! `--without-search`. It prints the report. The name of this command is only a proposal.
 //! `vb run search <isa> <run> [--continue] [--seconds <limit>]` starts or continues a run with
-//! only the search, without an LLM. It ends the run, and prints and saves its report.
+//! only the search, without an LLM. It ends the run, and prints and saves its report. If the
+//! search finds very many rules for larger patterns, the run waits until `--larger-rules`
+//! says what to do with them.
 //! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the

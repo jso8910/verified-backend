@@ -27,10 +27,10 @@ use rules::{
     operation::Operation,
     work_list::{Search, SearchState, State as EntryState, WorkList},
 };
-use search::{Found, Progress as Saying, try_in_parallel};
+use search::{Found, Limits, Progress as Saying, try_in_parallel};
 use source_hash::Hash;
 
-use super::{Run, State, Step};
+use super::{LargerRules, Run, State, Step};
 use crate::{
     log::{
         Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
@@ -99,13 +99,13 @@ impl Usable {
         })
     }
 
-    /// The saved result, if it is of this version and this limit. A damaged file is no
+    /// The saved result, if it is of this version and these limits, in seconds. A damaged file is no
     /// error, because the search can run again.
     fn read(
         model: &TargetModel,
         list: &WorkList,
         path: &Path,
-        limit_seconds: u64,
+        limits: (u64, u64),
     ) -> Result<Option<Self>, String> {
         let bytes = match fs::read(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -113,7 +113,7 @@ impl Usable {
         };
         let found = Found::read(&String::from_utf8_lossy(&bytes), &model.machine.name);
         let found = found.ok().flatten();
-        let found = found.filter(|found| found.limit_seconds == limit_seconds);
+        let found = found.filter(|f| (f.limit_seconds, f.pattern_limit_seconds) == limits);
         Ok(found.and_then(|found| Self::new(model, list, found, &bytes).ok()))
     }
 }
@@ -163,9 +163,28 @@ impl<'m> Run<'m> {
             self.is_early(&state)?;
             Arc::clone(&state.list)
         };
-        let (line, usable) = self.found(&list, limit)?;
+        let limits = Limits {
+            candidate: limit,
+            pattern: self.settings.pattern_limit,
+        };
+        let (line, usable) = self.found(&list, limits)?;
         let start = Instant::now();
-        let texts: Vec<_> = usable.found.rules().collect();
+        let mut texts: Vec<_> = usable.found.rules().collect();
+        let larger = texts.len() - usable.found.rules_for_operations().count();
+        let larger_left_out = match self.settings.larger_rules {
+            LargerRules::UpTo(most) if larger > most => {
+                return Err(format!(
+                    "the search has found {larger} rules for larger patterns, and more than \
+                     {most} are only taken if somebody chooses that. The run waits, and its \
+                     result is saved. Continue it with --larger-rules take or --larger-rules \
+                     leave-out"
+                ));
+            }
+            LargerRules::UpTo(_) | LargerRules::Take => 0,
+            LargerRules::LeaveOut => larger,
+        };
+        // They come last.
+        texts.truncate(texts.len() - larger_left_out);
         let proofs = Proofs {
             mark: |text: &str, limit| Marked::new(self.model, text, limit),
             prove,
@@ -188,6 +207,7 @@ impl<'m> Run<'m> {
         self.is_early(&state)?;
         let checked = SearchChecked {
             left_out,
+            larger_left_out,
             questions,
             proof_seconds: self.settings.proof_limit.as_secs_f64(),
             milliseconds: milliseconds(start.elapsed()),
@@ -241,16 +261,17 @@ impl<'m> Run<'m> {
 
     /// The result of the search, and the line of the log that says so. The search only runs
     /// if there is no saved result.
-    fn found(&self, list: &WorkList, limit: Duration) -> Result<(u64, Usable), String> {
+    fn found(&self, list: &WorkList, limits: Limits) -> Result<(u64, Usable), String> {
         let model = self.model;
         let path = self.folder.join(FILE);
-        let saved = Usable::read(model, list, &path, limit.as_secs())?;
+        let seconds = (limits.candidate.as_secs(), limits.pattern.as_secs());
+        let saved = Usable::read(model, list, &path, seconds)?;
         let is_saved = saved.is_some();
         let start = Instant::now();
         let usable = match saved {
             Some(usable) => usable,
             None => {
-                let found = search::find(model, limit, &Saying::quiet());
+                let found = search::find(model, limits, &Saying::quiet());
                 let found = found.map_err(|error| self.not_found(error))?;
                 let text = found.save();
                 let usable = Usable::new(model, list, found, text.as_bytes())?;
@@ -418,7 +439,7 @@ impl<'m> Run<'m> {
         let all = searched.all();
         Ok(Some(SearchSummary {
             found: all.proved,
-            left_out: checked.left_out.len(),
+            left_out: checked.left_out.len() + checked.larger_left_out,
             undecided: all.undecided,
             covered: covered.map(|(name, _)| name.clone()).collect(),
         }))
@@ -432,8 +453,10 @@ impl<'m> Run<'m> {
         let progress = &state.history.search;
         if let Some((_, searched)) = progress.searched.as_ref().filter(|_| progress.is_done) {
             let path = self.folder.join(FILE);
-            let limit = searched.limit_seconds;
-            let usable = Usable::read(self.model, &state.list, &path, limit)?;
+            // An older log is of another version, so no saved result fits it.
+            let pattern = searched.pattern_limit_seconds.unwrap_or_default();
+            let limits = (searched.limit_seconds, pattern);
+            let usable = Usable::read(self.model, &state.list, &path, limits)?;
             let is_same = |usable: &Usable| searched.file.as_ref() == Some(&usable.hash);
             if let Some(usable) = usable.filter(is_same) {
                 let _ = self.searches.set(usable);
@@ -533,6 +556,7 @@ mod tests {
     use std::sync::Mutex;
 
     use rules::test::About;
+    use search::PATTERN_LIMIT;
 
     use super::*;
     use crate::{
@@ -551,12 +575,13 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(FILE);
         let list = WorkList::new(model, &RuleSet { rules: vec![] }).unwrap();
+        let limits = (LIMIT.as_secs(), PATTERN_LIMIT.as_secs());
         let is_usable = |text: &str| {
             write_file(&path, text).unwrap();
-            let read = Usable::read(model, &list, &path, LIMIT.as_secs()).unwrap();
+            let read = Usable::read(model, &list, &path, limits).unwrap();
             read.is_some()
         };
-        assert!(Usable::read(model, &list, &path, 60).unwrap().is_none());
+        assert!(Usable::read(model, &list, &path, limits).unwrap().is_none());
         let good = found(model, ADD);
         assert!(is_usable(&good.save()));
         assert!(!is_usable(&good.save()[..500]));
@@ -567,6 +592,7 @@ mod tests {
         };
         assert!(changed(&|_| {}));
         assert!(!changed(&|found| found.limit_seconds -= 1));
+        assert!(!changed(&|found| found.pattern_limit_seconds -= 1));
         assert!(!changed(&|found| found.isa = "toyflags".into()));
         assert!(!changed(&|found| found.versions.tool.push('0')));
         assert!(!changed(&|found| found.versions.z3.push('0')));

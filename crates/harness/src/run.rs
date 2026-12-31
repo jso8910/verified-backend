@@ -56,6 +56,17 @@ pub fn default_folder() -> Result<PathBuf, String> {
     Ok(home.join("Research/compiler/vb-runs"))
 }
 
+/// What a run does with the rules for larger patterns that its search finds. If there are
+/// very many, checking them together takes long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum LargerRules {
+    /// Takes them if there are at most this many. With more, the run stops after the search,
+    /// and waits until somebody continues it with one of the others.
+    UpTo(usize),
+    Take,
+    LeaveOut,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Settings {
     /// The time of the solver for each rule. It gets a default as soon as one is chosen
@@ -64,6 +75,9 @@ pub struct Settings {
     /// The time of the solver for the question whether a rule may move the stack pointer.
     /// Only tests change it.
     pub stack_pointer_limit: Duration,
+    /// The time of the solver for all proofs of one pattern together, in the search.
+    pub pattern_limit: Duration,
+    pub larger_rules: LargerRules,
     /// How many instructions `find_instructions` shows with their full meaning.
     pub full_matches: usize,
     /// How long all arguments of one call can be together, as JSON, with the name of the tool.
@@ -87,6 +101,8 @@ impl Settings {
         Self {
             proof_limit,
             stack_pointer_limit: STACK_POINTER_LIMIT,
+            pattern_limit: ::search::PATTERN_LIMIT,
+            larger_rules: LargerRules::UpTo(200),
             full_matches: 20,
             call_bytes: 128 << 10,
             shown_characters: 100_000,

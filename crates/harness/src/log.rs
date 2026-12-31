@@ -134,6 +134,10 @@ pub struct Searched {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
+    /// For the solver and all proofs of one pattern together. `None` in an old log: at that
+    /// time, there was no such limit.
+    #[serde(default)]
+    pub pattern_limit_seconds: Option<u64>,
     /// Of the patterns with one operation.
     #[serde(flatten)]
     pub operations: Counts,
@@ -170,6 +174,7 @@ impl Searched {
             file: Some(file.into()),
             versions: found.versions.clone(),
             limit_seconds: found.limit_seconds,
+            pattern_limit_seconds: Some(found.pattern_limit_seconds),
             operations: Counts::new(&found.compared),
             larger: Some(Counts::new(&found.larger)),
             milliseconds,
@@ -189,9 +194,17 @@ impl Searched {
     }
 }
 
+fn is_zero(number: &usize) -> bool {
+    *number == 0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchChecked {
     pub left_out: Vec<LeftOut>,
+    /// How many rules for larger patterns were not even tried, because whoever started or
+    /// continued the run chose that ([`crate::LargerRules::LeaveOut`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub larger_left_out: usize,
     #[serde(flatten)]
     pub questions: Questions,
     /// The limit for each proof.

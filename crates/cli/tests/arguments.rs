@@ -120,7 +120,7 @@ fn finds_operations_without_a_given_limit() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
     assert!(
-        text.contains("0 candidates were not decided, with 60 seconds for each."),
+        text.contains("0 candidates were not decided, with 60 seconds for each, and 600 for all"),
         "{text}"
     );
     assert!(text.contains("\n  (add $a $b)\n  ADD "), "{text}");

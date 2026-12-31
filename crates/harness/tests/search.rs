@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    Run, Settings,
+    LargerRules, Run, Settings,
     log::{Event, LeftOut, Line, SearchChecked, Searched, word},
 };
 use model::TargetModel;
@@ -466,7 +466,7 @@ fn a_run_with_only_the_search_ends_with_a_report() {
     let report = run.search_report().unwrap();
     for part in [
         "Only single instructions and sequences of two were tried",
-        "60 seconds for each candidate",
+        "60 seconds for each candidate of the search, 600 seconds for all proofs of one pattern",
         "4 were taken and 0 left out",
         "- `or` (required, open): no rule applies. Nothing that was tried fits",
         "Found, but left out: none",
@@ -528,7 +528,7 @@ fn the_report_says_what_was_not_tried() {
     for part in [
         "one operation: 4 found for",
         "4 were taken and 0 left out",
-        "- `or` (required, open): no rule applies. Not searched\n",
+        "- `or` (required, open): no rule applies. Not searched; the time was over for (or $a $b)\n",
         "- `shl` (required, open): no rule applies. Nothing that was compared fits, but not \
          everything was compared\n",
         "Not compared:\n- 3 sequences were not compared",
@@ -618,6 +618,73 @@ fn takes_larger_patterns_too() {
     drop(run);
     let run = resume(model, &folder);
     assert_eq!(names(&run), expected);
+}
+
+/// Q321. The run waits only if there are more than the limit, and nothing is lost then.
+#[test]
+fn very_many_larger_patterns_need_a_choice() {
+    let model = model("toymin");
+    let mut found = found(model, RULES);
+    let more = LBU.replace("select lbu", "select more");
+    found.larger = vec![
+        larger("(load8u (add $a #c))", LBU),
+        larger("(load8u (add $a #c))", &more),
+    ];
+    let with = |larger_rules| Settings {
+        larger_rules,
+        ..settings()
+    };
+    let all: Vec<_> = NAMES.into_iter().chain(["lbu", "more"]).collect();
+
+    let folder = folder("search-larger-few");
+    save(&folder, &found);
+    let run = Run::start(model, &folder, RUN, with(LargerRules::UpTo(2))).unwrap();
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run), all);
+    let report = run.search_report().unwrap();
+    assert!(!report.contains("whoever ran this chose"), "{report}");
+
+    for (choice, expected) in [
+        (LargerRules::Take, &all[..]),
+        (LargerRules::LeaveOut, &NAMES[..]),
+    ] {
+        let folder = common::folder("search-larger-many");
+        save(&folder, &found);
+        let few = || with(LargerRules::UpTo(1));
+        let run = Run::start(model, &folder, RUN, few()).unwrap();
+        let error = run.search(LIMIT).unwrap_err();
+        assert!(error.contains("found 2 rules for larger"), "{error}");
+        assert!(error.contains("more than 1 are only"), "{error}");
+        // Nobody can overlook it: it still waits when it continues without a choice.
+        drop(run);
+        let run = Run::resume(model, &folder, RUN, few()).unwrap();
+        assert_eq!(run.search(LIMIT).unwrap_err(), error);
+        assert_eq!(names(&run), Vec::<String>::new());
+        assert_eq!(run.search_summary().unwrap(), None);
+        drop(run);
+
+        let run = Run::resume(model, &folder, RUN, with(choice)).unwrap();
+        run.search(LIMIT).unwrap();
+        assert_eq!(names(&run), expected);
+        // The search did not run again.
+        assert_eq!(searched(&folder).len(), 1);
+        let left_out = all.len() - expected.len();
+        let checked = checked(&folder);
+        assert_eq!(
+            (checked.left_out.len(), checked.larger_left_out),
+            (0, left_out)
+        );
+        let summary = run.search_summary().unwrap().unwrap();
+        assert_eq!((summary.found, summary.left_out), (6, left_out));
+        let report = run.search_report().unwrap();
+        let line = "all 2 rules for larger patterns were left out, because whoever ran this chose";
+        assert_eq!(report.contains(line), left_out == 2, "{report}");
+        // It has the rules now, so nobody has to choose again.
+        drop(run);
+        let run = Run::resume(model, &folder, RUN, few()).unwrap();
+        run.search(LIMIT).unwrap();
+        assert_eq!(names(&run), expected);
+    }
 }
 
 /// The only real search here, so it takes longer than all others together. The larger
@@ -732,7 +799,8 @@ fn some_optional_entries_are_for_agents() {
     for pattern in ["(or $a $b)", "(rotl $a $b)", "(rotr $a #c)"] {
         undecided(pattern);
     }
-    result.not_searched = vec!["(abs $a)".into()];
+    // The second one is only one of two forms (Q326).
+    result.not_searched = vec!["(abs $a)".into(), "(divu $a #c)".into()];
     // This is no reason.
     result.not_compared = vec!["(bswap $a)".into()];
     save(&folder, &result);
@@ -740,7 +808,7 @@ fn some_optional_entries_are_for_agents() {
     assert_eq!(run.optional_for_agents().unwrap(), BTreeSet::new());
     assert_eq!(run.search_summary().unwrap(), None);
     run.search(LIMIT).unwrap();
-    let expected = ["`abs`", "`mul`", "`rotl`", "`rotr`"].map(str::to_owned);
+    let expected = ["`abs`", "`divu`", "`mul`", "`rotl`", "`rotr`"].map(str::to_owned);
     assert_eq!(run.optional_for_agents().unwrap(), expected.clone().into());
     let summary = run.search_summary().unwrap().unwrap();
     assert_eq!(
@@ -752,6 +820,11 @@ fn some_optional_entries_are_for_agents() {
     let mut covered = BTreeSet::from(NAMES.map(|name| format!("`{name}`")));
     covered.extend(in_frame);
     assert_eq!(summary.covered, covered);
+    let report = run.search_report().unwrap();
+    assert!(
+        report.contains("; the time was over for (divu $a #c)\n"),
+        "{report}"
+    );
     // What agents get to know about it has neither the time nor the reason.
     run.assign("a", &expected).unwrap();
     let mut seen = vec![];

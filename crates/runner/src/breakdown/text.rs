@@ -354,9 +354,13 @@ impl<'a> Text<'a> {
             self.quote(*line, &versions.z3)
         ));
         let time = searched.milliseconds.map_or("not known".into(), seconds);
+        let for_a_pattern = searched.pattern_limit_seconds;
+        let for_a_pattern =
+            for_a_pattern.map(|limit| format!(", and {limit} for all proofs of one pattern"));
         self.say(&format!(
-            "- Time: {time}, with a limit of {} seconds for each candidate",
-            searched.limit_seconds
+            "- Time: {time}, with a limit of {} seconds for each candidate{}",
+            searched.limit_seconds,
+            for_a_pattern.unwrap_or_default()
         ));
         let Some((line, checked)) = search.checked.last() else {
             return self.say("- Its rules were not checked before the log ended");
@@ -371,6 +375,12 @@ impl<'a> Text<'a> {
             "- Rules that it found and left out: {}",
             checked.left_out.len()
         ));
+        if checked.larger_left_out > 0 {
+            self.say(&format!(
+                "- Rules for larger patterns that whoever ran it chose to leave out: {}",
+                checked.larger_left_out
+            ));
+        }
         for left_out in &checked.left_out {
             let rule = self.quote(*line, &left_out.rule);
             let reason = self.quote(*line, &left_out.reason);

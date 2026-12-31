@@ -28,4 +28,4 @@ pub mod tools;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use proved::{Change, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{Run, SearchSummary, Settings, default_folder, log_of};
+pub use run::{LargerRules, Run, SearchSummary, Settings, default_folder, log_of};

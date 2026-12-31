@@ -20,15 +20,12 @@ use crate::{
     candidates,
     constant::single_constants,
     judge::{Group, Judged, judge, judge_and_say},
+    limits::Limits,
     pairs::{Pairs, pairs},
     pattern::{Pattern, patterns},
     progress::{Decisions, Progress},
     reading::{Read, read},
 };
-
-/// How long the solver may take for one candidate, if nobody says otherwise. With it,
-/// everything was decided on all eight ISAs, also on a very busy computer.
-pub const LIMIT: Duration = Duration::from_secs(60);
 
 /// How long the search may look for sequences for all patterns of one shape. If the time
 /// is over, the result names these patterns as not searched.
@@ -45,6 +42,8 @@ pub struct Found {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
+    /// For the solver and all proofs of one pattern together.
+    pub pattern_limit_seconds: u64,
     pub compared: Vec<Compared>,
     /// Instructions that no sequence was tried with, because they cannot run here,
     /// with the reason.
@@ -143,26 +142,31 @@ pub struct Works {
 }
 
 /// Compares every instruction and every sequence of two with every operation of the
-/// catalogue, and proves the matches. `limit` is for the solver and one candidate.
+/// catalogue, and proves the matches.
 /// Uses all processors.
 ///
 /// An error means that a question about the target has no answer, or that the prover or
 /// the random tester has a mistake.
-pub fn find(model: &TargetModel, limit: Duration, progress: &Progress) -> Result<Found, String> {
-    let (mut found, _) = find_and_measure(model, &patterns(), 2, limit, progress)?;
+pub fn find(
+    model: &TargetModel,
+    limits: impl Into<Limits>,
+    progress: &Progress,
+) -> Result<Found, String> {
+    let limits = limits.into();
+    let (mut found, _) = find_and_measure(model, &patterns(), 2, limits, progress)?;
     progress.say("larger patterns: begin");
-    (found.larger, found.unread) = find_larger(model, limit)?;
+    (found.larger, found.unread) = find_larger(model, limits)?;
     progress.say("larger patterns: end");
     Ok(found)
 }
 
 /// Reads what each instruction does as a pattern with several operations, and proves
 /// the rules. Also gives the instructions for which this does not work, with the reason.
-/// `limit` is for the solver and one candidate.
 pub fn find_larger(
     model: &TargetModel,
-    limit: Duration,
+    limits: impl Into<Limits>,
 ) -> Result<(Vec<Compared>, Vec<Unread>), String> {
+    let limits = limits.into();
     let Read {
         patterns,
         with_cases,
@@ -179,7 +183,7 @@ pub fn find_larger(
         }
         patterns.retain(|rules| !rules.is_empty());
         let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
-        let judged = judge(model, &groups, limit, threads())?;
+        let judged = judge(model, &groups, limits, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
             // If one instruction is proved for a pattern, the complete patterns of the
             // others are only tried if they were wrong for this one. So a rule can be
@@ -272,9 +276,10 @@ pub fn find_and_measure(
     model: &TargetModel,
     patterns: &[Pattern],
     instructions: usize,
-    limit: Duration,
+    limits: impl Into<Limits>,
     progress: &Progress,
 ) -> Result<(Found, Works), String> {
+    let limits = limits.into();
     let threads = threads();
     let mut works = Works {
         patterns: vec![Work::default(); patterns.len()],
@@ -283,7 +288,7 @@ pub fn find_and_measure(
     let start = Instant::now();
     progress.say("candidates with one instruction: begin");
     let (mut candidates, _) = candidates(model, patterns)?;
-    let constants = single_constants(model, patterns, limit)?;
+    let constants = single_constants(model, patterns, limits.candidate)?;
     for (all, more) in candidates.iter_mut().zip(constants.candidates) {
         all.extend(more);
     }
@@ -299,11 +304,11 @@ pub fn find_and_measure(
     let end = |index: usize, judged: &Judged| {
         decisions.end(index, groups[index].candidates.len(), judged);
     };
-    let single = judge_and_say(model, &groups, limit, threads, &end)?;
+    let single = judge_and_say(model, &groups, limits, threads, &end)?;
 
     // Sequences that cost more than rules which cover everything are never better. With
     // the same cost, they can need fewer registers or bytes.
-    let limits = single.iter().map(|judged| {
+    let cost_limits = single.iter().map(|judged| {
         let costs = judged.proved.iter().map(|rule| rule.cost(model));
         let costs = costs.collect::<Result<Vec<_>, _>>()?;
         Ok(match costs.into_iter().max() {
@@ -312,9 +317,9 @@ pub fn find_and_measure(
             _ => u32::MAX,
         })
     });
-    let limits = limits.collect::<Result<Vec<_>, String>>()?;
+    let cost_limits = cost_limits.collect::<Result<Vec<_>, String>>()?;
     let start = Instant::now();
-    works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT, progress)?;
+    works.pairs = pairs(model, patterns, &cost_limits, SHAPE_LIMIT, progress)?;
     works.looking[1] = start.elapsed();
     let never_applied = works
         .pairs
@@ -326,13 +331,14 @@ pub fn find_and_measure(
     let both = candidates.zip(&single).map(|(candidates, single)| Group {
         proved: single.proved.clone(),
         candidates,
+        used: single.used,
     });
     let both: Vec<_> = both.collect();
     let decisions = Decisions::new(progress, 2, patterns, &works.pairs.looked);
     let end = |index: usize, judged: &Judged| {
         decisions.end(index, both[index].candidates.len(), judged);
     };
-    let mut judged = judge_and_say(model, &both, limit, threads, &end)?;
+    let mut judged = judge_and_say(model, &both, limits, threads, &end)?;
     let of_constants = constants.undecided;
     for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
         works.patterns[index] = Work {
@@ -353,7 +359,8 @@ pub fn find_and_measure(
     let found = Found {
         isa: model.machine.name.clone(),
         versions: Versions::current(),
-        limit_seconds: limit.as_secs(),
+        limit_seconds: limits.candidate.as_secs(),
+        pattern_limit_seconds: limits.pattern.as_secs(),
         compared: compared.collect(),
         cannot_run: works.pairs.left_out.iter().cloned().collect(),
         left_out: left_out.into_iter().collect(),
@@ -371,11 +378,17 @@ pub fn find_and_measure(
 impl Found {
     /// As if everything else had been compared, and no instruction did more than one
     /// operation. For tests.
-    pub fn complete(model: &TargetModel, limit: Duration, compared: Vec<Compared>) -> Self {
+    pub fn complete(
+        model: &TargetModel,
+        limits: impl Into<Limits>,
+        compared: Vec<Compared>,
+    ) -> Self {
+        let limits = limits.into();
         Self {
             isa: model.machine.name.clone(),
             versions: Versions::current(),
-            limit_seconds: limit.as_secs(),
+            limit_seconds: limits.candidate.as_secs(),
+            pattern_limit_seconds: limits.pattern.as_secs(),
             compared,
             cannot_run: vec![],
             left_out: vec![],
@@ -524,6 +537,14 @@ impl Found {
         lines
     }
 
+    /// The forms of a work list entry that were only compared with single instructions,
+    /// because the time was over. `served_by` is that of the entry.
+    pub fn not_searched_for(&self, served_by: &[String]) -> Vec<&str> {
+        let is_form = |p: &&String| served_by.contains(p) || is_other_form(served_by, p);
+        let forms = self.not_searched.iter().filter(is_form);
+        forms.map(String::as_str).collect()
+    }
+
     /// Says at each entry of a work list what one or two instructions can do for it. A
     /// sequence has the names of both with a `+`.
     pub fn add_to(&self, model: &TargetModel, list: &mut WorkList) -> Result<(), String> {
@@ -556,14 +577,8 @@ impl Found {
             let undecided = general.iter().flat_map(|c| &c.undecided);
             let undecided = instructions(&mut undecided.map(|u| u.rule.as_str()))?;
 
-            // Patterns of the same operation, with other operands.
-            let heads: Vec<_> = entry.served_by.iter().map(|p| head(p)).collect();
-            let special = self.compared.iter().filter(|compared| {
-                let head = head(&compared.pattern);
-                head.is_some()
-                    && heads.contains(&head)
-                    && !entry.served_by.contains(&compared.pattern)
-            });
+            let special = self.compared.iter();
+            let special = special.filter(|c| is_other_form(&entry.served_by, &c.pattern));
             let special: Vec<_> = special.collect();
             let with_numbers = special.iter().flat_map(|c| &c.proved);
             let mut with_numbers = instructions(&mut with_numbers.map(String::as_str))?;
@@ -571,8 +586,8 @@ impl Found {
             let special = special.iter().flat_map(|c| &c.undecided);
             let special = instructions(&mut special.map(|u| u.rule.as_str()))?;
 
-            let mut names = general.iter().map(|c| &c.pattern);
-            let is_searched = !names.any(|pattern| self.not_searched.contains(pattern));
+            // Time that is over never means that nothing fits, whichever form it was for.
+            let is_searched = self.not_searched_for(&entry.served_by).is_empty();
             let mut names = general.iter().map(|c| &c.pattern);
             let is_compared = self.cannot_run.is_empty()
                 && !names.any(|pattern| self.not_compared.contains(pattern));
@@ -599,6 +614,14 @@ fn proved(compared: &[Compared]) -> impl Iterator<Item = &str> {
     all.flat_map(|compared| compared.proved.iter().map(String::as_str))
 }
 
+/// Whether the pattern has the same operation as these, with other operands.
+fn is_other_form(served_by: &[String], pattern: &String) -> bool {
+    let operation = head(pattern);
+    operation.is_some()
+        && served_by.iter().any(|known| head(known) == operation)
+        && !served_by.contains(pattern)
+}
+
 /// The operations of a pattern with registers, without their operands. A pattern
 /// without a register has no version for any registers.
 fn head(pattern: &str) -> Option<&str> {
@@ -614,11 +637,12 @@ impl fmt::Display for Found {
         writeln!(
             f,
             "; What one or two instructions of {} can do. {} rules are proved. {} candidates were \
-             not decided, with {} seconds for each.",
+             not decided, with {} seconds for each, and {} for all proofs of one pattern.",
             self.isa,
             self.rules().count(),
             undecided().count(),
-            self.limit_seconds
+            self.limit_seconds,
+            self.pattern_limit_seconds
         )?;
         for gap in self.gaps() {
             writeln!(f, "; {gap}")?;
