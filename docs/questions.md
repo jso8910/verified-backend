@@ -592,7 +592,11 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(b)** The same, but only the newest version of each idea. This needs fewer tokens, but an older version may be the better one, and the tool does not say so.
 - **(c)** Only submissions that `accept` would take now. Ideas that need one more improvement are then lost.
 
-**Q468: What becomes of agents' questions if the orchestrator works no more?** Decided is that the working agents [finish, and the final report follows](decisions.md#details-of-the-optimization-harness) (Q389). As the tool is now, their questions stay open. Each `work_list` with `wait` then waits two minutes for an answer that cannot come.
+With (a) or (b), one sentence of the instructions for the orchestrator (`prompts/optimization/orchestrator.md` on the branch `orchestrator`, step 5) is no longer true. I propose to change it in the same step:
+- **Now:** "Its agents see the accepted rules, but no notes of earlier rounds, so that they look at the rules with fresh eyes."
+- **New:** "Its agents see the accepted rules, and ideas for their own area that were left over, with their notes. They see no other notes of earlier rounds, so that they look at the rules with fresh eyes."
+
+**Q468: What becomes of agents' questions if the orchestrator works no more?** Decided is that the working agents [finish, and the final report follows](decisions.md#details-of-the-optimization-harness) (Q389). As the tool is now, their questions stay open. Each `work_list` with `wait` then waits two minutes for an answer that cannot come. The same question comes up for ideas that an agent asks about with `ask_orchestrator`, and the answer here is meant for both.
 
 - **(a, recommended)** They stay open, and the report lists them. The agent gets one fixed sentence at once: "nobody can answer this question any more, so go on with other ideas". It says nothing about others.
 - **(b)** The tool answers each one with "outside of your area". This is simple, but not true, and it counts as a decision of the orchestrator.
