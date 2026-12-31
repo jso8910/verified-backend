@@ -5,7 +5,7 @@ use crate::names::Text;
 
 pub const LIST: &str = include_str!("../../../tests/benchmark.txt");
 
-const SUITES: [&str; 2] = ["Embench", "TACLeBench"];
+const SUITES: [&str; 3] = ["Embench", "TACLeBench", "Applications"];
 
 /// What most of the time of a group goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
             if !SUITES.contains(&suite) {
                 return error("unknown suite");
             }
-            // Both suites have a `statemate`.
+            // Two suites have a `statemate`.
             if !program_names.insert((suite, name)) {
                 return error("listed twice");
             }
@@ -141,8 +141,8 @@ pub fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
 fn the_list_is_right() {
     let groups = read(LIST).unwrap();
     let count = |suite| programs(suite).unwrap().len();
-    assert_eq!(SUITES.map(count), [19, 55]);
-    assert_eq!(groups.len(), 42);
+    assert_eq!(SUITES.map(count), [19, 55, 10]);
+    assert_eq!(groups.len(), 52);
 }
 
 /// Which program belongs to which group, and not the numbers of instructions.

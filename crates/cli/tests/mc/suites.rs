@@ -732,6 +732,8 @@ pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
         written, names,
         "a program in tests/applications has no entry"
     );
+    let names = APPLICATIONS.map(|application| application.name);
+    benchmark::check_programs("Applications", &names).unwrap();
     let programs = APPLICATIONS.map(|application| {
         let name = application.name;
         let root = repository("applications").join(application.repository);

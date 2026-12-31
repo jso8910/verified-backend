@@ -6,116 +6,116 @@
 # instructions belong to the floating-point library functions, and then the name.
 # Each program follows with its suite and three numbers of executed instructions: the
 # smallest, the largest and the geometric mean of all ISAs that it was measured on, at
-# -O2 and -Os. They were measured once, on 30 December 2026, to choose the hidden half,
+# -O2 and -Os. They were measured on 30 and 31 December 2026, to choose the hidden half,
 # and do not change with the compiler. The lists tests/*/left-out.txt say which ones
 # cannot work on some ISAs.
 
 integer: State machine from the same generator
-  Embench statemate 4254783 6227091 5371712
-  TACLeBench statemate 37448 63122 47896
+  Embench statemate 4061497 6693574 5201407
+  TACLeBench statemate 37448 63023 47891
 
 integer: Petri net
-  Embench nsichneu 2009077 3558711 2708628
+  Embench nsichneu 2008994 3558715 2709457
   TACLeBench petrinet 756 1232 958
 
 integer: AES
-  Embench nettle-aes 3916367 6159076 4248557
-  TACLeBench rijndael_enc 3458097 5824568 4023517
-  TACLeBench rijndael_dec 3588555 5936346 4146752
+  Embench nettle-aes 3916369 6159078 4248560
+  TACLeBench rijndael_enc 3458101 5824589 4130005
+  TACLeBench rijndael_dec 3588555 5936346 4247758
 
 integer: Cryptographic hashes
-  Embench md5sum 3278716 4944332 3729305
-  Embench nettle-sha256 4174310 8265708 5644850
-  TACLeBench md5 7736653 11537089 9842636
-  TACLeBench sha 1869204 2795943 2088111
+  Embench md5sum 2795649 4482503 3229238
+  Embench nettle-sha256 3607373 8269088 5336911
+  TACLeBench md5 7054146 11890573 8891365
+  TACLeBench sha 1733405 2672074 1931899
 
 integer: ADPCM sound
-  TACLeBench adpcm_enc 45731 5485200 1242606
-  TACLeBench adpcm_dec 43621 5404915 1208451
-  TACLeBench g723_enc 258399 1019973 597778
+  TACLeBench adpcm_enc 44315 5484714 1232577
+  TACLeBench adpcm_dec 42219 5405467 1198097
+  TACLeBench g723_enc 262477 1024432 603119
 
 integer: GSM sound
-  TACLeBench gsm_enc 2590021 99298176 22543335
-  TACLeBench gsm_dec 1615585 18381039 6742075
+  TACLeBench gsm_enc 2586621 99309909 22534183
+  TACLeBench gsm_dec 1508165 18282454 6540173
 
 integer: Huffman coding
-  Embench huffbench 3174664 4941271 3963390
-  TACLeBench huff_enc 524460 1070024 746182
-  TACLeBench huff_dec 100975 276019 174839
+  Embench huffbench 2888719 4589217 3621070
+  TACLeBench huff_enc 384117 1023959 631911
+  TACLeBench huff_dec 81186 320459 182727
 
 integer: Matrix multiplication
-  Embench matmult-int 1912418 57775359 16286184
-  TACLeBench matrix1 7618 53676 24118
+  Embench matmult-int 1362269 57258176 14622124
+  TACLeBench matrix1 6529 52809 22490
 
 floating point: Linear equations and matrix inversion
-  Embench ud 2689099 21592312 10062307
-  TACLeBench ludcmp 39519 976884 284540
-  TACLeBench minver 15559 463252 126576
+  Embench ud 2688893 21592407 10062064
+  TACLeBench ludcmp 39519 976739 284535
+  TACLeBench minver 14963 462679 124938
 
 integer: Sorting
-  Embench wikisort 3531884 12271652 7227968
-  Embench sglib-combined 3143159 7382528 4921471
+  Embench wikisort 1618764 6670316 3629186
+  Embench sglib-combined 3089018 7304354 4856590
   TACLeBench bsort 39313 82497 54256
   TACLeBench insertsort 966 1467 1184
   TACLeBench bitonic 8658 13041 10130
-  TACLeBench quicksort 4734772 15542835 9195435
+  TACLeBench quicksort 4734772 15547365 9195659
 
 floating point: The same mathematics library
-  TACLeBench cosf 288631 2356977 970640
-  TACLeBench cubic 10726588 178096338 57203057
-  TACLeBench isqrt 476387 784503 601786
+  TACLeBench cosf 288631 2357948 970695
+  TACLeBench cubic 10726588 178122135 57204101
+  TACLeBench isqrt 476387 784503 565518
 
 floating point: Degrees and radians
-  TACLeBench deg2rad 143468 5165618 1288059
-  TACLeBench rad2deg 146958 5049716 1277468
+  TACLeBench deg2rad 143468 5165799 1288065
+  TACLeBench rad2deg 146958 5050185 1277483
 
 floating point: Signal filters, and the transform that edn also has
-  Embench edn 3597722 121556904 28659275
-  TACLeBench fir2dim 23956 159588 72907
+  Embench edn 3594333 121553721 28647780
+  TACLeBench fir2dim 23362 160914 72520
   TACLeBench iir 2871 10339 5595
-  TACLeBench filterbank 34842243 230486857 104558476
-  TACLeBench lms 1974250 25191154 9007683
-  TACLeBench complex_updates 16531 103978 47949
+  TACLeBench filterbank 34791753 230439519 104478460
+  TACLeBench lms 1886997 25050916 8839490
+  TACLeBench complex_updates 16531 103927 47726
   TACLeBench jfdctint 2438 101272 21769
-  TACLeBench fmref 5456570 107456662 32781042
+  TACLeBench fmref 5464945 107484287 32801028
 
 integer: Small recursive functions
   TACLeBench fac 157 878 437
   TACLeBench recursion 2076 2520 2269
 
 integer: Parts of the same JPEG library
-  TACLeBench cjpeg_transupp 739070 2663172 1382644
-  TACLeBench cjpeg_wrbmp 45264 66045 52090
+  TACLeBench cjpeg_transupp 739070 2663172 1382647
+  TACLeBench cjpeg_wrbmp 42008 62988 48353
 
 integer: aha-mont64
-  Embench aha-mont64 6761861 46743743 19928309
+  Embench aha-mont64 6761864 46743272 19928300
 
 integer: crc32
-  Embench crc32 4557655 75653293 23725612
+  Embench crc32 4557657 75653295 23725618
 
 integer: depthconv
-  Embench depthconv 3108147 144259817 35073207
+  Embench depthconv 3108150 144259819 35073216
 
 integer: picojpeg
-  Embench picojpeg 3885692 19724868 9858276
+  Embench picojpeg 3885857 19714280 9857520
 
 integer: qrduino
-  Embench qrduino 3553461 12426214 7058891
+  Embench qrduino 3524793 12403602 7023600
 
 integer: slre
-  Embench slre 3892518 5338187 4588902
+  Embench slre 3892522 5338191 4583901
 
 integer: tarfind
-  Embench tarfind 2986853 36022579 12747109
+  Embench tarfind 2699451 35828612 12155392
 
 integer: xgboost
-  Embench xgboost 6921178 11422168 8232613
+  Embench xgboost 6909917 11492058 8257562
 
 integer: lift
   TACLeBench lift 337395 859964 547053
 
 integer: powerwindow
-  TACLeBench powerwindow 1369904 2131644 1705134
+  TACLeBench powerwindow 1362956 2132913 1692880
 
 integer: binarysearch
   TACLeBench binarysearch 454 19416 4185
@@ -130,34 +130,34 @@ floating point: fft
   TACLeBench fft 694663 26110850 5128254
 
 floating point: pm
-  TACLeBench pm 113503397 946312924 388478290
+  TACLeBench pm 113493420 946585695 388478732
 
 integer: prime
   TACLeBench prime 158 7210 2297
 
 floating point: st
-  TACLeBench st 1909305 12394785 5473495
+  TACLeBench st 1909305 12399639 5473763
 
 integer: ammunition
-  TACLeBench ammunition 296563629 1106387644 589445982
+  TACLeBench ammunition 296562701 1136966117 600551040
 
 integer: anagram
-  TACLeBench anagram 1895855 2649315 2262895
+  TACLeBench anagram 1922170 2786749 2365179
 
 floating point: audiobeam
-  TACLeBench audiobeam 3233230 27365793 11154483
+  TACLeBench audiobeam 3230920 27376357 11151952
 
 integer: dijkstra
   TACLeBench dijkstra 19924014 35697503 28292093
 
 integer: h264_dec
-  TACLeBench h264_dec 138993 793403 395337
+  TACLeBench h264_dec 138993 793274 395328
 
 integer: mpeg2
-  TACLeBench mpeg2 175521266 318996652 222174352
+  TACLeBench mpeg2 175521266 318912172 222166998
 
 integer: ndes
-  TACLeBench ndes 41386 150594 82919
+  TACLeBench ndes 39738 148754 80370
 
 integer: cover
   TACLeBench cover 30 38 33
@@ -167,3 +167,33 @@ integer: duff
 
 integer: test3
   TACLeBench test3 78082270 254658554 112740532
+
+integer: cmsis-dsp
+  Applications cmsis-dsp 4447120 179850907 43033631
+
+integer: cmsis-nn
+  Applications cmsis-nn 6085508 182150431 46368779
+
+integer: heatshrink
+  Applications heatshrink 2405078 5136456 3569002
+
+integer: jsmn
+  Applications jsmn 886792 1617217 1239873
+
+integer: libcanard
+  Applications libcanard 3120086 5306343 3980089
+
+integer: littlefs
+  Applications littlefs 8486516 17529896 12716755
+
+integer: lwip
+  Applications lwip 8741973 12229243 10104952
+
+integer: micro-ecc
+  Applications micro-ecc 3650138 171711089 40667560
+
+integer: monocypher
+  Applications monocypher 4522768 171092444 41716568
+
+integer: printf
+  Applications printf 1328998 3122997 2070141

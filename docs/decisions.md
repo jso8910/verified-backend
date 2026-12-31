@@ -1627,7 +1627,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
 
 ### More programs for the benchmark
 
-Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
+Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Built: all ten programs, the memory functions that copy words, and leaving out unused functions. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
 
 **Ten programs join, each as a group of its own, in five pairs.** The number of repetitions gives both programs of a pair about the same length, so that they become neighbours, and one is visible and one hidden. The pairs 1, 2 and 4 come first.
 
@@ -1640,9 +1640,9 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **micro-ecc signs once with P-192** (30 December 2026, Q343, passed on by vb-advisor). The result is compared with the official example of RFC 6979. P-256 would be above 200 million instructions on the slowest ISAs. If the measured number for P-192 is above that on any ISA, the designer is asked again. About 171 million are calculated, not measured. Not built.
+- **micro-ecc signs once with P-192** (30 December 2026, Q343, passed on by vb-advisor). The result is compared with the official example of RFC 6979. P-256 would be above 200 million instructions on the slowest ISAs. If the measured number for P-192 is above that on any ISA, the designer is asked again. Built. The highest measured number is 171.7 million, on toyshort at `-Os`.
 - **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
-- **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
+- **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Built. Before that, they copied single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
 - **The linker leaves out functions that a program never calls** (`--gc-sections`), for all programs of the benchmark (30 December 2026, Q312, passed on by vb-advisor). So the size counts only code that can be used, as in usual embedded projects. Sizes measured before cannot be compared with those after it. Built. It comes before the lengths are measured for the last time.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 

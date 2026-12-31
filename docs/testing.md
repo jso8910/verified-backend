@@ -184,7 +184,7 @@ The tests compile and run these programs too, and print the lists with the reaso
 
 ### Short and complete versions
 
-On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [applications](../tests/applications) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. Which applications the short version should have is not decided yet.
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [applications](../tests/applications) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. This is [decided](decisions.md#order-of-the-work-and-long-tests) too.
 
 The rule:
 
@@ -257,22 +257,22 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: the list exists, and nothing uses it for optimization yet. The [applications](../tests/applications) are not in it yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The tests `embench` and `tacle_bench` check that the list has exactly the programs of each suite.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench, TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026) and our [applications](../tests/applications) ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The tests `embench`, `tacle_bench` and `applications` check that the list has exactly the programs of each suite.
 
-- **74 programs in 42 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+- **84 programs in 52 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share. Each application is a group of its own.
 - **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
 - **Four programs work only on little-endian ISAs:** `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`. The lists for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt) give the reasons, and the tests fail if such a program works on a big-endian ISA.
 - **Integer or floating point:** a group is mostly floating point if more than half of its executed instructions are in the functions of the floating-point library. Integer functions such as `__mulsi3` count when this library calls them. The share of a group is the average of its programs, over all ISAs and both levels. This holds for 8 groups. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
 
-**Measured** on 30 December 2026, with the compiler and simulator of main, at `-O2` and `-Os`, on all eight ISAs:
+**Measured** on 30 and 31 December 2026, at `-O2` and `-Os`, on all eight ISAs:
 
-- All programs compile, and give the right results. The four above were wrong on the three big-endian ISAs, or were not tried there.
-- At these two levels, they execute between 30 instructions (`cover`) and 1,106 million (`ammunition` on toyshort).
-- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 58 to 70% of the time in the simulator.
+- All programs compile, and give the right results. The four above were not measured on the three big-endian ISAs.
+- At these two levels, they execute between 30 instructions (`cover`) and 1,137 million (`ammunition` on toyshort).
+- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 37 to 58% of the time in the simulator, depending on the ISA.
 
 **Not all of them count** ([decided](decisions.md#test-programs) on 30 December 2026):
 
-- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
+- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 46 of the 52 groups are left. The tests still run these programs.
 - **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
