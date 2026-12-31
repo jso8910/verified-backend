@@ -15,8 +15,10 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::either,
-    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
+    conditions::{all, either},
+    sequence::{
+        Case, Cases, Conclusion, Help, Optional, RequirementKind, Semantics, Sequence, Verdict,
+    },
 };
 use rand::{
     RngExt, SeedableRng,
@@ -678,6 +680,100 @@ fn values_that_nobody_compared_are_not_equal() {
             }
         }
     }
+}
+
+/// Several conclusions are shown one after the other, up to the first that is not.
+#[test]
+fn it_says_how_many_conclusions_are_shown() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut loads = semantics.sequence();
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is = |number| equal(a.clone(), constant(number, 32));
+    let (right, wrong) = (equal(a.clone(), a.clone()), is(1));
+    let ask = |sequence: &Sequence, assumptions: &[Expr], conclusions: &[Expr]| {
+        let (help, nothing_more) = (Help::default(), |_: &Claim, _: &[Optional]| Ok(None));
+        let sequences = [&empty, sequence];
+        let conclusions = conclusions.iter().map(|claim| Conclusion {
+            claim,
+            has_time: true,
+            otherwise: &nothing_more,
+        });
+        let conclusions: Vec<_> = conclusions.collect();
+        semantics.prove_each(
+            &sequences,
+            assumptions,
+            help,
+            &conclusions,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    for (conclusions, count) in [
+        (vec![right.clone(), wrong.clone(), right.clone()], 1),
+        (vec![wrong.clone(), right.clone()], 0),
+        (
+            vec![right.clone(), right.clone(), all([right.clone(), wrong])],
+            2,
+        ),
+    ] {
+        let (verdict, shown) = ask(&semantics.sequence(), &[], &conclusions).unwrap();
+        assert!(
+            is_refuted(&verdict) && shown == count,
+            "{verdict:?} {shown}"
+        );
+    }
+    let is_4 = [is(4)];
+    let all_shown = Ok((Verdict::Proved, 2));
+    assert_eq!(ask(&loads, &is_4, &[right.clone(), is(4)]), all_shown);
+    // The address of the load may not be aligned. This comes before any conclusion.
+    let (verdict, shown) = ask(&loads, &[], &[right.clone(), right]).unwrap();
+    let is_broken = matches!(verdict, Verdict::Broken { .. });
+    assert!(is_broken && shown == 0, "{verdict:?} {shown}");
+    assert!(ask(&loads, &is_4, &[]).is_err());
+}
+
+/// A conclusion that only another solver gets takes no time from the next one.
+#[test]
+fn another_solver_has_its_own_time() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is_right = equal(add(a.clone(), a.clone()), mul(a, constant(2, 32)));
+    let limit = Duration::from_secs(1);
+    let slow = |_: &Claim, _: &[Optional]| {
+        thread::sleep(limit + limit / 10);
+        Ok(Some(Answer::AlwaysTrue))
+    };
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let conclusions = [
+        Conclusion {
+            claim: &is_right,
+            has_time: false,
+            otherwise: &slow,
+        },
+        Conclusion {
+            claim: &is_right,
+            has_time: true,
+            otherwise: &nothing_more,
+        },
+    ];
+    let (verdict, shown) = semantics
+        .prove_each(
+            &[&empty],
+            &[],
+            Help::default(),
+            &conclusions,
+            limit,
+            &nothing_more,
+        )
+        .unwrap();
+    assert_eq!((verdict, shown), (Verdict::Proved, 2));
 }
 
 /// Cases only show the claim for which they are shown to cover everything.

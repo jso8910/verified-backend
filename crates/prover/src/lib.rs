@@ -178,9 +178,45 @@ pub fn decide_each(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<Decision, String> {
-    let (tested, answer, times) = ask(model, rule, About::Rule, method, limit)?;
+    decide_with(model, rule, |about| {
+        solve_with(model, rule, about, method, limit)
+    })
+}
+
+/// Like [`decide_each`], with the steps of an agent for both questions, as in
+/// [`solve_in_steps`]. Also returns the times of the facts, with their names. There are none
+/// if random inputs show that the rule is wrong.
+pub fn decide_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<(Decision, Vec<(String, Times)>), String> {
+    let mut facts = vec![];
+    let decision = decide_with(model, rule, |about| {
+        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        // The facts are the same for both questions.
+        if about == About::Rule {
+            facts = result.facts;
+        }
+        Ok((result.answer, result.times))
+    })?;
+    Ok((decision, facts))
+}
+
+/// `solve` asks the solver one of the two questions.
+fn decide_with(
+    model: &TargetModel,
+    rule: &Rule,
+    mut solve: impl FnMut(About) -> Result<(Answer, Times), String>,
+) -> Result<Decision, String> {
+    let (tested, answer, times) = ask_with(model, rule, About::Rule, || solve(About::Rule))?;
     let stack_pointer = match answer {
-        Answer::Proved => keep_contradiction(stack_pointer(model, rule, method, limit))?,
+        Answer::Proved => {
+            let solve = || solve(About::StackPointer);
+            keep_contradiction(stack_pointer_with(model, rule, solve))?
+        }
         _ => None,
     };
     Ok(Decision {
@@ -210,12 +246,45 @@ pub fn ask(
     about: About,
     method: Option<Method>,
     limit: Duration,
-) -> Result<(Result<test::Inputs, test::Failure>, Answer, Times), String> {
+) -> Result<Asked, String> {
+    ask_with(model, rule, about, || {
+        solve_with(model, rule, about, method, limit)
+    })
+}
+
+/// Like [`ask`], with the steps of an agent, as in [`solve_in_steps`]. Also returns the times
+/// of the facts, with their names.
+pub fn ask_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<(Asked, Vec<(String, Times)>), String> {
+    let mut facts = vec![];
+    let asked = ask_with(model, rule, about, || {
+        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        facts = result.facts;
+        Ok((result.answer, result.times))
+    })?;
+    Ok((asked, facts))
+}
+
+/// What the random inputs showed, and the answer with the times of the solver.
+pub type Asked = (Result<test::Inputs, test::Failure>, Answer, Times);
+
+fn ask_with(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    solve: impl FnOnce() -> Result<(Answer, Times), String>,
+) -> Result<Asked, String> {
     check(model, rule)?;
     let tested = random_inputs(model, rule, about);
     let mut times = Times::default();
     let answer = combine(&tested, || {
-        let (answer, used) = solve_with(model, rule, about, method, limit)?;
+        let (answer, used) = solve()?;
         times = used;
         Ok(answer)
     })?;
@@ -333,7 +402,8 @@ pub struct InSteps {
 /// also in cases and with unknown values.
 /// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
 ///
-/// `has_built_in_fact` is `false` to leave out the built-in fact about division.
+/// `has_built_in_fact` is `false` to leave out the built-in fact about division. Then no step
+/// can use one either.
 ///
 /// Steps that do not fit the rule are an error.
 pub fn solve_in_steps(
@@ -346,6 +416,9 @@ pub fn solve_in_steps(
 ) -> Result<InSteps, String> {
     check(model, rule)?;
     proof.check(model, rule)?;
+    if !has_built_in_fact && proof.uses_built_in() {
+        return Err("a step uses a built-in fact, but they are switched off".into());
+    }
     let (proved, facts) = steps::prove(model, proof, limit);
     let (answer, times) = match proved {
         Err(Failure::Unknown(open)) => (Answer::Unknown(open), Times::default()),
@@ -442,10 +515,35 @@ pub fn stack_pointer(
     method: Option<Method>,
     limit: Duration,
 ) -> Result<Option<(Answer, Times)>, String> {
+    stack_pointer_with(model, rule, || {
+        solve_with(model, rule, About::StackPointer, method, limit)
+    })
+}
+
+/// The same with the steps of an agent, as in [`solve_in_steps`].
+pub fn stack_pointer_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<Option<(Answer, Times)>, String> {
+    let about = About::StackPointer;
+    stack_pointer_with(model, rule, || {
+        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        Ok((result.answer, result.times))
+    })
+}
+
+fn stack_pointer_with(
+    model: &TargetModel,
+    rule: &Rule,
+    solve: impl FnOnce() -> Result<(Answer, Times), String>,
+) -> Result<Option<(Answer, Times)>, String> {
     if !is_open(model, rule)? {
         return Ok(None);
     }
-    match ask(model, rule, About::StackPointer, method, limit) {
+    match ask_with(model, rule, About::StackPointer, solve) {
         Ok((_, answer, times)) => Ok(Some((answer, times))),
         // The rule applies only to other registers.
         Err(error) if error.starts_with(NEVER) => {

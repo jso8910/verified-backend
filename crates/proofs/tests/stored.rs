@@ -11,7 +11,8 @@ use isa_abi::Abi;
 use isa_spec::machine::{Endianness, Machine};
 use model::TargetModel;
 use proofs::{
-    Allowed, Answer, Method, Origin, ProofFile, Task, Versions, contradiction_in, prove, rule_hash,
+    Allowed, Answer, Method, Origin, ProofFile, Task, Versions, Way, contradiction_in, prove,
+    rule_hash,
 };
 use prover::Times;
 use rules::{RuleSet, stack_pointer::StackPointer};
@@ -29,7 +30,7 @@ const UNPROVED: Allowed = Allowed {
     unproved: true,
 };
 const PROVED: Answer = Answer::Proved {
-    method: Method::Bits,
+    way: Way::Alone(Method::Bits),
     stack_pointer: None,
 };
 
@@ -268,7 +269,7 @@ fn everything_that_all_rules_share_counts() {
     with(&toymixed(), |model, versions| {
         let rule = "rewrite double\n (add $a $a)\n (shl $a 1)\n";
         let set = parse(model, rule);
-        let hash = rule_hash(model, &set.rules[0]).unwrap();
+        let hash = rule_hash(model, &set.rules[0], None).unwrap();
         assert_eq!(hash, file.entries[2].hash);
         let error = allow(&file, model, &versions, rule, HAND_WRITTEN).unwrap_err();
         assert!(
@@ -358,7 +359,7 @@ fn only_a_proof_is_stored_as_one() {
         stack_pointer: None,
     };
     let proved = |method, stack_pointer| Answer::Proved {
-        method,
+        way: Way::Alone(method),
         stack_pointer,
     };
     let text = String::new;
@@ -371,7 +372,7 @@ fn only_a_proof_is_stored_as_one() {
         ..decision(prover::Answer::Proved, whole)
     });
     let expected = proved(Method::WholeNumbers, Some(StackPointer::MustNot));
-    assert_eq!(Answer::new(&about_sp), Ok(expected));
+    assert_eq!(Answer::new(&about_sp, None), Ok(expected));
     assert_eq!(contradiction_in(&about_sp), Some(&*contradiction));
     assert_eq!(contradiction_in(&Err(prover::NEVER.into())), None);
     assert!(prover::is_contradiction(&contradiction));
@@ -402,17 +403,18 @@ fn only_a_proof_is_stored_as_one() {
         (Err(prover::NEVER.into()), Answer::Error),
         (Err(contradiction), Answer::Wrong),
     ] {
-        assert_eq!(Answer::new(&answer), Ok(stored));
+        assert_eq!(Answer::new(&answer, None), Ok(stored));
     }
     // The solver never ran, so nobody can say how.
     let nothing = decision(prover::Answer::Proved, Times::default());
-    assert!(Answer::new(&Ok(nothing)).is_err());
+    assert!(Answer::new(&Ok(nothing), None).is_err());
 
     let about_sp = |times, answer, sp_times| {
-        Answer::new(&Ok(prover::Decision {
+        let decision = prover::Decision {
             stack_pointer: Some(Ok((answer, sp_times))),
             ..decision(prover::Answer::Proved, times)
-        }))
+        };
+        Answer::new(&Ok(decision), None)
     };
     for (answer, stored) in [
         (prover::Answer::Proved, StackPointer::May),
@@ -428,8 +430,25 @@ fn only_a_proof_is_stored_as_one() {
             assert_eq!(about_sp(bits, answer, Times::default()), expected);
         }
     }
-    // One word cannot say both, so nothing is stored.
+    // One word cannot say both, so nothing is stored. The word `steps` can.
+    let steps = with(&toymin(), |model, _| {
+        let rule = &RuleSet::parse(model, "rewrite r\n (sub $a $a)\n 0")
+            .unwrap()
+            .rules[0];
+        let proof = "proof r\n  fact same $x\n    (eq $x $x)\n    with bits\n  use same $a";
+        let proof = &rules::steps::proofs(model, proof).unwrap()[0];
+        proofs::Steps::new(model, rule, proof, &[]).unwrap()
+    });
     for (rule, sp) in [(bits, both), (both, bits), (bits, whole)] {
+        let decision = prover::Decision {
+            stack_pointer: Some(Ok((prover::Answer::Proved, sp))),
+            ..decision(prover::Answer::Proved, rule)
+        };
+        let expected = Answer::Proved {
+            way: Way::InSteps,
+            stack_pointer: Some(StackPointer::May),
+        };
+        assert_eq!(Answer::new(&Ok(decision), Some(&steps)), Ok(expected));
         let error = about_sp(rule, prover::Answer::Proved, sp).unwrap_err();
         assert!(error.contains("cannot say"), "{error}");
     }
@@ -519,7 +538,7 @@ select one_step
         for answer in [None, Some(Unknown)] {
             let mut other = file.clone();
             other.entries[0].answer = Answer::Proved {
-                method: Method::Bits,
+                way: Way::Alone(Method::Bits),
                 stack_pointer: answer,
             };
             assert_eq!(ProofFile::read(&other.to_string()), Ok(other.clone()));
@@ -543,7 +562,7 @@ select one_step
         // "No" was stored, and now "yes" is proved. "No" stays, each time.
         let mut no = file.clone();
         no.entries[0].answer = Answer::Proved {
-            method: Method::Bits,
+            way: Way::Alone(Method::Bits),
             stack_pointer: Some(MustNot),
         };
         let mut now = no.clone();
@@ -625,7 +644,7 @@ select one_step
         let mut rule = parse(model, &rules).rules.remove(0);
         for known in [May, MustNot, Unknown] {
             rule.moves_sp = Some(known);
-            assert!(rule_hash(model, &rule).is_err());
+            assert!(rule_hash(model, &rule, None).is_err());
         }
     });
 }

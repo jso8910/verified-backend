@@ -29,8 +29,11 @@ mod common;
 mod compile;
 #[path = "common/compiler.rs"]
 mod compiler;
+#[path = "../../rules/tests/steps/examples.rs"]
+mod examples;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+mod in_steps;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within, versions};
@@ -42,6 +45,7 @@ const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 /// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
 const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
 const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
@@ -1246,6 +1250,42 @@ fn a_continued_run_knows_its_files() {
     }
 }
 
+/// Q382. A `vb prove` is at work while the run writes its files again and then finds a
+/// contradiction. The old answers must not replace it.
+#[test]
+fn old_proofs_do_not_replace_those_of_a_run() {
+    let model = model("toymixed");
+    let folder = folder("replaced-files");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[COPY_FOR_CADD, TWICE]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    // `vb prove` starts here.
+    let lock = proofs::Lock::of(&file.with_extension("rules")).unwrap();
+    let old = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    lock.save(&old, &file).unwrap();
+
+    add(&run, "a", &[OR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    say_the_opposite(&folder, "twice");
+    let error = Run::resume(model, &folder, RUN, &finished, settings()).err();
+    let error = error.unwrap();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+    assert!(!error.contains("does not say this"), "{error}");
+    let new = fs::read_to_string(&file).unwrap();
+    assert!(
+        new.contains(" not-sp contradicted ") && new.contains("\nor "),
+        "{new}"
+    );
+
+    // It ends here.
+    let error = lock.save(&old, &file).unwrap_err();
+    assert!(error.contains("somebody has replaced"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), new);
+}
+
 /// An old log has a line for each rule, which does not say what it is about. The rule then
 /// counts as wrong.
 #[test]
@@ -1318,7 +1358,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
     replace_in_log(&folder, "  OR rd", "  XOR rd");
     let before = fs::read_to_string(log(&folder)).unwrap();
     let mut set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
-    let hash = proofs::rule_hash(model, &set.rules[1]).unwrap();
+    let hash = proofs::rule_hash(model, &set.rules[1], None).unwrap();
     let lines = honest.lines().map(|line| {
         let words: Vec<_> = line.split(' ').collect();
         match words[0] {
@@ -3020,6 +3060,7 @@ fn nobody_sees_the_steps_of_the_proof_helper() {
     let run = resume(model, &folder);
     let mut calls = vec![
         ("work_list", json!({})),
+        ("work_list", json!({ "facts": true })),
         ("find_instructions", json!({})),
         ("check", json!({ "rules": ADD })),
         ("submit_rule", json!({ "rules": ADD })),
@@ -3054,6 +3095,7 @@ fn no_agent_sees_a_time_or_a_method() {
         seen.insert(match &answer {
             Ok(Answer::WorkList(_)) => "work list",
             Ok(Answer::Entry(_)) => "entry",
+            Ok(Answer::Facts(_)) => "facts",
             Ok(Answer::Instructions(_)) => "instructions",
             Ok(Answer::Check(_)) => "check",
             Ok(Answer::Ran(_)) => "ran",
@@ -3081,6 +3123,7 @@ fn no_agent_sees_a_time_or_a_method() {
     }
     let answer = ask(&run, "work_list", json!({ "entry": "`add`" }));
     assert!(answer.contains("the time was not enough"), "{answer}");
+    ask(&run, "work_list", json!({ "facts": true }));
     // The log still has the limit.
     let Event::Answered { questions, .. } = &lines(&folder.join("proof"))[3].event else {
         panic!("the answer to `check`");
@@ -3162,6 +3205,7 @@ fn no_agent_sees_a_time_or_a_method() {
         "compiled",
         "entry",
         "error",
+        "facts",
         "function",
         "instructions",
         "ran",

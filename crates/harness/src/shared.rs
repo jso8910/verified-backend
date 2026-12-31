@@ -14,7 +14,7 @@ use model::TargetModel;
 use proofs::{Origin, ProofFile, Versions, store_contradictions};
 use prover::STACK_POINTER_LIMIT;
 use rules::{
-    Rule, RuleSet,
+    Rule, RuleSet, steps,
     test::{
         About, Failure,
         given::{self, Values},
@@ -32,8 +32,8 @@ use crate::{
         RunnerEvent, StackPointer, Verdict, milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotProved, ProvedRule, Rules, contradiction, only_selection, prove,
-        set_of,
+        InSteps, Marked, NotAgain, NotProved, ProvedRule, Rules, contradiction, only_selection,
+        prove, set_of,
     },
     review::no_list,
     tools::{
@@ -67,6 +67,9 @@ pub struct Settings {
     /// The time of the solver for the question whether a rule may move the stack pointer.
     /// Only tests change it.
     pub stack_pointer_limit: Duration,
+    /// Whether the prover uses its own fact about division in a proof with steps. Only tests
+    /// switch it off.
+    pub has_built_in_fact: bool,
     /// The time of the solver for all proofs of one pattern together, in the search.
     pub pattern_limit: Duration,
     pub larger_rules: LargerRules,
@@ -93,6 +96,7 @@ impl Settings {
         Self {
             proof_limit,
             stack_pointer_limit: STACK_POINTER_LIMIT,
+            has_built_in_fact: true,
             pattern_limit: ::search::PATTERN_LIMIT,
             larger_rules: LargerRules::UpTo(200),
             full_matches: 20,
@@ -106,6 +110,9 @@ impl Settings {
         }
     }
 }
+
+/// The steps for the rules of one submission, by the name of the rule.
+pub type AllSteps = BTreeMap<String, InSteps>;
 
 /// What all harnesses share of a run: its log, its rules, their proofs and the calls of its
 /// agents. `H` has the rest.
@@ -543,9 +550,14 @@ impl<'m, H: Harness> Shared<'m, H> {
             Call::Check(CheckArguments {
                 rules: Some(rules), ..
             }) => submission(rules.len()),
-            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
+            Call::SubmitRule(SubmitRuleArguments {
+                rules,
+                replaces,
+                proofs,
+            }) => {
                 let replaced = replaces.iter().map(|id| id.name.len());
-                submission(rules.len() + replaced.sum::<usize>())
+                let proofs = proofs.as_ref().map_or(0, String::len);
+                submission(rules.len() + proofs + replaced.sum::<usize>())
             }
             Call::ReportProblem(arguments) => {
                 let most = self.settings.report_characters;
@@ -583,7 +595,11 @@ impl<'m, H: Harness> Shared<'m, H> {
             let NoList::Refused(error) = why else {
                 return no_list(self.model, why);
             };
+            let has_steps = text
+                .lines()
+                .any(|line| line.trim_start().starts_with("proof "));
             let hint = match error.contains("has no instruction form") {
+                _ if has_steps => ". Blocks `proof RULE` belong into the argument `proofs`",
                 true => ". `find_instructions` shows which names there are",
                 false => "",
             };
@@ -605,14 +621,42 @@ impl<'m, H: Harness> Shared<'m, H> {
         }
     }
 
-    /// Asks whether a rule may move the stack pointer.
+    /// The steps for rules of a submission, by the name of the rule. Refuses a block that is
+    /// for none of them, or does not fit its rule.
+    pub(crate) fn read_steps(
+        &self,
+        text: &str,
+        rules: &[(String, Rule)],
+    ) -> Result<AllSteps, (Reason, String)> {
+        let refuse = |error| (Reason::Format, format!("`proofs`: {error}"));
+        let mut all = AllSteps::new();
+        for proof in steps::proofs(self.model, text).map_err(refuse)? {
+            let name = proof.rule.clone();
+            let explain = |error| refuse(format!("the block `proof {name}`: {error}"));
+            let rule = rules.iter().find(|(_, rule)| rule.name == name);
+            let (_, rule) = rule
+                .ok_or_else(|| explain("there is no rule with this name in `rules`".to_owned()))?;
+            proof.check(self.model, rule).map_err(explain)?;
+            let has_built_in_fact = self.settings.has_built_in_fact;
+            let steps = InSteps {
+                proof,
+                has_built_in_fact,
+            };
+            all.insert(name, steps);
+        }
+        Ok(all)
+    }
+
+    /// Asks whether a rule may move the stack pointer, with its steps if it has some.
     fn mark(
         &self,
         rule: &(String, Rule),
+        steps: &AllSteps,
         questions: &mut Vec<StackPointer>,
     ) -> Result<Result<Marked<'m>, NotProved>, String> {
+        let steps = steps.get(&rule.1.name).cloned();
         self.mark_with(rule, questions, |text, limit| {
-            Marked::new(self.model, text, limit)
+            Marked::in_steps(self.model, text, steps, limit)
         })
     }
 
@@ -741,13 +785,14 @@ impl<'m, H: Harness> Shared<'m, H> {
     pub(crate) fn mark_all(
         &self,
         rules: &[(String, Rule)],
+        steps: &AllSteps,
         questions: &mut Questions,
     ) -> Result<Result<Vec<Marked<'m>>, Vec<NotProved>>, String> {
         let mut marked = vec![];
         let mut problems = vec![];
         for rule in rules {
             let start = Instant::now();
-            match self.mark(rule, &mut questions.stack_pointer)? {
+            match self.mark(rule, steps, &mut questions.stack_pointer)? {
                 Ok(rule) => marked.push(rule),
                 Err(problem) => {
                     let proof = Proof::since(start, &rule.1, &rule.0, String::new());
@@ -780,14 +825,16 @@ impl<'m, H: Harness> Shared<'m, H> {
         } = &mut notes.questions;
         let results = self.prove_all(&rules, proofs, |index| {
             let start = Instant::now();
-            Ok(match self.mark(&rules[index], stack_pointer)? {
-                Ok(marked) => prove(&marked, self.settings.proof_limit),
-                Err(why) => {
-                    let proof =
-                        Proof::since(start, &rules[index].1, &rules[index].0, String::new());
-                    (Err(why), proof)
-                }
-            })
+            Ok(
+                match self.mark(&rules[index], &AllSteps::new(), stack_pointer)? {
+                    Ok(marked) => prove(&marked, self.settings.proof_limit),
+                    Err(why) => {
+                        let proof =
+                            Proof::since(start, &rules[index].1, &rules[index].0, String::new());
+                        (Err(why), proof)
+                    }
+                },
+            )
         })?;
         Ok(Answer::Check(Checked {
             rules: self.results_of(&rules, proofs, &results),

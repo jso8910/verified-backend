@@ -98,7 +98,8 @@ pub fn descriptions() -> Vec<Description> {
             "work_list",
             "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
              that entry instead, with its current rules and all earlier submissions for it, also \
-             those of other agents, with their answers. If `all_yours_are_covered` is true, \
+             those of other agents, with their answers. With `facts`, shows the facts for steps \
+             of a proof instead. If `all_yours_are_covered` is true, \
              rules cover all of your entries.",
         ),
         tool::<FindInstructionsArguments>(
@@ -160,6 +161,11 @@ pub struct WorkListArguments {
     /// Everything about one entry, by its exact name, with the backticks that are in it.
     #[serde(default)]
     pub entry: Option<String>,
+    /// If true, shows only the facts that the steps of a proof can use, whatever the other
+    /// arguments say: the built-in ones, and those that were proved for your submissions and for
+    /// earlier attempts at entries that you took over, the newest first.
+    #[serde(default)]
+    pub facts: bool,
 }
 
 /// An instruction must fit everything that is given.
@@ -309,6 +315,9 @@ pub struct SubmitRuleArguments {
     /// of any other rule.
     #[serde(default)]
     pub replaces: Vec<RuleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = include_str!("../../../prompts/proofs-argument.txt"))]
+    pub proofs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -375,6 +384,8 @@ impl ProblemKind {
 pub enum Answer {
     WorkList(Overview),
     Entry(Box<EntryDetails>),
+    /// Of `work_list` with `facts`.
+    Facts(FactList),
     Instructions(FoundInstructions),
     Check(Checked),
     /// Of `check` with `run`.
@@ -402,6 +413,32 @@ pub struct Overview {
     /// All entries that are not covered.
     pub missing: Vec<Entry>,
     pub warnings: Vec<RuleWarning>,
+}
+
+/// The facts that an agent may see.
+#[derive(Clone, Debug, Serialize)]
+pub struct FactList {
+    /// `use` can name them in every proof.
+    pub built_in: Vec<BuiltInFact>,
+    /// Each counts only in the block that it is written in.
+    pub proved: Vec<ProvedFact>,
+    /// How many are not shown, because the answer would be too long.
+    pub left_out: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BuiltInFact {
+    pub name: &'static str,
+    pub purpose: &'static str,
+    /// As a block would state it.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvedFact {
+    /// The rule of the block that it was in.
+    pub rule: String,
+    pub text: String,
 }
 
 /// Something about a rule of the run that is no error.
@@ -460,6 +497,9 @@ pub struct CurrentRule {
 pub struct Attempt {
     pub rules: String,
     pub replaces: Vec<RuleId>,
+    /// The steps, or that there are some that this agent cannot see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<String>,
     /// The answer. Without this and an error, it is still being checked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<Value>,

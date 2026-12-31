@@ -14,7 +14,7 @@
 //!
 //! Whether a change is allowed or useful is decided elsewhere.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
@@ -23,12 +23,13 @@ use std::{
 };
 
 use model::TargetModel;
-use proofs::{Entry, Origin, rule_hash};
-use prover::{Answer, Decision, Open, Times};
+use proofs::{Entry, Origin, Steps, rule_hash};
+use prover::{Answer, Asked, Decision, Open, Times};
 use rules::{
     Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
-    test::{About, Failure, Inputs},
+    steps,
+    test::{About, Inputs},
     work_list::WorkList,
 };
 use search::try_in_parallel;
@@ -37,11 +38,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     answers::{Answers, New},
     log::{
-        Contradiction, Event, Line, Log, MovesSp, Proof, Questions, Solver, StackPointer, Verdict,
+        Contradiction, Event, FactTimes, Line, Log, MovesSp, Proof, Questions, Solver,
+        StackPointer, Verdict,
     },
     review::{no_list, waiting},
     run::Settings,
 };
+
+/// How an agent wants its rule to be proved. Nothing in it is believed: the prover shows
+/// each step, and makes the claim from the rule alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InSteps {
+    pub proof: steps::Proof,
+    /// See [`Settings::has_built_in_fact`].
+    pub has_built_in_fact: bool,
+}
 
 /// A rule, and whether the compiler may put its result in the stack pointer. This does
 /// not say that the rule is right.
@@ -51,6 +62,8 @@ pub struct Marked<'m> {
     text: String,
     /// With [`Rule::moves_sp`].
     rule: Rule,
+    /// Both questions are asked with exactly these. `None` without steps.
+    steps: Option<InSteps>,
     /// `None` if there was nothing to ask.
     stack_pointer: Option<(Answer, Times)>,
 }
@@ -59,14 +72,31 @@ impl<'m> Marked<'m> {
     /// Reads the only rule in a text, and asks about the stack pointer. Without an answer
     /// in time, [`Rule::moves_sp`] says so, and the compiler treats that like a no.
     pub fn new(model: &'m TargetModel<'m>, text: &str, limit: Duration) -> Result<Self, NotProved> {
-        Self::with(model, text, |rule| {
-            prover::stack_pointer(model, rule, None, limit)
+        Self::in_steps(model, text, None, limit)
+    }
+
+    /// The same for a rule with the steps of an agent, if there are some. They are for both
+    /// questions.
+    pub fn in_steps(
+        model: &'m TargetModel<'m>,
+        text: &str,
+        steps: Option<InSteps>,
+        limit: Duration,
+    ) -> Result<Self, NotProved> {
+        let given = steps.clone();
+        Self::with(model, text, steps, |rule| match given {
+            None => prover::stack_pointer(model, rule, None, limit),
+            Some(InSteps {
+                proof,
+                has_built_in_fact,
+            }) => prover::stack_pointer_in_steps(model, rule, &proof, has_built_in_fact, limit),
         })
     }
 
     fn with(
         model: &'m TargetModel<'m>,
         text: &str,
+        steps: Option<InSteps>,
         ask: impl FnOnce(&Rule) -> Result<Option<(Answer, Times)>, String>,
     ) -> Result<Self, NotProved> {
         let rules = RuleSet::parse(model, text).map_err(NotProved::Error)?.rules;
@@ -81,6 +111,7 @@ impl<'m> Marked<'m> {
             model,
             text: text.into(),
             rule,
+            steps,
             stack_pointer,
         })
     }
@@ -181,9 +212,10 @@ fn not_proved(error: String) -> NotProved {
 }
 
 /// A rule that the prover has proved, for the target of the [`Marked`], with its answers to
-/// both questions.
+/// both questions. If it has steps, they are those with which it is proved, and the
+/// [`Marked`] has the same ones. So every repetition uses them, too.
 #[derive(Clone)]
-pub struct ProvedRule<'m>(Marked<'m>, Decision);
+pub struct ProvedRule<'m>(Marked<'m>, Decision, Option<Steps>);
 
 impl<'m> ProvedRule<'m> {
     pub fn marked(&self) -> &Marked<'m> {
@@ -394,19 +426,32 @@ pub fn prove<'m>(
     marked: &Marked<'m>,
     limit: Duration,
 ) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
-    prove_with(marked, |rule| {
-        prover::ask(marked.model, rule, About::Rule, None, limit)
+    prove_with(marked, |rule| match &marked.steps {
+        None => {
+            let asked = prover::ask(marked.model, rule, About::Rule, None, limit)?;
+            Ok((asked, vec![]))
+        }
+        Some(InSteps {
+            proof,
+            has_built_in_fact,
+        }) => {
+            let (model, about) = (marked.model, About::Rule);
+            prover::ask_in_steps(model, rule, about, proof, *has_built_in_fact, limit)
+        }
     })
 }
 
+/// The answer of the prover, and the times of the facts.
+type InStepsAsked = (Asked, Vec<(String, Times)>);
+
 fn prove_with<'m>(
     marked: &Marked<'m>,
-    ask: impl FnOnce(&Rule) -> Result<(Result<Inputs, Failure>, Answer, Times), String>,
+    ask: impl FnOnce(&Rule) -> Result<InStepsAsked, String>,
 ) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
     let start = Instant::now();
     let rule = marked.unmarked();
-    let (answer, tested, only_near, solver) = match no_crash(|| ask(&rule)) {
-        Ok((tested, answer, times)) => {
+    let (answer, tested, only_near, solver, facts) = match no_crash(|| ask(&rule)) {
+        Ok(((tested, answer, times), facts)) => {
             let only_near = tested.as_ref().ok().and_then(Inputs::only_near);
             let only_near = only_near.map(ToString::to_string);
             let decision = Decision {
@@ -417,13 +462,15 @@ fn prove_with<'m>(
             };
             let tested = tested.map_or_else(|failure| failure.to_string(), |i| i.to_string());
             let solver = Solver::new(&times, &answer);
-            (Ok((answer, decision)), tested, only_near, solver)
+            (Ok((answer, decision)), tested, only_near, solver, facts)
         }
-        Err(error) => (Err(error), String::new(), None, Solver::default()),
+        Err(error) => (Err(error), String::new(), None, Solver::default(), vec![]),
     };
     // Every other answer is listed, so that a new one cannot count as a proof.
     let result = match answer {
-        Ok((Answer::Proved, decision)) => Ok(ProvedRule(marked.clone(), decision)),
+        Ok((Answer::Proved, decision)) => {
+            with_steps(marked, &rule, decision, &facts).map_err(NotProved::Error)
+        }
         Ok((Answer::Wrong(example), _)) => Err(NotProved::Wrong(example)),
         Ok((Answer::Unknown(open), _)) => Err(NotProved::Unknown(open.for_agents)),
         Ok((Answer::Unsupported(reason), _)) => Err(NotProved::Unsupported(reason)),
@@ -433,9 +480,29 @@ fn prove_with<'m>(
         answer: Verdict::of(&result),
         solver,
         only_near,
+        facts: facts.iter().map(FactTimes::new).collect(),
         ..Proof::since(start, &rule, &marked.text, tested)
     };
     (result, proof)
+}
+
+/// The rule after its proof. Its steps say from now on how each fact was proved.
+fn with_steps<'m>(
+    marked: &Marked<'m>,
+    rule: &Rule,
+    decision: Decision,
+    facts: &[(String, Times)],
+) -> Result<ProvedRule<'m>, String> {
+    let mut marked = marked.clone();
+    let steps = match &mut marked.steps {
+        None => None,
+        Some(InSteps { proof, .. }) => {
+            let steps = Steps::new(marked.model, rule, proof, facts)?;
+            *proof = steps.proof(marked.model, rule)?;
+            Some(steps)
+        }
+    };
+    Ok(ProvedRule(marked, decision, steps))
 }
 
 /// A change as the log has it: only texts, without a proof.
@@ -445,6 +512,10 @@ pub struct Change {
     call: u64,
     removed: Vec<String>,
     added: Vec<String>,
+    /// The steps with which new rules are proved, by the name of the rule, as [`Steps`]
+    /// writes them. Most rules have none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    steps: BTreeMap<String, String>,
 }
 
 impl Change {
@@ -470,6 +541,8 @@ pub fn only_selection<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(
 pub struct Logged {
     pub name: String,
     pub text: String,
+    /// The steps that must prove it again.
+    pub steps: Option<steps::Proof>,
     /// The line of the call that added it.
     pub call: u64,
     /// The line of the change itself.
@@ -485,16 +558,23 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
         };
         let explain = |error| format!("line {} of the log: {error}", line.number + 1);
         let mut added = vec![];
+        let mut steps = change.steps.clone();
         for text in &change.added {
             let parts = RuleSet::split(model, text);
-            let parts = parts.map_err(|why| explain(why.into()))?;
-            let parts = parts.into_iter();
-            added.extend(parts.map(|(text, rule)| Logged {
-                name: rule.name,
-                text,
-                call: change.call,
-                changed: line.number,
-            }));
+            for (text, rule) in parts.map_err(|why| explain(why.into()))? {
+                let steps = steps.remove(&rule.name);
+                let steps = steps.map(|steps| Steps::read(model, &rule, &steps));
+                added.push(Logged {
+                    steps: steps.transpose().map_err(explain)?,
+                    name: rule.name,
+                    text,
+                    call: change.call,
+                    changed: line.number,
+                });
+            }
+        }
+        if let Some(name) = steps.keys().next() {
+            return Err(explain(format!("steps for `{name}`, which is not added")));
         }
         texts = exchange(texts, |rule| &rule.name, &change.removed, added).map_err(explain)?;
     }
@@ -552,8 +632,8 @@ impl<'m> Rules<'m> {
         answers: &mut Answers,
         settings: &Settings,
     ) -> Result<(Self, Questions), NotAgain> {
-        Self::restore_with(model, lines, answers, settings, |text, limit| {
-            Marked::new(model, text, limit)
+        Self::restore_with(model, lines, answers, settings, |text, steps, limit| {
+            Marked::in_steps(model, text, steps, limit)
         })
     }
 
@@ -562,7 +642,7 @@ impl<'m> Rules<'m> {
         lines: &[Line],
         answers: &mut Answers,
         settings: &Settings,
-        mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
+        mark: impl Fn(&str, Option<InSteps>, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
         let texts = rules_after(model, lines).map_err(NotAgain::Unproved)?;
         let changes = lines.iter().map(|line| &line.event);
@@ -579,13 +659,18 @@ impl<'m> Rules<'m> {
                 let mut all = all.unwrap_or_else(PoisonError::into_inner);
                 all.push((*index, about, answer));
             };
-            let marked = mark_longer(settings.stack_pointer_limit, |limit| mark(text, limit));
+            let steps = rule.steps.clone().map(|proof| InSteps {
+                proof,
+                has_built_in_fact: settings.has_built_in_fact,
+            });
+            let limit = settings.stack_pointer_limit;
+            let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
             let marked = match marked {
                 Err(NotProved::Contradicted(both)) => {
                     let both = contradiction(About::StackPointer, name, text, &both);
                     find(About::StackPointer, Err(both));
                     // Only to ask about the rule itself. It never gets into the run.
-                    Marked::with(model, text, |_| Ok(None))
+                    Marked::with(model, text, steps, |_| Ok(None))
                 }
                 marked => {
                     if let Ok(marked) = &marked {
@@ -675,14 +760,16 @@ impl<'m> Rules<'m> {
         origin_of: impl Fn(u64) -> Result<Origin, String>,
     ) -> Result<Vec<Entry>, String> {
         let entries = self.rules.iter().map(|Accepted { rule, number }| {
-            let ProvedRule(marked, decision) = rule;
+            let ProvedRule(marked, decision, steps) = rule;
+            let steps = steps.as_ref();
             let name = &marked.rule.name;
             let explain = |error| format!("the proof of `{name}` cannot be stored: {error}");
-            let answer = proofs::Answer::new(&Ok(decision.clone()));
+            let answer = proofs::Answer::new(&Ok(decision.clone()), steps);
             Ok(Entry {
                 name: name.clone(),
-                hash: rule_hash(self.model, &marked.unmarked()).map_err(explain)?,
+                hash: rule_hash(self.model, &marked.unmarked(), steps).map_err(explain)?,
                 answer: answer.map_err(explain)?,
+                steps: steps.cloned(),
                 // A contradicted run writes no files any more. Files from before stay as they
                 // are, see `docs/harnesses.md`, "The file with the proofs".
                 contradicted: false,
@@ -733,6 +820,12 @@ impl<'m> Rules<'m> {
             call,
             removed: removed.to_vec(),
             added: added.iter().map(|rule| rule.0.text.clone()).collect(),
+            steps: added
+                .iter()
+                .filter_map(|ProvedRule(marked, _, steps)| {
+                    Some((marked.rule.name.clone(), steps.as_ref()?.to_string()))
+                })
+                .collect(),
         };
         let mut after = self.clone();
         after
@@ -845,12 +938,36 @@ mod tests {
         rules.views().map(|view| view.text.into()).collect()
     }
 
+    /// Every repetition proves a fact with the method that worked, as the stored proof says.
+    #[test]
+    fn a_proved_rule_has_the_methods_of_its_facts() {
+        let model = model("toymin");
+        let steps = "proof add\n  fact same $x\n    (eq $x $x)\n  use same $a\n";
+        let steps = InSteps {
+            proof: steps::proofs(model, steps).unwrap().remove(0),
+            has_built_in_fact: true,
+        };
+        assert_eq!(steps.proof.facts[0].method, None);
+        let marked = Marked::with(model, ADD, Some(steps), |_| Ok(None));
+        let times = Times {
+            bits: Some(Duration::from_secs(60)),
+            whole_numbers: Some(Duration::from_millis(20)),
+        };
+        let asked = (Ok(Inputs::default()), Answer::Proved, Times::default());
+        let facts = vec![("same".into(), times)];
+        let proved = prove_with(&marked.ok().unwrap(), |_| Ok((asked, facts))).0;
+        let ProvedRule(marked, _, stored) = proved.ok().unwrap();
+        let proof = marked.steps.unwrap().proof;
+        assert_eq!(proof.facts[0].method, Some(steps::Method::WholeNumbers));
+        assert_eq!(stored.unwrap().proof(model, &marked.rule), Ok(proof));
+    }
+
     #[test]
     fn only_a_proof_is_a_proof() {
         let marked = marked(model("toymin"), ADD);
         let answer = |answer: Result<Answer, String>| {
             let decision = answer.map(|answer| (Ok(Inputs::default()), answer, Times::default()));
-            prove_with(&marked, |_| decision).0.err()
+            prove_with(&marked, |_| Ok((decision?, vec![]))).0.err()
         };
         let text = || "text".to_owned();
         assert_eq!(answer(Ok(Answer::Proved)), None);
@@ -884,7 +1001,8 @@ mod tests {
             bits: Some(Duration::from_millis(1500)),
             whole_numbers: Some(Duration::from_millis(20)),
         };
-        let (result, proof) = prove_with(&marked, |_| Ok((tested, Answer::Proved, times)));
+        let (result, proof) =
+            prove_with(&marked, |_| Ok(((tested, Answer::Proved, times), vec![])));
         assert!(
             result.is_ok() && proof.tested.contains("stuck"),
             "{proof:?}"
@@ -902,7 +1020,9 @@ mod tests {
             for_agents: "late".into(),
         };
         let answer = Answer::Unknown(open.clone());
-        let (result, proof) = prove_with(&marked, |_| Ok((Ok(Inputs::default()), answer, times)));
+        let (result, proof) = prove_with(&marked, |_| {
+            Ok(((Ok(Inputs::default()), answer, times), vec![]))
+        });
         assert_eq!(result.err(), Some(NotProved::Unknown(open.for_agents)));
         solver.open = Some(open.reason);
         assert_eq!(proof.solver, solver);
@@ -917,7 +1037,7 @@ mod tests {
                 notices: vec![notice.clone()],
                 ..Default::default()
             };
-            let proof = prove_with(&marked, |_| Ok((Ok(inputs), answer, times))).1;
+            let proof = prove_with(&marked, |_| Ok(((Ok(inputs), answer, times), vec![]))).1;
             assert_eq!(proof.only_near, Some(notice.to_string()));
         }
     }
@@ -949,7 +1069,9 @@ mod tests {
         let model = model("toymin");
         let mark = |text: &str, answer: Answer| {
             let answer = Some((answer, Times::default()));
-            Marked::with(model, text, |_| Ok(answer)).ok().unwrap()
+            Marked::with(model, text, None, |_| Ok(answer))
+                .ok()
+                .unwrap()
         };
         let wrong = || Answer::Wrong("text".into());
         let renamed = ADD.replace("select add", "select other");
@@ -1055,7 +1177,9 @@ mod tests {
             whole_numbers: None,
         };
         let mark = |answer: Result<Option<Answer>, String>| {
-            Marked::with(model, TWICE, |_| Ok(answer?.map(|answer| (answer, times))))
+            Marked::with(model, TWICE, None, |_| {
+                Ok(answer?.map(|answer| (answer, times)))
+            })
         };
         let open = Open {
             reason: "after 60s with bits".into(),
@@ -1112,7 +1236,10 @@ mod tests {
             // The proof does not depend on any of these answers.
             let (proved, _) = prove_with(&marked, |rule| {
                 assert_eq!(rule, &RuleSet::parse(model, TWICE).unwrap().rules[0]);
-                Ok((Ok(Inputs::default()), Answer::Unknown("text".into()), times))
+                Ok((
+                    (Ok(Inputs::default()), Answer::Unknown("text".into()), times),
+                    vec![],
+                ))
             });
             assert_eq!(proved.err(), Some(NotProved::Unknown(text())));
         }
@@ -1120,10 +1247,10 @@ mod tests {
         let both = "one is wrong, so the random tester or the prover has a mistake".to_owned();
         let contradicted = Some(NotProved::Contradicted(both.clone()));
         assert_eq!(mark(Err(both)).err(), contradicted);
-        let crashed = Marked::with(model, TWICE, |_| panic!("a crash for a test")).err();
+        let crashed = Marked::with(model, TWICE, None, |_| panic!("a crash for a test")).err();
         assert_eq!(crashed, Some(NotProved::Error("the prover crashed".into())));
         // One step needs no answer, so there is nothing to say.
-        let once = Marked::with(model, ADD, |_| Ok(None)).ok().unwrap();
+        let once = Marked::with(model, ADD, None, |_| Ok(None)).ok().unwrap();
         assert_eq!(
             (once.rule().moves_sp, once.stack_pointer()),
             (Some(Known::May), None)
@@ -1140,6 +1267,7 @@ mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
                 added: vec![ADD.into(), renamed.clone()],
@@ -1152,12 +1280,12 @@ mod tests {
                 slice::from_ref(&line),
                 &mut answers,
                 &settings(LIMIT),
-                |text, _| {
+                |text, _, _| {
                     let answer = match text == ADD {
                         true => Answer::Proved,
                         false => other.clone(),
                     };
-                    Marked::with(model, text, |_| Ok(Some((answer, Times::default()))))
+                    Marked::with(model, text, None, |_| Ok(Some((answer, Times::default()))))
                 },
             );
             restored.err()
@@ -1181,7 +1309,7 @@ mod tests {
             whole_numbers: Some(Duration::from_millis(7)),
         };
         let (old, _) = prove_with(&marked(model, ADD), |_| {
-            Ok((Ok(Inputs::default()), Answer::Proved, times))
+            Ok(((Ok(Inputs::default()), Answer::Proved, times), vec![]))
         });
         let mut rules = Rules::new(model);
         rules.replace(0, &[], vec![old.ok().unwrap()]).unwrap();
@@ -1191,7 +1319,7 @@ mod tests {
         };
         let (again, questions) = rules.prove_again(LIMIT).unwrap();
         assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
-        let new = proofs::Answer::new(&Ok(proved(model, ADD).1)).unwrap();
+        let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
         assert_ne!(stored(&rules), new);
     }
@@ -1204,6 +1332,7 @@ mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
                 added: vec![ADD.into(), SUB.into()],
@@ -1222,7 +1351,7 @@ mod tests {
                 &[line],
                 &mut Answers::default(),
                 &settings,
-                |text, limit| {
+                |text, _, limit| {
                     if text == ADD {
                         return Marked::new(model, text, limit);
                     }
@@ -1230,7 +1359,7 @@ mod tests {
                     if let Some(why) = why {
                         return Err(why("text".into()));
                     }
-                    Marked::with(model, text, |_| {
+                    Marked::with(model, text, None, |_| {
                         let answer = match limit.as_secs() >= enough {
                             true => Answer::Proved,
                             false => Answer::Unknown("late".into()),
@@ -1376,6 +1505,7 @@ mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
                 added: added.iter().map(|text| (*text).into()).collect(),
@@ -1440,6 +1570,7 @@ mod tests {
                 number: 3,
                 milliseconds: 0,
                 event: Event::Changed(Change {
+                    steps: BTreeMap::new(),
                     call: 2,
                     removed: vec![],
                     added: texts.clone(),
@@ -1450,13 +1581,13 @@ mod tests {
                 &[line],
                 &mut Answers::default(),
                 &settings(LIMIT),
-                |text, _| {
+                |text, _, _| {
                     let index = texts.iter().position(|other| other == text).unwrap();
                     thread::sleep(Duration::from_millis(50 * (8 - index as u64)));
                     match unknown.contains(&index) {
                         true => Err(NotProved::Error("text".into())),
                         // Without this answer, there is no question about this rule.
-                        false => Marked::with(model, text, |_| {
+                        false => Marked::with(model, text, None, |_| {
                             Ok(Some((Answer::Proved, Times::default())))
                         }),
                     }
@@ -1501,6 +1632,7 @@ mod tests {
             number: 3,
             milliseconds: 0,
             event: Event::Changed(Change {
+                steps: BTreeMap::new(),
                 call: 2,
                 removed: vec![],
                 added: added.clone(),
@@ -1522,7 +1654,12 @@ mod tests {
         // The same at the end of a run. Only a test can get a wrong rule into one.
         let mut rules = Rules::new(model);
         let added = added.iter().map(|text| {
-            let proved = || Ok((Ok(Inputs::default()), Answer::Proved, Times::default()));
+            let proved = || {
+                Ok((
+                    (Ok(Inputs::default()), Answer::Proved, Times::default()),
+                    vec![],
+                ))
+            };
             prove_with(&marked(model, text), |_| proved()).0.unwrap()
         });
         rules.replace(0, &[], added.collect()).unwrap();
@@ -1533,7 +1670,7 @@ mod tests {
     /// A rule whose question about the stack pointer has no answer.
     fn late<'m>(model: &'m TargetModel<'m>, text: &str) -> Marked<'m> {
         let answer = (Answer::Unknown("time".into()), Times::default());
-        Marked::with(model, text, |_| Ok(Some(answer)))
+        Marked::with(model, text, None, |_| Ok(Some(answer)))
             .ok()
             .expect(text)
     }

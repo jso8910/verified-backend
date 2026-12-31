@@ -34,8 +34,8 @@ use rules::{
 };
 
 use common::{
-    LIMIT, RUNS, Target, fails, instruction, is_refused_by_tester, passes, toyflags, toymin,
-    toyshort,
+    LIMIT, RUNS, Target, fails, instruction, is_refused_by_tester, passes, solve_with_then,
+    toyflags, toymin, toyshort,
 };
 
 /// The prover's answer about one rule.
@@ -543,6 +543,17 @@ fn registers_beside_implicit_ones() {
         &["instruction 1 with", "$t in r5"],
     );
     passes(reads(sum.clone()), rule);
+    // Only the second proof of the rule finds this, and a step in between does not hide it.
+    for value in ["$dst", "(sub $a $b)"] {
+        let answer = |target: common::Toy| {
+            target.with(|model| {
+                let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+                solve_with_then(model, rule, About::Rule, value)
+            })
+        };
+        is_wrong(answer(reads(zero())), &["instruction 1 with", "$t in r5"]);
+        assert_eq!(answer(reads(sum.clone())), Ok(Answer::Proved), "{value}");
+    }
 
     // An operand that is read can be in a register that the instruction writes. LLVM
     // can copy `$a` there for the ADD, and keep it in another register too.
