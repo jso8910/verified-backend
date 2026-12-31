@@ -2743,15 +2743,15 @@ fn the_size_has_the_words_near_the_code() {
 /// The next one always says the opposite.
 #[test]
 fn costs_of_whole_expressions_compare_field_by_field() {
-    let cost = |[cycles, registers, bytes, flags]: [usize; 4]| Cost {
-        cycles: cycles as u32,
+    let cost = |[cycles, registers, bytes, flags]: [u32; 4]| Cost {
+        cycles,
         registers,
         bytes,
         flags,
     };
     assert_eq!(
-        cost([1, 20, 300, 4000]) + cost([5, 60, 700, 8000]),
-        cost([6, 80, 1000, 12000])
+        cost([1, 20, 300, 4000]).checked_add(cost([5, 60, 700, 8000])),
+        Some(cost([6, 80, 1000, 12000]))
     );
     let way = |[covered, fixed]: [usize; 2], own, others| {
         let rule = RuleCost {
