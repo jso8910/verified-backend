@@ -610,8 +610,11 @@ Chosen by Claude, and open to change.
 LLVM asks each backend questions about its processor, for example which addresses a load can use. Its general passes choose by the answers, above all for loops, before any rule is applied. The generated compilers give LLVM's default answers, and some are wrong for them.
 
 - **The generator works these answers out from the ISA description** (31 December 2026, passed on by vb-advisor: "let's do 2 right now"). Nothing is written by hand for one ISA, and no LLM is needed. The first four are the addresses of loads and stores, the constants of additions and of comparisons, and the number of registers. A plan for the order of instructions (scheduling) follows later.
+- **The answers come from the ISA description and the ABI,** not from the rules of a compiler (Q556, 31 December 2026, passed on by vb-advisor). So they are the same for every set of rules. If a rule is missing for an address that LLVM chooses, the program needs one more instruction.
+- **For loops, fewer instructions count first and then fewer registers,** for all ISAs (Q555, same day). Both orders are measured on all four real ISAs. If this one is slower on average than LLVM's default on any of them, the designer hears about it before the merge.
+- **LLVM's pass LoopTermFold is switched on for all ISAs** if the benchmark gets faster on average with it, and on none of the four real ISAs slower (Q557, same day). It removes the counter of a loop and compares with the address of the end instead.
 - **It is not in the version of the first real runs.** It is merged after them.
-- The answers only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
+- The answers and the pass only choose between equivalent programs, so no proof depends on them. But they change the code of every program.
 
 ## A number inside a name
 

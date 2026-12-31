@@ -6,19 +6,11 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q557.
+The next question is Q559.
 
 ## What LLVM asks about the processor
 
-[The generator will answer LLVM's questions about the processor](decisions.md#what-llvm-asks-about-the-processor). One agent works on it since 31 December 2026, 17:25. Both answers are needed when its first version is measured, probably that evening. Nothing in the first real runs waits for them.
+**Q558. Which constants can a comparison use directly, on an ISA whose branches only compare two registers?** This is `isLegalICmpImmediate`, one of [the answers of the generator](decisions.md#what-llvm-asks-about-the-processor), for RV32IM and toymixed. On ARM, OpenRISC and Lanai, an instruction compares with a constant, so both options are the same there. The merge waits for the answer. It comes after the first real runs.
 
-**Q555. When LLVM can write a loop in several ways, what counts first?** This is `isLSRCostLess`. The ISA description does not have the answer, because it is a choice. Checked in the source of LLVM that we use: the default counts registers first and ignores the number of instructions. LLVM's RISC-V backend counts instructions first, then registers.
-
-- a) Instructions first and then registers, for all ISAs, as RISC-V does. **Recommended,** because each instruction in a loop costs time in every round. We measure both orders on all four real ISAs, with the same programs. If a is slower than b on average on any of them, you hear about it before the merge.
-- b) LLVM's default, for all ISAs.
-- c) For each ISA, the order that is faster in the measurement. This could fit the choice to our programs, and a new ISA would need a measurement first.
-
-**Q556. Do the answers come from the ISA description, or from the rules that a compiler has?** An example is a load that adds two registers, which an ISA has, but no rule uses yet.
-
-- a) From the ISA description and the ABI. **Recommended:** the answers are the same for every set of rules, so measurements of two sets compare only the rules. A trial compiler reads its rules from a file, so its built-in answers could not follow them. The disadvantage is that LLVM can choose an address for which a rule is missing. The program is still right, but needs one more instruction.
-- b) From the rules. The answers always fit the compiler, but each accepted rule can change the loops of all programs, and trial compilers need a way to load the answers with the rules.
+- a) Every constant for which one more instruction is enough, on RV32IM from -2048 to 2048. **Recommended.** Measured on RV32IM with a trial written by hand, it is better in all four means, for example 1.122 instead of 1.124 for the cycles at `-O2` (LLVM's backend is 1). LLVM's RISC-V backend also allows its 12-bit constants.
+- b) Only what the branch itself can compare with, on RV32IM only 0.
