@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -65,10 +65,20 @@ fn options() -> Options {
     }
 }
 
+/// Whoever starts or continues an optimization holds this meanwhile. Each start proves all
+/// accepted rules again, with one thread for each processor. Many tests at once would need
+/// more memory than one process gets from `scripts/heavy.sh`. A test that failed meanwhile
+/// changes nothing for the others.
+fn only_start() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The folder of a finished run of the selection harness, which has all required rules.
 fn finished_run() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {
+        let _only = only_start();
         let model = model("toymin");
         let folder = folder("optimization-base");
         let run = Run::start(model, &folder, RUN, settings()).unwrap();
@@ -102,12 +112,22 @@ fn base(name: &str) -> PathBuf {
 }
 
 fn start(model: Target, folder: &Path) -> Optimization<'static> {
-    let names = (RUN, NAME);
+    try_start(model, folder, (RUN, NAME), options()).unwrap()
+}
+
+fn try_start(
+    model: Target,
+    folder: &Path,
+    names: (&str, &str),
+    options: Options,
+) -> Result<Optimization<'static>, String> {
+    let _only = only_start();
     let finished = folder.join("rules");
-    Optimization::start(model, folder, names, &finished, settings(), options()).unwrap()
+    Optimization::start(model, folder, names, &finished, settings(), options)
 }
 
 fn resume(model: Target, folder: &Path, options: Options) -> Result<Optimization<'static>, String> {
+    let _only = only_start();
     let names = (RUN, NAME);
     Optimization::resume(
         model,
@@ -530,12 +550,27 @@ fn the_orchestrator_decides_what_fits_no_list() {
     assert!(ask(2).unwrap_err().contains("not refused as outside"));
     // The orchestrator itself refused this one.
     assert!(ask(1).unwrap_err().contains("already decided"));
+    // Beside a rule that a list refuses, the agent can ask about both. This is what the tool
+    // does today. Its texts say that there is no second question about a rule that the
+    // orchestrator refused, and C6 part 4 looks at that.
+    let mixed = submit(&run, "a", &format!("{OR_SAME}\n\n{DOUBLE}"), json!([])).unwrap();
+    assert_eq!(mixed["state"], "refused", "{mixed}");
+    ask(4).unwrap();
+    let [appeal] = &questions(&run)[..] else {
+        panic!("one question");
+    };
+    let Subject::RefusedIdea { outside, .. } = &appeal.subject else {
+        panic!("{appeal:?}");
+    };
+    assert_eq!(outside, &["or_or", "double"]);
+    run.decide(appeal.question, false, "").unwrap();
+    news(&run, "a");
     note(&run, "a", "doubles", "text");
     let arguments = json!({ "rules": DOUBLE, "note": "doubles" });
     let double = || call(&run, "a", "submit_change", arguments.clone()).unwrap();
     assert_eq!(double()["state"], "refused");
-    ask(4).unwrap();
-    assert!(ask(4).unwrap_err().contains("already asked"));
+    ask(5).unwrap();
+    assert!(ask(5).unwrap_err().contains("already asked"));
     let [appeal] = &questions(&run)[..] else {
         panic!("one question");
     };
@@ -861,7 +896,10 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
     let folder = base("not-readable");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
-    // One is proved, the areas refuse one, and the orchestrator decides about one.
+    // One replaces a rule, one is proved, the areas refuse one, and the orchestrator decides
+    // about one.
+    let old = id(&run, "a", "add_constant");
+    submit(&run, "a", "", json!([old])).unwrap();
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     work(&run);
     submit(&run, "a", DOUBLE, json!([])).unwrap();
@@ -888,6 +926,11 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
             is_it.then(|| line.replace(" rd=", "X rd="))
         });
     }
+    // Only this line has the text of the replaced rule.
+    is_not_continued(&|line| {
+        let is_it = line.contains("\"submitted\"") && line.contains("select add_constant");
+        is_it.then(|| line.replace(" rd=", "X rd="))
+    });
     is_not_continued(&|line| {
         let is_it = line.contains("areas_set");
         is_it.then(|| line.replace("(add _ _)", "(addX _ _)"))
@@ -949,9 +992,7 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
     let model = model("toymin");
     let folder = base("versions");
     let start_as = |run: &str, name: &str| {
-        let finished = folder.join("rules");
-        let names = (run, name);
-        let started = Optimization::start(model, &folder, names, &finished, settings(), options());
+        let started = try_start(model, &folder, (run, name), options());
         started.map(|_| ()).unwrap_err()
     };
     assert!(start_as("none", NAME).contains("there is no log"));
@@ -1019,9 +1060,7 @@ fn works_without_areas() {
     let folder = base("without-areas");
     let mut options = options();
     options.has_areas = false;
-    let names = (RUN, NAME);
-    let finished = folder.join("rules");
-    let run = Optimization::start(model, &folder, names, &finished, settings(), options).unwrap();
+    let run = try_start(model, &folder, (RUN, NAME), options).unwrap();
     run.begin("a", Some("everything")).unwrap();
     note(&run, "a", "idea", "text");
     let rules = format!("{XOR_XOR}\n\n{DOUBLE}");
