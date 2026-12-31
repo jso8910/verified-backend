@@ -460,9 +460,9 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
 - **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
 
-## Steps of a proof in `submit_rule`: Q455 to Q457
+## Steps of a proof in `submit_rule`: Q455 to Q457, Q465 and Q466
 
-**Waits:** merging the last piece of the [proofs in steps](harnesses.md#intermediate-steps) (B9), not before Q442 to Q448 are answered. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions and the tool's description that it names.
+**Waits:** merging the last piece of the [proofs in steps](harnesses.md#intermediate-steps) (B9), not before Q442 to Q448 are answered. It is being built with (a) of each, each in one place, except for Q465: there, nothing new is built before the answer. The agent that builds it asked on 31 December, and the coordinator checked the decisions and the tool's description that it names.
 
 **Q455: Does `check` take steps too?** The decided form names only `submit_rule`.
 
@@ -478,6 +478,25 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 - **(a, recommended)** The rules, and that there were steps, but not the steps. The text of "unknown" and of errors is hidden too, because it can name a fact. An example that shows that a rule is wrong stays visible. Whoever takes over the entry sees everything.
 - **(b)** Everything. This would change the decision about facts.
+
+**Q465: Which limits do the steps of a proof get?** [Decided](harnesses.md#intermediate-steps) is that their number, size and time are settings, and that Claude proposes values after measuring. Until then, only [the limits of every submission](harnesses.md#the-state-of-a-run) hold: 64 KiB, 50 rules, and 4 calls at once for each agent. So one agent could keep a call busy for hours, with hundreds of facts that are each a little faster than the limit of the solver. This only costs time, and nothing wrong can get accepted by it.
+
+Only three proofs were measured, on 31 December by the agent that builds this, three times each on a computer with other work:
+
+| Proof | Steps | Text | Time at most |
+|---|---|---|---|
+| `remu` | 2 | 147 bytes | 0.1 s |
+| `rems` | 12, and 4 cases | 529 bytes | 0.9 s |
+| The upper half of a 32-bit product | 9 | 784 bytes | 14.8 s, of it 0.4 s for each fact |
+
+- **(a, recommended)** For each rule at most 64 steps, where each case counts too, and 8 KiB of text. All facts of a rule together get at most three times the solver's limit for a rule. That is four times the most steps above, and ten times the longest text. If the time is over, the answer names the fact that was being proved.
+- **(b)** Only the limit for the time of all facts.
+- **(c)** No new limit until a small run with a cheap model has shown what agents write.
+
+**Q466: Does a stored proof say how a `then` was proved, if the agent did not choose bits or whole numbers?** The prover does not report it today.
+
+- **(a, recommended)** No. A repetition tries the same ways in the same order.
+- **(b)** Yes. The prover reports it, and the stored proof keeps it, as for facts. A repetition is then faster if the first way failed. This changes the prover.
 
 ## Stage 4 on ARM: Q458
 
@@ -532,4 +551,4 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** Every program of the benchmark gets its suite. This is the same everywhere, but makes each answer longer.
 - **(c)** It stays as it is, and agents see the same name twice.
 
-The next one is Q465.
+The next one is Q467.
