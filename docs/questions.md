@@ -460,4 +460,66 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
 - **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
 
-The next one is Q455.
+## Steps of a proof in `submit_rule`: Q455 to Q457
+
+**Waits:** merging the last piece of the [proofs in steps](harnesses.md#intermediate-steps) (B9), not before Q442 to Q448 are answered. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions and the tool's description that it names.
+
+**Q455: Does `check` take steps too?** The decided form names only `submit_rule`.
+
+- **(a, recommended)** No. A refused submission changes nothing, and the description of `submit_rule` already says that there is no need to call `check` before it.
+- **(b)** Yes, in the same argument. Then an agent can try steps without submitting the rule.
+
+**Q456: What is the argument with the steps called?** No document says it. Agents see the name.
+
+- **(a, recommended)** `proofs`, because it has `proof RULE` blocks.
+- **(b)** `steps`.
+
+**Q457: What does an agent see of another agent's submission that had steps?** `work_list` with an entry shows all earlier submissions for it, also those of other agents, with their answers. But [an agent sees only its own facts](decisions.md#facts-and-the-proof-helper), and those of earlier attempts if it takes over an entry. That also holds for error messages.
+
+- **(a, recommended)** The rules, and that there were steps, but not the steps. The text of "unknown" and of errors is hidden too, because it can name a fact. An example that shows that a rule is wrong stays visible. Whoever takes over the entry sees everything.
+- **(b)** Everything. This would change the decision about facts.
+
+## Stage 4 on ARM: Q458
+
+**Waits:** the run on ARM, now. [The search ends there](search.md#larger-patterns-and-sequences) since #126. Starting the run needs the designer's own message to the coordinator.
+
+**Q458: With which two settings does ARM run?** Everything else stays as in [the other three runs](harnesses.md#three-real-isas). The times are from a server with 8 threads and a debug build. Nobody has measured them on the development computer.
+
+1. **Rules for larger patterns** (`--larger-rules`). The search finds 2,105 on ARM, and 15, 12 and 50 on the other three, which took them all. A run stops and asks if there are more than 200.
+   - **(a, recommended)** Take them all, as on the other three. All are proved again, and checking so many rules together is slow. How slow is not measured. So the search runs alone first, without an LLM, and the agents start only if this works.
+   - **(b)** Leave them out. This is faster, but on five other ISAs, four required entries then stay open, and agents get them. ARM was not measured.
+2. **The time for all proofs of one pattern** (`--pattern-seconds`). With 600 seconds, as on the other three, 389 candidates stay undecided, all for `mul` by a constant, and 27 rules are missing. The search takes 47 minutes.
+   - **(a, recommended)** 3,000 seconds. The search then takes about 75 minutes, which is calculated and not measured. It should find the 27 rules.
+   - **(b)** 600 seconds. Then all four runs have the same limit.
+
+## Tools of the orchestrator: Q459 to Q463
+
+**Waits:** merging the orchestrator's tools (C8, third part), which comes after Q405. They are being built with (a) of each, each in one place. The agent that builds them asked on 31 December. The coordinator checked the decisions and drafts named here. What the code does is from the agent's report.
+
+**Q459: How does the orchestrator hand over its last note?** You decided that [the agent for the final report gets one](decisions.md#harnesses-for-the-llm) (Q390). The draft of the prompts asks for it in a message after the orchestrator's work, but the runner throws away the last text of an agent that has finished.
+
+- **(a, recommended)** `end_run` has an argument for the note, with the questions of the draft. The note is in the log at once, and costs no more turns. If the orchestrator ends without calling `end_run`, there is no last note.
+- **(b)** One more message, as in the draft. The runner needs a new kind of message for it.
+
+**Q460: What do `end_round` and `end_run` do while agents still work?** The draft says that a round ends when all agents have finished.
+
+- **(a, recommended)** They return an error that names the areas that still work. So nothing is lost by mistake.
+- **(b)** They stop these agents.
+
+**Q461: How long does `wait_for_news` wait at most?** Nobody has measured which choice is cheaper.
+
+- **(a, recommended)** Until something is new, nobody works any more, or the run stops. A return without news only costs tokens. After a long wait, the conversation may no longer be in the cache, and reading it again costs more once.
+- **(b)** Two minutes, like `compile`.
+- **(c)** A bit less than five minutes, because the cache lasts that long.
+
+**Q462: Does the used share of the budget wake the orchestrator?** Decided is that it sees the share, and that no round starts if the rest is too small.
+
+- **(a, recommended)** No. Each answer of `wait_for_news` and `overview` has the share in percent, and `start_agent` refuses the first agent of a new round if the rest is too small.
+- **(b)** Yes, at certain shares. Then you have to choose them.
+
+**Q463: May two areas of one run have the same name, one after the other?** Notes and the final report name an area only by its name.
+
+- **(a, recommended)** No, also not in a later round. The tool then asks for another name.
+- **(b)** Yes, in different rounds.
+
+The next one is Q464.
