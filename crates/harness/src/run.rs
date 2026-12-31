@@ -1444,6 +1444,15 @@ fn write_whole(folder: &Path, files: &Files, earlier: &[Files]) -> Result<(), St
     remove_old()
 }
 
+/// The file with the log of a run, for whoever only reads it.
+pub fn log_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let file = folder_of(folder, name)?.join(crate::log::FILE);
+    match file.is_file() {
+        true => Ok(file),
+        false => Err(format!("there is no log of a run {name}")),
+    }
+}
+
 /// A run is a folder inside of the folder of all runs, and nothing else.
 fn folder_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -1525,7 +1534,9 @@ impl History {
         }
     }
 
-    /// Remembers what follows from a line of the log.
+    /// Remembers what follows from a line of the log. The breakdown of a run also follows
+    /// submissions and entries that were given up, in `Reading::add` of the runner. Both must
+    /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
         self.search.add(number, event);
         match event {

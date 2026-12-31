@@ -17,6 +17,8 @@ use runner::{
 };
 use serde_json::{Value, json};
 
+#[path = "swarm/breakdown.rs"]
+mod breakdown;
 /// Only a part of it is needed here.
 #[path = "../../server/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -60,6 +62,7 @@ fn settings() -> Settings {
         stuck_after: LONG,
         attempts: 2,
         stop_time: LONG,
+        commit: None,
         only_required: false,
         open: Open { group_size: 10 },
     }

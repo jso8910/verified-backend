@@ -419,6 +419,35 @@ impl Change {
     pub fn call(&self) -> u64 {
         self.call
     }
+
+    /// The text of each new rule.
+    pub fn added(&self) -> &[String] {
+        &self.added
+    }
+}
+
+/// The name and text of each rule after the changes in a log, with the line of the call that
+/// added it. Nothing is proved here.
+pub fn rules_after(
+    model: &TargetModel,
+    lines: &[Line],
+) -> Result<Vec<(String, String, u64)>, String> {
+    let mut texts = vec![];
+    for line in lines {
+        let Event::Changed(change) = &line.event else {
+            continue;
+        };
+        let explain = |error| format!("line {} of the log: {error}", line.number + 1);
+        let mut added = vec![];
+        for text in &change.added {
+            let parts = RuleSet::split(model, text);
+            let parts = parts.map_err(|why| explain(why.into()))?;
+            let parts = parts.into_iter();
+            added.extend(parts.map(|(text, rule)| (rule.name, text, change.call)));
+        }
+        texts = exchange(texts, |(name, ..)| name, &change.removed, added).map_err(explain)?;
+    }
+    Ok(texts)
 }
 
 /// Why a change did not happen.
@@ -481,25 +510,10 @@ impl<'m> Rules<'m> {
         settings: &Settings,
         mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
-        // Name, text and number.
-        let mut texts: Vec<(String, String, u64)> = vec![];
-        let mut version = 0;
-        for line in lines {
-            let Event::Changed(change) = &line.event else {
-                continue;
-            };
-            let explain =
-                |error| NotAgain::Unproved(format!("line {} of the log: {error}", line.number + 1));
-            let mut added = vec![];
-            for text in &change.added {
-                let parts = RuleSet::split(model, text);
-                let parts = parts.map_err(|why| explain(why.into()))?;
-                let parts = parts.into_iter();
-                added.extend(parts.map(|(text, rule)| (rule.name, text, change.call)));
-            }
-            texts = exchange(texts, |(name, ..)| name, &change.removed, added).map_err(explain)?;
-            version += 1;
-        }
+        let texts = rules_after(model, lines).map_err(NotAgain::Unproved)?;
+        let changes = lines.iter().map(|line| &line.event);
+        let version = changes.filter(|event| matches!(event, Event::Changed(_)));
+        let version = version.count() as u64;
         let ask = |(name, text, _): &(String, String, u64)| {
             let marked = mark_longer(settings.stack_pointer_limit, |limit| mark(text, limit));
             let marked = marked.map_err(|why| unproved(name, text, why))?;

@@ -1322,7 +1322,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. The reports of the selection harness count:
+Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdown-of-a-run). The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
@@ -1331,7 +1331,7 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 
 ### The breakdown of a run
 
-Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.md#the-breakdown-of-a-run). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
 
 **The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
 
@@ -1567,7 +1567,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is looked for, because it may be a gap on our side.
+- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
 - **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 

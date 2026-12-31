@@ -7,7 +7,8 @@
 //!    proved like all others.
 //! 2. [`Event::Searched`]. Its line is the number of the rules, like the line of the call for
 //!    the rules of an agent. So the log shows where they come from.
-//! 3. [`Event::SearchChecked`], with the rules that are left out.
+//! 3. [`Event::SearchChecked`], with the rules that are left out, and the state of each entry
+//!    with all others.
 //! 4. [`Event::Changed`] with all others, also if there are none. After it, the search never
 //!    changes the rules again.
 use std::{
@@ -33,7 +34,7 @@ use super::{Run, State, Step};
 use crate::{
     log::{
         Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
-        milliseconds,
+        milliseconds, word,
     },
     proved::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, mark_found, prove, prove_found,
@@ -167,6 +168,9 @@ impl<'m> Run<'m> {
         let after = self.with_searches(after);
         self.reach(Step::SearchProved);
 
+        let states = after.entries.iter();
+        let states = states.map(|entry| (entry.name.clone(), word(&entry.state)));
+
         let mut state = self.state()?;
         self.is_early(&state)?;
         let checked = SearchChecked {
@@ -174,6 +178,7 @@ impl<'m> Run<'m> {
             questions,
             proof_seconds: self.settings.proof_limit.as_secs_f64(),
             milliseconds: milliseconds(start.elapsed()),
+            states: Some(states.collect()),
         };
         state.record(self.model, Event::SearchChecked(checked))?;
         let State {

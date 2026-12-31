@@ -11,7 +11,7 @@ use std::{
 
 use harness::{
     Run, Settings,
-    log::{Event, LeftOut, Line, SearchChecked, Searched},
+    log::{Event, LeftOut, Line, SearchChecked, Searched, word},
 };
 use model::TargetModel;
 use rules::{
@@ -184,6 +184,12 @@ fn takes_the_proved_rules() {
         (checked.questions.proofs.len(), checked.left_out.len()),
         (4, 0)
     );
+    // Nobody else says what the rules cover.
+    let list = run.work_list().unwrap();
+    let states = list.entries.iter();
+    let states = states.map(|entry| (entry.name.clone(), word(&entry.state)));
+    assert_eq!(checked.states, Some(states.collect()));
+    assert_eq!(checked.states.as_ref().unwrap()["`add`"], "covered");
     assert!(matches!(&changed.event, Event::Changed(c) if c.call() == searched.number));
 
     // Once is enough, also after a stop. The list still says what was found.

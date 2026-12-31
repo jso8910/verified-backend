@@ -5,7 +5,7 @@ use harness::log::{Count, Tokens};
 
 /// What a token costs, compared with one of new input. Each model has its own values:
 /// "Costs of the models" in `docs/next-steps.md`.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Weights {
     pub input: f64,
     pub output: f64,
