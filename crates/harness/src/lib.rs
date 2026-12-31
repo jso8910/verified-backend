@@ -53,7 +53,7 @@ mod times;
 pub mod tools;
 mod worthwhile;
 
-pub use compiler::Compiler;
+pub use compiler::{Compiler, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::Measuring;
 pub use optimization::{

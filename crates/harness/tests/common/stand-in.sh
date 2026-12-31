@@ -70,6 +70,11 @@ library)
     cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
     ;;
 clang)
+    # Without this option, the real compiler does not say that it reached this limit.
+    case "$* " in
+    *-test-PostLegalizer-steps-error\ *) ;;
+    *) echo "the limit of combining steps is no error" >&2; exit 1 ;;
+    esac
     to=$(after -o "$@")
     case $to in
     */library-*)

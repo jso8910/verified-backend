@@ -4,7 +4,9 @@ use std::sync::Barrier;
 use harness::rules_after;
 
 use super::{
-    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for},
+    measuring::{
+        BRANCH, OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for,
+    },
     *,
 };
 
@@ -407,28 +409,53 @@ fn a_lost_library_function_is_refused() {
 fn the_limit_of_combining_steps_is_refused() {
     const ERROR: &str = "fatal error: error in backend: internal check failed in function 'f': the \
         PostLegalizer combiner reached its limit of 21 steps. The last rules were: G_ADD by the \
-        rule twice, G_SHL by LLVM's rule 12.\nThis is a bug in the compiler backend, not in \
-        your program. No output was written.";
+        rule twice, G_SHL by LLVM's rule 12.\nThe last rule changed: (shl %0 1).\nThis is a \
+        bug in the compiler backend, not in your program. No output was written.";
     let link = ("no-link", "undefined symbol: f");
     let library = ("crashed-library", ERROR);
-    let cases: [(&str, &[(&str, &str)], bool, &str); 4] = [
-        ("program", &[("crashed-2-Os", ERROR)], false, "third at -Os"),
-        ("function", &[library], false, "the library function"),
-        ("both", &[library], true, "the library function"),
-        ("link", &[library, link], false, "first at -O2"),
+    // The last one needs another build, so the accepted rules reach the limit there too.
+    let cases: [(&str, &[(&str, &str)], &str, &str); 4] = [
+        (
+            "program",
+            &[("crashed-2-Os", ERROR)],
+            ADD_SUB,
+            "third at -Os",
+        ),
+        ("function", &[library], ADD_SUB, "the library function"),
+        ("link", &[library, link], ADD_SUB, "first at -O2"),
+        ("both", &[library], BRANCH, "the library function"),
     ];
-    for (name, files, is_before, place) in cases {
+    for (name, files, rule, place) in cases {
         let test = Test::new(&format!("step-limit-{name}"));
         let write = || {
             for (name, text) in files {
                 test.stand_in.write(name, text);
             }
         };
-        if is_before {
-            write();
+        // With the rules at the start, nothing starts (Q537). The error is for a person, so it
+        // has everything that the compiler said.
+        write();
+        let error = test.try_start().err().unwrap();
+        for part in [
+            "does not start",
+            "undo each other",
+            "(shl %0 1)",
+            "the rule twice",
+        ] {
+            assert!(error.contains(part), "{name}: {error}");
         }
+        if name == "program" {
+            assert!(error.contains(place), "{error}");
+        } else {
+            assert!(error.contains("the library function"), "{name}: {error}");
+        }
+        assert!(lines(&test.folder).is_empty(), "{name}");
+        for (name, _) in files {
+            test.stand_in.remove(name);
+        }
+
         let run = test.start();
-        submit(&run, "a", ADD_SUB, json!([])).unwrap();
+        submit(&run, "a", rule, json!([])).unwrap();
         write();
         let shown = finish(&run, "a", 1);
         // Measured once, and not a problem of the tool.
@@ -451,6 +478,7 @@ fn the_limit_of_combining_steps_is_refused() {
         if name != "link" {
             let steps = "G_ADD by the rule twice, G_SHL by LLVM's rule 12";
             assert!(why.contains(steps), "{name}: {why}");
+            assert!(why.contains("`(shl %0 1)`"), "{name}: {why}");
         }
         // Q365: the answer does not advise it.
         assert!(!why.contains("witch off"), "{name}: {why}");

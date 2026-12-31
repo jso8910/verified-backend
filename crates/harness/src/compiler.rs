@@ -43,7 +43,7 @@ use sim::{Options, Reason, Simulator};
 
 use crate::{
     log::CompilerNote,
-    texts::fill,
+    texts::{answer, fill},
     tools::{Answer, Building, CompileArguments, Compiled, FunctionAssembly, Level},
 };
 
@@ -277,8 +277,9 @@ struct Made {
     build: u64,
     /// Everything below is there, and nothing else uses it.
     folder: PathBuf,
-    /// The options that load the rules.
-    options: [String; 2],
+    /// The options that load the rules, and with which the limit of combining steps is an
+    /// error. Without the second, the compiler only stops combining there.
+    options: Vec<String>,
     /// The functions that programs can call.
     objects: Vec<PathBuf>,
     /// Those that do not compile, with the errors.
@@ -298,7 +299,7 @@ impl Side {
     pub fn rules(&self) -> measure::Rules {
         measure::Rules {
             tools: self.tools.clone(),
-            options: self.made.options.to_vec(),
+            options: self.made.options.clone(),
             library: self.made.objects.clone(),
         }
     }
@@ -756,17 +757,19 @@ impl<'m> Trials<'m> {
     ) -> Result<Made, String> {
         let tools = self.tools(folder.join("functions"))?;
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
-        let options = ["-mllvm".to_owned(), rules];
+        let limit = format!("-{}-test-PostLegalizer-steps-error", tools.triple());
+        let options = [rules, limit].map(|option| ["-mllvm".to_owned(), option]);
+        let options = options.concat();
         let files = library_files(&self.compiler.source)?;
+        let with_level: Vec<_> = options.iter().map(String::as_str).chain(["-O2"]).collect();
         let compiled = in_parallel(&files, |file| {
-            let options = [&options[0], &options[1], "-O2"];
-            compile_file(&tools, "library-", file, Output::Object, &options)
+            compile_file(&tools, "library-", file, Output::Object, &with_level)
         });
         let mut made = Made {
             which,
             build,
             folder,
-            options: options.clone(),
+            options,
             objects: vec![],
             failed: vec![],
             warning,
@@ -794,9 +797,9 @@ impl<'m> Trials<'m> {
         remove(&used)?;
         let note = format!("-{}-test-used-rules={}", tools.triple(), used.display());
         let compile = |output| {
-            let [first, second] = &made.options;
-            let options = [first, second, "-mllvm", &note, level.option()];
-            let options = [&options, options_of(file)].concat();
+            let options = made.options.iter().map(String::as_str);
+            let options = options.chain(["-mllvm", &note, level.option()]);
+            let options: Vec<_> = options.chain(options_of(file).iter().copied()).collect();
             let compiled = compile_file(&tools, "", file, output, &options);
             compiled.map_err(|errors| not_compiled(stem(file), &errors))
         };
@@ -902,11 +905,11 @@ fn find(name: &str) -> Result<PathBuf, Failed> {
     }
 }
 
-/// If the compiler says clearly that it cannot translate something, the agent sees where.
-/// So it is while required entries are open. Everything else, such as a crash, is a mistake of
-/// the tool.
+/// If the compiler says clearly that it cannot translate something, or that it reached its
+/// limit of combining steps, the agent sees where. The first happens while required entries are
+/// open. Everything else, such as another crash, is a mistake of the tool.
 fn not_compiled(program: &str, errors: &str) -> Failed {
-    match unsupported(errors) {
+    match about_the_rules(errors) {
         Some(errors) => Failed::Agent(format!(
             "`{program}` does not compile with the current rules: {errors}"
         )),
@@ -917,7 +920,7 @@ fn not_compiled(program: &str, errors: &str) -> Failed {
 /// `failed` are the functions of the library that do not compile, with the errors.
 pub fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
     let reasons = failed.iter().map(|(name, errors)| {
-        let errors = unsupported(errors)?;
+        let errors = about_the_rules(errors)?;
         Some(format!("{name}: {errors}"))
     });
     match reasons.collect::<Option<Vec<_>>>() {
@@ -944,6 +947,13 @@ pub fn limit_of_library(failed: &[(String, String)]) -> bool {
         && failed.iter().all(|(_, errors)| is_clear(errors))
 }
 
+/// Errors that the rules are the reason for, without paths.
+fn about_the_rules(errors: &str) -> Option<String> {
+    let limit =
+        || step_limit(errors).map(|steps| format!("{}: {steps}", answer("program at the limit")));
+    unsupported(errors).or_else(limit)
+}
+
 /// The errors of the compiler about what it does not support, without paths. None if it
 /// crashed or reports anything else.
 pub fn unsupported(errors: &str) -> Option<String> {
@@ -962,7 +972,14 @@ pub fn unsupported(errors: &str) -> Option<String> {
 pub fn step_limit(errors: &str) -> Option<String> {
     let (_, errors) = errors.split_once(" crashed, ")?;
     let (_, error) = errors.split_once("internal check failed in function '")?;
-    let (error, rest) = error.split_once('\n')?;
+    let (error, mut rest) = error.split_once('\n')?;
+    // Only a limit of 0 steps has no last step.
+    let mut expression = None;
+    if let Some(line) = rest.strip_prefix("The last rule changed: ") {
+        let (line, after) = line.split_once(".\n")?;
+        expression = Some(line);
+        rest = after;
+    }
     rest.starts_with("This is a bug in the compiler backend")
         .then_some(())?;
     let (function, error) =
@@ -981,17 +998,76 @@ pub fn step_limit(errors: &str) -> Option<String> {
             is_name(operation) && (of_llvm || is_ours)
         })
     };
-    let is_exact = is_number(limit) && is_name(function) && steps.split(", ").all(is_step);
+    let is_exact = is_number(limit)
+        && is_name(function)
+        && steps.split(", ").all(is_step)
+        && expression.is_none_or(is_expression);
     is_exact.then(|| {
-        fill(
+        let shown = fill(
             "step limit",
             &[
                 ("function", &function),
                 ("limit", &limit),
                 ("steps", &steps),
             ],
-        )
+        );
+        match expression {
+            Some(expression) => {
+                let last = fill("last combining step", &[("expression", &expression)]);
+                format!("{shown}. {last}")
+            }
+            None => shown,
+        }
     })
+}
+
+/// Whether this has the form of docs/testing.md, "The expression at the limit": an operation
+/// with its operands, which can be operations again.
+fn is_expression(text: &str) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    // One of a rule file, or one of LLVM.
+    let is_operation = |name: &str| {
+        let has_only = |is_letter: fn(&char) -> bool| {
+            name.chars()
+                .all(|c| is_letter(&c) || c.is_ascii_digit() || c == '_')
+        };
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && (has_only(char::is_ascii_lowercase) || has_only(char::is_ascii_uppercase))
+    };
+    let is_operand = |word: &str| {
+        let value = word.strip_prefix('%');
+        let value = value.map(|value| value.strip_prefix("bb.").unwrap_or(value));
+        word == "_" || value.is_some_and(is_number) || is_constant(word)
+    };
+    let mut open = 0_usize;
+    for (at, word) in text.split(' ').enumerate() {
+        // Nothing comes after the end of the first operation.
+        if at > 0 && open == 0 {
+            return false;
+        }
+        let inner = word.trim_end_matches(')');
+        let is_right = match inner.strip_prefix('(') {
+            Some(name) => {
+                open += 1;
+                is_operation(name)
+            }
+            None => at > 0 && is_operand(inner),
+        };
+        let Some(still_open) = open.checked_sub(word.len() - inner.len()) else {
+            return false;
+        };
+        if !is_right {
+            return false;
+        }
+        open = still_open;
+    }
+    open == 0
+}
+
+/// Whether the compiler would write a constant of 32 bits so.
+fn is_constant(word: &str) -> bool {
+    word.parse::<i32>()
+        .is_ok_and(|number| number.to_string() == word)
 }
 
 /// The first errors, and how many more there are.
@@ -1228,8 +1304,8 @@ mod tests {
     const LIMIT_ERROR: &str = "clang [\"/home/me/a.c\"] crashed, signal: 6 (SIGABRT): fatal error: \
         error in backend: internal check failed in function 'f': the PostLegalizer combiner \
         reached its limit of 21 steps. The last rules were: G_ADD by the rule twice, G_SHL by \
-        LLVM's rule 12.\nThis is a bug in the compiler backend, not in your program. No output \
-        was written.";
+        LLVM's rule 12.\nThe last rule changed: (branch (eq (add %0 -8) %1) %bb.2).\nThis is a \
+        bug in the compiler backend, not in your program. No output was written.";
 
     #[test]
     fn only_the_exact_error_is_the_limit_of_combining() {
@@ -1238,6 +1314,7 @@ mod tests {
             "`f`",
             "21 steps",
             "G_ADD by the rule twice, G_SHL by LLVM's rule 12",
+            "`(branch (eq (add %0 -8) %1) %bb.2)`",
         ] {
             assert!(shown.contains(part), "{shown}");
         }
@@ -1252,6 +1329,9 @@ mod tests {
             ("the rule twice", "somebody"),
             ("G_ADD by", "G_ADD (a file) by"),
             ("This is a bug", "This is no bug"),
+            ("%bb.2).", "%bb.2)"),
+            ("The last rule changed", "It changed"),
+            ("(add %0 -8)", "(add %0 /home/me)"),
             ("function 'f'", "function 'f g'"),
         ] {
             assert!(LIMIT_ERROR.contains(old), "{old}");
@@ -1259,6 +1339,60 @@ mod tests {
         }
         // It is not an operation that is not supported either.
         assert_eq!(unsupported(LIMIT_ERROR), None);
+        // No step was made with a limit of 0, so there is no expression.
+        let (before, line) = LIMIT_ERROR.split_once("The last rule changed").unwrap();
+        let (_, after) = line.split_once('\n').unwrap();
+        let shown = step_limit(&format!("{before}{after}")).unwrap();
+        assert!(shown.ends_with("LLVM's rule 12"), "{shown}");
+
+        // For `compile`, it is about the rules too.
+        for failed in [
+            not_compiled("a", LIMIT_ERROR),
+            not_linked("", &[("g".to_owned(), LIMIT_ERROR.to_owned())]),
+        ] {
+            let text = agent(failed);
+            assert!(
+                text.contains("undo each other") && text.contains("21 steps"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_documented_form_is_an_expression() {
+        for right in [
+            "(load32 (add %1 8))",
+            "(xor (sub (or (sub (or %3 %2) %1) %2) %1) -2147483648)",
+            "(G_MERGE_VALUES %0 _ 2147483647)",
+            "(G_FENCE)",
+        ] {
+            assert!(is_expression(right), "{right}");
+        }
+        for wrong in [
+            "",
+            "%1",
+            "8",
+            "()",
+            "(add %1 8",
+            "(add %1 8))",
+            "(add %1 8) (add %1 8)",
+            "(add %1  8)",
+            "(add %1 8 )",
+            "(add %1 08)",
+            "(add %1 +8)",
+            "(add %1 2147483648)",
+            "(add %1 $a)",
+            "(add %x 8)",
+            "(add %bb. 8)",
+            "(add (%1) 8)",
+            "(add %1 a)",
+            "(Add %1 8)",
+            "(8 %1)",
+            "(add\n%1 8)",
+            "(add %1 /home)",
+        ] {
+            assert!(!is_expression(wrong), "{wrong}");
+        }
     }
 
     #[test]

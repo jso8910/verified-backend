@@ -395,6 +395,10 @@ some rules undo each other, so the compiler reached its limit of combining steps
 
 in the function `{{function}}`, after {{limit}} steps. The last ones were: {{steps}}
 
+### last combining step
+
+The last one replaced `{{expression}}`. In it, `%` with a number is a value, `%bb.` with a number is a block, and `_` is anything else.
+
 ### library function at the limit
 
 the library function {{function}}, with this submission: some rules undo each other, so the compiler reached its limit of combining steps: {{limit}}

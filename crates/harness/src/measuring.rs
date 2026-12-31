@@ -34,6 +34,11 @@ use crate::{
 /// numbers.
 const RESULTS: &str = "measured.txt";
 
+/// Whoever starts an optimization sees this, with the errors of the compiler, which name the
+/// programs or library functions, and the last rules.
+const LIMIT_AT_START: &str = "the optimization does not start, because some of its first rules \
+    undo each other: with them, the compiler reaches its limit of combining steps";
+
 /// How often [`Measurer::start`] looks whether LLVM is built.
 const PAUSE: Duration = Duration::from_millis(200);
 
@@ -127,7 +132,7 @@ impl<'m> Measurer<'m> {
         let (failures, reason) = match self.accepted(&side) {
             Ok((measured, _)) => {
                 let failures = failures(&measured, &side, false);
-                if failures.is_empty() {
+                if failures.is_empty() && !is_limited(&side) {
                     let levels = measured
                         .outcomes()
                         .iter()
@@ -138,13 +143,18 @@ impl<'m> Measurer<'m> {
             }
             Err(none) => (none.failures, Some(none.why)),
         };
+        let is_limit = failures
+            .iter()
+            .any(|failure| failure.problem == ProgramProblem::StepLimit);
+        let usual = match is_limit || is_limited(&side) {
+            true => LIMIT_AT_START,
+            false => "an optimization needs rules with which all programs pass",
+        };
         let failures: Vec<_> = failures.iter().map(|failure| &*failure.why).collect();
         let functions = side.failed().iter().map(missing_function);
         Err(format!(
             "{}:\n{}{}",
-            reason
-                .as_deref()
-                .unwrap_or("an optimization needs rules with which all programs pass"),
+            reason.as_deref().unwrap_or(usual),
             failures.join("\n"),
             functions
                 .map(|text| format!("\n{text}"))
@@ -245,6 +255,14 @@ impl<'m> Measurer<'m> {
             times,
         ))
     }
+}
+
+/// Whether a library function reaches the limit of combining steps, also if no program needs
+/// it. Then no submission could be accepted.
+fn is_limited(side: &Side) -> bool {
+    side.failed()
+        .iter()
+        .any(|(_, why)| step_limit(why).is_some())
 }
 
 /// A function that does not compile. A program that needs it cannot be linked.

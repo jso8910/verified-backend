@@ -14,7 +14,7 @@ use measured::compiler::{PROGRAM, StandIn};
 pub use measured::{OTHERS, RUNS, program};
 
 /// Proved, and it needs an instruction that LLVM has to know first.
-const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
+pub const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
                       MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
 pub const SMALLER: &str =
     "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
