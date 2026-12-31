@@ -1074,14 +1074,14 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Not built: all that needs costs, and random tests of these rules (Q361, Q363, Q364), what the tool says about library calls (Q362), and switching off a rule of LLVM (Q365).
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Built: the comparison of costs and the order (Q361, Q364). Not built: the refusal by `vb generate` (Q363), what the tool says about library calls (Q362), and random tests of these rules (Q364). Switching off a rule of LLVM (Q365) and measuring the costs of library calls are postponed until a run shows the need (31 December 2026).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
 - **A whole stack address counts as one operand.** So no rule changes the `+ 8` in "local variable + 8" (Q360).
 - **A value that is used in several places:** the pass compares the sum of the value itself, if it stays, and of everything that uses it (Q361).
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
-- **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
+- **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363). If the cost before the step is not known, it makes none either (31 December 2026, Q515).
 - **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364).
 - **Switching off one of LLVM's rules** is a line in the rule file, with its name and the reason. It holds only in the pass where our rules work too (Q365).
 - **The limit of steps** (Q371) is 7 for each operation that the function has when the pass starts. This is ten times the most that LLVM's rules alone needed in `tests/c`, on toyshort and OpenRISC. Users see no message, and our tests fail at the limit. It is measured again when our own rules apply, and the designer hears if the number is too low.

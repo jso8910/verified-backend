@@ -219,11 +219,20 @@ const MANY_STEPS: u32 = 300;
 /// The options with which the compiler applies these `combine` rules.
 fn apply(model: &TargetModel, rules: &[&str], steps: u32) -> Vec<String> {
     let triple = &model.names.triple;
-    // Nothing compares costs yet, so some rules never end without a limit.
+    // Rules with a name apply also if they save nothing, so some never end without a limit.
     let mut options = vec![format!("-{triple}-test-PostLegalizer-steps={steps}")];
     if !rules.is_empty() {
         options.push(format!("-{triple}-test-combines={}", rules.join(",")));
     }
+    options
+}
+
+/// The same, but only where that makes the program cheaper.
+fn apply_cheaper(model: &TargetModel, rules: &[&str]) -> Vec<String> {
+    let mut options = apply(model, rules, MANY_STEPS);
+    let triple = &model.names.triple;
+    options.push(format!("-{triple}-test-compare-combines"));
+    options.push(format!("-{triple}-test-PostLegalizer-steps-error"));
     options
 }
 
@@ -690,6 +699,8 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_freezes(model, tools);
     check_flags(model, tools);
     check_ends(model, tools);
+    check_costs(model, tools);
+    check_choice(model, tools);
     check_saturating(model, tools);
     check_volatile(model, tools);
     check_alignment(model, tools);
@@ -775,6 +786,10 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
         for rule in named {
             assert!(error.contains(rule), "no {rule:?} in {error}");
         }
+        // Each of these steps would cost at least as much as it saves.
+        let options = apply_cheaper(model, function.rules);
+        let plain = after_pass(model, tools, &input, &[]);
+        assert_eq!(after_pass(model, tools, &input, &options), plain, "{name}");
         // The names of 8 steps, although there were many more.
         let steps = error.matches(" by the rule ").count();
         assert_eq!(
@@ -784,6 +799,203 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
         );
     }
     check_usual_limit(model, tools);
+}
+
+/// The pointers that the functions of [`COSTS`] use.
+const POINTER: &str = "%p = inttoptr i32 %x to ptr\n ";
+
+/// Each rule fits here. Whether it applies must depend on what the whole program costs, not
+/// only on the operations that it replaces.
+const COSTS: &[(&str, &str, &str, bool)] = &[
+    // Two instructions become one.
+    (
+        "alone",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n ret i32 %x",
+        true,
+    ),
+    // The load contains the addition, so that costs nothing before the step.
+    (
+        "in_load",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        false,
+    ),
+    (
+        "in_store",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTERstore i32 %c, ptr %p\n ret i32 %c",
+        false,
+    ),
+    // The same for every load, also in another block.
+    (
+        "in_two_loads",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = load volatile i32, ptr %p\n \
+         %t = icmp eq i32 %r, %c\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n %s = load i32, ptr %p\n ret i32 %s",
+        false,
+    ),
+    // Something else needs the sum in a register too.
+    (
+        "in_load_and_result",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTERstore i32 %c, ptr %p\n ret i32 %x",
+        true,
+    ),
+    (
+        "in_load_and_call",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = call i32 @f(i32 %x)\n \
+         store i32 %r, ptr %p\n ret i32 %r\n}\ndeclare i32 @f(i32)\n\
+         define void @end() {\n ret void",
+        true,
+    ),
+    (
+        "in_load_and_phi",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%t = icmp eq i32 %a, %c\n \
+         br i1 %t, label %yes, label %end\nyes:\n %y = load i32, ptr %p\n br label %end\n\
+         end:\n %r = phi i32 [%x, %0], [%y, %yes]\n ret i32 %r",
+        true,
+    ),
+    // The inner operation stays, so the step only exchanges one instruction for another.
+    (
+        "inner_use",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n %r = xor i32 %x, %o\n ret i32 %r",
+        false,
+    ),
+    // `$a` was calculated once before the step, and is after it.
+    (
+        "twice_after",
+        "twice_after",
+        "%s = xor i32 %a, %c\n %o = or i32 %s, %b\n %x = add i32 %o, 32\n ret i32 %x",
+        true,
+    ),
+    (
+        "smaller",
+        "smaller",
+        "%x = xor i32 %a, 1000\n ret i32 %x",
+        true,
+    ),
+    (
+        "as_large",
+        "as_large",
+        "%x = xor i32 %a, 201\n ret i32 %x",
+        false,
+    ),
+    (
+        "larger",
+        "larger",
+        "%x = xor i32 %a, 203\n ret i32 %x",
+        false,
+    ),
+    // Size decides only between equal numbers of cycles.
+    (
+        "faster_but_larger",
+        "faster_but_larger",
+        "%y = xor i32 %a, 5\n %z = or i32 %b, 6\n %x = sub i32 %y, %z\n ret i32 %x",
+        true,
+    ),
+    (
+        "branch",
+        "difference_for_branch",
+        "%x = xor i32 %a, %b\n %t = icmp ne i32 %x, 0\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n ret i32 %c",
+        true,
+    ),
+    // The difference stays for the result.
+    (
+        "branch_and_result",
+        "difference_for_branch",
+        "%x = xor i32 %a, %b\n %t = icmp ne i32 %x, 0\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n ret i32 %x",
+        false,
+    ),
+    (
+        "load",
+        "load_without_flip",
+        "%x = xor i32 %a, 4\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        true,
+    ),
+    (
+        "dearer_load",
+        "aligned_load",
+        "%x = add i32 %a, 4\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        false,
+    ),
+    (
+        "store",
+        "stored_byte",
+        "%x = xor i32 %a, %c\n POINTER%y = and i32 %b, 255\n %z = trunc i32 %y to i8\n \
+         store i8 %z, ptr %p\n ret i32 %a",
+        true,
+    ),
+    // Whoever used the result uses the value of the pattern then.
+    (
+        "value",
+        "gives_value",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 36\n ret i32 %x",
+        true,
+    ),
+    (
+        "value_in_load",
+        "gives_value",
+        "%y = add i32 %a, 8\n %o = or i32 %y, %b\n %x = add i32 %o, 36\n \
+         POINTER%r = load i32, ptr %p\n ret i32 %r",
+        true,
+    ),
+];
+
+/// A rule applies exactly where it makes the program cheaper, or smaller at the same cost.
+fn check_costs(model: &TargetModel, tools: &Tools) {
+    let mut failures = vec![];
+    for (name, rule, body, applies) in COSTS {
+        let body = body.replace("POINTER", POINTER);
+        let input = tools.write(&format!("costs-{name}.ll"), &source(name, &body));
+        let run = |options: &[String]| after_pass(model, tools, &input, options);
+        let without = run(&[]);
+        let with = run(&apply(model, &[rule], MANY_STEPS));
+        assert_ne!(without, with, "{name}: the rule does not fit");
+        let mut options = apply_cheaper(model, &[rule]);
+        let found = run(&options);
+        if found != *(if *applies { &with } else { &without }) {
+            failures.push(format!("{name}: must apply: {applies}\n{found}"));
+        }
+        // Without a known cost there is no step.
+        options.push(format!("-{}-test-cost-steps=1", model.names.triple));
+        assert_eq!(run(&options), without, "{name}: without a cost");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Of several results, the cheapest one wins, then the first in the file.
+fn check_choice(model: &TargetModel, tools: &Tools) {
+    let body = "%o = or i32 %a, %b\n %s = add i32 %o, 24\n %x = shl i32 %s, 3\n ret i32 %x";
+    let input = tools.write("choice.ll", &source("choice", body));
+    let run = |options: &[String]| after_pass(model, tools, &input, options);
+    let all = ["saves_1", "saves_2", "saves_2_too"];
+    let [_, best, equal] = all.map(|rule| run(&apply(model, &[rule], MANY_STEPS)));
+    assert_ne!(best, equal);
+    for names in [&all[..], &all[..2], &["saves_2_too", "saves_2", "saves_1"]] {
+        assert_eq!(run(&apply_cheaper(model, names)), best, "{names:?}");
+    }
+
+    // The same for the ways in which one rule fits: only one of them leaves out the value
+    // that is calculated.
+    for (name, or) in [("first", "%s, %b"), ("second", "%b, %s")] {
+        let body =
+            format!("%s = and i32 %a, %c\n %o = or i32 {or}\n %x = add i32 %o, 28\n ret i32 %x");
+        let input = tools.write(&format!("choice-{name}.ll"), &source(name, &body));
+        let output = after_pass(model, tools, &input, &apply_cheaper(model, &["only_one"]));
+        let count = |operation| output.matches(operation).count();
+        assert_eq!(
+            [count("= G_XOR"), count("= G_AND")],
+            [1, 0],
+            "{name}: {output}"
+        );
+    }
 }
 
 /// Without a number from the test, a function has 7 steps for each operation that it has when

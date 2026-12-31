@@ -190,6 +190,56 @@ combine wrong_sext8
 combine wrong_mask
   (sub (add $a $b) $c)
   (and (sub $a $c) 255)
+
+; An instruction of toyshort takes one cycle. A load or store contains the addition of its
+; address, and `ldpc` needs 4 bytes more than `movi`.
+combine cheaper_alone
+  (add (or $a $b) 20)
+  (sub $a $b)
+
+combine smaller
+  (xor $a 1000)
+  (xor $a 200)
+
+combine as_large
+  (xor $a 201)
+  (xor $a 202)
+
+combine larger
+  (xor $a 203)
+  (xor $a 1000)
+
+combine faster_but_larger
+  (sub (xor $a 5) (or $b 6))
+  (sub (xor $a 1000) $b)
+
+combine saves_1
+  (shl (add (or $a $b) 24) 3)
+  (sub (xor $a $b) $a)
+
+combine saves_2
+  (shl (add (or $a $b) 24) 3)
+  (sub $a $b)
+
+combine saves_2_too
+  (shl (add (or $a $b) 24) 3)
+  (and $a $b)
+
+combine only_one
+  (add (or $a $b) 28)
+  (xor $a 1)
+
+combine twice_after
+  (add (or $a $b) 32)
+  (and $a $a)
+
+combine load_without_flip
+  (load32 (xor $a 4))
+  (load32 $a)
+
+combine gives_value
+  (add (or $a $b) 36)
+  $a
 ";
 
 /// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the

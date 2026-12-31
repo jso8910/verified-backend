@@ -41,6 +41,8 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("RegisterBankInfo.h"),
         template!("RegisterInfo.cpp"),
         template!("RegisterInfo.h"),
+        template!("StepCosts.cpp"),
+        template!("StepCosts.h"),
         template!("Subtarget.cpp"),
         template!("Subtarget.h"),
         template!("TargetLowering.cpp"),

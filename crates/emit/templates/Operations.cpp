@@ -73,17 +73,31 @@ bool llvm::@ID@::isUnderaligned(uint64_t Bits, uint64_t AlignInBits) {
   return StrictAlignment && Bits <= 32 && AlignInBits < Bits;
 }
 
-/// Whether MI is `and x 1` of a comparison, which is 0 or 1 already.
-static bool isBooleanMask(const MachineInstr &MI,
-                          const MachineRegisterInfo &MRI) {
-  return getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) == 1 &&
-         getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI);
+const NewOperation *OperationReader::planned(Register Reg) const {
+  if (!Step)
+    return nullptr;
+  auto Place = Step->New.find(Reg);
+  return Place == Step->New.end() ? nullptr : &Place->second;
 }
 
-/// Whether MI only passes on the value of its operand Reg, and the reader looks
-/// through it.
-static bool passesOn(const MachineInstr &MI, Register Reg,
-                     const MachineRegisterInfo &MRI) {
+Register OperationReader::source(Register Reg) const {
+  if (planned(Reg))
+    return Reg;
+  Reg = getSrcRegIgnoringCopies(Reg, MRI);
+  return Step && Step->Same && Reg == Step->Result ? source(Step->Same) : Reg;
+}
+
+/// Whether MI is `and x 1` of a comparison, which is 0 or 1 already.
+bool OperationReader::isBooleanMask(const MachineInstr &MI) const {
+  if (getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) != 1)
+    return false;
+  Register Value = source(MI.getOperand(1).getReg());
+  if (const NewOperation *New = planned(Value))
+    return New->Kind == NewOperation::Operation && isComparison(New->Op);
+  return getOpcodeDef<GICmp>(Value, MRI);
+}
+
+bool OperationReader::passesOn(const MachineInstr &MI, Register Reg) const {
   switch (MI.getOpcode()) {
   // Another instruction reads a physical register.
   case TargetOpcode::COPY:
@@ -92,7 +106,7 @@ static bool passesOn(const MachineInstr &MI, Register Reg,
   case TargetOpcode::G_INTTOPTR:
     return true;
   case TargetOpcode::G_AND:
-    return isBooleanMask(MI, MRI) && MI.getOperand(1).getReg() == Reg;
+    return isBooleanMask(MI) && MI.getOperand(1).getReg() == Reg;
   default:
     return isPreISelGenericOptimizationHint(MI.getOpcode());
   }
@@ -100,25 +114,53 @@ static bool passesOn(const MachineInstr &MI, Register Reg,
 
 /// Whether the value of Reg is needed at more than one place, also twice by one
 /// instruction. Debug information does not count, because it must not change the code.
-static bool isShared(Register Reg, const MachineRegisterInfo &MRI) {
+bool OperationReader::isShared(Register Reg) const {
   if (!Reg)
     return false;
   unsigned Uses = 0;
   SmallVector<Register, 4> Open = {Reg};
   while (!Open.empty()) {
     Register Next = Open.pop_back_val();
+    if (Step) {
+      Uses += Step->Uses.lookup(Next);
+      if (Next == Step->Same)
+        Open.push_back(Step->Result);
+      // Only the result of the old operation has real users.
+      if (planned(Next) && Next != Step->Result)
+        continue;
+    }
     for (const MachineOperand &Use : MRI.use_nodbg_operands(Next)) {
       const MachineInstr &MI = *Use.getParent();
-      if (passesOn(MI, Next, MRI))
+      if (Step && Step->Gone.contains(&MI))
+        continue;
+      if (passesOn(MI, Next))
         Open.push_back(MI.getOperand(0).getReg());
       else if (++Uses > 1)
         return true;
     }
   }
-  return false;
+  return Uses > 1;
+}
+
+bool llvm::@ID@::isExpression(const MachineInstr &MI) {
+  switch (MI.getOpcode()) {
+  case TargetOpcode::G_ICMP:
+  case TargetOpcode::G_SELECT:
+  case TargetOpcode::G_SEXT_INREG:
+    return true;
+  default:
+    return operationOf(MI.getOpcode()).has_value();
+  }
 }
 
 Node OperationReader::tree(Register Reg, unsigned Depth) {
+  if (Step) {
+    Reg = source(Reg);
+    if (const NewOperation *New = planned(Reg)) {
+      Node N = Depth > 0 ? operation(*New, Depth - 1, Reg) : nullptr;
+      return N ? N : Selector.value(Reg);
+    }
+  }
   // A rule cannot take a stack address apart, because then the offset would no
   // longer be a part of the instruction that uses the address.
   bool IsWhole = Purpose == Combining && frameAddress(MRI, Reg);
@@ -134,7 +176,7 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
   auto Operand = [&](unsigned Index) {
     return tree(MI.getOperand(Index).getReg(), Depth);
   };
-  bool IsShared = isShared(Reg, MRI);
+  bool IsShared = isShared(Reg);
   switch (MI.getOpcode()) {
   case TargetOpcode::G_CONSTANT:
     return Selector.constant(MI.getOperand(1).getCImm()->getSExtValue(), Reg,
@@ -170,12 +212,10 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
         {Selector.operation(RuleOp::Shl, {Operand(1), Shift}), Shift}, {}, Reg,
         IsShared);
   }
-  case TargetOpcode::G_AND: {
-    if (!isBooleanMask(MI, MRI))
-      break;
-    auto *Compare = getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI);
-    return operation(*Compare, Depth, Compare->getReg(0));
-  }
+  case TargetOpcode::G_AND:
+    // The comparison itself, as if the mask were not there.
+    if (isBooleanMask(MI))
+      return tree(MI.getOperand(1).getReg(), Depth + 1);
   }
   std::optional<RuleOp> Op = operationOf(MI.getOpcode());
   if (!Op)
@@ -186,6 +226,20 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
   return Selector.operation(*Op, Operands, {}, Reg, IsShared);
 }
 
+Node OperationReader::operation(const NewOperation &New, unsigned Depth,
+                                Register Reg) {
+  if (New.Kind == NewOperation::Constant)
+    return Selector.constant(New.Number, Reg, isShared(Reg));
+  if (New.Kind == NewOperation::Freeze || infoOf(New.Op).AccessesMemory)
+    return nullptr;
+  SmallVector<Node, 3> Operands;
+  for (Register Operand : New.Operands)
+    Operands.push_back(New.Op == RuleOp::Select && Operands.empty()
+                           ? condition(Operand)
+                           : tree(Operand, Depth));
+  return Selector.operation(New.Op, Operands, {}, Reg, isShared(Reg));
+}
+
 Node OperationReader::condition(Register Reg) {
   Node N = tree(Reg);
   if (N->Kind == SelectNode::Operation && isComparison(N->Op))
@@ -194,10 +248,16 @@ Node OperationReader::condition(Register Reg) {
 }
 
 Node OperationReader::access(GLoadStore &MI) {
-  SmallVector<Node, 2> Operands = {tree(MI.getPointerReg())};
-  if (isa<GStore>(MI))
-    Operands.push_back(tree(MI.getReg(0)));
-  return Selector.operation(accessOf(MI).Op, Operands, &MI.getMMO());
+  return access(accessOf(MI).Op, MI.getPointerReg(),
+                isa<GStore>(MI) ? MI.getReg(0) : Register(), &MI.getMMO());
+}
+
+Node OperationReader::access(RuleOp Op, Register Address, Register Value,
+                             ArrayRef<MachineMemOperand *> Memory) {
+  SmallVector<Node, 2> Operands = {tree(Address)};
+  if (Value)
+    Operands.push_back(tree(Value));
+  return Selector.operation(Op, Operands, Memory);
 }
 
 std::optional<std::pair<int, int64_t>>

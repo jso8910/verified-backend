@@ -1,6 +1,8 @@
 #include "Combines.h"
 #include "Operations.h"
 #include "Rules.h"
+#include "StepCosts.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
@@ -28,6 +30,8 @@ class OperationBuilder {
   MachineIRBuilder &B;
   GISelCSEInfo &CSE;
   MachineRegisterInfo &MRI;
+  /// The real registers of planned ones.
+  DenseMap<Register, Register> Built;
 
 public:
   OperationBuilder(MachineInstr &MI, MachineIRBuilder &B, GISelCSEInfo &CSE)
@@ -37,16 +41,20 @@ public:
 
   /// A register with the value of N, as a number or a pointer.
   Register build(Node N, LLT Type) {
-    if (N->Kind == SelectNode::Constant)
+    // One that is there already stays the same: the costs count it as such.
+    if (N->Kind == SelectNode::Constant && !N->Reg)
       return B.buildConstant(Type, N->Number).getReg(0);
     Register Reg = N->Reg ? N->Reg : calculate(N);
+    if (auto Place = Built.find(Reg); Place != Built.end())
+      Reg = Place->second;
     return MRI.getType(Reg) == Type ? Reg : B.buildCast(Type, Reg).getReg(0);
   }
 
-  /// The same, with one number for all uses, also if LLVM calls it undefined.
-  Register freeze(Node N) {
+  /// The same for the planned register Planned, with one number for all uses, also if
+  /// LLVM calls it undefined.
+  void freeze(Register Planned, Node N) {
     Register Reg = build(N, N->Reg ? MRI.getType(N->Reg) : s32);
-    return B.buildFreeze(MRI.getType(Reg), Reg).getReg(0);
+    Built[Planned] = B.buildFreeze(MRI.getType(Reg), Reg).getReg(0);
   }
 
   /// The store of N. It is the one of MI, which must go away.
@@ -138,11 +146,14 @@ const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
   Node N = read(MI, Selector, MRI);
   if (!N)
     return nullptr;
-  OperationBuilder Builder(MI, B, CSE);
-  auto Combined =
-      Selector.combine(N, [&](Node Value) { return Builder.freeze(Value); });
+  StepCosts Costs(MI, Selector, MRI);
+  auto Combined = Selector.combine(
+      N, [&](const RuleSelector::Combination &C) { return Costs.changeOf(C); });
   if (!Combined)
     return nullptr;
+  OperationBuilder Builder(MI, B, CSE);
+  for (auto [Planned, Value] : Combined->Frozen)
+    Builder.freeze(Planned, Value);
   Node Result = Combined->Result;
   if (MI.getOpcode() == TargetOpcode::G_BRCOND) {
     // The rule keeps the target.
@@ -155,5 +166,5 @@ const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
     LLT Type = MRI.getType(MI.getOperand(0).getReg());
     Helper.replaceSingleDefInstWithReg(MI, Builder.build(Result, Type));
   }
-  return Combined->Rule;
+  return Combined->From->Name;
 }

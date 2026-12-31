@@ -12,8 +12,8 @@ class MachineIRBuilder;
 
 namespace llvm::@ID@ {
 
-/// Replaces MI by the result of the first `combine` rule that fits. Returns the
-/// name of the rule, or null if none fits. Works only after the legalizer, whose
+/// Replaces MI by the result of the `combine` rule that saves most. Returns the name
+/// of the rule, or null if none saves anything. Works only after the legalizer, whose
 /// operations calculate with 32 bits like the rules. CSE is what B uses.
 const char *applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                              const CombinerHelper &Helper, GISelCSEInfo &CSE);

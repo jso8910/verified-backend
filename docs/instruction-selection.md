@@ -140,10 +140,23 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 `Combiner.cpp` asks `Combines.cpp` about each operation after the legalizer that LLVM's own rules leave as it is ([decision](decisions.md#combining-)). `Operations.cpp` makes the same tree as for selection, `Rules.cpp` compares it with the patterns, and `Combines.cpp` builds LLVM's operations for the replacement. LLVM then looks again at all that changed. So several rules can follow each other.
 
-**Only a compiler for tests has such rules,** and only those apply that [a hidden option](testing.md#random-mixes-of-rules) names. What is missing:
+**A rule applies only where it makes the program cheaper** ([decision](decisions.md#details-of-the-pass-for-combine-rules)): fewer cycles, or as many cycles and fewer bytes. Registers and flags do not count. If several rules fit, or one fits in several ways, the cheapest result wins, then the first in the file. So no rule applies without end, not even `(add (add $a #c) #d)` to `(add $a #(c + d))`, which fits every `a + 5`, because any value counts as the value plus 0.
 
-- choosing by cost. A rule applies wherever it fits, in the order of the file. It can even apply to its own result without end: `(add (add $a #c) #d)` to `(add $a #(c + d))` fits every `a + 5`, because any value counts as the value plus 0. The limit of steps ends this and the program stays right, but the function has no steps left for other rules. The comparison of costs must stop it, because the result is neither cheaper nor smaller.
-- a check that the legalizer allows the new operations.
+`StepCosts.cpp` compares, with [the search that selection uses](#applying-rules) for each expression. It builds nothing: `Operations.cpp` reads the program as it would be after the step.
+
+- **What it compares** is the region of the replaced operation: every expression that contains it. A load can contain the addition of its address, so an addition can cost nothing where only loads use it. A new operation that no load contains then costs more, although it is cheaper alone.
+- **The outermost expressions** are the branches, loads and stores above the operation, and each value above it that something else needs in a register: a call, a `G_PHI`, a `G_FREEZE`, a stored value in the stack frame. They can be in other blocks.
+- **The region ends 4 operations above the replaced one** (`MaxDepth` in `Operations.h`). Selection shows a rule at most 4 operations below the outermost one, so without conditions no rule can contain the replaced operation from further away. The condition of a `select` starts again with 4. A rule that contains the replaced operation in such a condition, and also operations further above, is not seen.
+- **A value that the instructions of the region read from a register** counts once if only the region needs it. If something else needs it too, it is there anyway and costs nothing.
+- **Loads, calls and copies around the region** cost the same before and after the step, so they do not count.
+- **If a cost is not known before or after the step, there is no step** (31 December 2026, Q515): no rule can write the expression, or the search reached one of its limits.
+
+It can miss a step that would save something. These cases are known:
+
+- A new constant costs its full price, also if the same number is in a register anyway.
+- Two equal new operations cost twice, although LLVM makes one of them.
+
+**So far, only a compiler for tests has such rules.** [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison. A check that the legalizer allows the new operations is still missing in `vb generate`.
 
 What differs from selection:
 
@@ -151,7 +164,7 @@ What differs from selection:
 - **A whole stack address is one value.** Its offset must stay in it, so that the instruction that uses the address can contain it.
 - **New operations have no flags** such as `nuw`, because a proof says nothing about them.
 - **A value with another use stays,** and is calculated in addition to the replacement.
-- **The number of steps has a limit,** because rules can lead back to each other: 7 for each operation that the function has when the pass starts, for LLVM's rules and ours together ([decision](decisions.md#combining-)). After that, the function stays as it is, which is right too. Users hear nothing about it, but [our tests fail](testing.md#random-mixes-of-rules). The pass before the legalizer has only LLVM's rules and no limit: if it stopped too early, selection could refuse a function.
+- **The number of steps has a limit,** because LLVM's rules do not compare costs, and one of them can undo a step of ours: 7 for each operation that the function has when the pass starts, for LLVM's rules and ours together ([decision](decisions.md#combining-)). After that, the function stays as it is, which is right too. Users hear nothing about it, but [our tests fail](testing.md#random-mixes-of-rules). The pass before the legalizer has only LLVM's rules and no limit: if it stopped too early, selection could refuse a function.
 - **A branch keeps its target,** and gets another condition.
 - **A load or store stays the same access:** its size, its place among the others, and what LLVM knows about it, such as `volatile`. Only its address, its value and the extension of a load change, also for `volatile` ([decision](decisions.md#details-of-the-pass-for-combine-rules)).
 - **An access with less alignment than the ISA requires stays as it is.** The legalizer splits such accesses, so none should be left.
