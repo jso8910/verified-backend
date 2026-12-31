@@ -395,6 +395,20 @@ pub enum RunnerEvent {
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         optional: BTreeSet<String>,
     },
+    /// A place for agents that was added while the round went on. The groups of such a round
+    /// are empty, and the numbers of its places count from 0 like those of groups.
+    Place {
+        round: usize,
+        group: usize,
+        /// The weighted tokens of all its agents together.
+        limit: f64,
+        /// What the agents of this place should do, in the words of whoever added it.
+        text: String,
+        /// It does not count in the number of agents that work at once.
+        is_outside: bool,
+    },
+    /// This round gets no more places.
+    RoundClosed { round: usize },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {
         agent: String,

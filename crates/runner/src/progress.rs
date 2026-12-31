@@ -21,6 +21,10 @@ pub struct Progress {
     pub optional: BTreeSet<String>,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
+    /// The places that were added to a round, whose groups are empty then.
+    added: BTreeMap<Place, Added>,
+    /// The rounds that get no more places.
+    pub closed: BTreeSet<usize>,
     groups: BTreeMap<Place, Group>,
     agents: BTreeMap<String, Agent>,
     pub pause: Option<Pause>,
@@ -61,6 +65,15 @@ pub struct Waits {
     pub count: usize,
     /// The tokens that a cache of 1 hour would have kept.
     pub again: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Added {
+    /// In weighted tokens, for all agents of the place together.
+    pub limit: f64,
+    pub text: String,
+    /// It does not count in the number of agents that work at once.
+    pub is_outside: bool,
 }
 
 #[derive(Clone, Default)]
@@ -131,6 +144,23 @@ impl Progress {
             } => {
                 self.rounds.push(groups);
                 self.optional.extend(optional);
+            }
+            RunnerEvent::Place {
+                round,
+                group,
+                limit,
+                text,
+                is_outside,
+            } => {
+                let new = Added {
+                    limit,
+                    text,
+                    is_outside,
+                };
+                self.added.insert((round, group), new);
+            }
+            RunnerEvent::RoundClosed { round } => {
+                self.closed.insert(round);
             }
             RunnerEvent::Agent {
                 agent,
@@ -258,6 +288,22 @@ impl Progress {
         places
             .filter(|place| !self.group(*place).is_ended)
             .collect()
+    }
+
+    /// The places that were added to this round, in their order.
+    pub fn added_to(&self, round: usize) -> impl Iterator<Item = (Place, &Added)> {
+        let added = self.added.range((round, 0)..=(round, usize::MAX));
+        added.map(|(place, added)| (*place, added))
+    }
+
+    pub fn added(&self, place: Place) -> Option<&Added> {
+        self.added.get(&place)
+    }
+
+    /// Those that have not ended.
+    pub fn open_added(&self, round: usize) -> impl Iterator<Item = (Place, &Added)> {
+        self.added_to(round)
+            .filter(|(place, _)| !self.groups.get(place).is_some_and(|group| group.is_ended))
     }
 
     /// The tokens of all agents that work on these groups.

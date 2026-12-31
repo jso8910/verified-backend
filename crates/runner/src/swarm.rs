@@ -3,6 +3,7 @@
 //! for the events, and [`Work`] for the places.
 //!
 //! - `entries` has the rounds of the selection harness.
+//! - `round` has rounds that get new places while agents work. No harness uses it yet.
 use std::{
     collections::BTreeSet,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
@@ -25,6 +26,9 @@ use crate::{
 };
 
 mod entries;
+mod round;
+
+pub use round::{NotAdded, Round};
 
 /// How often a waiting thread looks whether something else changed.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -160,6 +164,8 @@ struct State {
     guessing_since: Option<Instant>,
     /// The group whose agent tries first whether it has ended.
     first: Option<Place>,
+    /// The added places that have a worker.
+    taken: BTreeSet<Place>,
 }
 
 /// Stops the other agents if the thread of one panics.
@@ -196,6 +202,7 @@ impl<'a, R: Record> Swarm<'a, R> {
                 stop: None,
                 guessing_since: None,
                 first: None,
+                taken: BTreeSet::new(),
             }),
             changed: Condvar::new(),
         })
@@ -512,6 +519,19 @@ impl<'a, R: Record> Swarm<'a, R> {
             .of(state.progress.tokens(|other| place == other))
     }
 
+    /// The text of a place that somebody added.
+    pub fn text(&self, place: Place) -> Option<String> {
+        let state = self.state();
+        state.progress.added(place).map(|added| added.text.clone())
+    }
+
+    /// Waits until something changed, or for a moment. Somebody has to look for Ctrl-C.
+    fn wait(&self, state: MutexGuard<State>, time: Duration) {
+        if state.stop.is_none() {
+            let _ = self.changed.wait_timeout(state, time.min(TICK));
+        }
+    }
+
     /// The first reason counts, unless this one is worse.
     fn stop(&self, stop: Stop) {
         let mut state = self.state();
@@ -543,15 +563,13 @@ impl<'a, R: Record> Swarm<'a, R> {
                 state.first = Some(place);
                 return Ok(());
             }
-            if state.stop.is_none() {
-                // Poll for Ctrl-C even if a rate limit will last hours.
-                let wait = if rest == 0 {
-                    TICK
-                } else {
-                    Duration::from_millis(rest).min(TICK)
-                };
-                let _ = self.changed.wait_timeout(state, wait);
-            }
+            // At most a tick, also if a rate limit will last hours.
+            let time = if rest == 0 {
+                TICK
+            } else {
+                Duration::from_millis(rest)
+            };
+            self.wait(state, time);
         }
     }
 
