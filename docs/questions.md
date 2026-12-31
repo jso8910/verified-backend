@@ -52,6 +52,19 @@ An agent measured both compiler passes that combine operations, with all 43 prog
 - **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
 - **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
 
+## The cost of whole expressions: Q374 and Q375
+
+**Waits:** the corrections of [#112](https://github.com/jso8910/verified-backend/pull/112), from about 31 December, 1:00, and then the same search in the compiler. The strict review found both cases, with examples that it ran. What is decided is in [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
+
+**Q374: May a comparison use its last resort because the search is in the middle of a circle?** The last resort for a comparison without a rule is a branch around a copy. It is decided that it never wins against a rule. Example with invented costs: a rule writes `x < y` for 10 cycles, and two rewrites lead from `x < y` to `(select (x < y) 1 0)` and back. While the search looks for a way to write `x < y`, the select leads back to where it started, so for a moment it looks as if no rule can write it. Then its last resort counts, for 4 cycles. The other way round, the search finds 10. So the cost depends on where the search starts, and a branch wins against a rule.
+- **(a, recommended)** The last resort only counts if rules cannot write this operation when nothing around it is being searched. Then the example always costs 10, as the decision says.
+- **(b)** It stays as built, and the result depends on the order.
+- **(c)** The last resort competes by its cost, so the example always costs 4. This changes the decision.
+
+**Q375: What does a value cost that is already in a register?** For example, after a rewrite from `x + 0` to `x`. The code counts one copy, and the author's test, which tries every way, counts 0. The task says "a register costs 0", but no decision covers this case. Not checked: how often LLVM removes such copies.
+- **(a, recommended)** 0 if any register will do. A copy only counts if the result must be in a certain register.
+- **(b)** Always one copy. Then a `combine` rule from `x + 0` to `x` could look useless.
+
 ## The faster simulator and delay slots: Q372
 
 **Waits:** the end of part B of [the faster simulator](decisions.md#order-of-the-work-and-long-tests), from about 31 December, 2:00.
@@ -61,4 +74,4 @@ An agent measured both compiler passes that combine operations, with all 43 prog
 - **(b)** Our simulator repeats these rules in about 25 lines. isa-spec stays as it is, but this is nearly a copy, and two errors no longer come from the slow version.
 - **(c)** The slow version runs the branch again from a copy of the registers. isa-spec stays as it is and nothing is copied, but this takes about 40 lines that are harder to understand.
 
-The next one is Q374.
+The next one is Q376.
