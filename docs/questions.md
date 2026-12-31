@@ -321,4 +321,28 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** The question says which of the two it is, and a yes to a replacement does not allow a removal. That costs one more question in rare cases.
 - **(b)** Leave it: one yes for both, but the question says so. A removal still needs a measurement that is not worse.
 
-The next one is Q435.
+## Details of accepting a change: Q435 to Q438
+
+**Waits:** merging `accept`, part 4 of C6, which is being built with (a) in all four. Its author found cases that the [decided details](decisions.md#details-of-the-optimization-harness) do not cover. The coordinator checked the facts there and in the code.
+
+**Q435: How long does `accept` wait if other rules changed since the measurement?** Then all programs are measured again first (Q391).
+
+- **(a, recommended)** At most two minutes, as `compile` does. If the new result is there by then and still good, the change is accepted. Otherwise the answer says that the measurement goes on, and the agent calls `accept` again. So rules change only during a call, and a crash leaves nothing half-finished.
+- **(b)** It answers at once, and the tool accepts later by itself if the result is still good. Agents wait less, but the tool must then remember the wish through crashes, the end of the round and a change of the agent.
+
+**Q436: Which programs can "notice" a change?** If no visible program notices that a rule is removed or replaced, a stricter check of the costs is needed (Q392). The programs of `tests/c` run in each measurement too, but they belong to no group and count in no mean.
+
+- **(a, recommended)** Only the visible benchmark programs. This is the careful choice: if only a program of `tests/c` changes, the stricter check still runs. In the practice run, which has no costs, such a change is refused.
+- **(b)** Also `tests/c`. Then fewer changes need the stricter check, but the means say nothing about them.
+
+**Q437: What if the list has no groups of programs, so that there is no mean?** This cannot happen with the real list, only with a wrong one.
+
+- **(a, recommended)** No change can be accepted.
+- **(b)** Only failures of programs count, so everything else could be accepted without a comparison.
+
+**Q438: May an agent only remove rules if some programs change, but both means stay exactly the same?** This is very rare. The decisions refuse larger code (Q393), and ask for an improvement only from a new rule (Q394), so they seem to allow it.
+
+- **(a, recommended)** Yes. Nothing gets worse on average, and there are fewer rules.
+- **(b)** No, until the costs of rules can be compared.
+
+The next one is Q439.
