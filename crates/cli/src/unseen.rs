@@ -9,10 +9,14 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
+use programs::{
+    prevent_core_dumps,
+    unseen::{FOLDER, MARK, TOP_FILE, comment, is_in_protected_folder},
+};
 
 use crate::names::Text;
 
@@ -44,11 +48,6 @@ impl std::fmt::Display for Protected {
 }
 
 impl std::error::Error for Protected {}
-
-/// Searches leave out every folder with this name.
-const FOLDER: &str = "unseen-isa";
-/// The file with the warning at the top of a folder with generated files.
-const TOP_FILE: &str = "README.md";
 
 pub struct Target {
     pub name: &'static str,
@@ -153,7 +152,7 @@ impl Scope<'_> {
         if self.is_public() {
             return Ok(());
         }
-        let comment = comment(Path::new(path))?;
+        let comment = comment(Path::new(path)).map_err(Error::msg)?;
         let lines = self.warnings().map(|line| format!("{comment} {line}\n"));
         text.insert_str(0, &lines.collect::<String>());
         Ok(())
@@ -181,22 +180,6 @@ pub fn require_public(isa: &str) -> Result<()> {
     Ok(())
 }
 
-/// How a comment starts in this kind of file. LLVM's assembler accepts `#` at the start of a
-/// line for every target.
-fn comment(path: &Path) -> Result<&'static str> {
-    match path.extension().and_then(OsStr::to_str) {
-        Some("c" | "cpp" | "h" | "inc" | "def" | "td") => Ok("//"),
-        Some("txt" | "cmake" | "mir" | "yaml" | "s" | "problems" | "quality" | "skipped") => {
-            Ok("#")
-        }
-        Some("ll") => Ok(";"),
-        _ => bail!(
-            "{}: no warning is possible in this kind of file",
-            path.display()
-        ),
-    }
-}
-
 /// Where the tests of a generated compiler write their files. For a public ISA this is
 /// `temporary`, Cargo's folder `target/tmp`. For an unseen one, it is the folder that
 /// `scripts/e2e.sh` has made in this repository, also if `CARGO_TARGET_DIR` is another one.
@@ -211,35 +194,6 @@ pub fn folder_for_tests(isa: &str, temporary: &Path) -> PathBuf {
     }
 }
 
-/// Writes a text file of a test. In a folder for an unseen ISA, it starts with the warning
-/// from the file at the top of that folder.
-pub fn write(path: &Path, text: &str) -> Result<()> {
-    let folders = path.ancestors().filter(|folder| folder.ends_with(FOLDER));
-    let Some(top) = folders.last() else {
-        return Ok(fs::write(path, text)?);
-    };
-    let warning = fs::read_to_string(top.join(TOP_FILE))?;
-    let warning = warning
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("> "));
-    let warning = warning.filter(|line| line.contains(MARK));
-    let warning = warning.context("the folder has no warning")?;
-    let line = format!("{} {warning}\n", comment(path)?);
-    // So that messages of the compiler have the same line numbers as without the warning.
-    let number = if is_c(path) { "#line 1\n" } else { "" };
-    Ok(fs::write(path, line + number + text)?)
-}
-
-/// By how much `write` makes the line numbers in messages about a file larger.
-pub fn added_lines(path: &Path) -> usize {
-    usize::from(is_in_protected_folder(path) && !is_c(path))
-}
-
-fn is_c(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "c")
-}
-
 /// Refuses a text that names an unseen ISA, without saying why.
 pub fn require_public_text(text: &str) -> Result<()> {
     if names_unseen(text) {
@@ -251,10 +205,6 @@ pub fn require_public_text(text: &str) -> Result<()> {
 /// Whether [`run`] answers this error only with its fixed status.
 pub fn is_protected(error: &anyhow::Error) -> bool {
     error.is::<Protected>()
-}
-
-fn is_in_protected_folder(path: &Path) -> bool {
-    path.components().any(|part| part.as_os_str() == FOLDER)
 }
 
 /// Whether a path leads into a protected folder, also through links or from
@@ -293,9 +243,6 @@ pub fn names_unseen(text: &str) -> bool {
 const DETAILS: &str = "--show-unseen-details";
 /// Holds the process ID of the command that started the quiet worker.
 const WORKER: &str = "VB_UNSEEN_WORKER";
-/// Every warning has these words, whatever the name.
-const MARK: &str = "is our unseen test ISA";
-
 pub fn warning(name: &str) -> String {
     format!(
         "**⚠ {name} {MARK}. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. The rules: \"The ISA that nobody used\" in docs/decisions.md of verified-backend."
@@ -381,23 +328,6 @@ fn status(passed: bool) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// Sets the limit for this process and those that it starts. A limit of 1 byte
-/// also stops programs that collect core dumps, such as systemd-coredump. With 0,
-/// Linux still starts them, and they log the crash with its command line. If the
-/// limit is 0 already, it cannot be raised to 1.
-pub fn prevent_core_dumps() -> bool {
-    ["1", "0"].iter().any(|limit| {
-        Command::new("prlimit")
-            .arg(format!("--pid={}", std::process::id()))
-            .arg(format!("--core={limit}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
 }
 
 /// Use the process boundary for Rust and native diagnostics, even on abort.

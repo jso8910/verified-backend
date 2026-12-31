@@ -1000,10 +1000,13 @@ fn files_of_tests() {
     let names = [TARGETS[0].warning_name];
     let warning = unseen::warning(names[0]);
     let top = scratch.join("target/unseen-isa/README.md");
-    assert!(unseen::write(&folder.join("a.c"), "x\n").is_err(), "no top");
+    assert!(
+        programs::unseen::write(&folder.join("a.c"), "x\n").is_err(),
+        "no top"
+    );
     fs::write(&top, "something else\n").unwrap();
     assert!(
-        unseen::write(&folder.join("a.c"), "x\n").is_err(),
+        programs::unseen::write(&folder.join("a.c"), "x\n").is_err(),
         "no mark"
     );
     fs::write(&top, format!("> {warning}\n")).unwrap();
@@ -1018,30 +1021,46 @@ fn files_of_tests() {
         "a.skipped",
     ] {
         let file = folder.join(name);
-        unseen::write(&file, "one\ntwo\n").unwrap();
+        programs::unseen::write(&file, "one\ntwo\n").unwrap();
         let text = fs::read_to_string(&file).unwrap();
         let line = text.lines().position(|line| line == "one").unwrap();
-        assert!(line == unseen::added_lines(&file), "{name}: line numbers");
+        assert!(
+            line == programs::unseen::added_lines(&file),
+            "{name}: line numbers"
+        );
     }
     let file = folder.join("a.c");
-    unseen::write(&file, "one\n").unwrap();
+    programs::unseen::write(&file, "one\n").unwrap();
     let text = fs::read_to_string(&file).unwrap();
     assert!(text == format!("// {warning}\n#line 1\none\n"), "a C file");
     assert!(
-        unseen::added_lines(&file) == 0,
+        programs::unseen::added_lines(&file) == 0,
         "#line corrects the numbers"
     );
     assert!(
-        unseen::write(&folder.join("a.new"), "x").is_err(),
+        programs::unseen::write(&folder.join("a.new"), "x").is_err(),
         "unknown"
     );
+    // Whoever compiles programs writes through this.
+    let tools = programs::Tools::new(PathBuf::new(), String::new(), folder.clone()).unwrap();
+    let file = tools.write("b.s", "one\n").unwrap();
+    let messages = programs::Run {
+        success: false,
+        output: String::new(),
+        errors: format!("{}:2:1: error: x\n", file.display()),
+    };
+    assert!(messages.complaints(&file) == [(1, "error: x")], "a message");
+    assert!(tools.write("b.new", "x").is_err(), "unknown, with tools");
     let bad = unseen::files_without_warning(&scratch, &names).len();
     assert!(bad == 0, "{bad} files of tests have no warning");
 
     let public = scratch.join("a.new");
-    unseen::write(&public, "one\n").unwrap();
+    programs::unseen::write(&public, "one\n").unwrap();
     let same = fs::read(&public).unwrap() == b"one\n";
-    assert!(same && unseen::added_lines(&public) == 0, "a public file");
+    assert!(
+        same && programs::unseen::added_lines(&public) == 0,
+        "a public file"
+    );
     fs::remove_dir_all(&scratch).unwrap();
     // This process has no registry of its own, so no ISA is unseen here.
     let temporary = Path::new("target/tmp");
@@ -1161,6 +1180,7 @@ fn commands_without_protected_output() {
     for arguments in [
         &["prompt", NAME, "add"][..],
         &["breakdown", NAME],
+        &["run", "search", NAME, "unseen-test"],
         &["breakdown", "a-run", "--hand-written", NAME],
         &mcp,
         &run,

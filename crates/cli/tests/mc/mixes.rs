@@ -13,11 +13,12 @@ use std::{
 };
 
 use model::TargetModel;
+use programs::{in_parallel, programs, stem};
 
 use crate::{
     refused::TOO_MANY_LONG_JUMPS,
     rules,
-    run::{Test, compile_c, expected_output, in_parallel, programs, run_all, stem},
+    run::{Test, compile_c, expected_output, run_all},
     tools::Tools,
 };
 
@@ -154,7 +155,7 @@ fn used_option(model: &TargetModel, file: &Path) -> String {
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
-    let files = programs();
+    let files = programs().unwrap();
     let cases: Vec<_> = match std::env::var("VB_MIX") {
         Ok(text) => vec![Case::parse(&text)],
         Err(_) => seeds()
@@ -215,7 +216,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
 /// Each option must change the code of a program. Otherwise the mixes could pass
 /// because they only compile the normal program again.
 pub fn check_options(model: &TargetModel, tools: &Tools) {
-    let files = programs();
+    let files = programs().unwrap();
     let index = files.iter().position(|file| stem(file) == "sha256");
     let index = index.expect("a program");
     let compile = |name: &str, options: &[String]| {
@@ -253,7 +254,7 @@ pub fn check_options(model: &TargetModel, tools: &Tools) {
 
 /// A wrong result must fail, and the message must say how to repeat the case.
 pub fn check_mistakes(isa: &str, model: &TargetModel, tools: &Tools) {
-    let files = programs();
+    let files = programs().unwrap();
     let index = files.iter().position(|file| stem(file) == "crc32").unwrap();
     // This seed has all conditions.
     let case = Case::new(&model.names.triple, 4, index, "crc32");

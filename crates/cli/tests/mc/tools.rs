@@ -1,12 +1,10 @@
 //! Runs LLVM's tools and reads what they write.
 use std::{
     collections::HashSet,
-    env,
-    ffi::OsStr,
-    fs,
+    env, fs,
+    ops::Deref,
     path::{Path, PathBuf},
-    process::{Command, Output},
-    sync::{Arc, LazyLock, Mutex, atomic::AtomicUsize},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
 use cli::unseen;
@@ -17,7 +15,8 @@ use isa_spec::{
     syntax::{AsmInstruction, OperandNames, Token},
 };
 use model::{IdiomOperand, TargetModel};
-use object::{Object, ObjectSection, ObjectSymbol, SectionKind, read::elf::ElfFile32};
+use object::{Object, ObjectSection, SectionKind, read::elf::ElfFile32};
+pub use programs::{ElfFile, Run};
 use sim::Simulator;
 
 /// This computer's Clang, with a backend of its own for the ISA.
@@ -49,105 +48,19 @@ pub struct Mistake {
     pub programs: &'static [&'static str],
 }
 
+/// Those of the crate `programs`, which return errors, with functions that panic instead.
 #[derive(Clone)]
 pub struct Tools<'a> {
-    /// Where the tools are.
-    pub bin: PathBuf,
-    /// What limits a tool further, before its path.
-    limits: Vec<String>,
+    tools: programs::Tools,
     /// If it compiles the C programs, instead of the Clang in `bin`.
     pub installed_clang: Option<Arc<InstalledClang<'a>>>,
     pub simulator: Simulator<'a>,
-    /// For temporary files.
-    directory: PathBuf,
-    triple: String,
     /// The ABI with the machine number of the generated target.
     pub abi: Abi,
 }
 
-/// What a tool did.
-pub struct Run {
-    pub success: bool,
-    pub output: String,
-    pub errors: String,
-}
-
-impl Run {
-    /// Panics if the tool failed or complained.
-    pub fn succeeded(&self) {
-        let clean = self.success && self.errors.is_empty();
-        assert!(clean, "{}", self.errors);
-    }
-
-    /// Line numbers of the errors or warnings about the input `file`, with
-    /// their messages. The first line that a test wrote has number 1.
-    pub fn complaints(&self, file: &Path) -> Vec<(usize, &str)> {
-        let prefix = format!("{}:", file.display());
-        let lines = self.errors.lines();
-        lines
-            .filter_map(|line| {
-                let mut parts = line.strip_prefix(&prefix)?.splitn(3, ':');
-                let number: usize = parts.next()?.parse().ok()?;
-                Some((
-                    number.checked_sub(unseen::added_lines(file))?,
-                    parts.nth(1)?.trim(),
-                ))
-            })
-            .collect()
-    }
-}
-
-/// The most data that a program may have, in bytes.
-const MEMORY: u64 = 4 << 30;
-
 /// The processor time for a compilation that is known to need much more, in seconds.
 const LITTLE_TIME: u32 = 5;
-
-/// Runs a program that must neither use up the computer's memory nor run
-/// forever. If it does, this is an error that names the program and its
-/// arguments, and so the file that it was working on.
-///
-/// The limit is for data and not for addresses, because QEMU reserves 4 GB of
-/// addresses for a 32-bit program without using them.
-pub fn run_limited<A: AsRef<OsStr>>(
-    program: &Path,
-    arguments: impl IntoIterator<Item = A>,
-    seconds: u32,
-) -> Result<Output, String> {
-    // A limit for this process also holds for all that it starts.
-    static NO_CORE_DUMPS: LazyLock<bool> = LazyLock::new(unseen::prevent_core_dumps);
-    if !*NO_CORE_DUMPS {
-        return Err("cannot switch off core dumps".into());
-    }
-    let mut command = Command::new("timeout");
-    // Finding the names for LLVM's stack traces takes longer than all the rest.
-    command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
-    command.args(["--kill-after=5", &seconds.to_string(), "prlimit"]);
-    command.arg(format!("--data={MEMORY}")).arg(program);
-    command.args(arguments);
-    let output = command.output().map_err(|error| error.to_string())?;
-    // `timeout` ends with this status only if the time is over.
-    match output.status.code() {
-        Some(124 | 137) => Err(format!("more than {seconds} seconds: {command:?}")),
-        _ => Ok(output),
-    }
-}
-
-#[test]
-fn programs_have_limits() {
-    let shell = |script, seconds| run_limited(Path::new("sh"), ["-c", script], seconds);
-    let limits = shell("ulimit -d; ulimit -c", 10).unwrap();
-    assert_eq!(limits.stdout, format!("{}\n0\n", MEMORY >> 10).as_bytes());
-    let error = shell("sleep 9", 1).unwrap_err();
-    assert!(error.starts_with("more than 1 seconds") && error.contains("sleep 9"));
-    // A program that a signal ends has not used up its time.
-    let killed = shell("kill -KILL $$", 10).unwrap();
-    assert_eq!(killed.status.code(), None);
-    // The same way as `Tools::with_little_time` does it.
-    let busy = ["--cpu=1", "sh", "-c", "while :; do :; done"];
-    let stopped = run_limited(Path::new("prlimit"), busy, 60).unwrap();
-    assert_eq!(stopped.status.code(), None);
-}
 
 impl<'a> Tools<'a> {
     pub fn new(model: &'a TargetModel, machine_number: u16) -> Self {
@@ -157,13 +70,10 @@ impl<'a> Tools<'a> {
         let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let folder = unseen::folder_for_tests(&model.machine.name, temporary);
         let directory = folder.join(&model.names.id);
-        fs::create_dir_all(&directory).unwrap();
+        let triple = format!("{}-unknown-elf", model.names.triple);
         Self {
+            tools: programs::Tools::new(path("VB_BIN"), triple, directory).unwrap(),
             installed_clang: None,
-            bin: path("VB_BIN"),
-            limits: vec![],
-            directory,
-            triple: format!("{}-unknown-elf", model.names.triple),
             simulator: Simulator::new(model.machine, &abi)
                 .unwrap()
                 .with_syntax(&model.syntax),
@@ -171,23 +81,20 @@ impl<'a> Tools<'a> {
         }
     }
 
-    /// The same tools, which get only a few seconds of processor time. Unlike the time
-    /// on the clock, this does not depend on what else the computer does.
+    /// The same tools, which get only a few seconds of processor time.
     pub fn with_little_time(&self) -> Self {
-        let limits = ["prlimit".to_owned(), format!("--cpu={LITTLE_TIME}")];
         Self {
-            limits: limits.to_vec(),
+            tools: self.with_processor_time(LITTLE_TIME),
             ..self.clone()
         }
     }
 
     /// The same tools, but with another Clang.
     pub fn with_installed_clang(&self, clang: InstalledClang<'a>) -> Self {
-        let directory = self.directory.join("installed-clang");
-        fs::create_dir_all(&directory).unwrap();
+        let tools = self.with_clang(Path::new("clang"), clang.target, "installed-clang");
         Self {
+            tools: tools.unwrap(),
             installed_clang: Some(Arc::new(clang)),
-            directory,
             ..self.clone()
         }
     }
@@ -201,20 +108,8 @@ impl<'a> Tools<'a> {
         Some(mistake.excuse.clone())
     }
 
-    /// The path of a temporary file.
-    pub fn path(&self, name: &str) -> PathBuf {
-        self.directory.join(name)
-    }
-
-    /// The path of one of LLVM's programs.
-    pub fn program(&self, name: &str) -> PathBuf {
-        self.bin.join(name)
-    }
-
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let path = self.path(name);
-        unseen::write(&path, contents).unwrap();
-        path
+        self.tools.write(name, contents).unwrap()
     }
 
     /// Panics if the tool crashes or exceeds a limit.
@@ -223,40 +118,8 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Returns an error if the tool crashes or exceeds a limit.
-    pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        self.try_run_at(&self.program(tool), arguments, files)
-    }
-
-    fn try_run_at(&self, tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
-        let mut command: Vec<_> = self.limits.iter().map(OsStr::new).collect();
-        command.push(tool.as_os_str());
-        command.extend(arguments.iter().map(OsStr::new));
-        command.extend(files.iter().map(|file| file.as_os_str()));
-        let output = run_limited(Path::new(command[0]), &command[1..], 120)?;
-        let text = |bytes| String::from_utf8(bytes).unwrap();
-        let run = Run {
-            success: output.status.success(),
-            output: text(output.stdout),
-            errors: text(output.stderr),
-        };
-        // LLVM can print an error and crash later. Only its verifier ends with a
-        // signal on purpose.
-        let is_verifier = run.errors.contains("*** Bad machine code");
-        let crashed = output.status.code().is_none() && !is_verifier;
-        match crashed {
-            true => Err(format!(
-                "{} {files:?} crashed, {}: {}",
-                tool.display(),
-                output.status,
-                run.errors
-            )),
-            false => Ok(run),
-        }
-    }
-
     pub fn llvm_mc(&self, arguments: &[&str], file: &Path) -> Run {
-        let triple = format!("--triple={}", self.triple);
+        let triple = format!("--triple={}", self.triple());
         let arguments = [&[triple.as_str()], arguments].concat();
         self.run("llvm-mc", &arguments, &[file])
     }
@@ -266,32 +129,14 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Returns an error if Clang crashes.
-    pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
-        let (clang, target) = match &self.installed_clang {
-            Some(clang) => (PathBuf::from("clang"), clang.target),
-            None => (self.program("clang"), &*self.triple),
-        };
-        let target = format!("--target={target}");
-        let arguments = [&[target.as_str()], arguments].concat();
-        self.try_run_at(&clang, &arguments, &[file])
-    }
-
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
         let run = self.try_llc(arguments, file);
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Returns an error if llc crashes.
-    pub fn try_llc(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
-        let triple = format!("-mtriple={}", self.triple);
-        let arguments = [&[triple.as_str()], arguments].concat();
-        self.try_run("llc", &arguments, &[file])
-    }
-
     /// Options for `llc` that print the machine code for `undefined_values`.
     pub fn print_stages(&self) -> [String; 3] {
-        let architecture = self.triple.split('-').next().unwrap();
+        let architecture = self.triple().split('-').next().unwrap();
         [
             "-print-after=instruction-select,regallocfast,virtregrewriter".into(),
             format!("-print-before={architecture}-asm-printer"),
@@ -308,6 +153,14 @@ impl<'a> Tools<'a> {
     }
 }
 
+impl Deref for Tools<'_> {
+    type Target = programs::Tools;
+
+    fn deref(&self) -> &programs::Tools {
+        &self.tools
+    }
+}
+
 /// Changes the ISA that an ELF file names.
 pub fn set_machine_number(file: &Path, number: u16) {
     let mut elf = fs::read(file).unwrap();
@@ -317,45 +170,6 @@ pub fn set_machine_number(file: &Path, number: u16) {
     };
     elf[18..20].copy_from_slice(&number);
     fs::write(file, elf).unwrap();
-}
-
-pub struct ElfFile {
-    pub text: Vec<u8>,
-    pub text_address: u32,
-    pub flags: u32,
-    /// How many relocations `.text` has.
-    pub relocations: usize,
-    pub machine: u16,
-    pub big_endian: bool,
-    pub symbols: Vec<String>,
-}
-
-impl ElfFile {
-    pub fn read(path: &Path) -> Self {
-        let data = fs::read(path).unwrap();
-        let elf = ElfFile32::<object::Endianness>::parse(&*data).unwrap();
-        let text = elf.section_by_name(".text").expect("has .text");
-        let big_endian = data[5] == 2;
-        let machine_bytes = [data[18], data[19]];
-        let machine = if big_endian {
-            u16::from_be_bytes(machine_bytes)
-        } else {
-            u16::from_le_bytes(machine_bytes)
-        };
-        let symbols = elf
-            .symbols()
-            .filter_map(|symbol| symbol.name().ok().map(str::to_owned))
-            .collect();
-        Self {
-            text: text.data().unwrap().to_vec(),
-            text_address: text.address() as u32,
-            flags: elf.elf_header().e_flags.get(elf.endian()).0,
-            relocations: text.relocations().count(),
-            machine,
-            big_endian,
-            symbols,
-        }
-    }
 }
 
 /// The instruction that does nothing.
