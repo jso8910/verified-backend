@@ -231,7 +231,7 @@ Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reas
 - Open optional entries for which the search found an instruction only for certain numbers, did not decide about a candidate, or found a rule that was left out ([decided](decisions.md#the-search-inside-a-run)). `Run::optional_for_agents` has this choice. The log keeps it with the first round, so the second round and `--continue` have the same entries. A run without the search gives out none of these.
 - With `--entries`, exactly the named ones that are not covered, whatever the search says about them. The report names those that the search covered.
 
- The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
+The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
 
 When the budget is used up, the runner prints a report. It also proves the rules again and writes them to `rules/ISA/RUN`, with `INCOMPLETE.txt` if something is missing. Work can resume from that point, and later files replace these. Only the designer may add `--raise-budget-to N` to `--continue`. Give the last recorded budget as `--budget` and a strictly larger one as `N`. The log and the report name both budgets. A budget stop without a raise returns the same report.
 

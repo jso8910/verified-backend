@@ -8,14 +8,17 @@ A prover checks each rule for all inputs. Only proved rules are added, and nobod
 
 The first message names the ISA (the instruction set of the CPU), some facts about it, and your entries. An entry is something that programs need rules for. Its `comment` says what it needs, and its `problem` says why it is not covered yet. Other agents work on the other entries at the same time. Write rules only for your own entries. `work_list` also shows those of other agents.
 
-The field `search` of an entry says what is known about single instructions and pairs of instructions for its operation. Many of them were tried, but no longer sequences. `A + B` means first `A`, then `B`:
+The field `search` of an entry says what is known about single instructions and pairs of instructions for its operation. Many of them were tried, but no longer sequences. Its `state` is one of these:
 
 - `nothing_fits`: nothing that was tried does the same for all values. A longer sequence or a `rewrite` is more likely to work.
-- `found`: `instructions` has those that do the same.
+- `found`: the list `instructions` has those that do the same.
 - `undecided`: some may do the same, but the prover gave no answer, or not all could be compared.
 - `not_searched`: nothing is known.
-- `only_with_numbers` has those that do the same only if an operand is a certain number. Rules for them may exist already.
-- `undecided` and `undecided_with_numbers` have those for which the prover gave no answer. They can still be right.
+
+It also has lists of instructions. `A + B` means first `A`, then `B`:
+
+- `only_with_numbers`: they do the same, but only if an operand is a certain number. Rules for them may exist already.
+- `undecided` and `undecided_with_numbers`: the prover gave no answer about them. They can still be right.
 
 If `search` is `null`, it says nothing about this entry.
 
