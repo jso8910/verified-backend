@@ -175,6 +175,74 @@ impl Settings {
         })
     }
 
+    /// Whether the right version of Claude Code is installed, and the account pays for it as a
+    /// run needs it. Nothing starts before.
+    pub fn check_client(&self, interrupts: &Interrupts) -> Result<(), String> {
+        self.check_installed()?;
+        self.check_usage(interrupts)
+    }
+
+    fn check_installed(&self) -> Result<(), String> {
+        let Settings {
+            program,
+            version,
+            cache,
+            ..
+        } = self;
+        process::check_setpriv()?;
+        let installed = process::version(program, *cache)?;
+        if installed != *version {
+            return Err(format!(
+                "{} is version {installed} of Claude Code, and not {version}",
+                program.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
+        let Settings { program, cache, .. } = self;
+        process::check_usage(program, *cache, process::USAGE_TIME, || {
+            interrupts.count() > 0
+        })
+    }
+
+    /// Whether a run with these events can continue with these settings. One without
+    /// [`RunnerEvent::Began`] can.
+    pub fn check_compatibility(&self, events: &[RunnerEvent]) -> Result<(), String> {
+        let began = Progress::new(events).began;
+        began.map_or(Ok(()), |began| self.check_began(&began))
+    }
+
+    /// Results of different versions, models or effort levels cannot be compared. An old log
+    /// without the effort could have any.
+    fn check_began(&self, before: &Began) -> Result<(), String> {
+        let Settings {
+            version,
+            model,
+            cache,
+            effort,
+            only_required,
+            search,
+            ..
+        } = self;
+        let now = Began {
+            version: version.clone(),
+            model: model.clone(),
+            cache: cache.name().into(),
+            effort: Some(effort.name().into()),
+            only_required: *only_required,
+            search: *search,
+        };
+        // The report says which value the run had, so it must be the same for all of it.
+        match before == &now {
+            true => Ok(()),
+            false => Err(format!(
+                "the run started with {before:?}, and cannot continue with {now:?}"
+            )),
+        }
+    }
+
     /// The optional entries that agents get because of the search.
     fn optional(&self, run: &Run) -> Result<BTreeSet<String>, String> {
         match self.only_required {
@@ -296,7 +364,7 @@ impl Interrupts {
     /// solver is a library, so it ends with the program.
     ///
     /// The run can go on, as after SIGKILL: the log is complete after each line.
-    fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
+    pub fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
         let is_done = AtomicBool::new(false);
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -415,8 +483,7 @@ impl<'a> Job<'a> {
     pub fn start(&self) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
-            self.check_client()?;
-            self.check_usage(&interrupts)?;
+            self.settings.check_client(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
             let run = self.with_compiler(run);
             let budget = self.settings.budget;
@@ -437,8 +504,7 @@ impl<'a> Job<'a> {
     pub fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
-            self.check_client()?;
-            self.check_usage(&interrupts)?;
+            self.settings.check_client(&interrupts)?;
             let run = self.resume_run()?;
             let progress = Progress::new(&run.runner_events()?);
             // Agents would change what a run of `vb run search` measures.
@@ -449,7 +515,7 @@ impl<'a> Job<'a> {
                     self.name
                 )
             })?;
-            self.check_compatibility(began)?;
+            self.settings.check_began(began)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
             self.search(&run, &interrupts)?;
             let entries = self.entries(&run)?;
@@ -469,14 +535,7 @@ impl<'a> Job<'a> {
             return Err(INTERRUPTED_RUN.into());
         }
         // The search can take long, so the first answer may be wrong now.
-        self.check_usage(interrupts)
-    }
-
-    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
-        let Settings { program, cache, .. } = &self.settings;
-        process::check_usage(program, *cache, process::USAGE_TIME, || {
-            interrupts.count() > 0
-        })
+        self.settings.check_usage(interrupts)
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
@@ -494,53 +553,6 @@ impl<'a> Job<'a> {
         match &self.compiler {
             Some(compiler) => run.with_compiler(compiler.clone()),
             None => run,
-        }
-    }
-
-    fn check_client(&self) -> Result<(), String> {
-        let Settings {
-            program,
-            version,
-            cache,
-            ..
-        } = &self.settings;
-        process::check_setpriv()?;
-        let installed = process::version(program, *cache)?;
-        if installed != *version {
-            return Err(format!(
-                "{} is version {installed} of Claude Code, and not {version}",
-                program.display()
-            ));
-        }
-        Ok(())
-    }
-
-    /// Results of different versions, models or effort levels cannot be compared. An old log
-    /// without the effort could have any.
-    fn check_compatibility(&self, before: &Began) -> Result<(), String> {
-        let Settings {
-            version,
-            model,
-            cache,
-            effort,
-            only_required,
-            search,
-            ..
-        } = &self.settings;
-        let now = Began {
-            version: version.clone(),
-            model: model.clone(),
-            cache: cache.name().into(),
-            effort: Some(effort.name().into()),
-            only_required: *only_required,
-            search: *search,
-        };
-        // The report says which value the run had, so it must be the same for all of it.
-        match before == &now {
-            true => Ok(()),
-            false => Err(format!(
-                "the run started with {before:?}, and cannot continue with {now:?}"
-            )),
         }
     }
 
@@ -566,7 +578,7 @@ impl<'a> Job<'a> {
     ) -> Result<Outcome, String> {
         self.finish_with(run, |run, is_retry| {
             if is_retry {
-                self.check_usage(interrupts)?;
+                self.settings.check_usage(interrupts)?;
                 self.record_start(run, budget, None)?;
             }
             run.prepare_compiler()?;
