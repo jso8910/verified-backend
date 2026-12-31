@@ -329,6 +329,7 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 - **Proved.**
 - **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. For a `rewrite` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
+  Whether a proof ends in time can depend on what else the program does. As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One rule of a test takes 19 milliseconds alone, and got no answer in 60 seconds beside a thread that held memory. This never makes a wrong rule look proved. [It stays like this for now](decisions.md#proof-timeouts-).
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.

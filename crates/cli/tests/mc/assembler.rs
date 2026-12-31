@@ -423,7 +423,7 @@ fn check_symbols(model: &TargetModel, tools: &Tools) {
         .resize(good.expected.len().next_multiple_of(4), 0);
     assert_same(&linked, &good.expected);
 
-    for (name, bad) in [("refused", &bad), ("refused-data", &bad_data)] {
+    for (name, bad) in [("refused-words", &bad), ("refused-data", &bad_data)] {
         let run = assemble(tools, name, &bad.text);
         let complaints = run.complaints(&tools.path(&format!("{name}.s")));
         let lines: Vec<_> = complaints.iter().map(|(line, _)| *line).collect();
