@@ -261,10 +261,16 @@ pub enum OptimizationEvent {
         submission: u64,
         has_new_rules: bool,
     },
-    /// The agent got to know why its submission is not accepted, together with the newest
-    /// result. The answer to the call says why. For an accepted one, there is a change of the
-    /// rules instead.
+    /// The answer to this call shows the newest result of a submission, and its agent may not
+    /// know it yet. It only counts together with the line of the answer.
+    Shown {
+        call: u64,
+        submission: u64,
+    },
+    /// The answer to this call says why a submission is not accepted. It only counts together
+    /// with the line of the answer. For an accepted one, there is a change of the rules instead.
     NotAccepted {
+        call: u64,
         submission: u64,
     },
     /// An agent asks the orchestrator something by itself.

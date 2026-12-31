@@ -147,11 +147,15 @@ submission {number} is refused: {why}
 
 ### accept goes on
 
-This submission is not accepted yet. It is being checked, proved or measured again, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
+This submission is not accepted yet. It is being checked, proved or measured again, or waits for the orchestrator, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
 
 ### accept failed program
 
 A program failed in the measurement, so this is not accepted
+
+### accept wrong result
+
+A program gave a wrong result in the measurement of submission {number}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
 
 ### accept missing
 
@@ -168,7 +172,7 @@ the compiler failed, and did not say that something is not supported
 
 ### accept no mean
 
-There is no mean to compare, so this is not accepted
+There are no means that can be compared exactly, so this is not accepted
 
 ### accept slower
 

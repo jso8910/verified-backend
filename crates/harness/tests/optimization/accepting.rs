@@ -120,7 +120,7 @@ fn a_bad_result_is_refused() {
         .write("with/or_or", program(RUNS, OTHERS + 1, 0));
     // One program that fails at one level is enough, also if it belongs to no group.
     test.stand_in
-        .write("with/xor_xor-2-Os", program(RUNS, OTHERS, 1));
+        .write("with/xor_xor-2-Os", program(1010, OTHERS, 0));
     test.stand_in
         .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
     let run = test.start();
@@ -165,6 +165,124 @@ fn a_bad_result_is_refused() {
     assert_eq!(answer["is_accepted"], true, "{answer}");
     let slower = json!([{ "program": "second", "cycles_at_O2": [RUNS + 3, RUNS + 4] }]);
     assert_eq!(answer["slower_programs"], slower);
+}
+
+/// Drops everything after the last such line of the log, as if the program had been killed then.
+fn kill_after(test: &Test, event: &str) {
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<_> = text.lines().collect();
+    let last = all.iter().rposition(|line| line.contains(event)).unwrap();
+    fs::write(log(&test.folder), all[..=last].join("\n") + "\n").unwrap();
+}
+
+/// Q391: compared with the last result that the agent saw. Here it is the second one, which is
+/// better than the first one.
+#[test]
+fn the_newest_result_that_the_agent_saw_counts() {
+    let test = Test::new("newest-seen");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "a", SMALLER, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", 1, OTHERS);
+    together(&test, "double+smaller", 5, 0);
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    // The measurement goes on after a restart, as it also would after two minutes.
+    accept_and_work(&run, "b", 1).unwrap();
+    drop(run);
+    kill_after(&test, "\"renewed\"");
+    let run = test.resume();
+    let shown = finish(&run, "b", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let answer = accept_and_work(&run, "a", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+    assert!(answer["measured"]["totals"].is_array(), "{answer}");
+    // Now it knows this one, too.
+    let answer = accept(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+}
+
+/// Q391: if the program is killed before the answer, the agent has not seen the worse result.
+#[test]
+fn a_lost_answer_has_shown_nothing() {
+    for event in ["\"shown\":{\"call\"", "\"not_accepted\""] {
+        let test = Test::new("lost-answer");
+        let run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        together(&test, "double+add_sub", RUNS - 5, OTHERS);
+        accept(&run, "a", 1).unwrap();
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(news(&run, "b"), [""; 0]);
+        drop(run);
+        kill_after(&test, event);
+        let run = test.resume();
+        work(&run);
+        assert_eq!(
+            news(&run, "b"),
+            ["submission 1 is measured. `work_list` shows the result"]
+        );
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+        assert!(answer["measured"]["totals"].is_array(), "{answer}");
+        // This answer arrived.
+        drop(run);
+        let run = test.resume();
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], true, "{answer}");
+    }
+}
+
+/// Q450 is open: a later measurement without the wrong result would not help, so there is none.
+#[test]
+fn a_wrong_result_is_never_accepted() {
+    let test = Test::new("wrong-result");
+    test.stand_in
+        .write("with/xor_xor-2-Os", program(RUNS, OTHERS, 1));
+    test.stand_in
+        .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
+    let run = test.start();
+    measured(&run, "a", ADD_SUB, json!([]));
+    measured(&run, "b", XOR_XOR, json!([]));
+    let refused = |run: &Optimization| {
+        let answer = accept_and_work(run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].as_str().unwrap();
+        assert!(
+            why.contains("wrong result in the measurement of submission 1"),
+            "{why}"
+        );
+        assert_eq!(reasons(&test.folder).0, [Reason::ProgramFailed]);
+        // The answer said it.
+        assert_eq!(news(run, "b"), [""; 0]);
+    };
+    refused(&run);
+
+    // Another program was killed, so there are no numbers. That alone would be another reason.
+    test.stand_in
+        .write("with/or_or-1-O2", program(RUNS, OTHERS, 1));
+    submit(&run, "b", OR_SAME, json!([])).unwrap();
+    test.stand_in.write("killed-2-Os", "");
+    assert_eq!(finish(&run, "b", 2)["state"], "not_measured");
+    test.stand_in.remove("killed-2-Os");
+    let answer = accept(&run, "b", 2).unwrap();
+    let why = answer["why"].as_str().unwrap();
+    assert!(why.contains("wrong result"), "{why}");
+
+    together(&test, "add_sub+xor_xor", RUNS - 6, OTHERS);
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    refused(&run);
+    drop(run);
+    let run = test.resume();
+    refused(&run);
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
+    // Neither was measured again.
+    assert_eq!(test.results().len(), 3);
 }
 
 /// The programs do not need the function, but others could.

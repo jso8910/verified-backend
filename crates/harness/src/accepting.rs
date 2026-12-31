@@ -1,7 +1,7 @@
 //! Decides whether a measured submission may change the accepted rules. Nothing here has a side
 //! effect, and nothing uses a floating-point number: the means that people and agents see are
 //! rounded, and never decide.
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ops::Rem};
 
 use crate::log::{BrokenFunction, ComparedProgram, ProgramResult};
 
@@ -36,7 +36,8 @@ pub enum No {
     Missing,
     /// A library function would not compile any more.
     LostFunction,
-    /// There are no means, or something has no cycles or bytes, which cannot be true.
+    /// There are no means, or something has no cycles or bytes, which cannot be true. Or the
+    /// groups have so many different sizes that nothing can be calculated exactly.
     NoMean,
     /// More cycles at `-O2`.
     Slower,
@@ -206,7 +207,8 @@ impl Ratio {
     }
 
     /// The same product with numbers above 1 of which no two have a common factor, and without
-    /// exponents of 0. So it is 1 only if nothing is left.
+    /// exponents of 0. So it is 1 only if nothing is left. The exponents have no common divisor
+    /// either: this takes a root of the product, which is on the same side of 1.
     fn reduced(&self) -> Vec<(u64, i128)> {
         let mut rest = self.0.clone();
         let mut reduced: Vec<(u64, i128)> = vec![];
@@ -229,6 +231,13 @@ impl Ratio {
                 (other / common, other_exponent),
                 (common, exponent + other_exponent),
             ]);
+        }
+        let divisor = reduced.iter().fold(0, |divisor, (_, exponent)| {
+            // `of_groups` leaves enough room for this.
+            gcd(divisor, exponent.abs())
+        });
+        for (_, exponent) in &mut reduced {
+            *exponent /= divisor;
         }
         reduced
     }
@@ -258,8 +267,8 @@ impl Ratio {
     }
 }
 
-fn gcd(mut a: u64, mut b: u64) -> u64 {
-    while b > 0 {
+fn gcd<T: Copy + Default + PartialEq + Rem<Output = T>>(mut a: T, mut b: T) -> T {
+    while b != T::default() {
         (a, b) = (b, a % b);
     }
     a
@@ -627,6 +636,73 @@ mod tests {
                 true => assert!(bounds.high >= down, "{factors:?}"),
                 false => assert!(bounds.high > down, "{factors:?}"),
             }
+        }
+    }
+
+    /// Only one program changes, twice by one cycle, so the bounds cannot tell. The sizes of the
+    /// groups would give it an exponent of 323,323.
+    #[test]
+    fn the_sizes_of_other_groups_cost_nothing() {
+        let x = 1 << 40;
+        let result = |old, new| {
+            let mut all = vec![];
+            for (group, size) in [5, 7, 11, 13, 17, 19].into_iter().enumerate() {
+                all.extend((0..size).map(|_| (group, [1000, 1000])));
+            }
+            all[0].1 = [old, new];
+            Ratio::of_groups(&all).unwrap()
+        };
+        let (seen, new) = (result(x, x - 1), result(x - 1, x - 2));
+        let ratio = new.against(seen.clone());
+        let mut exponents: Vec<_> = ratio
+            .reduced()
+            .iter()
+            .map(|(_, exponent)| *exponent)
+            .collect();
+        exponents.sort();
+        exponents.dedup();
+        assert!(
+            exponents.iter().all(|exponent| exponent.abs() < 100),
+            "{exponents:?}"
+        );
+        assert_eq!(ratio.compare(), Ordering::Less);
+        assert_eq!(seen.against(new).compare(), Ordering::Greater);
+    }
+
+    /// Prints how long all digits take: `cargo test -p harness all_digits -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "it only measures"]
+    fn how_long_all_digits_take() {
+        for sizes in [
+            &[10, 20][..],
+            &[19, 23, 7],
+            &[11, 13, 17, 19],
+            &[5, 7, 11, 13, 17],
+        ] {
+            // Bounds can only fail if every changed number is large. Here one program of each
+            // group changes, twice by one cycle, and every second one gets slower.
+            let result = |step: u64| {
+                let mut all = vec![];
+                for (group, size) in sizes.iter().enumerate() {
+                    let x = (1 << 40) + 1000 * group as u64;
+                    let numbers = match group % 2 {
+                        0 => [x - step, x - step - 1],
+                        _ => [x + step, x + step + 1],
+                    };
+                    all.push((group, numbers));
+                    all.extend((1..*size).map(|_| (group, [1000, 1000])));
+                }
+                Ratio::of_groups(&all).unwrap()
+            };
+            let ratio = result(1).against(result(0));
+            let exponents = ratio.reduced().into_iter();
+            let most = exponents.map(|(_, exponent)| exponent.abs()).max();
+            let start = std::time::Instant::now();
+            let order = ratio.compare();
+            println!(
+                "{sizes:?}: {order:?}, exponents up to {most:?}, {:?}",
+                start.elapsed()
+            );
         }
     }
 

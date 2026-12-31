@@ -134,7 +134,7 @@ impl Test {
     }
 
     /// The results in the log, each with the line of its submission.
-    fn results(&self) -> Vec<(u64, Measurement)> {
+    pub fn results(&self) -> Vec<(u64, Measurement)> {
         let results = happened(&self.folder).into_iter();
         let results = results.filter_map(|happened| match happened {
             OptimizationEvent::Measured { submission, result } => Some((submission, result)),

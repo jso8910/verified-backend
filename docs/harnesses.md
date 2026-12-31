@@ -525,7 +525,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
 - **The author sees** the failures first, then the means, every program with both numbers, and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
 - **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission).
-- **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
+- **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, also not after another measurement (**open:** Q450), the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
 - **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. Whether the tool then tries again by itself is [an open question](questions.md) (Q422). Today it does not, and the author can submit the change again.
 - **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
 
@@ -539,16 +539,16 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **When it is refused,** with the most serious reason first. `decide` in `crates/harness/src/accepting.rs` is one function without side effects:
 
-1. A program failed, at any level and with any of the two sets of rules.
+1. A program failed, at any level and with any of the two sets of rules. If it gave a wrong result in any measurement of this submission, `accept` says so before anything runs again. **Open:** Q450.
 2. A required entry would have no rule.
 3. A library function compiled with the accepted rules, and does not any more. **Open:** Q439.
 4. There is no mean, because no program belongs to a group. **Open:** Q437.
 5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
-6. It was measured again, and is worse than the result that the agent had seen. If the agent calls `accept` again, the new result counts.
+6. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again.
 7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
 8. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. **Open:** whether other programs count too (Q436), and what happens if programs change and both means stay the same (Q438). Today such a change is accepted.
 
-**The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers.
+**The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers. If a mean is so close to 1 that 64 binary digits cannot tell, all digits count. That takes less than a millisecond if programs of only two groups changed, and gets slow only if many groups of very different sizes all changed and still nearly cancel out.
 
 **If something has changed since the measurement:**
 
@@ -581,7 +581,8 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 | `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
-| `not_accepted` | The agent knows why a submission is not accepted. |
+| `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
+| `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
 | `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
 | `heard` | An agent has got its news up to this line. |
 
