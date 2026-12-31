@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, and [Q369 and Q370](questions.md#the-tool-compile-q369-and-q370) about `compile`. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, [Q369 and Q370](questions.md#the-tool-compile-q369-and-q370) about `compile`, and [Q371](questions.md#the-limit-of-combining-steps-q371) about the limit of combining steps. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

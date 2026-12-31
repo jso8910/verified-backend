@@ -27,4 +27,24 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(a, recommended)** Yes, once each time that somebody continues the run. The reason may be gone, such as a full disk. This is an exception to Q314. If the build fails again, it costs at most two hours of the computer's time, and the agents go on in the meantime.
 - **(b)** No. The tool remembers the failure on the disk. Then only another rule set starts a new build.
 
-The next one is Q371.
+## The limit of combining steps: Q371
+
+**Waits:** the last part of the piece that applies `combine` rules, from about 31 December, 5:00. It is decided that [the finished compiler has a limit, stops combining there, and the program stays correct](decisions.md#combining-).
+
+An agent measured both compiler passes that combine operations, with all 43 programs of `tests/c` at `-O1`, `-O2` and `-Os` on toyshort and OpenRISC. It counted only LLVM's rules, because ours do not apply yet. Not measured: the benchmark programs, GCC's tests and other ISAs.
+
+| | Most steps in one function | Most steps for each operation of the function |
+|---|---|---|
+| The pass where our rules will work | 1,742 | 0.70 |
+| The earlier pass | 1,104 | 0.36 |
+
+**Q371, part 1: How many steps may the pass make in one function?**
+- **(a, recommended)** 7 steps for each operation that the function has at the start, ten times the most that was needed. Users see no message, and our tests fail at the limit. When our own rules apply, it is measured again, and you hear if the number is too low.
+- **(b)** About 17,500 steps for every function. This is simpler, but in a function of 10 operations, two rules that undo each other stop only after 17,500 steps instead of 70.
+- **(c)** Like (a), but users see a warning.
+
+**Part 2: Which of the two passes gets the limit?** The earlier pass has only LLVM's own rules.
+- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
+- **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
+
+The next one is Q372.
