@@ -124,6 +124,11 @@ pub struct Measured {
 }
 
 impl Measured {
+    /// For each program at `-O2` and `-Os`, in the order of the list.
+    pub fn outcomes(&self) -> &[[Outcome; 2]] {
+        &self.outcomes
+    }
+
     /// Each with the name of its program and its level. If one is [`Problem::Stopped`], this
     /// is no result.
     pub fn failures(&self) -> impl Iterator<Item = (&str, &'static str, &Failure)> {

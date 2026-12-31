@@ -9,9 +9,9 @@ use std::{
 };
 
 use harness::{
-    areas::{Decision, Refused},
+    areas::{Allowed, Decision, Part, Refused},
     log::{
-        Asked, ComparedProgram, Event, LevelRatios, Line, Measurement,
+        Asked, ComparedProgram, DecidedAbout, Event, LevelRatios, Line, Measurement,
         OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
         RunnerEvent, word,
     },
@@ -50,7 +50,10 @@ pub struct OptimizationReport<'a> {
     accepted: Vec<u64>,
     /// Why calls became no submission.
     not_submitted: BTreeMap<String, usize>,
-    questions: BTreeMap<u64, Question<'a>>,
+    /// The numbers of the questions that the answers of the tools show.
+    shown: BTreeSet<u64>,
+    /// By the number of the question: what it is about, and the answer.
+    decided: BTreeMap<u64, (&'static str, bool)>,
     asked: Vec<AskedAt<'a>>,
     reports: Vec<(&'a str, ReportKind, &'a str)>,
     note: Option<&'a str>,
@@ -76,6 +79,8 @@ struct Submission<'a> {
     state: &'a State,
     measured: Option<&'a Measurement>,
     is_accepted: bool,
+    /// Why the areas let each edit through, at the last check.
+    areas: &'a [Decision],
     /// The last answer of `accept` that said no.
     not_accepted: Option<&'a str>,
     /// Its round has ended.
@@ -93,20 +98,10 @@ enum By {
     Orchestrator,
 }
 
-/// A question to the orchestrator, as the answers of the tools show it.
-struct Question<'a> {
-    /// `about` in the answer.
-    about: &'a str,
-    /// Of a question that an agent asked by itself.
-    asked: Option<usize>,
-    is_allowed: Option<bool>,
-}
-
 /// An agent asked something by itself.
 struct AskedAt<'a> {
-    agent: &'a str,
+    line: u64,
     about: &'a Asked,
-    text: &'a str,
     milliseconds: u64,
     /// Until the answer, and what it was.
     answered: Option<(u64, bool)>,
@@ -140,7 +135,8 @@ impl<'a> OptimizationReport<'a> {
             first: None,
             accepted: vec![],
             not_submitted: BTreeMap::new(),
-            questions: BTreeMap::new(),
+            shown: BTreeSet::new(),
+            decided: BTreeMap::new(),
             asked: vec![],
             reports: vec![],
             note: None,
@@ -236,40 +232,12 @@ impl<'a> OptimizationReport<'a> {
             Call::WaitForNews(_) | Call::Overview(_) => {
                 let answer = answer.as_ref().ok();
                 let lists = ["news", "open_questions"].map(|name| answer?.get(name)?.as_array());
-                for question in lists.into_iter().flatten().flatten() {
-                    self.shown(question);
-                }
+                let news = lists.into_iter().flatten().flatten();
+                let questions = news.filter_map(|news| news["question"].as_u64());
+                self.shown.extend(questions);
             }
             _ => {}
         }
-    }
-
-    /// The orchestrator got to know this, which may be a question. Only here the log says which
-    /// number belongs to which question.
-    fn shown(&mut self, news: &'a Value) {
-        let text = |name: &str| news[name].as_str();
-        let (Some(number), Some(about)) = (news["question"].as_u64(), text("about")) else {
-            return;
-        };
-        let is_it = |asked: &AskedAt| {
-            word_of(asked.about) == about
-                && text("agent") == Some(asked.agent)
-                && text("text") == Some(asked.text)
-        };
-        // Two equal ones come in the same order.
-        let taken: BTreeSet<_> = self
-            .questions
-            .values()
-            .filter_map(|one| one.asked)
-            .collect();
-        let mut asked = self.asked.iter().enumerate();
-        let asked = asked.find(|(index, one)| !taken.contains(index) && is_it(one));
-        let asked = asked.map(|(index, _)| index);
-        self.questions.entry(number).or_insert(Question {
-            about,
-            asked,
-            is_allowed: None,
-        });
     }
 
     fn happened(&mut self, line: &'a Line, happened: &'a Happened) -> Result<(), String> {
@@ -280,12 +248,8 @@ impl<'a> OptimizationReport<'a> {
                 let all = self.submissions.values_mut();
                 all.filter(|one| one.owner == old)
                     .for_each(|one| one.owner = new);
-                // The harness also gives the open questions of the old one to the new one.
-                let open = self.asked.iter_mut().filter(|one| one.answered.is_none());
-                open.filter(|one| one.agent == old)
-                    .for_each(|one| one.agent = new);
             }
-            Happened::RoundEnded => {
+            Happened::RoundEnded { .. } => {
                 for submission in self.submissions.values_mut() {
                     submission.is_over = true;
                     submission.go_on(now);
@@ -308,6 +272,7 @@ impl<'a> OptimizationReport<'a> {
                     state: &CHECKING,
                     measured: None,
                     is_accepted: false,
+                    areas: &[],
                     not_accepted: None,
                     is_over: false,
                     outside: None,
@@ -324,6 +289,9 @@ impl<'a> OptimizationReport<'a> {
                         submission.waits_since.get_or_insert(now);
                     }
                     _ => submission.go_on(now),
+                }
+                if let State::Checked { areas, .. } = to {
+                    submission.areas = areas;
                 }
                 if let State::Refused {
                     areas: Some(decisions),
@@ -355,31 +323,35 @@ impl<'a> OptimizationReport<'a> {
                     submission.measured = None;
                 }
             }
-            Happened::Asked {
-                agent, about, text, ..
-            } => self.asked.push(AskedAt {
-                agent,
+            Happened::Asked { about, .. } => self.asked.push(AskedAt {
+                line: line.number,
                 about,
-                text,
                 milliseconds: now,
                 answered: None,
             }),
             Happened::Decided {
                 question,
+                about,
                 is_allowed,
                 ..
             } => {
-                let question = self.questions.entry(*question).or_insert(Question {
-                    about: NOT_IN_LOG,
-                    asked: None,
-                    is_allowed: None,
-                });
-                question.is_allowed = Some(*is_allowed);
-                if let Some(asked) = question.asked {
-                    let asked = &mut self.asked[asked];
-                    let waited = now.saturating_sub(asked.milliseconds);
-                    asked.answered = Some((waited, *is_allowed));
-                }
+                let about = match about {
+                    DecidedAbout::Rule {
+                        part: Part::New, ..
+                    } => "new_rule",
+                    DecidedAbout::Rule {
+                        part: Part::Old, ..
+                    } => "old_rule",
+                    DecidedAbout::Asked { line } => {
+                        let mut asked = self.asked.iter_mut();
+                        let asked = asked.find(|asked| asked.line == *line);
+                        let asked = asked.ok_or("a decision about an unknown question")?;
+                        let waited = now.saturating_sub(asked.milliseconds);
+                        asked.answered = Some((waited, *is_allowed));
+                        word_of(asked.about)
+                    }
+                };
+                self.decided.insert(*question, (about, *is_allowed));
             }
             // A new agent goes on with what others left in earlier rounds, under its own numbers.
             Happened::Began { agent, ideas, .. } => {
@@ -441,7 +413,21 @@ impl<'a> OptimizationReport<'a> {
     /// The programs with the rules of the start and with those of the end. `None` if the log
     /// does not have the numbers.
     fn programs(&self) -> Option<Result<Vec<ComparedProgram>, String>> {
-        let mut now = self.first?.to_vec();
+        let Some(first) = self.first else {
+            // Nothing was compared, so nothing was accepted either.
+            let names = self.start.programs.iter().flatten();
+            let programs = names.zip(&self.start.numbers).map(|(name, levels)| {
+                let same = |result: &ProgramResult| [result.clone(), result.clone()];
+                ComparedProgram {
+                    name: name.clone(),
+                    group: None,
+                    levels: levels.each_ref().map(same),
+                }
+            });
+            let programs: Vec<_> = programs.collect();
+            return (!programs.is_empty() && self.accepted.is_empty()).then_some(Ok(programs));
+        };
+        let mut now = first.to_vec();
         for program in &mut now {
             for [old, new] in &mut program.levels {
                 new.clone_from(old);
@@ -665,15 +651,11 @@ impl<'a> OptimizationReport<'a> {
             given_up.len()
         )?;
         let mut decided: BTreeMap<_, [usize; 2]> = BTreeMap::new();
-        let mut open = 0;
-        for question in self.questions.values() {
-            match question.is_allowed {
-                Some(is_allowed) => {
-                    decided.entry(question.about).or_default()[usize::from(!is_allowed)] += 1;
-                }
-                None => open += 1,
-            }
+        for (about, is_allowed) in self.decided.values() {
+            decided.entry(about).or_default()[usize::from(!is_allowed)] += 1;
         }
+        let is_open = |number: &&u64| !self.decided.contains_key(number);
+        let open = self.shown.iter().filter(is_open).count();
         let decided = decided.iter();
         let decided = decided.map(|(about, [yes, no])| format!("{about}: {yes} yes, {no} no"));
         some(
@@ -696,8 +678,7 @@ impl<'a> OptimizationReport<'a> {
         let answered = self.asked.iter().filter_map(|asked| asked.answered);
         writeln!(
             f,
-            "Questions that agents asked by themselves: {}, with an answer that the log can match: \
-             {}, after {} together.",
+            "Questions that agents asked by themselves: {}, with an answer: {}, after {} together.",
             self.asked.len(),
             answered.clone().count(),
             minutes(answered.map(|(waited, _)| waited).sum())
@@ -721,9 +702,23 @@ impl<'a> OptimizationReport<'a> {
                     .filter(|(_, place, _)| self.leads(*place))
             )
         )?;
+        let edits = self.accepted.iter();
+        let edits = edits.map(|call| self.submissions[call].areas);
+        // An edit always has a decision, so without any, an old log does not say it.
+        let needed = match edits.clone().any(<[_]>::is_empty) || self.accepted.is_empty() {
+            true => NOT_IN_LOG.to_owned(),
+            false => {
+                let needed = edits.flatten().filter(|decision| {
+                    let needed = [Allowed::Needed, Allowed::NeededButDenied];
+                    matches!(decision, Decision::InScope(why) if needed.contains(why))
+                });
+                needed.count().to_string()
+            }
+        };
         writeln!(
             f,
-            "Rules that were allowed only because another one needed them: {NOT_IN_LOG}."
+            "Edits of accepted submissions that were allowed only because a rule in scope needed \
+             them: {needed}."
         )
     }
 

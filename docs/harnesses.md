@@ -605,16 +605,16 @@ The client, its version and the usage of the account are checked first. Once age
 
 | Event | When |
 |---|---|
-| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
-| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. |
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
+| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
 | `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
 | `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
-| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
+| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. `decided` names the rule of the submission, or the line of `asked`. A question about a rule also ends when its submission moves on, and every question ends with its round. No line says that. The reason of the orchestrator is only for people, and no agent sees it. |
 | `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
 | `run_ended` | The orchestrator has ended the run, with its last note. |
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
@@ -644,10 +644,10 @@ All but the first are inside of `optimization`. An accepted submission has the l
 
 **How it works:**
 
-- The log has no numbers of the start by themselves. They come from the first comparison before the rules changed. Without one, the report has no numbers.
+- The numbers of the start come from the first comparison before the rules changed. Without one, they come from the first line of the log.
 - Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
 - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
-- **A fact that is not in the log is called "not in the log",** never zero. Today this holds for rules that were allowed only because another one needed them. The tokens for decisions alone are not counted (**open:** Q469), and complaints about areas have no kind of their own (**open:** Q470).
+- **A fact that is not in the log is called "not in the log",** never zero. The tokens for decisions alone are not counted (**open:** Q469), and complaints about areas have no kind of their own (**open:** Q470).
 
 **It is not for `docs/runs/` or for agents:** it has numbers of single programs and texts of agents that nobody has checked.
 

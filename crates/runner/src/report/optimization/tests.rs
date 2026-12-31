@@ -119,16 +119,16 @@ impl Written {
         self.add(answered(call, json!({ "news": ["hello", question] }), &[]));
     }
 
-    fn decide(&mut self, question: u64, is_allowed: bool) {
+    fn decide(&mut self, question: u64, about: Value, is_allowed: bool) {
         self.add(happened(json!({ "decided": {
-            "question": question, "is_allowed": is_allowed, "reason": "",
+            "question": question, "about": about, "is_allowed": is_allowed, "reason": "",
         } })));
     }
 
-    fn ask(&mut self, about: Value, text: &str) {
+    fn ask(&mut self, about: Value, text: &str) -> usize {
         self.add(happened(json!({ "asked": {
             "call": 0, "agent": "a", "about": about, "text": text,
-        } })));
+        } })))
     }
 }
 
@@ -138,6 +138,12 @@ fn accepted_changes_are_added_up() {
     let first = log.submit("a", 1, "one");
     let second = log.submit("a", 2, "two");
     let third = log.submit("a", 3, "three");
+    let checked = json!({ "checked": {
+        "are_costs_compared": true, "areas": [{ "InScope": "List" }, { "InScope": "Needed" }],
+    } });
+    for submission in [first, second, third] {
+        log.add(moved(submission, checked.clone()));
+    }
     log.prove(first);
     log.add(measured(first, 0, [1000, 800]));
     // Its first result is from before the other change.
@@ -170,11 +176,12 @@ fn accepted_changes_are_added_up() {
             "Waiting submissions: 1.",
             "Not checked before the start:\n- nobody looked",
             "The log does not say that it has ended",
+            "only because a rule in scope needed them: 2.",
         ],
     );
     assert!(!text.contains("does not count"), "{text}");
 
-    log.add(happened(json!("round_ended")));
+    log.add(happened(json!({ "round_ended": { "by": "runner" } })));
     log.add(json!("finished"));
     has(
         &report(&log.0),
@@ -233,9 +240,18 @@ fn what_the_log_does_not_have_is_no_zero() {
             "Commit of the tool: not in the log.",
             "Together: not in the log.",
             "for everything that it did: not in the log.",
-            "only because another one needed them: not in the log.",
+            "only because a rule in scope needed them: not in the log.",
             "Nobody has written the final report.",
         ],
+    );
+    // The start has the numbers of each program.
+    let mut first = start();
+    first["optimizes"]["programs"] = json!(["invented"]);
+    let numbers = json!({ "cycles": 1000, "instructions": 5, "bytes": 70 });
+    first["optimizes"]["numbers"] = json!([[numbers, numbers]]);
+    has(
+        &report(&[first]),
+        &["| invented | 1000 -> 1000 | 70 -> 70 |"],
     );
     // Without a change, the end is the start.
     let mut log = Written(vec![start()]);
@@ -318,15 +334,16 @@ fn the_report_says_what_the_areas_cost() {
     let waits = log.submit("a", 4, "again");
     log.add(moved(waits, json!({ "asking": { "parts": [[0, "New"]] } })));
     log.question(1, "new_rule", "");
-    log.decide(1, false);
+    let rule = |part: &str| json!({ "rule": { "submission": waits, "edit": 0, "part": part } });
+    log.decide(1, rule("New"), false);
     log.refuse(waits, json!("Orchestrator"));
-    log.ask(json!({ "refused_idea": { "submission": list } }), "please");
+    let asked = log.ask(json!({ "refused_idea": { "submission": list } }), "please");
     log.question(2, "refused_idea", "please");
-    log.decide(2, true);
+    log.decide(2, json!({ "asked": { "line": asked } }), true);
     log.ask(json!("area_too_large"), "too much");
     log.question(3, "area_too_large", "too much");
     // No answer of a tool shows this one.
-    log.decide(4, true);
+    log.decide(4, rule("Old"), true);
     let arguments = json!({ "rules": "", "replaces": [], "note": "none" });
     let call = log.add(called("a", "submit_change", arguments));
     log.add(answered(call, json!({}), &["no_note"]));
@@ -336,10 +353,10 @@ fn the_report_says_what_the_areas_cost() {
             "Submissions outside of the area: 2 because of a list, 2 because the orchestrator had",
             "the orchestrator overruled this for 1.",
             "submission with the same note followed: 2.",
-            "- new_rule: 0 yes, 1 no\n- not in the log: 1 yes, 0 no\n- refused_idea: 1 yes, 0 no",
+            "- new_rule: 0 yes, 1 no\n- old_rule: 1 yes, 0 no\n- refused_idea: 1 yes, 0 no",
             "needed any more: 1.",
             "with all stops of the program: 4.0 minutes.",
-            "asked by themselves: 2, with an answer that the log can match: 1, after 3.0 minutes",
+            "asked by themselves: 2, with an answer: 1, after 3.0 minutes",
             "an area is too large: 1.",
             "Refused (4):\n- submission 1 of a, `overruled`, line 2: It is outside. (outside_area)",
             "became no submission (1):\n- no_note: 1",

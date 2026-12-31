@@ -11,8 +11,11 @@ use std::{
 
 use harness::{
     News, OpenQuestion, Optimization, Options, Run, Subject,
-    areas::Area,
-    log::{Asked, Event, Limit, Line, OptimizationEvent, Progress, Reason, RunnerEvent},
+    areas::{Allowed, Area, Decision, Part},
+    log::{
+        Asked, DecidedAbout, Event, Limit, Line, OptimizationEvent, Progress, Reason, RoundEndedBy,
+        RunnerEvent,
+    },
     tools::Call,
 };
 use model::TargetModel;
@@ -161,6 +164,15 @@ fn happened(folder: &Path) -> Vec<OptimizationEvent> {
     events.collect()
 }
 
+fn round_ends(folder: &Path) -> Vec<RoundEndedBy> {
+    let ends = happened(folder).into_iter();
+    let ends = ends.filter_map(|event| match event {
+        OptimizationEvent::RoundEnded { by } => Some(by),
+        _ => None,
+    });
+    ends.collect()
+}
+
 /// Of the last answer.
 fn reasons(folder: &Path) -> (Vec<Reason>, Option<Limit>) {
     let lines = lines(folder).into_iter().rev();
@@ -223,12 +235,18 @@ fn a_change_is_checked_and_proved() {
         .into_iter()
         .filter_map(|event| match event {
             OptimizationEvent::Moved {
-                to: Progress::Checked { are_costs_compared },
+                to:
+                    Progress::Checked {
+                        are_costs_compared,
+                        areas,
+                    },
                 ..
-            } => Some(are_costs_compared),
+            } => Some((are_costs_compared, areas)),
             _ => None,
         });
-    assert_eq!(costs.collect::<Vec<_>>(), [false, false]);
+    let in_list = vec![Decision::InScope(Allowed::List)];
+    let expected = [(false, in_list.clone()), (false, in_list)];
+    assert_eq!(costs.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -535,6 +553,42 @@ fn the_orchestrator_decides_what_fits_no_list() {
     run.decide(large.question, false, "").unwrap();
     assert!(news(&run, "a").contains(&"your area stays as it is".into()));
 
+    // The log says what each answer was about, without counting questions.
+    let (mut decided, mut asked, mut asks) = (vec![], vec![], vec![]);
+    for line in lines(&folder) {
+        match line.event {
+            Event::Optimization(OptimizationEvent::Decided { about, .. }) => decided.push(about),
+            Event::Optimization(OptimizationEvent::Asked { .. }) => {
+                let line = line.number;
+                asked.push(DecidedAbout::Asked { line });
+            }
+            Event::Optimization(OptimizationEvent::Moved {
+                submission,
+                to: Progress::Asking { parts },
+                ..
+            }) => {
+                let part = |(edit, part)| DecidedAbout::Rule {
+                    submission,
+                    edit,
+                    part,
+                };
+                asks.extend(parts.into_iter().map(part));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(decided.len(), 5);
+    assert_eq!(decided[..2], asks[..2]);
+    assert!(matches!(
+        asks[1],
+        DecidedAbout::Rule {
+            edit: 1,
+            part: Part::New,
+            ..
+        }
+    ));
+    assert_eq!(decided[2..], asked);
+
     // No reason reaches an agent.
     let text = fs::read_to_string(log(&folder)).unwrap();
     let secret = text.lines().filter(|line| line.contains("a secret reason"));
@@ -587,6 +641,7 @@ fn another_agent_takes_over() {
     assert_eq!(run.news("p", Duration::ZERO).unwrap().len(), 1);
 
     run.end_round().unwrap();
+    assert_eq!(round_ends(&folder), [RoundEndedBy::Runner]);
     let error = call(&run, "c", "work_list", json!({})).unwrap_err();
     assert!(error.contains("round has ended"), "{error}");
     assert!(!run.work().unwrap());

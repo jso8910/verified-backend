@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use harness::{
     Idea, Job, Leading, Optimization,
-    log::{Event, OptimizationEvent, RunnerEvent},
+    log::{Event, OptimizationEvent, RoundEndedBy, RunnerEvent},
 };
 use serde_json::{Value, json};
 
@@ -13,7 +13,7 @@ use super::{
     accepting::{accept_and_work, together},
     base, call, happened, lines, log,
     measuring::{OTHERS, RUNS, Test, finish},
-    model, note, options, resume, show, start, submit, work,
+    model, note, options, resume, round_ends, show, start, submit, work,
 };
 
 const LEADING: Leading = Leading {
@@ -118,6 +118,7 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
     end(&run, 1);
     let ended = call(&run, "o", "end_round", json!({})).unwrap();
     assert_eq!(ended, json!({ "is_done": true, "rounds_left": 1 }));
+    assert_eq!(round_ends(&folder), [RoundEndedBy::Orchestrator]);
     call(&run, "o", "end_round", json!({})).unwrap_err();
 
     let error = started(wanted("sums", &["(add _ _)"])).unwrap_err();
