@@ -544,7 +544,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 3. A library function compiled with the accepted rules, and does not any more. **Open:** Q439.
 4. There is no mean, because no program belongs to a group. **Open:** Q437.
 5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
-6. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again.
+6. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again. **If the submission comes from another agent,** by a take-over or from an earlier round, `accept` is refused once and shows the numbers, unless the log shows that the agent has seen the current ones, for example with `work_list` (Q479, Q493, Q494). Numbers that were measured again since then are not the current ones.
 7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
 8. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. **Open:** whether other programs count too (Q436), and what happens if programs change and both means stay the same (Q438). Today such a change is accepted.
 

@@ -504,8 +504,12 @@ fn a_measured_idea_goes_to_the_next_round() {
         call(&run, "d", "work_list", json!({})).unwrap(),
     ];
     assert!(!json!(shown).to_string().contains("first_agent"));
-    // The rules have changed since, so `accept` measures it again.
+    // The rules have changed since, so `accept` measures it again, and the agent has not seen
+    // that result.
     assert_eq!(finish(&run, "d", 1)["state"], "measured");
+    let again = accept_and_work(&run, "d", 1).unwrap();
+    assert_eq!(again["is_accepted"], false, "{again}");
+    assert!(again["measured"].is_object(), "{again}");
     assert_eq!(accept_and_work(&run, "d", 1).unwrap()["is_accepted"], true);
     assert_eq!(run.ideas("d").unwrap(), []);
 }

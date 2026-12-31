@@ -480,6 +480,7 @@ fn another_agent_accepts() {
     run.take_over("a", "c").unwrap();
     let error = accept(&run, "a", 1).unwrap_err();
     assert!(error.contains("another agent has taken over"), "{error}");
+    show(&run, "c", 1);
     assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
 
     // Both replace the new rule. Then there is none left for the second one.
@@ -501,6 +502,106 @@ fn another_agent_accepts() {
     assert!(error.contains("at most 2"), "{error}");
     assert_eq!(reasons(&test.folder).0, [Reason::TooMany]);
     assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 2));
+}
+
+/// Q479: the old agent heard that a new result is worse, and stopped. The new agent sees this
+/// result before anything is accepted, wherever the tool was killed.
+#[test]
+fn a_result_that_only_the_old_agent_saw_does_not_count() {
+    let test = Test::new("seen-by-the-old-one");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", RUNS - 5, OTHERS);
+    accept(&run, "a", 1).unwrap();
+    accept_and_work(&run, "b", 1).unwrap();
+    call(&run, "b", "work_list", json!({})).unwrap();
+    run.take_over("b", "c").unwrap();
+    let start = lines(&test.folder).len();
+    let shown = accept(&run, "c", 1).unwrap();
+    assert_eq!(shown["is_accepted"], false, "{shown}");
+    let end = lines(&test.folder).len();
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    drop(run);
+    kill_after_each(&test, start..=end, |count| {
+        let run = test.resume();
+        let again = accept_and_work(&run, "c", 1).unwrap();
+        // An answer without a later call may not have arrived.
+        assert_eq!(again["is_accepted"], false, "{count}");
+        assert_eq!(again["measured"], shown["measured"], "{count}");
+        assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    });
+}
+
+/// Q493, Q494: whoever gets a submission of another agent, in the same round or in a later one,
+/// must see its current numbers before it can accept it. The log knows whether it has.
+#[test]
+fn a_submission_of_another_agent_needs_a_look() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Sees {
+        Nothing,
+        Numbers,
+        /// The accepted rules change afterwards, so it is measured again.
+        OldNumbers,
+    }
+    let areas = |names: [&str; 2]| {
+        let [first, second] = names;
+        vec![
+            area(first, &["(add _ _)"]),
+            area(second, &["(shl _ _)", "(shl _ #_)"]),
+        ]
+    };
+    for is_later in [false, true] {
+        for sees in [Sees::Nothing, Sees::Numbers, Sees::OldNumbers] {
+            let case = format!("{is_later} {sees:?}");
+            let mut test = Test::new("needs-a-look");
+            test.options.has_areas = true;
+            for both in ["add_sub+double", "double+add_sub"] {
+                together(&test, both, RUNS - 6, OTHERS + 6);
+            }
+            let run = test.try_start().unwrap();
+            run.change_areas(areas(["sums", "shifts"])).unwrap();
+            run.begin("a", Some("sums")).unwrap();
+            note(&run, "a", "idea", "text");
+            measured(&run, "a", ADD_SUB, json!([]));
+            if is_later {
+                run.end_round().unwrap();
+                run.change_areas(areas(["more-sums", "more-shifts"]))
+                    .unwrap();
+                run.begin("c", Some("more-sums")).unwrap();
+                run.begin("d", Some("more-shifts")).unwrap();
+            } else {
+                run.take_over("a", "c").unwrap();
+                run.begin("d", Some("shifts")).unwrap();
+            }
+            if sees != Sees::Nothing {
+                assert_eq!(finish(&run, "c", 1)["state"], "measured", "{case}");
+                // So the answer has arrived.
+                call(&run, "c", "list_areas", json!({})).unwrap();
+            }
+            if sees == Sees::OldNumbers {
+                note(&run, "d", "idea", "text");
+                measured(&run, "d", DOUBLE, json!([]));
+                assert_eq!(accept(&run, "d", 1).unwrap()["is_accepted"], true);
+            }
+            drop(run);
+            let run = test.resume();
+            work(&run);
+            let answer = accept_and_work(&run, "c", 1).unwrap();
+            let is_accepted = sees == Sees::Numbers;
+            assert_eq!(answer["is_accepted"], is_accepted, "{case}: {answer}");
+            if is_accepted {
+                continue;
+            }
+            assert!(answer["measured"]["totals"].is_array(), "{case}: {answer}");
+            assert_eq!(reasons(&test.folder).0, [Reason::NotSeen], "{case}");
+            call(&run, "c", "list_areas", json!({})).unwrap();
+            drop(run);
+            let run = test.resume();
+            let answer = accept_and_work(&run, "c", 1).unwrap();
+            assert_eq!(answer["is_accepted"], true, "{case}: {answer}");
+        }
+    }
 }
 
 /// With an orchestrator `o`, and the agents `a` for `sums` and `b` for `differences`.

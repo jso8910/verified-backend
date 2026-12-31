@@ -1081,6 +1081,8 @@ pub enum Reason {
     Larger,
     /// It got worse because of other accepted rules.
     WorseThanSeen,
+    /// The submission comes from another agent, and this one has not seen its numbers yet.
+    NotSeen,
     /// No program notices that a rule is removed.
     NotNoticed,
     /// A new rule without an improvement.

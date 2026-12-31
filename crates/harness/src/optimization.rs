@@ -203,6 +203,10 @@ struct Submission {
     /// The last result that an answer has shown to its agent. A newer one must not be worse. If
     /// there was none when the agent wanted to accept it, the first result that got outdated.
     seen: Option<Measurement>,
+    /// Its agent has it from another one, by a take-over or from an earlier round. Then
+    /// `accept` is refused once if the agent has not seen the current numbers (Q479, Q493,
+    /// Q494).
+    is_from_another: bool,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,
     /// Whether any program has proved its rules, also if it is checked again now.
@@ -1573,7 +1577,9 @@ impl<'m> Optimization<'m> {
                 let why = fill("no result", &[("number", &number)]);
                 return Err(refuse((Reason::NotMeasured, why)));
             };
+            let is_unseen = submission.is_from_another && submission.seen != submission.measured;
             let seen = match &submission.seen {
+                _ if is_unseen => None,
                 Some(Measurement::Compared(seen)) => Some(&seen.programs[..]),
                 _ => None,
             };
@@ -1585,8 +1591,13 @@ impl<'m> Optimization<'m> {
                 lost_functions: &compared.broken_functions,
                 seen,
             });
+            let decided = match decided {
+                Err(why) => Err(not_accepted(why, &missing, &compared.broken_functions)),
+                Ok(()) if is_unseen => Err((Reason::NotSeen, text("accept not seen").into())),
+                Ok(()) => Ok(()),
+            };
             if let Err(why) = decided {
-                let why = refuse(not_accepted(why, &missing, &compared.broken_functions));
+                let why = refuse(why);
                 let rest = self
                     .refused(&mut state, line, call)
                     .map_err(|why| refuse((Reason::ToolFailed, why)))?;
@@ -1631,7 +1642,7 @@ impl<'m> Optimization<'m> {
         let submission = &own.submissions[&call];
         let measured = match &submission.measured {
             Some(Measurement::Compared(compared))
-                if submission.seen.is_some()
+                if (submission.seen.is_some() || submission.is_from_another)
                     && own.shows_numbers(call)
                     && own.is_new_result(call) =>
             {
@@ -2778,6 +2789,7 @@ impl<'m> Work<'m> {
                     checked_for: None,
                     measured: None,
                     seen: None,
+                    is_from_another: false,
                     had_wrong_result: false,
                     was_proved: false,
                     is_accepted: false,
@@ -2897,6 +2909,10 @@ impl<'m> Work<'m> {
             let Some(submission) = submission.filter(|submission| submission.agent == agent) else {
                 continue;
             };
+            // `accept` was refused, and has shown the numbers.
+            if telling.result.is_some() && telling.end.is_some() {
+                submission.is_from_another = false;
+            }
             submission.seen = telling.result.or(submission.seen.take());
             if let Some(line) = telling.end {
                 self.forget_end(telling.submission, line);
@@ -2928,6 +2944,12 @@ impl<'m> Work<'m> {
         for submission in self.submissions.values_mut() {
             if submission.agent == old {
                 submission.agent = new.into();
+                submission.is_from_another = true;
+                // Without a result now, `accept` waits for the next one because of `seen`. It
+                // is an older one, so it never counts as the current one.
+                if submission.measured.is_some() {
+                    submission.seen = None;
+                }
             }
         }
         let notes = mem::take(&mut self.notes).into_iter();
@@ -3080,6 +3102,7 @@ impl Submission {
         self.area = area.into();
         self.number = number;
         self.seen = None;
+        self.is_from_another = true;
         self.checked_for = None;
         self.is_over = false;
         self.was_asking = false;

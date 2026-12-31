@@ -194,6 +194,10 @@ The cycles at -O2 are the same, and the geometric mean of the bytes at -Os is ab
 
 Other changes were accepted, and with them, the result of this submission is worse than the one you saw. `measured` has the new one. If you still want the change, call `accept` again
 
+### accept not seen
+
+Another agent has made this submission, and you have not seen its current result, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
+
 ### accept not noticed
 
 No program of a group notices that these rules are removed. Whether that is right depends on their costs, and nobody can compare them yet, so this is not accepted
