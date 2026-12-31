@@ -27,6 +27,8 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "swarm/places.rs"]
+mod places;
 #[path = "../../harness/tests/common/saved.rs"]
 mod saved;
 #[path = "swarm/search.rs"]
@@ -178,6 +180,15 @@ impl Test {
 
     fn log(&self) -> String {
         fs::read_to_string(self.folder.join(RUN).join("log.jsonl")).unwrap_or_default()
+    }
+
+    /// As if the program had been killed before the first round.
+    fn cut_before_first_round(&self) {
+        let log = self.log();
+        let lines = log.split_inclusive('\n');
+        let before = lines.take_while(|line| !line.contains(r#""round":{"#));
+        let path = self.folder.join(RUN).join("log.jsonl");
+        fs::write(path, before.collect::<String>()).unwrap();
     }
 
     /// Without a last line that is not complete yet.
@@ -1296,9 +1307,14 @@ fn a_run_with_only_the_search_cannot_continue_with_agents() {
 fn a_run_that_stops_before_its_first_agent_continues() {
     let mut test = Test::new("before_the_first_agent", 1);
     test.default_step(&finished("done"));
+    // An unknown name does not even start a run.
     let entries = mem::replace(&mut test.entries, vec!["nothing".into()]);
     let error = test.start().unwrap_err();
     assert!(error.contains("no entry named nothing"), "{error}");
+    assert_eq!(test.log(), "");
+    test.entries = entries;
+    test.start().unwrap();
+    test.cut_before_first_round();
     assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
     let run = harness::Run::resume(
         model("toymin"),
@@ -1313,8 +1329,12 @@ fn a_run_that_stops_before_its_first_agent_continues() {
         .finish_search(LIMIT, &rules, &versions(model("toymin")))
         .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
-    test.entries = entries;
     test.resume().unwrap();
+
+    // Also after the first round, when nobody has to name entries.
+    test.entries = vec!["nothing".into()];
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("no entry named nothing"), "{error}");
 }
 
 /// An answer that makes the conversation so long, whose tool then answers.
@@ -1743,6 +1763,8 @@ fn the_setting_only_required_is_in_the_log_and_the_report() {
 fn runner_in_another_process() {
     match env::var("VB_TEST_RUNNER").as_deref() {
         Ok(WHOLE) => drop(with_whole_run(Test::at(WHOLE, 3)).start()),
+        Ok(name @ places::IN_ANOTHER_PROCESS) => places::wait_for_ever(name),
+        Ok(name @ (places::KILLED | places::TWICE)) => places::three_that_wait(name),
         Ok(name) => {
             let mut test = Test::at(name, 1);
             let program = test.folder.join("claude.sh");

@@ -981,6 +981,11 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 31 December 2026, reported at about 1:32 | The agent that planned the orchestrator (C8) | Tried a search in the tests that did not leave out the protected folder. The command was refused before it ran, so it saw nothing. | No |
 | 31 December 2026, reported at about 1:35 | The agent that planned accepting changes (C6) | Not about the unseen ISA, but about the hidden half of the benchmark: it listed the folder above that of the hidden half, and counted the entries with its name, against the rule. The output was discarded, and it opened nothing. This was before the draw, so there was nothing in it to see. | No |
 | 31 December 2026, 1:46 | An agent that measured rules of the search, and the coordinator | Not about the unseen ISA, but about the hidden half of the benchmark: a measurement of all programs had started before the draw and ended after it. Its report named the best and the worst program for each ISA, with their numbers. Some of them may be hidden, and nobody knows which. The hand-written rules had been measured with all programs before. [Q403](questions.md) asks what holds from now on. | No |
+| 31 December 2026, reported at about 2:00 | The reviewer of `combine` rules in the compiler (#118) | Tried one `git diff` that named `docs` without leaving out the protected folder. The command was refused before it ran, so it saw nothing. | No |
+| 31 December 2026, reported at 2:57 | The agent that moved the recipes of the benchmark programs (C4) | `cargo clippy` on the crate `cli` printed one line of the tests about the unseen ISA, a check about processes without any detail of the ISA. It also printed one line of the example that drew the hidden half, about the permissions of a file. The agent opened neither file. | No |
+| 31 December 2026, between 5:50 and 6:50 | The reviewers of accepting changes (C6), of stored proofs with steps and of `then` (both B9) | Each tried one command that did not leave out the protected files: two a `git diff` of `docs`, and one a search in `crates`. All three were refused before they ran, so the agents saw nothing. | No |
+| 31 December 2026, reported shortly after 7:03 | The agent that builds proofs in steps for `submit_rule` (B9) | Two searches in the tests for names in our own code did not leave out the protected files, so `grep` read them. The output that the agent got had no line and no file name from them. The first output was cut after 20 lines, so nobody knows whether there were matches after that. A third search was refused before it ran. | No |
+| 31 December 2026, reported between 7:03 and 7:08 | The agent that builds the tools of the orchestrator (C8) | One search in all of `crates` for names in our own code did not leave out the protected files, so `grep` can have read them. Every line of the output came from `crates/harness` and `crates/runner`. Since then, agents have a search command that always leaves out the protected files. | No |
 
 ## Stand-in rules †
 
@@ -1851,6 +1856,12 @@ Decided on 30 December 2026, the designer's own message. An exception to the fir
 - Subagents still ask the coordinator.
 - Each detail stands beside the decisions that it belongs to, marked as "chosen by Claude" with its date.
 - Once a day, the designer gets a list of them with one line for each, and can change any of them.
+
+**Extended on 31 December 2026, the designer's own message,** until they say otherwise. For the optimization harness, the coordinator may also settle names of tools, texts for agents, error cases, and limits that are settings. The coordinator, the author and the reviewer must recommend the same option.
+
+- It does not hold for what counts as proved, what is accepted, total budgets, the hidden half, the unseen ISA, or anything that makes a check weaker.
+- These details go in the daily list too.
+- The designer sees the complete final prompts before the first run.
 
 ## Open
 

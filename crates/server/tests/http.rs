@@ -1,9 +1,11 @@
 //! A scripted client calls the tools of a run over HTTP. No LLM.
 use std::{
+    collections::BTreeMap,
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
+        Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -11,9 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::{Run, Settings, tools::Description};
+use harness::{Run, Settings, log::Line, tools::Description};
 use serde_json::{Value, json};
-use server::{Server, prompt, serve, serve_tools};
+use server::{Role, Server, prompt, serve, serve_roles, serve_tools};
 
 mod attacks;
 mod common;
@@ -278,6 +280,138 @@ fn nobody_else_gets_an_answer() {
             assert_eq!(events(log, "called").len(), 1);
         })
         .unwrap();
+    });
+}
+
+/// The names of the tools that a client sees.
+fn names(client: &Client) -> Vec<String> {
+    let reply = client.request("tools/list", json!({}));
+    let tools = reply.messages[0]["result"]["tools"].as_array().unwrap();
+    let names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
+    names.map(str::to_owned).collect()
+}
+
+/// Two roles that both have the tool `read`, each with one more.
+fn with_two_roles(
+    call: impl Fn(&str, &str, &Value) -> Result<String, String> + Sync,
+    action: impl FnOnce(&Server),
+) {
+    let tools = |names: [&'static str; 2]| {
+        let tools = names.map(|name| Description {
+            name,
+            ..wait_tool().swap_remove(0)
+        });
+        tools.to_vec()
+    };
+    let roles = [
+        (Role::Agent, tools(["read", "submit"])),
+        (Role::Orchestrator, tools(["read", "start_agent"])),
+    ];
+    serve_roles(BTreeMap::from(roles), call, action).unwrap();
+}
+
+#[test]
+fn each_role_has_only_its_own_tools() {
+    let calls = Mutex::new(vec![]);
+    let call = |agent: &str, tool: &str, _: &Value| {
+        calls.lock().unwrap().push(format!("{agent}: {tool}"));
+        Ok(format!("{tool} for {agent}"))
+    };
+    with_two_roles(call, |server| {
+        for (agent, role) in [("w", Role::Agent), ("o", Role::Orchestrator)] {
+            server.register_as(agent, role).unwrap();
+        }
+        let [writer, orchestrator] = ["w", "o"].map(|a| Client::new(&server.configuration(a)));
+        assert_eq!(names(&writer), ["read", "submit"]);
+        assert_eq!(names(&orchestrator), ["read", "start_agent"]);
+
+        let missing = writer.call("nothing", json!({})).unwrap_err();
+        // Other headers change nothing, and only the first name of an agent counts.
+        let with_role = writer.with("X-VB-Role", Some("Orchestrator"));
+        let mut twice = writer.clone();
+        twice.headers.push(("X-VB-Agent".into(), "o".into()));
+        for client in [&writer, &with_role, &twice] {
+            for name in [
+                "start_agent",
+                "Start_agent",
+                " start_agent",
+                "start_agent ",
+                "start_agent\u{0}",
+                "mcp__vb__start_agent",
+                "",
+            ] {
+                assert_eq!(client.call(name, json!({})), Err(missing.clone()), "{name}");
+            }
+            assert_eq!(names(client), ["read", "submit"]);
+        }
+        assert_eq!(orchestrator.call("submit", json!({})), Err(missing.clone()));
+        assert!(server.activity("w").last_answer.is_none());
+        assert_eq!(*calls.lock().unwrap(), [""; 0]);
+
+        assert_eq!(writer.call("submit", json!({})).unwrap(), "submit for w");
+        let started = orchestrator.call("start_agent", json!({}));
+        assert_eq!(started.unwrap(), "start_agent for o");
+        for (client, agent) in [(&writer, "w"), (&orchestrator, "o")] {
+            let read = client.call("read", json!({})).unwrap();
+            assert_eq!(read, format!("read for {agent}"));
+        }
+        let expected = ["w: submit", "o: start_agent", "w: read", "o: read"];
+        assert_eq!(*calls.lock().unwrap(), expected);
+
+        // An agent that has ended sees and calls nothing, whatever its role was.
+        for (client, agent) in [(&writer, "w"), (&orchestrator, "o")] {
+            server.remove(agent);
+            for method in ["tools/list", "tools/call"] {
+                let reply = client.request(method, json!({ "name": "read", "arguments": {} }));
+                assert_eq!(reply.status, 401);
+            }
+        }
+        assert_eq!(calls.lock().unwrap().len(), 4);
+    });
+}
+
+#[test]
+fn an_agent_keeps_its_role() {
+    with_two_roles(wait, |server| {
+        // Otherwise, it could get the tools of the wrong role.
+        assert!(server.register("a").is_err());
+        assert!(server.register_as("a", Role::Reporter).is_err());
+        let a = Client::new(&server.configuration("a"));
+        assert_eq!(a.request("tools/list", json!({})).status, 401);
+        server.register_as("a", Role::Agent).unwrap();
+        assert!(server.register_as("a", Role::Orchestrator).is_err());
+        server.remove("a");
+        // It starts again, for example after a rate limit.
+        assert!(server.register_as("a", Role::Orchestrator).is_err());
+        assert_eq!(a.request("tools/list", json!({})).status, 401);
+        server.register_as("a", Role::Agent).unwrap();
+        assert_eq!(names(&a), ["read", "submit"]);
+    });
+}
+
+#[test]
+fn agents_with_different_roles_call_at_once() {
+    let answer = |agent: &str, tool: &str, _: &Value| Ok(format!("{tool} for {agent}"));
+    with_two_roles(answer, |server| {
+        let agents: Vec<_> = (0..20).map(|number| format!("agent-{number}")).collect();
+        thread::scope(|scope| {
+            for (number, agent) in agents.iter().enumerate() {
+                let (role, own, foreign) = match number % 2 {
+                    0 => (Role::Agent, "submit", "start_agent"),
+                    _ => (Role::Orchestrator, "start_agent", "submit"),
+                };
+                scope.spawn(move || {
+                    server.register_as(agent, role).unwrap();
+                    let client = Client::new(&server.configuration(agent));
+                    for _ in 0..5 {
+                        assert_eq!(names(&client), ["read", own]);
+                        let answer = client.call(own, json!({})).unwrap();
+                        assert_eq!(answer, format!("{own} for {agent}"));
+                        client.call(foreign, json!({})).unwrap_err();
+                    }
+                });
+            }
+        });
     });
 }
 

@@ -16,6 +16,7 @@ use isa_spec::{
 };
 use model::{IdiomOperand, TargetModel};
 use object::{Object, ObjectSection, SectionKind, read::elf::ElfFile32};
+use programs::suites::lists::Excuse;
 pub use programs::{ElfFile, Run};
 use sim::Simulator;
 
@@ -30,15 +31,6 @@ pub struct InstalledClang<'a> {
     pub excused: Mutex<HashSet<String>>,
     /// Programs that it compiles wrongly.
     pub mistakes: Vec<Mistake>,
-}
-
-/// Why a program does not count, and how it fails.
-#[derive(Clone, Default)]
-pub struct Excuse {
-    pub why: String,
-    /// The error must contain one of these. Otherwise the program fails for another
-    /// reason, which may be a mistake of ours.
-    pub errors: Vec<String>,
 }
 
 /// A mistake of a compiler that is not ours.

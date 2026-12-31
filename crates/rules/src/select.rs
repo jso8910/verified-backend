@@ -123,11 +123,30 @@ pub fn holds_numbers(
     allows(model, step.form, &known)
 }
 
+/// One of the numbers in a [`Cost`].
+fn number(count: usize) -> Result<u32, String> {
+    u32::try_from(count).map_err(|_| "it costs too much".to_string())
+}
+
 impl Rule {
     /// The compiler tries the rule with the least value first, and of equal ones the first
     /// in the file. If the values that a rule needs are in registers, that one is the best.
     /// Many rules share the `decoder`, because making it takes long.
     pub fn priority(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<RuleCost, String> {
+        let least = self.least_priority(model)?;
+        Ok(RuleCost {
+            cost: Cost {
+                cycles: self.cost_with(model, decoder)?,
+                registers: number(Registers::new(model, self)?.additional(model, self)?)?,
+                ..least.cost
+            },
+            ..least
+        })
+    }
+
+    /// Never behind [`Self::priority`], and calculated in much less time. Only the numbers
+    /// of cycles and registers can be too small.
+    pub fn least_priority(&self, model: &TargetModel) -> Result<RuleCost, String> {
         let mut covered = self.pattern.size();
         let mut fixed = usize::from(self.into.is_some());
         let mut registers = HashSet::new();
@@ -147,14 +166,12 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
-        let number =
-            |count: usize| u32::try_from(count).map_err(|_| "it costs too much".to_string());
         Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
             cost: Cost {
-                cycles: self.cost_with(model, decoder)?,
-                registers: number(Registers::new(model, self)?.additional(model, self)?)?,
+                cycles: self.least_cycles(model),
+                registers: 0,
                 bytes: number(self.bytes_with_words(model))?,
                 flags: number(flags.count())?,
             },

@@ -190,6 +190,12 @@ fn least(cycles: &Expr) -> u32 {
 }
 
 impl Rule {
+    /// The same for a rule. It takes much less time than [`Self::cost`].
+    pub fn least_cycles(&self, model: &TargetModel) -> u32 {
+        let steps = self.steps().iter();
+        steps.map(|step| least_cycles(model, step.form)).sum()
+    }
+
     /// The cycles of its instructions on the default processor, without delay slots.
     /// A rewrite has no instructions, so it is 0. A `combine` has none either, but nothing
     /// may compare it with other rules yet, so it is an error.

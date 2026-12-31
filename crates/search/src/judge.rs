@@ -5,6 +5,7 @@
 //! [`prover::decide`] tries first, sort out most of the wrong ones.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -18,6 +19,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, decide};
 use rules::{
     Node, Operand, Rule,
+    cost::RuleCost,
     number::{Constants, Number, NumberOperator},
     test::Failure,
 };
@@ -33,7 +35,8 @@ pub struct Judged {
     /// The solver did not decide these in time, or cannot describe them, with the
     /// reason. They are neither right nor wrong.
     pub undecided: Vec<(Rule, String)>,
-    /// The places of the wrong ones among the candidates of the group.
+    /// The places of the wrong ones among the candidates. If these come in several parts,
+    /// each part counts from 0.
     pub wrong: Vec<usize>,
     /// Not decided, because a better one is proved for the same constants.
     pub unneeded: usize,
@@ -100,7 +103,9 @@ pub fn judge_and_say(
                     let Some(group) = groups.get(index) else {
                         break;
                     };
-                    let result = judge_group(model, group, limits);
+                    let mut judging = Judging::new(group.proved.clone(), group.used);
+                    let result = judging.go_on(model, &group.candidates, false, limits);
+                    let result = result.map(|()| judging.judged);
                     if let Ok(judged) = &result {
                         end(index, judged);
                     }
@@ -115,123 +120,211 @@ pub fn judge_and_say(
     results.into_values().collect()
 }
 
-fn judge_group(model: &TargetModel, group: &Group, limits: Limits) -> Result<Judged, String> {
-    let start = Instant::now();
-    let mut judged = Judged {
-        used: group.used,
-        ..Judged::default()
-    };
-    let decoder = model.machine.isa.decode_index();
-    // A candidate has its place, and a proved rule has none.
-    let known = group.proved.iter().map(|rule| (rule, None));
-    let candidates = group.candidates.iter().enumerate();
-    let candidates = candidates.map(|(place, rule)| (rule, Some(place)));
-    let rules = known.chain(candidates);
-    let rules = rules.map(|(rule, place)| Ok((quality(model, &decoder, rule)?, rule, place)));
-    let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
-    rules.sort_by(|(a, ..), (b, ..)| a.cmp(b));
-    let rules: Vec<_> = rules
-        .into_iter()
-        .map(|(_, rule, place)| (rule, place))
-        .collect();
-    let mut missing = rules
-        .first()
-        .map_or(vec![], |(rule, _)| constants(&rule.pattern));
-    // A rule for one single constant can be for one that is not among them.
-    let single: BTreeSet<_> = rules.iter().filter_map(|(rule, _)| only(rule)).collect();
-    for (name, value) in single {
-        let constants = Constants::from([(name.clone(), value)]);
-        if !missing.contains(&constants) && missing.first().is_none_or(|all| all.len() == 1) {
-            missing.push(constants);
+/// Decides about the candidates for one pattern, the best ones first. They can come in
+/// several parts, each behind the one before. The result is the same as with all of
+/// them at once.
+#[derive(Clone, Debug, Default)]
+pub struct Judging {
+    pub judged: Judged,
+    /// Proved before, and their turn has not come yet.
+    known: Vec<Rule>,
+    has_begun: bool,
+    /// The constants for which there is no proved rule yet.
+    missing: Vec<Constants>,
+    /// The same without rules for one single constant. A few of these can cover every
+    /// constant that is tried, but not all that a more general rule is for.
+    missing_in_general: Vec<Constants>,
+}
+
+impl Judging {
+    /// `proved` are rules that are not proved again, and `used` is what earlier proofs for
+    /// this pattern took.
+    pub fn new(proved: Vec<Rule>, used: Duration) -> Self {
+        Self {
+            judged: Judged {
+                used,
+                ..Judged::default()
+            },
+            known: proved,
+            ..Self::default()
         }
     }
-    // The same without rules for one single constant. A few of these can cover every
-    // constant that is tried, but not all that a more general rule is for.
-    let mut missing_in_general = missing.clone();
-    for (rule, place) in rules {
+
+    /// Whether a candidate could still be needed that is not for one single constant.
+    pub fn is_open(&self) -> bool {
+        !self.has_general() || !self.missing_in_general.is_empty()
+    }
+
+    /// Without any constants, one proved rule is enough.
+    fn has_general(&self) -> bool {
+        self.judged.proved.iter().any(|known| only(known).is_none())
+    }
+
+    /// Whether no better rule is proved for the same constants. Once this is false, it
+    /// stays false.
+    pub fn needs(&self, model: &TargetModel, rule: &Rule) -> Result<bool, String> {
         let is_general = only(rule).is_none();
-        let applies = |constants: &Constants| rule.applies(model, constants);
-        // Without any constants, one proved rule is enough.
-        let mut proved = judged.proved.iter();
-        let mut is_needed = proved.all(|known| is_general && only(known).is_some());
+        let mut is_needed = match is_general {
+            true => !self.has_general(),
+            false => self.judged.proved.is_empty(),
+        };
         let all = match is_general {
-            true => &missing_in_general,
-            false => &missing,
+            true => &self.missing_in_general,
+            false => &self.missing,
         };
         for constants in all {
-            is_needed = is_needed || applies(constants)?;
+            is_needed = is_needed || rule.applies(model, constants)?;
         }
-        if !is_needed {
-            judged.unneeded += 1;
-            continue;
-        }
-        let limit = limits.next(judged.used);
-        let answer = if let Some(place) = place {
-            // Random inputs still sort out wrong ones. They need no solver, and without
-            // time it does not start.
-            let decision = match decide(model, rule, None, limit.unwrap_or_default()) {
-                Err(error) if error == NEVER => {
-                    judged.wrong.push(place);
-                    continue;
-                }
-                decision => decision,
-            };
-            let decision =
-                decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-            if limit.is_some() {
-                // An example from random inputs needs no solver.
-                let is_wrong = matches!(decision.tested, Err(Failure::Example(_)));
-                judged.questions += usize::from(!is_wrong);
-                judged.used += solver_time(&decision);
-            }
-            if let Answer::Wrong(_) = decision.answer {
-                judged.wrong.push(place);
-            }
-            decision.answer
-        } else {
-            Answer::Proved
-        };
-        match answer {
-            Answer::Proved => {
-                let without = |all: Vec<Constants>| {
-                    let mut left = vec![];
-                    for constants in all {
-                        if !applies(&constants)? {
-                            left.push(constants);
-                        }
-                    }
-                    Ok::<_, String>(left)
-                };
-                missing = without(missing)?;
-                if is_general {
-                    missing_in_general = without(missing_in_general)?;
-                }
-                judged.proved.push(rule.clone());
-            }
-            Answer::Wrong(_) => {}
-            Answer::Unknown(open) => {
-                let reason = limit.map_or_else(|| limits.is_over(), |_| open.reason);
-                judged.undecided.push((rule.clone(), reason));
-            }
-            Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
-        }
+        Ok(is_needed)
     }
-    judged.is_complete = !judged.proved.is_empty() && missing.is_empty();
-    judged.time = start.elapsed();
-    Ok(judged)
+
+    /// `has_more` says that more candidates can follow, all behind these.
+    pub fn go_on(
+        &mut self,
+        model: &TargetModel,
+        candidates: &[Rule],
+        has_more: bool,
+        limits: Limits,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        let decoder = model.machine.isa.decode_index();
+        let known = mem::take(&mut self.known);
+        // A candidate has its place, and a proved rule has none.
+        let known = known.iter().map(|rule| (rule, None));
+        let candidates = candidates.iter().enumerate();
+        let candidates = candidates.map(|(place, rule)| (rule, Some(place)));
+        let rules = known.chain(candidates);
+        let rules = rules.map(|(rule, place)| Ok((quality(model, &decoder, rule)?, rule, place)));
+        let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
+        rules.sort_by_key(|(quality, ..)| *quality);
+        let mut rules: Vec<_> = rules
+            .into_iter()
+            .map(|(_, rule, place)| (rule, place))
+            .collect();
+        // A rule for one single constant can be for one that is not among them.
+        let single: BTreeSet<_> = rules.iter().filter_map(|(rule, _)| only(rule)).collect();
+        if !self.has_begun {
+            self.missing = rules
+                .first()
+                .map_or(vec![], |(rule, _)| constants(&rule.pattern));
+            let missing = &mut self.missing;
+            for (name, value) in single {
+                let constants = Constants::from([(name.clone(), value)]);
+                if !missing.contains(&constants) && missing.first().is_none_or(|all| all.len() == 1)
+                {
+                    missing.push(constants);
+                }
+            }
+            self.missing_in_general = self.missing.clone();
+        }
+        let is_single =
+            |(rule, place): &(&Rule, Option<_>)| place.is_some() && only(rule).is_some();
+        if (self.has_begun || has_more) && rules.iter().any(is_single) {
+            // Its constant would have to be known from the beginning.
+            return Err("a candidate for one constant is in a list with several parts".into());
+        }
+        self.has_begun = true;
+        if has_more {
+            // Candidates that are not here can be better than these.
+            let last = rules.iter().rposition(|(_, place)| place.is_some());
+            let later = rules.split_off(last.map_or(0, |last| last + 1));
+            self.known = later.into_iter().map(|(rule, _)| rule.clone()).collect();
+        }
+        for (rule, place) in rules {
+            if !self.needs(model, rule)? {
+                self.judged.unneeded += 1;
+                continue;
+            }
+            let answer = match place {
+                Some(place) => self.ask(model, rule, place, limits)?,
+                None => Some(Answer::Proved),
+            };
+            match answer {
+                Some(Answer::Proved) => {
+                    let without = |all: &mut Vec<Constants>| {
+                        let mut left = vec![];
+                        for constants in mem::take(all) {
+                            if !rule.applies(model, &constants)? {
+                                left.push(constants);
+                            }
+                        }
+                        *all = left;
+                        Ok::<_, String>(())
+                    };
+                    without(&mut self.missing)?;
+                    if only(rule).is_none() {
+                        without(&mut self.missing_in_general)?;
+                    }
+                    self.judged.proved.push(rule.clone());
+                }
+                Some(Answer::Wrong(_)) | None => {}
+                Some(Answer::Unknown(open)) => {
+                    self.judged.undecided.push((rule.clone(), open.reason));
+                }
+                Some(Answer::Unsupported(reason)) => {
+                    self.judged.undecided.push((rule.clone(), reason));
+                }
+            }
+        }
+        self.judged.is_complete = !self.judged.proved.is_empty() && self.missing.is_empty();
+        self.judged.time += start.elapsed();
+        Ok(())
+    }
+
+    /// `None` if the rule can never apply.
+    fn ask(
+        &mut self,
+        model: &TargetModel,
+        rule: &Rule,
+        place: usize,
+        limits: Limits,
+    ) -> Result<Option<Answer>, String> {
+        let limit = limits.next(self.judged.used);
+        // Random inputs still sort out wrong ones. They need no solver, and without time
+        // it does not start.
+        let mut decision = match decide(model, rule, None, limit.unwrap_or_default()) {
+            Err(error) if error == NEVER => {
+                self.judged.wrong.push(place);
+                return Ok(None);
+            }
+            decision => decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?,
+        };
+        if limit.is_some() {
+            // An example from random inputs needs no solver.
+            let is_wrong = matches!(decision.tested, Err(Failure::Example(_)));
+            self.judged.questions += usize::from(!is_wrong);
+            self.judged.used += solver_time(&decision);
+        } else if let Answer::Unknown(open) = &mut decision.answer {
+            open.reason = limits.is_over();
+        }
+        if let Answer::Wrong(_) = decision.answer {
+            self.judged.wrong.push(place);
+        }
+        Ok(Some(decision.answer))
+    }
 }
 
 /// The least one is tried first. This is the order of the compiler, and then the one
 /// with the fewest numbers and other operands.
-fn quality(
+pub type Quality = (RuleCost, usize, usize);
+
+pub fn quality(model: &TargetModel, decoder: &DecodeIndex, rule: &Rule) -> Result<Quality, String> {
+    with_operands(rule.priority(model, decoder), model, rule)
+}
+
+/// Never behind [`quality`], see [`Rule::least_priority`].
+pub fn least_quality(model: &TargetModel, rule: &Rule) -> Result<Quality, String> {
+    with_operands(rule.least_priority(model), model, rule)
+}
+
+fn with_operands(
+    priority: Result<RuleCost, String>,
     model: &TargetModel,
-    decoder: &DecodeIndex,
     rule: &Rule,
-) -> Result<impl Ord + use<>, String> {
+) -> Result<Quality, String> {
+    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
     let operands = || rule.steps().iter().flat_map(|step| &step.operands);
     let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
-    let priority = rule.priority(model, decoder);
-    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
     Ok((
         priority,
         operands().filter(is_fixed).count(),

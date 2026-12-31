@@ -1,5 +1,6 @@
 //! Starts and ends the server, and says how to reach it.
 use std::{
+    collections::BTreeMap,
     fs::OpenOptions,
     io::Write,
     net::{Ipv4Addr, SocketAddr},
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::{net::TcpListener, runtime};
 
 use crate::{
-    agents::{Activity, Agents},
+    agents::{Activity, Agents, Role},
     calls::{ToolCall, Tools},
     http,
 };
@@ -36,6 +37,7 @@ pub struct Server {
     address: SocketAddr,
     key: Arc<Key>,
     agents: Agents,
+    roles: Vec<Role>,
 }
 
 /// What a caller must know. It has no `Debug`, so that it is in no log or error.
@@ -75,6 +77,16 @@ pub fn serve_tools<T>(
     call: impl Fn(&str, &str, &Value) -> Result<String, String> + Sync,
     action: impl FnOnce(&Server) -> T,
 ) -> Result<T, String> {
+    serve_roles(BTreeMap::from([(Role::Agent, tools)]), call, action)
+}
+
+/// The same with a list of tools for each role. An agent sees and calls only the tools of the
+/// role with which it is registered. `call` never gets a call of another tool.
+pub fn serve_roles<T>(
+    tools: BTreeMap<Role, Vec<Description>>,
+    call: impl Fn(&str, &str, &Value) -> Result<String, String> + Sync,
+    action: impl FnOnce(&Server) -> T,
+) -> Result<T, String> {
     let agents = Agents::default();
     let key = Arc::new(Key::new()?);
     let (calls, queue) = mpsc::channel::<ToolCall>();
@@ -101,6 +113,7 @@ pub fn serve_tools<T>(
         // Dropped before the scope waits for the calls, also if `action` panics. That
         // closes all connections and the queue.
         let runtime = runtime;
+        let roles = tools.keys().copied().collect();
         let tools = Tools::new(tools, agents.clone(), calls);
         runtime.spawn(http::listen(
             listener,
@@ -112,15 +125,28 @@ pub fn serve_tools<T>(
             address,
             key,
             agents,
+            roles,
         }))
     })
 }
 
 impl Server {
     /// Lets an agent call tools. Refuses a name that is registered now, or that has
-    /// other characters than letters, digits, `-` and `_`.
+    /// other characters than letters, digits, `-` and `_`. If there are several roles, use
+    /// [`Self::register_as`], because nobody may get the tools of another role by mistake.
     pub fn register(&self, agent: &str) -> Result<(), String> {
-        self.agents.register(agent)
+        match self.roles[..] {
+            [role] => self.register_as(agent, role),
+            _ => Err(format!("nobody said which role the agent {agent} has")),
+        }
+    }
+
+    /// The same with a role, which must be the same each time.
+    pub fn register_as(&self, agent: &str, role: Role) -> Result<(), String> {
+        match self.roles.contains(&role) {
+            true => self.agents.register(agent, role),
+            false => Err(format!("no agent can have the role {role:?} here")),
+        }
     }
 
     /// Refuses all later calls of this agent, until it is registered again. The running

@@ -5,6 +5,7 @@ use std::{
     fmt::Debug,
     path::{Path, PathBuf},
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use isa_abi::Abi;
@@ -13,14 +14,16 @@ use isa_spec::syntax::ResolvedSyntax;
 use sim::{Options, Simulator};
 use source_hash::Hash;
 
-use crate::{check, unseen};
+use crate::{at, check, folder_of, unseen};
 
 mod compare;
 mod list;
+mod named;
 mod stored;
 
 pub use compare::{Changed, Compared, Comparison, Group, GroupMeans, List, Ratios, Totals};
 pub use list::{LEVELS, Linked, Outcome, Program, Rules};
+pub use named::{Named, named};
 
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +60,18 @@ struct Stored {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Results(BTreeMap<String, Stored>);
 
+/// After this time, the next new result also saves the file. So a crash loses only the results
+/// since the last save, and the programs that were running. A result that comes earlier than
+/// this waits for the next one, which can take as long as the longest program.
+pub const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// The file of [`Measure::with_file`].
+struct SavedFile {
+    path: PathBuf,
+    /// When it was written, or when that failed.
+    last: Instant,
+}
+
 /// Runs linked programs of one machine and ABI.
 ///
 /// The simulator and the keys of the results come from the same machine and ABI, so a result
@@ -68,7 +83,8 @@ pub struct Measure<'a> {
     /// Never locked while a program runs.
     results: Mutex<Results>,
     /// Locked while it is written, so that an older version never replaces a newer one.
-    file: Option<Mutex<PathBuf>>,
+    file: Option<Mutex<SavedFile>>,
+    save_every: Duration,
 }
 
 impl<'a> Measure<'a> {
@@ -79,6 +95,7 @@ impl<'a> Measure<'a> {
             fixed: fixed(env!("VB_SIMULATOR"), cfg!(debug_assertions), machine, abi),
             results: Mutex::default(),
             file: None,
+            save_every: SAVE_EVERY,
         })
     }
 
@@ -100,20 +117,43 @@ impl<'a> Measure<'a> {
 
     /// Also keeps the results in a file, one for each run of the harness (Q379), and starts
     /// with those that are in it. If it cannot be read completely, nothing in it is used, and
-    /// the second value says why. The next [`Self::save`] replaces it.
+    /// the second value says why. The next [`Self::save`] replaces it. Fails if its folder
+    /// does not exist.
+    ///
+    /// **Only one `Measure` may have the file at a time,** also in other processes. The file
+    /// is always complete, but the last one that saves it wins, and results of the others are
+    /// lost. That gives no wrong number, and costs time.
     ///
     /// **Never call this for the hidden half of the benchmark.** The file has the cycles of
-    /// single programs, and these must not exist anywhere before the last run (Q284).
+    /// single programs, and these must not exist anywhere before the last run (Q284). **Not
+    /// calling it is not enough:**
+    /// - The folders of [`Rules::tools`] keep object files and linked files, and their names
+    ///   have those of the programs. So does the folder that [`named`] gets, with the programs
+    ///   that it runs on this machine. They must be deleted, also after an error or a panic.
+    /// - [`Comparison`], also with `{:?}`, has the names, the ratios and the errors of single
+    ///   programs, the numbers of changed files and groups, the counts of runs, and the time.
+    ///   Only the means over all, integer and floating-point groups may be shown.
     pub fn with_file(self, path: &Path) -> Result<(Self, Option<String>), String> {
         // Otherwise nothing could be written into a protected folder.
         unseen::comment(path)?;
+        if !folder_of(path).is_dir() {
+            return Err(at(path, "its folder does not exist"));
+        }
         let (results, problem) = match Results::read(path) {
             Ok(results) => (results, None),
             Err(error) => (Results::default(), Some(error)),
         };
-        let file = Some(Mutex::new(path.to_owned()));
+        let file = Some(Mutex::new(SavedFile {
+            path: path.to_owned(),
+            last: Instant::now(),
+        }));
         let measure = Self { file, ..self }.with_results(results);
         Ok((measure, problem))
+    }
+
+    /// Saves the file after another time than [`SAVE_EVERY`].
+    pub fn saving_every(self, save_every: Duration) -> Self {
+        Self { save_every, ..self }
     }
 
     /// Writes the file of [`Self::with_file`], if there is one. [`Self::compare`] does it.
@@ -121,8 +161,23 @@ impl<'a> Measure<'a> {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        let path = file.lock().unwrap();
-        self.results().write(&path)
+        self.save_to(&mut file.lock().unwrap())
+    }
+
+    fn save_to(&self, file: &mut SavedFile) -> Result<(), String> {
+        let written = self.results().write(&file.path);
+        file.last = Instant::now();
+        written
+    }
+
+    /// Saves the file if that was long ago, and if no other thread is doing it.
+    fn save_sometimes(&self) {
+        if let Some(Ok(mut file)) = self.file.as_ref().map(Mutex::try_lock)
+            && file.last.elapsed() >= self.save_every
+        {
+            // Whoever calls `save` at the end gets the error.
+            let _ = self.save_to(&mut file);
+        }
     }
 
     pub fn results(&self) -> Results {
@@ -130,7 +185,8 @@ impl<'a> Measure<'a> {
     }
 
     /// Runs a linked program, unless the result is known. `expected` is as for [`check`].
-    /// Only a run that passes this check is stored, so also none that a limit stopped.
+    /// Only a run that passes this check is stored, so also none that a limit stopped. A new
+    /// result also saves the file of [`Self::with_file`], if that was long ago.
     pub fn run(
         &self,
         file: &[u8],
@@ -155,6 +211,7 @@ impl<'a> Measure<'a> {
         let cost = self.run_now(file, options, expected).map(|stored| {
             let cost = stored.cost;
             self.results.lock().unwrap().0.insert(key, stored);
+            self.save_sometimes();
             cost
         });
         Run {

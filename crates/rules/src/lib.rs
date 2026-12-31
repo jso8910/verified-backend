@@ -26,7 +26,9 @@ mod text;
 pub mod tree;
 pub mod work_list;
 
-pub use check::{check, label_of, name as register_name, pool_address, refusal, unusable};
+pub use check::{
+    Refusals, check, label_of, name as register_name, pool_address, refusal, unusable,
+};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 use model::TargetModel;

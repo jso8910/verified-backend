@@ -19,7 +19,7 @@ use search::{
     Compared, Found, LIMIT, Progress, Undecided, Unread, Versions, candidates, find_and_measure,
     find_larger,
     judge::{Group, judge},
-    pairs::pairs,
+    pairs::{Search, pairs},
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, patterns},
     reading::read,
 };
@@ -303,8 +303,14 @@ fn finds_the_instructions_of_hand_written_rules() {
                     .for_each(|(limit, _)| *limit = 0);
             }
             let start = Instant::now();
-            let found =
-                pairs(model, &patterns, &limits, Duration::MAX, &Progress::quiet()).unwrap();
+            let found = {
+                let search = Search {
+                    limits: &limits,
+                    time: Duration::MAX,
+                    most: usize::MAX,
+                };
+                pairs(model, &patterns, search, &Progress::quiet()).unwrap()
+            };
             println!(
                 "{}: {:?}, left out {:?}",
                 machine.name,
@@ -1126,10 +1132,17 @@ fn a_run_with_only_the_search() {
             .count(),
         1
     );
-    // A copy, because the file with the proofs may not be in the folder of the run.
-    fs::copy(&rules, folder.join("copy.rules")).unwrap();
-    let proved = vb(&["prove", "toymin", "copy.rules", "--seconds", "60"]).unwrap();
+    // Its proofs name the versions of now, so nothing is proved again.
+    let proofs = rules.with_extension("proofs");
+    let written = fs::read_to_string(&proofs).unwrap();
+    let rules = rules.to_str().unwrap();
+    let proved = vb(&["prove", "toymin", rules, "--seconds", "60"]).unwrap();
     assert!(proved.contains("1 proved, 0 wrong"), "{proved}");
+    assert!(
+        proved.contains("1 of the proofs were stored before"),
+        "{proved}"
+    );
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), written);
 
     // The run has ended, and asking again changes nothing.
     assert!(

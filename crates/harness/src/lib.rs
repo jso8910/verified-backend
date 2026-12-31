@@ -1,7 +1,8 @@
 //! The state of a run, in which LLMs write the rules of an ISA, and the tools that
 //! they use for it. There is no LLM and no server in this crate.
 //!
-//! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
+//! - [`Run`] is the state. It starts, continues and answers the calls of the tools. Its part
+//!   that does not depend on the selection harness is in `shared`.
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
@@ -26,6 +27,7 @@ mod run;
 #[path = "../tests/common/saved.rs"]
 #[allow(dead_code)]
 mod saved;
+mod shared;
 #[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
@@ -35,4 +37,5 @@ pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{LargerRules, Run, SearchSummary, Settings, default_folder, log_of};
+pub use run::{Run, SearchSummary};
+pub use shared::{LargerRules, Settings, default_folder, log_of};

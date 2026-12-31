@@ -355,17 +355,19 @@ fn starts_and_continues_a_run() {
     let invalid_effort = ALL.replace("--effort xhigh", "--effort extreme");
     assert!(error(&invalid_effort).contains("--effort must be one of"));
     assert!(error(&ALL.replace("haiku", "other")).contains("nobody wrote down"));
-    assert!(!folder.join("test").exists());
-
-    // The run is there now, but no agent has started.
     let unknown = format!("{ALL} --entries add");
     assert!(error(&unknown).contains("no entry named add"));
-    assert!(error(ALL).contains("has already started"));
+    assert!(!folder.join("test").exists());
+
     step(r#"{"type": "result", "subtype": "success", "is_error": true, "api_error_status": 401}"#);
-    let continued = format!("--continue {ALL} --entries `add`");
-    let stopped = error(&continued);
-    assert!(stopped.contains("error 401"), "{stopped}");
-    assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
+    let started = format!("{ALL} --entries `add`");
+    let continued = format!("--continue {started}");
+    for arguments in [&started, &continued] {
+        let stopped = error(arguments);
+        assert!(stopped.contains("error 401"), "{stopped}");
+        assert!(!stopped.contains("Agents worked") && !folder.join("rules").exists());
+        assert!(error(ALL).contains("has already started"));
+    }
     step(
         r#"{"type": "result", "subtype": "success", "is_error": false, "result": "",
             "modelUsage": {"claude-haiku-5-5": {"inputTokens": 0, "outputTokens": 0}}}"#,
