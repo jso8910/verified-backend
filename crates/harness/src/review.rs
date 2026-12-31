@@ -4,6 +4,7 @@ use emit::Refusal;
 use model::{TargetModel, hide_limit};
 use rules::{
     Action, Rule, RuleSet,
+    compiler::Endless,
     stack_pointer::StackPointer,
     work_list::{Cycle, Entry, NoList, State, WorkList, cycles},
 };
@@ -104,8 +105,8 @@ pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
 }
 
 /// Why the new rules are refused because rewrites surely lead back to each other, also if
-/// nobody covers their entries yet. Otherwise, they would stand in the way of a right
-/// rule later. `rules` has the new ones already, and `number_of` knows the others.
+/// nobody covers their entries yet. `rules` has the new ones already, and `number_of` knows
+/// the others.
 pub fn endless(
     model: &TargetModel,
     rules: &RuleSet,
@@ -131,21 +132,11 @@ pub fn endless(
                        start,
                        values,
                    }: Cycle| {
-        let quoted = |names: &[String]| {
-            let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
-            names.join(", ")
-        };
-        let mut text = match &rules[..] {
-            [name] => format!("the rewrite `{name}` leads back to itself"),
-            _ => format!(
-                "the rewrites {} lead back to each other, in this order",
-                quoted(&rules)
-            ),
-        };
+        let mut text = Endless::text(&rules);
         if let Some(values) = values {
             text += &format!(", for example the pattern of `{start}` {values}");
         }
-        text += ". The compiler would never finish";
+        text += ", and no other rule helps there";
         let others = rules
             .iter()
             .filter(|name| !is_new(name))

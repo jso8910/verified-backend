@@ -7,6 +7,8 @@ mod clang;
 mod codegen;
 mod combines;
 mod copies;
+#[path = "../../../../tests/expressions.rs"]
+mod expressions;
 mod forms;
 mod frames;
 #[path = "../../../../tests/hand_written.rs"]
@@ -108,6 +110,8 @@ checks! {
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
+    limits_in_larger_expressions: |t| work_list::check_limits(t.isa, t.model, t.tools);
+    remembered_answers: |t| work_list::check_remembered(t.isa, t.model, t.tools);
     nested_conditions: |t| work_list::check_nested_conditions(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);

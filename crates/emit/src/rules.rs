@@ -9,7 +9,8 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
-    cost::RuleCost,
+    compiler::{FEW_REWRITES, MAX_DEPTH, MAX_REWRITES, MAX_STEPS},
+    cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     pseudo::Pseudo,
@@ -152,6 +153,13 @@ pub fn emit(
             ("NAME", &model.names.triple),
             ("INCLUDES", includes),
             ("TABLE", table),
+            ("MAX_REWRITES", &MAX_REWRITES.to_string()),
+            ("MAX_DEPTH", &MAX_DEPTH.to_string()),
+            ("MAX_STEPS", &MAX_STEPS.to_string()),
+            (
+                "FEW_REWRITES",
+                &FEW_REWRITES.map(|most| most.to_string()).join(", "),
+            ),
         ],
     );
     emit_inc(model, rule_set, combines, pseudos, note)
@@ -537,15 +545,18 @@ fn emit_inc(
     let mut arrays = Arrays::default();
     let rules = rule_set.map_or(Ok(vec![]), |set| set.with_costs(model))?;
     let mut rows = vec![];
+    let set_position = |rule| rule_set.map_or(0, |set| set.position(rule));
     for (cost, rule) in &rules {
-        let row = emit_rule(model, rule, cost, pseudos.get(&rule.name), &mut arrays);
+        let numbers = emit_cost(cost, set_position(rule));
+        let row = emit_rule(model, rule, numbers, pseudos.get(&rule.name), &mut arrays);
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
     let mut combining = vec![];
-    for rule in combines {
+    for (position, rule) in combines.iter().enumerate() {
         // They cost what LLVM makes of the result, which nobody knows here.
-        let row = emit_rule(model, rule, &UNKNOWN_COST, None, &mut arrays);
+        let numbers = emit_cost(&UNKNOWN_COST, position);
+        let row = emit_rule(model, rule, numbers, None, &mut arrays);
         combining.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let combining = arrays.add("Rule", combining);
@@ -604,31 +615,34 @@ fn emit_inc(
 const UNKNOWN_COST: RuleCost = RuleCost {
     covered: Reverse(0),
     fixed: Reverse(0),
-    is_rewrite: true,
-    cycles: 0,
-    registers: 0,
-    bytes: 0,
-    flags: 0,
+    cost: Cost {
+        cycles: 0,
+        registers: 0,
+        bytes: 0,
+        flags: 0,
+    },
 };
 
-/// The numbers in the order of `RuleCost` in `Rules.h`. The table has `IsRewrite` already.
-fn emit_cost(cost: &RuleCost) -> String {
+/// The numbers in the order of `RuleCost` in `Rules.h`.
+fn emit_cost(cost: &RuleCost, position: usize) -> String {
     let RuleCost {
         covered: Reverse(covered),
         fixed: Reverse(fixed),
-        is_rewrite: _,
-        cycles,
-        registers,
-        bytes,
-        flags,
+        cost:
+            Cost {
+                cycles,
+                registers,
+                bytes,
+                flags,
+            },
     } = cost;
-    format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}}}")
+    format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}, {position}}}")
 }
 
 fn emit_rule(
     model: &TargetModel,
     rule: &Rule,
-    cost: &RuleCost,
+    numbers: String,
     pseudo: Option<&RulePseudo>,
     arrays: &mut Arrays,
 ) -> Result<String, String> {
@@ -687,7 +701,7 @@ fn emit_rule(
     Ok(format!(
         "{{{}, {opcode}, {bytes}, {is_rewrite}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}, \
-         {}}}",
+         {numbers}}}",
         names::string(&rule.name),
         layout.slots.inputs,
         layout.constants.len(),
@@ -695,7 +709,6 @@ fn emit_rule(
         layout.labels.len(),
         layout.slots.result.unwrap_or(usize::from(NO_SLOT)),
         layout.slots.names.len(),
-        emit_cost(cost),
     ))
 }
 
@@ -1288,7 +1301,8 @@ mod tests {
     }
 
     /// The compiler can also copy with a rule for nested additions, as if 0 was added
-    /// each time, or with one that has its constant first.
+    /// each time, or with one that has its constant first. It takes the cheapest one, but there
+    /// is room for the longest one.
     #[test]
     fn a_branch_has_the_bytes_of_copies_by_additions() {
         let mut toys = toy_isas::all().into_iter();
@@ -1313,11 +1327,11 @@ mod tests {
         let not_for_0 = longer("(add (add $a #c) #d)", "c == 5 && d == -5");
         let cases: [(&[&str], _, _); 10] = [
             (&[plain], Some("plain"), Some(6 + 2)),
-            (&[plain, &nested], Some("longer"), Some(6 + 4)),
+            (&[plain, &nested], Some("plain"), Some(6 + 4)),
             (&[&nested], Some("longer"), Some(6 + 4)),
-            (&[plain, &deeper], Some("longer"), Some(6 + 4)),
+            (&[plain, &deeper], Some("plain"), Some(6 + 4)),
             (&[&swapped], Some("longer"), Some(6 + 4)),
-            (&[plain, &outer_swapped], Some("longer"), Some(6 + 4)),
+            (&[plain, &outer_swapped], Some("plain"), Some(6 + 4)),
             (&[plain, &inner_swapped], Some("plain"), Some(6 + 2)),
             (&[&inner_swapped], None, None),
             (&[plain, &not_for_0], Some("plain"), Some(6 + 2)),
@@ -1616,13 +1630,20 @@ mod tests {
         let rules = marked(&model, rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
         let text = files.remove("Rules.inc").unwrap();
-        // Covered, fixed, cycles, additional registers, bytes and flags.
+        // The compiler reads the numbers by these names.
+        let header = &files["Rules.h"];
+        let fields = header.split("struct RuleCost {").nth(1).unwrap();
+        let fields = fields.split("};").next().unwrap().lines();
+        let fields = fields.filter_map(|line| line.trim().strip_prefix("uint")?.split_once(' '));
+        let fields: Vec<_> = fields.map(|(_, name)| name.trim_end_matches(';')).collect();
+        let names = "Covered Fixed Cycles Registers Bytes Flags Position";
+        assert_eq!(fields.join(" "), names);
         for (name, numbers) in [
-            ("one", "{3, 2, 4, 0, 8, 4}"),
-            ("other", "{1, 0, 4, 1, 4, 0}"),
-            ("another", "{1, 1, 0, 0, 0, 0}"),
+            ("one", "{3, 2, 4, 0, 8, 4, 0}"),
+            ("other", "{1, 0, 4, 1, 4, 0, 1}"),
+            ("another", "{1, 1, 0, 0, 0, 0, 2}"),
             // With the word near the code.
-            ("pool", "{1, 0, 5, 1, 16, 4}"),
+            ("pool", "{1, 0, 5, 1, 16, 4, 3}"),
         ] {
             let row = text.split(&format!("{{\"{name}\", ")).nth(1).unwrap();
             // A row ends with its numbers.

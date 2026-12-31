@@ -53,6 +53,7 @@ Background only, nothing copied:
 - Eric Schkufza, Rahul Sharma and Alex Aiken, "Stochastic Superoptimization" (STOKE), ASPLOS 2013: the idea for the planned [trial of a stochastic search](decisions.md#the-search-inside-a-run). The trial may build on `stoke.rs` in Jason Rosenzweig's project [TAILOR](https://github.com/jso8910/isa_minimization), branch `ai-rewrite`, which Codex wrote without code of STOKE.
 - Florian Drescher and Alexis Engelke, [Synthesizing Instruction Selection Back-Ends from ISA Specifications Made Practical](https://db.in.tum.de/~drescher/paper-isel-syn.pdf). Synthesized, solver-checked GlobalISel rules for AArch64 and RISC-V.
 - Michael McLoughlin et al., [Scaling Instruction-Selection Verification against Authoritative ISA Semantics](https://doi.org/10.1145/3764383), OOPSLA 2025. Verification of Cranelift's instruction selection rules.
+- Cristian Cadar, Daniel Dunbar and Dawson Engler, "KLEE: Unassisted and Automatic Generation of High-Coverage Tests for Complex Systems Programs", OSDI 2008: the idea to ask a solver only about the conditions that share an unknown with the question, in [the search for the cheapest way](instruction-costs.md#the-cheapest-way-to-write-an-expression). Named from memory, and not looked up again.
 
 ## Licenses of TACLeBench
 

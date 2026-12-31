@@ -73,6 +73,51 @@ bool llvm::@ID@::isUnderaligned(uint64_t Bits, uint64_t AlignInBits) {
   return StrictAlignment && Bits <= 32 && AlignInBits < Bits;
 }
 
+/// Whether MI is `and x 1` of a comparison, which is 0 or 1 already.
+static bool isBooleanMask(const MachineInstr &MI,
+                          const MachineRegisterInfo &MRI) {
+  return getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) == 1 &&
+         getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI);
+}
+
+/// Whether MI only passes on the value of its operand Reg, and the reader looks
+/// through it.
+static bool passesOn(const MachineInstr &MI, Register Reg,
+                     const MachineRegisterInfo &MRI) {
+  switch (MI.getOpcode()) {
+  // Another instruction reads a physical register.
+  case TargetOpcode::COPY:
+    return MI.getOperand(0).getReg().isVirtual();
+  case TargetOpcode::G_PTRTOINT:
+  case TargetOpcode::G_INTTOPTR:
+    return true;
+  case TargetOpcode::G_AND:
+    return isBooleanMask(MI, MRI) && MI.getOperand(1).getReg() == Reg;
+  default:
+    return isPreISelGenericOptimizationHint(MI.getOpcode());
+  }
+}
+
+/// Whether the value of Reg is needed at more than one place, also twice by one
+/// instruction. Debug information does not count, because it must not change the code.
+static bool isShared(Register Reg, const MachineRegisterInfo &MRI) {
+  if (!Reg)
+    return false;
+  unsigned Uses = 0;
+  SmallVector<Register, 4> Open = {Reg};
+  while (!Open.empty()) {
+    Register Next = Open.pop_back_val();
+    for (const MachineOperand &Use : MRI.use_nodbg_operands(Next)) {
+      const MachineInstr &MI = *Use.getParent();
+      if (passesOn(MI, Next, MRI))
+        Open.push_back(MI.getOperand(0).getReg());
+      else if (++Uses > 1)
+        return true;
+    }
+  }
+  return false;
+}
+
 Node OperationReader::tree(Register Reg, unsigned Depth) {
   // A rule cannot take a stack address apart, because then the offset would no
   // longer be a part of the instruction that uses the address.
@@ -89,45 +134,47 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
   auto Operand = [&](unsigned Index) {
     return tree(MI.getOperand(Index).getReg(), Depth);
   };
+  bool IsShared = isShared(Reg, MRI);
   switch (MI.getOpcode()) {
   case TargetOpcode::G_CONSTANT:
-    return Selector.constant(MI.getOperand(1).getCImm()->getSExtValue(), Reg);
+    return Selector.constant(MI.getOperand(1).getCImm()->getSExtValue(), Reg,
+                             IsShared);
   // LLVM lets each use of an undefined value read something else, but a proof
   // gives the operand of a rule one value. No later pass makes new undefined
   // values where code runs: docs/instruction-selection.md says why.
   // TODO: Check whether this is still needed with an LLVM that has FREEZE.
   // A `combine` rule leaves the value undefined, and freezes it where needed.
   case TargetOpcode::G_IMPLICIT_DEF:
-    return Purpose == Combining ? nullptr : Selector.constant(0, Reg);
+    return Purpose == Combining ? nullptr : Selector.constant(0, Reg, IsShared);
   case TargetOpcode::G_PTRTOINT:
   case TargetOpcode::G_INTTOPTR:
     return Operand(1);
   case TargetOpcode::G_ICMP: {
     auto Predicate = CmpInst::Predicate(MI.getOperand(1).getPredicate());
     return Selector.operation(comparisonOf(Predicate), {Operand(2), Operand(3)},
-                              {}, Reg);
+                              {}, Reg, IsShared);
   }
   case TargetOpcode::G_SELECT:
     return Selector.operation(
         RuleOp::Select,
         {condition(MI.getOperand(1).getReg()), Operand(2), Operand(3)},
-        {}, Reg);
+        {}, Reg, IsShared);
   case TargetOpcode::G_SEXT_INREG: {
     int64_t Bits = MI.getOperand(2).getImm();
     if (Bits == 8 || Bits == 16)
       return Selector.operation(Bits == 8 ? RuleOp::Sext8 : RuleOp::Sext16,
-                                Operand(1), {}, Reg);
+                                Operand(1), {}, Reg, IsShared);
     Node Shift = Selector.constant(32 - Bits);
     return Selector.operation(
         RuleOp::Shrs,
-        {Selector.operation(RuleOp::Shl, {Operand(1), Shift}), Shift}, {}, Reg);
+        {Selector.operation(RuleOp::Shl, {Operand(1), Shift}), Shift}, {}, Reg,
+        IsShared);
   }
   case TargetOpcode::G_AND: {
-    // A comparison is 0 or 1 already.
-    if (getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) == 1)
-      if (auto *Compare = getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI))
-        return operation(*Compare, Depth, Compare->getReg(0));
-    break;
+    if (!isBooleanMask(MI, MRI))
+      break;
+    auto *Compare = getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI);
+    return operation(*Compare, Depth, Compare->getReg(0));
   }
   }
   std::optional<RuleOp> Op = operationOf(MI.getOpcode());
@@ -136,7 +183,7 @@ Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
   SmallVector<Node, 3> Operands;
   for (unsigned Index = 1; Index < MI.getNumOperands(); ++Index)
     Operands.push_back(Operand(Index));
-  return Selector.operation(*Op, Operands, {}, Reg);
+  return Selector.operation(*Op, Operands, {}, Reg, IsShared);
 }
 
 Node OperationReader::condition(Register Reg) {

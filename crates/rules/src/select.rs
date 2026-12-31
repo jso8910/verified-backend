@@ -9,8 +9,12 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet, Step, cost::RuleCost, number::Constants,
-    operation::Operation, refuse_combines, registers::Registers,
+    Node, Operand, Rule, RuleSet, Step,
+    cost::{Cost, RuleCost},
+    number::Constants,
+    operation::Operation,
+    refuse_combines,
+    registers::Registers,
 };
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
@@ -119,21 +123,30 @@ pub fn holds_numbers(
     allows(model, step.form, &known)
 }
 
+/// One of the numbers in a [`Cost`].
+fn number(count: usize) -> Result<u32, String> {
+    u32::try_from(count).map_err(|_| "it costs too much".to_string())
+}
+
 impl Rule {
-    /// The compiler tries the rule with the least value first, and of equal ones
-    /// the first in the file. Many rules share the `decoder`, because making it takes
-    /// long.
+    /// The compiler tries the rule with the least value first, and of equal ones the first
+    /// in the file. If the values that a rule needs are in registers, that one is the best.
+    /// Many rules share the `decoder`, because making it takes long.
     pub fn priority(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<RuleCost, String> {
+        let least = self.least_priority(model)?;
         Ok(RuleCost {
-            cycles: self.cost_with(model, decoder)?,
-            registers: Registers::new(model, self)?.additional(model, self)?,
-            ..self.least_priority(model)
+            cost: Cost {
+                cycles: self.cost_with(model, decoder)?,
+                registers: number(Registers::new(model, self)?.additional(model, self)?)?,
+                ..least.cost
+            },
+            ..least
         })
     }
 
     /// Never behind [`Self::priority`], and calculated in much less time. Only the numbers
     /// of cycles and registers can be too small.
-    pub fn least_priority(&self, model: &TargetModel) -> RuleCost {
+    pub fn least_priority(&self, model: &TargetModel) -> Result<RuleCost, String> {
         let mut covered = self.pattern.size();
         let mut fixed = usize::from(self.into.is_some());
         let mut registers = HashSet::new();
@@ -153,19 +166,16 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
-        let is_rewrite = match self.action {
-            Action::Select(_) => false,
-            Action::Rewrite(_) | Action::Combine(_) => true,
-        };
-        RuleCost {
+        Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
-            is_rewrite,
-            cycles: self.least_cycles(model),
-            registers: 0,
-            bytes: self.bytes_with_words(model),
-            flags: flags.count(),
-        }
+            cost: Cost {
+                cycles: self.least_cycles(model),
+                registers: 0,
+                bytes: number(self.bytes_with_words(model))?,
+                flags: number(flags.count())?,
+            },
+        })
     }
 
     /// Whether the condition holds and the instructions can hold the numbers.
@@ -212,6 +222,13 @@ impl RuleSet {
     pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
         let rules = self.with_costs(model)?.into_iter();
         Ok(rules.map(|(_, rule)| rule).collect())
+    }
+
+    /// The place of one of the rules in the file.
+    pub fn position(&self, rule: &Rule) -> usize {
+        let mut rules = self.rules.iter();
+        let place = rules.position(|other| std::ptr::eq(other, rule));
+        place.expect("it is one of them")
     }
 
     /// The same, with the numbers of each rule.

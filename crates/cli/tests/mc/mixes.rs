@@ -301,7 +301,7 @@ fn only_errors_of_the_conditions_are_skipped() {
             .is_some()
     );
     for other in [
-        "error: fits and select choose different rules",
+        "error: the rule X does not fit any more",
         "fatal error: error in backend: another one",
         "LLVM ERROR: another one",
     ] {
