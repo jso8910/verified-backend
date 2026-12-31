@@ -1857,6 +1857,12 @@ Decided on 30 December 2026, the designer's own message. An exception to the fir
 - Each detail stands beside the decisions that it belongs to, marked as "chosen by Claude" with its date.
 - Once a day, the designer gets a list of them with one line for each, and can change any of them.
 
+**Extended on 31 December 2026, the designer's own message,** until they say otherwise. For the optimization harness, the coordinator may also settle names of tools, texts for agents, error cases, and limits that are settings. The coordinator, the author and the reviewer must recommend the same option.
+
+- It does not hold for what counts as proved, what is accepted, total budgets, the hidden half, the unseen ISA, or anything that makes a check weaker.
+- These details go in the daily list too.
+- The designer sees the complete final prompts before the first run.
+
 ## Open
 
 Open questions are in [questions](questions.md), which has nothing else.
