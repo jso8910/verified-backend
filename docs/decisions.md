@@ -276,7 +276,7 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
 - **Two options of `vb generate`:** a hand-written file with a rule that is not proved needs both `--allow-hand-written` and `--allow-unproved`. Each option allows one thing.
 - **If only the first line of a file is out of date,** `cargo test` says so and does not fail, but the check before a merge fails. So a branch repeats all proofs once, on the joined state directly before its merge. A line whose rule changed still fails in `cargo test`. `vb generate` never accepts an outdated proof, except with `--allow-unproved`.
 - `cargo test` compares all hashes every time, and repeats a small fixed selection. If somebody writes "proved" into the file by hand, only the repetition finds it.
-- **If a rule and its question about the stack pointer were proved in different ways,** `vb prove` stops with an error that names the rule, and stores no new proofs (30 December 2026, Q213, passed on by vb-advisor). Before it stops, it also stores for each other rule that its old proof is forgotten, if the repeated proof gave no proof (Q474, 31 December 2026, passed on by vb-advisor). Otherwise `vb generate` would still accept a rule that has no answer any more. This addition is not built. This stays so, because the tool does not try whole numbers for `select` rules by itself (Q212).
+- **If a rule and its question about the stack pointer were proved in different ways,** `vb prove` stops with an error that names the rule, and stores no new proofs (30 December 2026, Q213, passed on by vb-advisor). Before it stops, it also stores for each other rule that its old proof is forgotten, if the repeated proof gave no proof (Q474, 31 December 2026, passed on by vb-advisor). Otherwise `vb generate` would still accept a rule that has no answer any more. If the rule is proved again, but the question about the stack pointer had no answer in time, it stores `sp-unknown` for it (Q498, option a, 31 December 2026, passed on by vb-advisor), as after a normal end. Both additions are not built. This stays so, because the tool does not try whole numbers for `select` rules by itself (Q212).
 - **`wrong` wins over `proved`** if two answers about the same rule contradict each other, whichever is newer (30 December 2026, Q214, passed on by vb-advisor).
   - It stays until the rule, the prover, the specification or Z3 changes. All other rules are stored as usual.
   - The same holds inside one run: if random inputs and the solver contradict each other, `wrong` is stored, and not `error`. If two answers about the stack pointer contradict each other, `not-sp` stays.
@@ -1579,6 +1579,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Intermedi
 - **`check` takes no steps** (Q455, 31 December 2026). A refused submission changes nothing, so there is no need to call `check` before `submit_rule`.
 - **The argument of `submit_rule` is called `proofs`** (Q456, 31 December 2026), because it has `proof RULE` blocks.
 - **Limits for each rule** (Q465, 31 December 2026): at most 64 steps, where each case counts too, and 8 KiB of text. All facts of a rule together get at most three times the solver's limit for a rule. If the time is over, the answer names the fact that was being proved. All are settings. [What was measured](harnesses.md#intermediate-steps). Not built.
+  - **What they count** (Q499, 1a and 2a, 31 December 2026, passed on by vb-advisor). Each fact, each use of a fact, also inside another one, each `unknown`, each `then` and each case is one step. The text counts as the tool stores it, without comments and additional spaces. Some rules have two questions, the second about the stack pointer. Each of them has three times the limit for its facts, so that the second answer does not depend on the time of the first.
 - What [other agents see](#facts-and-the-proof-helper) (Q457, Q478), and [what is stored](#stored-proofs) (Q442 to Q444, Q466).
 
 ### Areas of the optimization harness
@@ -1643,7 +1644,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
   - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache. Only the first one is built, on the branch `run-optimization`.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
-  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer sees this text before the merge. Not built.
+  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer approved the two sentences about it on the same day. Not built.
 - **The refused rules are tried after the run,** without an LLM: they are proved and measured, and the report shows how much faster the programs would have been. Not for the hidden programs.
 - The comparison with "neither" in the experiment also shows whether areas help at all.
 - After the first runs, Claude says whether it would keep, simplify or remove them, and why. The designer decides. They do not change during a run, or between runs that are compared with each other.
@@ -1873,6 +1874,7 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 is a proposal without a measurement, and the practice run should show whether it fits. A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
+  - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
 
 ## Test programs
 
