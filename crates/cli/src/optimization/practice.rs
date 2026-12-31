@@ -54,7 +54,7 @@ fn work(logs: &Path, more: &str, is_real: bool) -> Result<String, String> {
         options.settings.check_client(&interrupts)?;
         if is_real {
             let visible = visible_programs(Path::new(VISIBLE))?;
-            let number = model.abi.elf.machine;
+            let number = measured::compiler::machine_number(model.abi.elf.machine);
             return options.work(model, number, folders, &visible, &interrupts);
         }
         let own = logs.join(format!("process-{}", process::id()));

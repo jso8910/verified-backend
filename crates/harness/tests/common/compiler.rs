@@ -14,6 +14,12 @@ use model::TargetModel;
 /// One of `tests/c`. Which one does not matter.
 pub const PROGRAM: &str = "crc32";
 
+/// The machine number of the programs for the processor with this one. They differ, as with the
+/// real compiler.
+pub fn machine_number(processor: u16) -> u16 {
+    processor ^ 0x7600
+}
+
 pub struct StandIn {
     pub compiler: Compiler,
     /// `stand-in.sh` says what is here.
@@ -45,13 +51,15 @@ impl StandIn {
         let mut words = program.chunks_exact_mut(4).filter(|word| **word == old);
         words.next().unwrap().copy_from_slice(&new);
         assert!(words.next().is_none());
+        let number = machine_number(u16::from_le_bytes([program[18], program[19]]));
+        program[18..20].copy_from_slice(&number.to_le_bytes());
         fs::write(place.join("program"), program).unwrap();
         fs::copy(data.join("program.out"), place.join("output")).unwrap();
         let [script, output] = ["build.sh", "output"].map(|name| place.join(name));
         let build = build.unwrap_or_else(|| place.join("build"));
         let to = build.clone();
         let compiler = Compiler {
-            machine_number: model.abi.elf.machine,
+            machine_number: machine_number(model.abi.elf.machine),
             source: place.join("source"),
             build,
             command: Arc::new(move |targets| {
