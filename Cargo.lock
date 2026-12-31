@@ -958,6 +958,7 @@ name = "runner"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "isa-riscv",
  "model",
  "nix",
  "prover",

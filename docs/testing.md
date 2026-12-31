@@ -121,7 +121,7 @@ A test is only useful if the expected result does not come from the code that it
 
 ### Programs
 
-- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
+- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Agents can compile them too, with [`compile`](harnesses.md#compiling-a-program). Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.

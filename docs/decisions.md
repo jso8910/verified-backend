@@ -1210,7 +1210,7 @@ Decided on 29 December 2026. Not built.
   | Arithmetic | `add`, `sub`, `and`, `or`, `xor`, shifts, `sext8`, `sext16`, multiplications, divisions, remainders |
   | The rest | All other optional operations |
 
-- **`compile`** (30 December 2026, Q266, passed on by vb-advisor). Not built. It is needed before the first full run.
+- **`compile`** (30 December 2026, Q266, passed on by vb-advisor). [Built](harnesses.md#compiling-a-program). It is needed before the first full run.
   - **An agent chooses a program from `tests/c` by its name.** It cannot give C code of its own. None of these programs is part of the benchmark: no program of Embench or TACLeBench is offered, also not later, unless the designer decides it.
   - **At `-O2`,** and at `-Os` if the agent asks for it. A program is stopped after 20 million instructions.
   - **An overview first:** the size, the number of executed instructions, the names of all used rules without their authors, and the names of the functions. With the argument `function`, the answer has the assembly of this function. It has at most 100,000 characters.

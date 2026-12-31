@@ -61,10 +61,11 @@ pub struct Compiler {
     /// Builds LLVM with the targets in this folder.
     pub command: Arc<dyn Fn(&Path) -> Command + Send + Sync>,
     /// What a program prints on this computer, compiled without our rules.
-    pub expected: Arc<dyn Fn(&Tools, &Path) -> Expected + Send + Sync>,
+    pub expected: Arc<Expected>,
 }
 
-type Expected = Result<Vec<u8>, String>;
+/// Gives the output, or why there is none.
+type Expected = dyn Fn(&Tools, &Path) -> Result<Vec<u8>, String> + Send + Sync;
 
 impl Compiler {
     /// The usual one for the run with this name: a build of its own beside all others.

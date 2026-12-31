@@ -1,7 +1,16 @@
 //! The tool `compile`, with [`StandIn`] in place of LLVM. A test on the server uses the real one.
-use std::time::Instant;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
 
-use harness::tools::{Compiled, FunctionAssembly};
+use harness::{
+    Compiler,
+    tools::{Compiled, FunctionAssembly},
+};
 
 use super::{
     compiler::{PROGRAM, StandIn, rv32im},
@@ -332,4 +341,98 @@ fn no_tool_reads_the_files_of_the_compiler() {
         let answer = json!(run.call_json("a", "work_list", &entry)).to_string();
         assert!(!answer.contains("SECRET"), "{answer}");
     }
+}
+
+/// The real compiler, simulator and Clang, without an LLM. Builds LLVM twice, the second time
+/// only for the pseudo-instruction of branches.
+#[test]
+#[ignore = "builds LLVM, on the server: cargo test -p harness --test scripted -- --ignored"]
+fn real_llvm() {
+    let model = model("toymin");
+    let folder = folder("compile-real");
+    let mut compiler = Compiler::of_run("test-of-compile", model.abi.elf.machine).unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let build = compiler.build.clone();
+    compiler.command = {
+        let (real, count) = (compiler.command, count.clone());
+        Arc::new(move |targets| {
+            count.fetch_add(1, Ordering::Relaxed);
+            real(targets)
+        })
+    };
+    let run = start_alone(model, &folder).with_compiler(compiler);
+    // Longer than the two minutes of one call.
+    let compile = |more: Value| {
+        loop {
+            match call(&run, more.clone()) {
+                Ok(Answer::Building(_)) => {}
+                answer => break answer,
+            }
+        }
+    };
+    let all = known(model);
+    let (branches, others): (Vec<_>, Vec<_>) = all
+        .iter()
+        .partition(|(_, rule)| rule.name.starts_with("branch_"));
+    for rules in others.chunks(20) {
+        let rules: Vec<_> = rules.iter().map(|(text, _)| &**text).collect();
+        add(&run, "a", &rules);
+    }
+    run.prepare_compiler().unwrap();
+    let error = compile(json!({ "wait": true })).unwrap_err();
+    assert!(error.contains("in function"), "{error}");
+    assert_eq!(
+        (failures(&folder), count.load(Ordering::Relaxed)),
+        (vec![], 1)
+    );
+
+    // A new build.
+    let branches: Vec<_> = branches.iter().map(|(text, _)| &**text).collect();
+    add(&run, "a", &branches);
+    assert!(is_building(&run));
+    let Ok(Answer::Compiled(first)) = compile(json!({ "wait": true })) else {
+        panic!("{:?}", failures(&folder));
+    };
+    println!("{first:?}");
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert!(first.size > 0 && first.instructions.unwrap() > 0);
+    let known: BTreeSet<_> = names(&run).into_iter().collect();
+    assert!(first.rules.iter().all(|rule| known.contains(rule)));
+    assert!(first.rules.contains(&"add".to_owned()));
+    let main = function(&run, json!({ "function": "main" }));
+    println!("{}", main.assembly);
+    assert!(main.assembly.starts_with("main:") && main.lines_left_out == 0);
+
+    // Another rule, without a build.
+    let entry = entry(&run, "`add`");
+    let old = entry
+        .rules
+        .iter()
+        .find(|rule| rule.id.name == "add")
+        .unwrap();
+    let new = old.text.replacen("select add\n", "select add_again\n", 1);
+    replace(&run, "a", &[&old.id], &[&new]);
+    let second = compiled(&run);
+    assert_eq!(count.load(Ordering::Relaxed), 2);
+    assert!(second.rules.contains(&"add_again".to_owned()));
+    assert!(!second.rules.contains(&"add".to_owned()));
+    assert_eq!(
+        (second.size, second.instructions),
+        (first.size, first.instructions)
+    );
+
+    // Every program gives the right result, or the run would stop.
+    for level in ["-O2", "-Os"] {
+        for file in programs::programs().unwrap() {
+            let program = programs::stem(&file);
+            let answer = compile(json!({ "program": program, "level": level }));
+            let Ok(Answer::Compiled(answer)) = answer else {
+                panic!("{program} at {level}: {answer:?} {:?}", failures(&folder));
+            };
+            assert!(answer.instructions.is_some(), "{program} at {level}");
+        }
+    }
+    assert_eq!(failures(&folder), []);
+    run.finish(&folder.join("rules")).unwrap();
+    assert!(!build.exists());
 }

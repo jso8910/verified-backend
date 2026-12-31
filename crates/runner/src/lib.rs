@@ -588,6 +588,10 @@ mod client;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+#[cfg(test)]
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 
 #[cfg(test)]
 mod tests {
@@ -605,6 +609,7 @@ mod tests {
     use super::{
         client::Client,
         common::{folder, model},
+        compiler::{PROGRAM, StandIn, rv32im},
         *,
     };
 
@@ -745,6 +750,52 @@ mod tests {
             assert_eq!(times.get(), 1);
             assert!(!job.rules.exists());
             assert_eq!(job.resume_run().err().unwrap(), "both answers");
+        });
+    }
+
+    /// The tool has a mistake, so a person must look at it before the run goes on.
+    #[test]
+    fn a_run_with_a_wrong_program_does_not_continue_by_itself() {
+        with_job("wrong-program", |job| {
+            let model = rv32im();
+            let stand_in = StandIn::new(model, &job.logs.join("stand-in"));
+            stand_in.write("output", "another output");
+            let job = Job {
+                model,
+                harness: job.harness.clone(),
+                settings: job.settings.clone(),
+                entries: None,
+                compiler: Some(stand_in.compiler),
+                ..*job
+            };
+            let times = Cell::new(0);
+            let run = job.with_compiler(new_run(&job));
+            let outcome = job.finish_with(run, |run, _| {
+                times.set(times.get() + 1);
+                // Otherwise, nothing would have changed, and no run continues then.
+                use_tokens(run, times.get());
+                let arguments = json!({ "program": PROGRAM, "wait": true });
+                let error = run.call_json("a", "compile", &arguments).unwrap_err();
+                assert_eq!(run.work_list().unwrap_err(), error);
+                Ok(Err(Stop::Run(error)))
+            });
+            let error = outcome.unwrap_err();
+            assert!(error.contains(PROGRAM), "{error}");
+            assert_eq!(times.get(), 1);
+            assert!(!job.rules.exists());
+
+            let log = fs::read(job.logs.join(job.name).join("log.jsonl")).unwrap();
+            let options = breakdown::Options {
+                name: job.name,
+                hand_written: None,
+                may_show: &|_| true,
+            };
+            let lines = harness::log::parse(&log).unwrap();
+            let text = breakdown::breakdown(model, &lines, false, &options).unwrap();
+            assert!(text.contains("so the run stopped: crc32 at -O2"), "{text}");
+            assert!(text.contains("- `compile` failed 1 times"), "{text}");
+            // A person can continue it.
+            assert!(job.resume_run().unwrap().work_list().is_ok());
         });
     }
 
