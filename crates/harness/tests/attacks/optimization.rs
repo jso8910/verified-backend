@@ -271,10 +271,15 @@ fn texts_for_the_orchestrator_stay_texts() {
         for (count, (question, text)) in questions.iter().zip(&texts).enumerate() {
             let read: Value = serde_json::from_str(&json!(question).to_string()).unwrap();
             let keys: Vec<_> = read.as_object().unwrap().keys().collect();
-            assert_eq!(keys, ["about", "agent", "area", "note", "question", "rule"]);
+            assert_eq!(
+                keys,
+                ["about", "agent", "area", "note", "question", "rules"]
+            );
             let expected = json!({ "name": name(count), "text": text });
             assert_eq!(read["note"], expected);
-            assert_eq!(read["rule"].as_str().unwrap().trim_end(), XOR_XOR);
+            let rules = read["rules"].as_array().unwrap();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].as_str().unwrap().trim_end(), XOR_XOR);
         }
         questions
     };
@@ -767,7 +772,7 @@ fn one_agent_does_not_flood_the_orchestrator() {
     assert!(asked.is_err(), "a note has at most 200 characters here");
 }
 
-/// One call with 50 rules, each with a question that has the whole note.
+/// One call with 50 rules, and a long note.
 #[test]
 fn one_submission_does_not_flood_the_orchestrator() {
     let folder = base("attack-many-questions");
@@ -809,7 +814,9 @@ fn what_does_not_fit_comes_with_the_next_call() {
         entries: vec![],
     });
     run.change_areas(areas.to_vec()).unwrap();
-    let rules = [1, 2, 3].map(|number| XOR_XOR.replace("xor_xor", &format!("xor_{number}")));
+    // Three questions.
+    let and_and = "select and_and\n  (and $a $a)\n  MOV rd=$dst ra=$a";
+    let rules = [XOR_XOR, OR_SAME, and_and];
     for agent in agents {
         run.begin(agent, Some(&format!("area_{agent}"))).unwrap();
         note(&run, agent, "idea", &"x".repeat(200));

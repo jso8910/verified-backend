@@ -334,6 +334,25 @@ fn a_failure_is_never_left_out() {
     assert_eq!(measured["unchanged_programs"], Value::Null);
 }
 
+/// One changed number of the four is enough.
+#[test]
+fn a_program_with_other_cycles_has_changed() {
+    let test = Test::new("one-number");
+    let slower = program(RUNS + 1, OTHERS - 1, 0);
+    test.stand_in.write("with/or_or-2-Os", slower);
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+    let measured = &shown["measured"];
+    let programs = measured["programs"].as_array().unwrap();
+    assert_eq!(programs.len(), 1, "{measured}");
+    assert_eq!(programs[0]["program"], "third");
+    let cycles =
+        [(RUNS, OTHERS), (RUNS + 1, OTHERS - 1)].map(|(runs, others)| expected(runs, others).0);
+    assert_eq!(programs[0]["cycles_at_Os"], json!(cycles));
+    assert_eq!(programs[0]["bytes_at_Os"][0], programs[0]["bytes_at_Os"][1]);
+}
+
 #[test]
 fn unchanged_programs_have_only_names() {
     let test = Test::new("unchanged");

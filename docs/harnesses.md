@@ -661,7 +661,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 
 **After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
 
-**News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed. The orchestrator also gets one line for each new report of an agent, without its text (Q524).
+**News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed. The orchestrator also gets one line for each agent with new reports, without their text (Q524).
 
 **What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
 

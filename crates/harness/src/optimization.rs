@@ -3306,7 +3306,8 @@ impl<'m> Work<'m> {
 
     /// Those that the orchestrator sees as one question, and answers together: new rules of one
     /// idea with the same outermost operation (Q523), if their notes have the same text, because
-    /// a yes only holds for that (Q424). Each has the number of its first one. Old logs have
+    /// a yes only holds for that (Q424). In a later round, an idea can belong to two areas, and
+    /// each has a question of its own (Q531). Each has the number of its first one. Old logs have
     /// one number for each rule, so the numbers stay as they were.
     fn together<'a>(
         &self,
@@ -3324,7 +3325,10 @@ impl<'m> Work<'m> {
                     let submission = &self.submissions[submission];
                     let rule = submission.rule(*edit, Part::New);
                     let about = rule.and_then(|rule| areas::question(model, Part::New, &rule));
-                    about.map(|about| (&submission.idea, &submission.note.text, about))
+                    about.map(|about| {
+                        let (area, note) = (&submission.area, &submission.note.text);
+                        (area, &submission.idea, note, about)
+                    })
                 }
                 _ => None,
             };
@@ -3472,6 +3476,13 @@ impl<'m> Work<'m> {
             self.forget_end(call, line);
         }
         if let Some(agent) = self.agents.get_mut(agent) {
+            // Twice in one answer, these would say the same.
+            let is_same = |other: &Item| match (&item, other) {
+                (Item::Question(new), Item::Question(old)) => new == old,
+                (Item::Reported(new), Item::Reported(old)) => new == old,
+                _ => false,
+            };
+            agent.news.retain(|(_, other)| !is_same(other));
             agent.news.push((line, item));
         }
     }
@@ -4037,9 +4048,8 @@ impl<'m> Work<'m> {
                     let idea = (submission.idea, submission.note);
                     self.areas.decide(model, idea, (edit, part), is_allowed);
                 });
-                let agent = submission.agent.clone();
-                // Of the same idea, so of the same agent.
                 for (submission, rules) in rules {
+                    let agent = self.submissions[&submission].agent.clone();
                     let item = Item::Decided {
                         submission,
                         rules,
@@ -4047,7 +4057,7 @@ impl<'m> Work<'m> {
                     };
                     self.tell(&agent, line, item);
                 }
-                (agent, None)
+                (self.submissions[&call].agent.clone(), None)
             }
             Question::Asked {
                 agent,

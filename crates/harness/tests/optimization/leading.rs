@@ -25,7 +25,7 @@ pub const LEADING: Leading = Leading {
 };
 const SOON: Duration = Duration::from_secs(60);
 
-fn begin(model: Target, name: &str) -> (Optimization<'static>, PathBuf) {
+pub fn begin(model: Target, name: &str) -> (Optimization<'static>, PathBuf) {
     begin_with(model, name, settings())
 }
 
@@ -262,7 +262,7 @@ fn report(run: &Optimization, agent: &str) {
     call(run, agent, "report_problem", arguments).unwrap();
 }
 
-/// Q524: one line for each report, without its text, once and also after a restart.
+/// Q524: one line for an agent that has reported something, without its text, once and also after a restart.
 #[test]
 fn the_orchestrator_hears_of_reports() {
     let model = model("toymin");
@@ -270,6 +270,8 @@ fn the_orchestrator_hears_of_reports() {
     two_agents(&run);
     // Not its own ones.
     report(&run, "o");
+    // One line for all that it has not heard of.
+    report(&run, "a");
     report(&run, "a");
     let expected =
         json!(["The agent `a` of the area `sums` has reported a problem. `overview` shows it"]);

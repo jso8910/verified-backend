@@ -2,14 +2,14 @@
 use std::{fs, time::Duration};
 
 use harness::{
-    Optimization,
+    Optimization, Settings,
     log::{Event, Line, OptimizationEvent},
 };
 use serde_json::{Value, json};
 
 use super::{
-    OR_SAME, XOR_XOR, base, call, lines, log, model, news, note, options, resume, show, submit,
-    with_agents, work,
+    NAME, OR_SAME, RUN, XOR_XOR, area, areas, base, base::try_resume_with, call, lines, log, model,
+    news, note, options, resume, settings, show, submit, with_agents, work,
 };
 
 /// Right rules for `xor`, which is in no area.
@@ -130,6 +130,55 @@ fn a_question_goes_on_without_its_first_rule() {
     work(&run);
     assert_eq!(show(&run, "a", 1)["state"], "refused");
     assert_eq!(show(&run, "a", 2)["state"], "proved");
+}
+
+/// The orchestrator answers a question of `overview` before it reads the news.
+#[test]
+fn a_question_comes_once_in_the_news() {
+    let first = format!("{}\n\n{OR_SAME}", xors(&["x1"]));
+    let change: [(&str, fn(&Optimization)); 2] = [
+        ("news-once", |run| run.decide(2, false, "").unwrap()),
+        ("news-once-areas", |run| {
+            let mut areas = areas();
+            areas[1] = area("shifts", &["(shl _ _)", "(or _ _)"]);
+            run.change_areas(areas).unwrap();
+        }),
+    ];
+    for (name, change) in change {
+        let run = with_agents(model("toymin"), &base(name));
+        note(&run, "a", "idea", "text");
+        submit(&run, "a", &first, json!([])).unwrap();
+        submit(&run, "a", &xors(&["x2"]), json!([])).unwrap();
+        change(&run);
+        assert_eq!(heard(&run, "o"), [question(3, &["x2"])], "{name}");
+    }
+}
+
+/// Q425: also if each rule alone is short enough.
+#[test]
+fn rules_join_only_until_the_question_is_too_long() {
+    let model = model("toymin");
+    let folder = base("joined-too-long");
+    drop(with_agents(model, &folder));
+    let settings = Settings {
+        shown_characters: 500,
+        ..settings()
+    };
+    let run = try_resume_with(model, &folder, (RUN, NAME), (settings, options())).unwrap();
+    note(&run, "a", "idea", "text");
+    let answers = ["1", "2", "3", "4"].map(|number| {
+        let name = format!("x{}{number}", "x".repeat(90));
+        submit(&run, "a", &xors(&[&name]), json!([])).unwrap()
+    });
+    let states = answers
+        .each_ref()
+        .map(|answer| answer["state"].as_str().unwrap());
+    assert_eq!(states[0], "waits_for_orchestrator");
+    assert_eq!(states[3], "refused");
+    let why = answers[3]["refused"].to_string();
+    assert!(why.contains("It has all rules of the idea"), "{why}");
+    let news = json!(run.news("o", Duration::ZERO).unwrap()).to_string();
+    assert!(news.chars().count() <= 500, "{news}");
 }
 
 /// The next process and the next orchestrator get an open question once more, as one.
