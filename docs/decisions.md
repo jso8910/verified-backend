@@ -1494,7 +1494,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 ### Areas of the optimization harness
 
-Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
+Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas), and no run uses it yet. The tools, the log and the orchestrator follow with the optimization harness, in step 6. Areas are checked, and not only described.
 
 **An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that.
 
@@ -1525,9 +1525,9 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
-  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Not built.
+  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Built, but no run uses it yet.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
-  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Not built.
+  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Built, but no run uses it yet.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.

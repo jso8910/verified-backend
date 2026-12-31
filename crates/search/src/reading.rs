@@ -1085,8 +1085,7 @@ fn ordered(operation: Operation, a: Node, b: Node) -> Node {
         Node::Operation(..) => 1,
         _ => 0,
     };
-    let can_swap = operation.commutes() || matches!(operation, Operation::Compare(_));
-    match can_swap && place(&a) > place(&b) {
+    match operation.can_swap() && place(&a) > place(&b) {
         true => Node::Operation(operation.swapped(), vec![b, a]),
         false => Node::Operation(operation, vec![a, b]),
     }

@@ -166,14 +166,15 @@ fn leaves(operation: Operation) -> Vec<Vec<Leaf>> {
         all = longer.collect();
     }
     // The compiler also tries a rule with the operands of a comparison swapped.
-    let is_swapped = matches!(operation, Operation::Compare(_)) || operation.commutes();
     all.retain(|leaves| {
         let is_register = |leaf: &Leaf| *leaf == Leaf::Register;
         let is_useful = !matches!(
             (operation, leaves.get(1)),
             (Operation::Compare(c), Some(Leaf::Number(number))) if is_known(c, *number)
         );
-        leaves.iter().any(is_register) && (!is_swapped || is_register(&leaves[0])) && is_useful
+        leaves.iter().any(is_register)
+            && (!operation.can_swap() || is_register(&leaves[0]))
+            && is_useful
     });
     all
 }
