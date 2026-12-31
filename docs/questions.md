@@ -231,7 +231,7 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
    - **(a, recommended, also by the author)** This limit goes, because the limit of 1,000,000 steps (Q385) covers it. The limit of 20 rewrites inside each other stays. With it, no hand-written set of rules gets a new open or undecided entry.
    - **(b)** The tool counts 40 again, but only along the way that it chooses. It would then refuse rules that compile.
 2. **The warning "it is never used" can become slow.** It now searches with all constants unknown. In one example on toymin, with a rewrite that makes an addition longer and longer, the work list takes 73 s instead of 6.7 s, mostly for this warning. The hand-written sets did not become slower.
-   - **(a, recommended, also by the author)** This warning gets a smaller limit of steps of its own. If it is reached, there is no warning. You get the number after a measurement. It changes no entry and no accepted rule, but agents see these warnings too.
+   - **(a, recommended, also by the author)** This warning gets a limit of its own, 2,000 steps for one rule. If it is reached, there is no warning. The hand-written rules of the eight ISAs need at most 681 steps for it, and the slow example needs 12,734 (measured by the author). How much time the limit saves is not measured, because it is not built. It changes no entry and no accepted rule, but agents see these warnings too.
    - **(b)** Leave it.
 
 The next one is Q424.
