@@ -11,7 +11,7 @@
 //! [`Semantics::prove`] shows these before it uses the expressions, so it is the
 //! way to prove anything about sequences.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     ops::Range,
@@ -177,23 +177,31 @@ impl<'a> Semantics<'a> {
         help: Help,
         conclusion: &Expr,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: Otherwise,
     ) -> Result<Verdict, NoVerdict> {
-        let conclusions = slice::from_ref(conclusion);
+        let conclusion = Conclusion {
+            claim: conclusion,
+            has_time: true,
+            otherwise,
+        };
+        let conclusions = slice::from_ref(&conclusion);
         self.prove_each(sequences, assumptions, help, conclusions, limit, otherwise)
             .map(|(verdict, _)| verdict)
     }
 
     /// Like [`Self::prove_with`] for all of these conclusions together. They are shown one
     /// after the other, up to the first that is not. Also says how many of them are shown.
+    ///
+    /// `otherwise` is for the requirements. The time that it takes, or that of a conclusion,
+    /// does not count for `limit`.
     pub fn prove_each(
         &self,
         sequences: &[&Sequence],
         assumptions: &[Expr],
         help: Help,
-        conclusions: &[Expr],
+        conclusions: &[Conclusion],
         limit: Duration,
-        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: Otherwise,
     ) -> Result<(Verdict, usize), NoVerdict> {
         if conclusions.is_empty() {
             return Err("a claim has no conclusion".into());
@@ -218,21 +226,24 @@ impl<'a> Semantics<'a> {
         let steps_before = steps.before(is_before);
         let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
             let all = sequence.requirements.iter();
-            all.map(move |requirement| (Some((index, requirement)), &requirement.holds, 0))
+            all.map(move |requirement| (Some((index, requirement)), &requirement.holds, 0, None))
         });
         let each = conclusions.iter().map(|conclusion| {
             let mut parts = vec![];
-            conjuncts(conclusion, &mut parts);
+            conjuncts(conclusion.claim, &mut parts);
             if parts.is_empty() {
                 // It is always true, but the assumptions can still be a contradiction.
-                parts.push(conclusion.clone());
+                parts.push(conclusion.claim.clone());
             }
-            parts
+            (conclusion, parts)
         });
         let each: Vec<_> = each.collect();
         // Each part comes with the number of conclusions before it.
         let each = each.iter().enumerate();
-        let each = each.flat_map(|(before, parts)| parts.iter().map(move |p| (None, p, before)));
+        let each = each.flat_map(|(before, (conclusion, parts))| {
+            let parts = parts.iter();
+            parts.map(move |part| (None, part, before, Some(*conclusion)))
+        });
         let parts: Vec<_> = requirements.chain(each).collect();
         // These have values that instructions calculate. So they can only be
         // assumptions once the requirements hold. Each requirement already says
@@ -255,7 +266,7 @@ impl<'a> Semantics<'a> {
                 .ok_or("the claim uses a value of a sequence that is not in it")
         };
         // Before any answer, so that this mistake is always an error.
-        needed(&Vec::from_iter(parts.iter().map(|(_, part, _)| *part)))?;
+        needed(&Vec::from_iter(parts.iter().map(|(_, part, ..)| *part)))?;
         // For each list of assumptions, what was asked about factors, and whether it is true.
         // The parts ask the same again and again. A name means the same in all of them, and
         // no two have the same new names for products.
@@ -263,12 +274,27 @@ impl<'a> Semantics<'a> {
         // For each list of assumptions, states in which these are true and two values were
         // different. They answer most questions about two values that are not equal.
         let examples: RefCell<HashMap<Vec<Expr>, Vec<Example>>> = RefCell::default();
-        let left = || {
+        // How long `otherwise` took. A later conclusion still needs the time that is left.
+        let elsewhere = Cell::new(Duration::ZERO);
+        let left_for_all = || {
+            let deadline = deadline.and_then(|deadline| deadline.checked_add(elsewhere.get()));
             deadline.map_or(limit, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             })
         };
-        for (requirement, part, shown) in parts {
+        for (requirement, part, shown, conclusion) in parts {
+            let has_time = conclusion.is_none_or(|conclusion| conclusion.has_time);
+            let left = || match has_time {
+                true => left_for_all(),
+                false => Duration::ZERO,
+            };
+            let otherwise = |claim: &Claim, optional: &[Optional]| {
+                let otherwise = conclusion.map_or(otherwise, |conclusion| conclusion.otherwise);
+                let start = Instant::now();
+                let answer = otherwise(claim, optional);
+                elsewhere.set(elsewhere.get() + start.elapsed());
+                answer
+            };
             let mut definitions = needed(&[part])?;
             // Without products, the facts say nothing about the claim.
             let has_products = products::are_in(slice::from_ref(part), &definitions);
@@ -679,7 +705,7 @@ impl<'a> Semantics<'a> {
         help: Help,
         cases: Vec<Case>,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: Otherwise,
     ) -> Result<Result<Cases, Verdict>, NoVerdict> {
         if help.cases.is_some() {
             return Err("cases cannot cover each other".into());
@@ -766,6 +792,19 @@ impl<'a> Semantics<'a> {
         }
         Some(needed.into_values().collect())
     }
+}
+
+/// Gets each question that is still open when the time is over, and the uses that it may add
+/// to the assumptions. It must answer exactly this question, or say `None`.
+pub type Otherwise<'o> = &'o dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>;
+
+/// One of several for [`Semantics::prove_each`].
+#[derive(Clone, Copy)]
+pub struct Conclusion<'c> {
+    pub claim: &'c Expr,
+    /// If not, only `otherwise` can show it.
+    pub has_time: bool,
+    pub otherwise: Otherwise<'c>,
 }
 
 /// What is true in every state, whatever the assumptions of a claim are. The solver does

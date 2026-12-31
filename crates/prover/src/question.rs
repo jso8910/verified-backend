@@ -19,8 +19,8 @@ use model::{
     lost_access,
     places::{is_multiple, number, offset, same_number, selector},
     sequence::{
-        self, Case as StepCase, Cases, NoVerdict, Requirement, RequirementKind, Semantics,
-        Sequence, Verdict, with_limit,
+        self, Case as StepCase, Cases, Conclusion, NoVerdict, Otherwise, Requirement,
+        RequirementKind, Semantics, Sequence, Verdict, with_limit,
     },
 };
 use rules::{
@@ -46,6 +46,16 @@ pub type After<'a, 'q> = (&'a mut Sequence<'q>, &'a HashMap<String, Expr>);
 /// instructions.
 type Names = HashMap<String, (Expr, bool)>;
 
+/// A step in between.
+#[derive(Clone)]
+struct Between {
+    /// 32 bits.
+    value: Expr,
+    text: String,
+    /// For the step that ends here.
+    method: Option<Method>,
+}
+
 /// What steps of an agent say about the values of a rule.
 #[derive(Default)]
 struct Said {
@@ -53,8 +63,7 @@ struct Said {
     uses: Vec<Expr>,
     /// The values that are unknown.
     unknown: Vec<Expr>,
-    /// The 32 bits of each step in between, with its text.
-    between: Vec<(Expr, String)>,
+    between: Vec<Between>,
 }
 
 impl Said {
@@ -79,9 +88,17 @@ impl Said {
 pub struct Calculated {
     /// This part of the claim itself.
     whole: Vec<Expr>,
-    /// With steps in between. Together they say at least as much as `whole`. Each comes with
-    /// its name.
-    steps: Vec<(Expr, String)>,
+    /// With steps in between. Together they say at least as much as `whole`.
+    steps: Vec<Link>,
+}
+
+/// One step of a proof, from one value to the next.
+struct Link {
+    claim: Expr,
+    /// For the answer.
+    name: String,
+    /// `None` if nobody chose one.
+    method: Option<Method>,
 }
 
 impl Calculated {
@@ -298,10 +315,18 @@ impl<'q> Question<'q> {
                         ..Said::default()
                     }
                 }
-                Step::Then { value: node } => {
+                Step::Then {
+                    value: node,
+                    method,
+                } => {
                     let value = value(node, &known, sequence)?;
+                    let between = Between {
+                        value: sequence.name(value),
+                        text: node.text(self.model),
+                        method: *method,
+                    };
                     Said {
-                        between: vec![(sequence.name(value), node.text(self.model))],
+                        between: vec![between],
                         ..Said::default()
                     }
                 }
@@ -321,6 +346,9 @@ impl<'q> Question<'q> {
     /// `same(Bn)`, each wherever `is_defined` is true. There, `value` and Bn are the same
     /// number in every state, so `same(value)` is true too. `same` must be true by itself
     /// where `is_defined` is not. Nothing here depends on what the steps say.
+    ///
+    /// The method of an agent for Bi is for the step that ends there. Nobody chooses one for
+    /// `same(Bn)`.
     pub fn calculated(
         &self,
         value: &Expr,
@@ -330,24 +358,34 @@ impl<'q> Question<'q> {
     ) -> Result<Calculated, Failure> {
         let mut steps = vec![];
         let (mut last, mut last_text) = (value.clone(), "the pattern".to_owned());
-        for (between, text) in &self.steps.between {
+        for Between {
+            value,
+            text,
+            method,
+        } in &self.steps.between
+        {
             let between = match is_condition {
-                true => negate(equal(between.clone(), constant(0, 32))),
-                false => between.clone(),
+                true => negate(equal(value.clone(), constant(0, 32))),
+                false => value.clone(),
             };
             // The reader has refused this already.
             if between.expr_width() != last.expr_width() {
                 let error = format!("`then {text}` has another width than what it stands for");
                 return Err(error.into());
             }
-            let are_equal = equal(last, between.clone());
-            let name = format!("the step from {last_text} to `{text}`");
-            steps.push((implies(is_defined, are_equal), name));
+            steps.push(Link {
+                claim: implies(is_defined, equal(last, between.clone())),
+                name: format!("the step from {last_text} to `{text}`"),
+                method: *method,
+            });
             (last, last_text) = (between, format!("`{text}`"));
         }
         if !steps.is_empty() {
-            let name = format!("the step from {last_text} to what replaces the pattern");
-            steps.push((same(last)?, name));
+            steps.push(Link {
+                claim: same(last)?,
+                name: format!("the step from {last_text} to what replaces the pattern"),
+                method: None,
+            });
         }
         Ok(Calculated {
             whole: vec![same(value.clone())?],
@@ -554,16 +592,16 @@ impl<'q> Question<'q> {
         sequences: &[&Sequence],
         parts: Expr,
         whole: &[Expr],
-        steps: &[(Expr, String)],
+        steps: &[Link],
         help: sequence::Help,
         budget: &Budget,
     ) -> Result<(Verdict, Option<Failure>), Failure> {
-        let claims = steps.iter().map(|(step, _)| step.clone());
-        let claims: Vec<_> = [parts].into_iter().chain(claims).collect();
+        let claims = steps.iter().map(|step| (&step.claim, step.method));
+        let claims: Vec<_> = [(&parts, None)].into_iter().chain(claims).collect();
         let (verdict, shown) = self.ask_each(sequences, &claims, help, budget)?;
         // The first claim is no step.
         let step = shown.checked_sub(1).and_then(|index| steps.get(index));
-        let Some((_, name)) = step else {
+        let Some(Link { name, method, .. }) = step else {
             return Ok((verdict, None));
         };
         let open = match verdict {
@@ -576,7 +614,8 @@ impl<'q> Question<'q> {
                 (&*format!("{name} is wrong{example}")).into()
             }
             Verdict::Unknown { reason, .. } => {
-                let Open { reason, for_agents } = open(reason, budget.limit, "");
+                let open = open(reason, budget.limit, "");
+                let Open { reason, for_agents } = budget.explain_choice(*method, open);
                 Open {
                     reason: format!("{name}: {reason}"),
                     for_agents: format!("{name}: {for_agents}"),
@@ -586,6 +625,8 @@ impl<'q> Question<'q> {
         };
         let claim = all(whole.iter().cloned());
         let verdict = self.ask(sequences, &claim, help, budget)?;
+        // `open` has those of its step already.
+        budget.forget_operations();
         Ok((verdict, Some(Failure::Unknown(open))))
     }
 
@@ -666,17 +707,17 @@ impl<'q> Question<'q> {
         help: sequence::Help,
         budget: &Budget,
     ) -> Result<Verdict, Failure> {
-        let conclusions = slice::from_ref(conclusion);
-        let (verdict, _) = self.ask_each(sequences, conclusions, help, budget)?;
+        let (verdict, _) = self.ask_each(sequences, &[(conclusion, None)], help, budget)?;
         Ok(verdict)
     }
 
-    /// Up to the first conclusion that is not shown. Also says how many are shown. `help` does
-    /// not need the built-in facts.
+    /// Up to the first conclusion that is not shown. Also says how many are shown. A method
+    /// that an agent has chosen for one is the only one for it, and nothing else gets it.
+    /// `help` does not need the built-in facts.
     fn ask_each(
         &self,
         sequences: &[&Sequence],
-        conclusions: &[Expr],
+        conclusions: &[(&Expr, Option<Method>)],
         help: sequence::Help,
         budget: &Budget,
     ) -> Result<(Verdict, usize), Failure> {
@@ -684,15 +725,23 @@ impl<'q> Question<'q> {
             facts: &self.facts,
             ..help
         };
+        let as_usual: Otherwise = &|claim, optional| budget.whole_numbers(claim, optional);
+        let nobody: Otherwise = &|_, _| Ok(None);
+        let whole: Otherwise = &|claim, optional| budget.chosen_whole_numbers(claim, optional);
+        let conclusions = conclusions.iter().map(|(claim, method)| Conclusion {
+            claim,
+            has_time: *method != Some(Method::WholeNumbers),
+            otherwise: match method {
+                None => as_usual,
+                Some(Method::Bits) => nobody,
+                Some(Method::WholeNumbers) => whole,
+            },
+        });
+        let conclusions: Vec<_> = conclusions.collect();
+        let assumptions = &self.assumptions;
         let verdict = budget.bits(|left| {
-            self.semantics.prove_each(
-                sequences,
-                &self.assumptions,
-                help,
-                conclusions,
-                left,
-                &|claim, optional| budget.whole_numbers(claim, optional),
-            )
+            self.semantics
+                .prove_each(sequences, assumptions, help, &conclusions, left, as_usual)
         });
         verdict.map_err(Failure::from)
     }
@@ -1185,7 +1234,11 @@ mod tests {
             .ok()
             .unwrap();
         let between = question.unknown(32);
-        question.steps.between.push((between, "$a".into()));
+        question.steps.between.push(Between {
+            value: between,
+            text: "$a".into(),
+            method: None,
+        });
         for (width, is_condition, is_right) in [
             (32, false, true),
             (8, false, false),

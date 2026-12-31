@@ -1,11 +1,11 @@
 //! Steps in between, which only say how a claim is shown.
 use std::time::Duration;
 
-use prover::Answer;
+use prover::{Answer, Times};
 use rules::steps::Step;
 
 use crate::{
-    common::{LIMIT, toymin},
+    common::{LIMIT, Toy, toymin},
     is_unknown, is_wrong, prove, prove_changed, riscv,
     unknown::{REMS_PROOF, with_division},
 };
@@ -277,6 +277,56 @@ fn with_facts_and_unknown_values() {
     is_unknown(&answer, "the step from the pattern to `(sub $a");
 }
 
+/// Bits do not find the law about division, and whole numbers do not know `xor`.
+#[test]
+fn each_step_has_its_own_method() {
+    let ask = |target: Toy, text: &str, method: &str| -> (Answer, Times) {
+        let proof = format!("proof r\n  then (sub $a (mul (divu $a $b) $b))\n{method}");
+        let result = prove_changed(target, text, &proof, SHORT, |_| {}).unwrap();
+        (result.answer, result.times)
+    };
+    let (bits, whole) = ("    with bits\n", "    with whole-numbers\n");
+    let product = "(mul (divu $a $b) $b)";
+    let rule = format!(
+        "rewrite r\n (remu $a $b)\n (sub (xor $a {product}) (shl (and (xor $a -1) {product}) 1))"
+    );
+    let (answer, times) = ask(toymin(), &rule, whole);
+    assert_eq!(answer, Answer::Proved);
+    assert!(times.bits.is_some() && times.whole_numbers.is_some());
+    let (answer, times) = ask(toymin(), &rule, bits);
+    is_unknown(&answer, "the step from the pattern to");
+    assert_eq!(times.whole_numbers, None);
+    let wrong = rule.replace(" 1))", " 2))");
+    assert_ne!(rule, wrong);
+    is_wrong(&ask(toymin(), &wrong, whole).0, "");
+
+    // Whole numbers cannot read a register that LLVM chooses, so for instructions they only
+    // help through a fact, see `with_facts_and_unknown_values`.
+    let rule = "select r\n (remu $a $b)\n DIVU rd=$q rs1=$a rs2=$b\n \
+                MUL rd=$p rs1=$q rs2=$b\n SUB rd=$dst rs1=$a rs2=$p";
+    is_unknown(&ask(riscv(), rule, "").0, "the step from the pattern to");
+    let refused = "`: whole numbers do not know `ReadRegister with a number";
+    is_unknown(&ask(riscv(), rule, whole).0, refused);
+    let wrong = rule.replace("rs1=$a rs2=$p", "rs1=$p rs2=$a");
+    is_wrong(&ask(riscv(), &wrong, whole).0, "");
+}
+
+/// The answer names the operation that whole numbers do not know, also for the agent.
+#[test]
+fn a_method_that_does_not_know_an_operation() {
+    let rule = "(add $a $a)\n (shl $a 1)";
+    let answer = rewrite(rule, "  then (xor (mul $a 2) 0)\n    with whole-numbers");
+    is_unknown(&answer, "`: whole numbers do not know `Xor`");
+    let answer = rewrite(rule, "  then (mul $a 3)\n    with whole-numbers");
+    is_unknown(
+        &answer,
+        "the step from the pattern to `(mul $a 3)` is wrong",
+    );
+    // The steps without a choice still have both.
+    let steps = "  then (mul $a 2)\n    with whole-numbers\n  then (xor (shl $a 1) 0)";
+    assert_eq!(rewrite(rule, steps), Answer::Proved);
+}
+
 /// Above the cases, a step counts for each of them.
 #[test]
 fn with_cases() {
@@ -321,7 +371,10 @@ fn a_step_below_a_case_is_refused() {
     let proof = "proof r\n  case $a\n  case else";
     let result = prove_changed(toymin(), rule, proof, LIMIT, |proof| {
         let value = proof.cases[0].condition.clone().unwrap();
-        proof.cases[0].steps.push(Step::Then { value });
+        proof.cases[0].steps.push(Step::Then {
+            value,
+            method: None,
+        });
     });
     let error = result.unwrap_err();
     assert!(

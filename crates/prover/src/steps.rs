@@ -19,7 +19,7 @@ use model::{
 use rules::{
     Node,
     operation::Meaning,
-    steps::{Case, Fact, Method, Proof, Step, Use},
+    steps::{Case, Fact, Proof, Step, Use},
     tree::{Access, Side, Source, describe},
 };
 
@@ -120,16 +120,8 @@ impl Proved<'_> {
             Verdict::Contradiction => "its conditions are never all true".into(),
             Verdict::Refuted(example) => wrong(fact, &variables, &example),
             Verdict::Unknown { reason, .. } => {
-                let mut open = budget.explain(open(reason, budget.limit, ""));
-                // The agent has chosen the method, so it may know what that cannot do.
-                if fact.method == Some(Method::WholeNumbers) {
-                    if budget.has_refused() {
-                        open.for_agents.clone_from(&open.reason);
-                    } else if let Some(left_out) = budget.left_out() {
-                        open.for_agents = format!("{}. {left_out}", open.for_agents);
-                    }
-                }
-                return Err(Failure::Unknown(open));
+                let open = open(reason, budget.limit, "");
+                return Err(Failure::Unknown(budget.explain_choice(fact.method, open)));
             }
             Verdict::Broken { .. } => {
                 return Err("a fact has no instructions".to_owned().into());
@@ -267,7 +259,11 @@ mod tests {
         instruction_semantics::{extract, zero_extend},
         semantic_matching::{BitWord, MachineState},
     };
-    use rules::{RuleSet, steps::proofs, test::About};
+    use rules::{
+        RuleSet,
+        steps::{Method, proofs},
+        test::About,
+    };
 
     use super::*;
 

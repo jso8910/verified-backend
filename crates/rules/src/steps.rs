@@ -58,6 +58,8 @@ pub enum Step {
     /// whether it is not 0.
     Then {
         value: Node,
+        /// For the step that ends at this value. `None` if nobody chose one.
+        method: Option<Method>,
     },
 }
 
@@ -66,7 +68,7 @@ impl Step {
     pub fn values(&self) -> &[Node] {
         match self {
             Self::Use(used) => &used.values,
-            Self::Unknown { value, .. } | Self::Then { value } => slice::from_ref(value),
+            Self::Unknown { value, .. } | Self::Then { value, .. } => slice::from_ref(value),
         }
     }
 }
@@ -221,11 +223,20 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
             }
             _ => {
                 let above: Vec<_> = proof.steps.iter().flat_map(Step::values).collect();
-                let step = read(model, rule, line, |parser| {
+                let mut step = read(model, rule, line, |parser| {
                     step(parser, &proof.facts, &above, rule)
                 })?;
-                if let Some((below, _)) = below.first() {
-                    return Err(format!("line {below}: nothing can be below this step"));
+                for line in below {
+                    let Step::Then { method, .. } = &mut step else {
+                        return Err(format!("line {}: nothing can be below this step", line.0));
+                    };
+                    read(model, rule, line, |parser| {
+                        if parser.tokens.first() != Some(&Token::Name("with".into())) {
+                            return Err(parser.unexpected("only `with` below `then`"));
+                        }
+                        word(parser)?;
+                        choose(method, parser)
+                    })?;
                 }
                 proof.steps.push(step);
             }
@@ -288,8 +299,12 @@ fn step(parser: &mut Parser, facts: &[Fact], above: &[&Node], rule: &str) -> Res
             }
             Ok(Step::Unknown { name, value })
         }
-        "then" => expression(parser).map(|value| Step::Then { value }),
-        word @ ("if" | "with") => Err(format!("`{word}` belongs to a fact, below it")),
+        "then" => expression(parser).map(|value| Step::Then {
+            value,
+            method: None,
+        }),
+        "if" => Err("`if` belongs to a fact, below it".into()),
+        "with" => Err("`with` belongs to a fact or to `then`, below it".into()),
         "fact" => Err("a fact is for all cases, so it must be above the first one".into()),
         "case" => Err("a case inside a case is not built yet".into()),
         word => Err(no_step(word)),
@@ -352,8 +367,7 @@ fn fact(
                     about(&node)?;
                     statement = Some(node);
                 }
-                (Some("with"), Some(_)) if method.is_none() => method = Some(chosen(parser)?),
-                (Some("with"), Some(_)) => return Err("a method is chosen already".into()),
+                (Some("with"), Some(_)) => choose(&mut method, parser)?,
                 (Some("with"), None) => {
                     return Err("`with` comes after the statement of the fact".into());
                 }
@@ -394,7 +408,15 @@ fn word(parser: &mut Parser) -> Result<String, String> {
     }
 }
 
-/// What comes after `with`.
+/// Reads what comes after `with`, which can only be there once.
+fn choose(method: &mut Option<Method>, parser: &mut Parser) -> Result<(), String> {
+    if method.is_some() {
+        return Err("a method is chosen already".into());
+    }
+    *method = Some(chosen(parser)?);
+    Ok(())
+}
+
 fn chosen(parser: &mut Parser) -> Result<Method, String> {
     // `whole-numbers` is three words for the reader.
     let is = |wanted: &str| {
@@ -586,6 +608,35 @@ mod tests {
     }
 
     #[test]
+    fn steps_in_between_are_read() {
+        let text = "proof r
+  then (sub $a 1)
+    with whole-numbers
+  unknown $q $a
+  then $q
+  then 3
+    with bits
+  case 1
+  case else
+";
+        on_toymin(|model| {
+            let proof = proofs(model, text).unwrap().remove(0);
+            let steps = proof.steps.iter().filter_map(|step| match step {
+                Step::Then { value, method } => Some((value.text(model), *method)),
+                _ => None,
+            });
+            let expected = [
+                ("(sub $a 1)", Some(Method::WholeNumbers)),
+                ("$q", None),
+                ("3", Some(Method::Bits)),
+            ];
+            let expected = expected.map(|(value, method)| (value.to_owned(), method));
+            assert_eq!(Vec::from_iter(steps), expected);
+            assert_eq!((proof.steps.len(), proof.cases.len()), (4, 2));
+        });
+    }
+
+    #[test]
     fn unknown_values_and_cases_are_read() {
         let text = "proof r
   fact f $x
@@ -678,7 +729,21 @@ mod tests {
             (used, "then (store32 $a $b)", "line 4: r: `store32` has no"),
             (used, "then (branch $a @l)", "line 4: r: "),
             (used, "then 4294967296", "line 4: r: 4294967296 does not"),
-            (used, "then 1\n    use f 1", "line 5: nothing can be"),
+            (
+                used,
+                "then 1\n    use f 1",
+                "line 5: r: expected only `with`",
+            ),
+            (used, "then 1\n    1", "line 5: r: expected only `with`"),
+            (used, "then 1 with bits", "line 4: r: "),
+            (used, "then 1\n    with", "line 5: r: expected only `bits`"),
+            (used, "then 1\n  with bits", "line 5: r: `with` belongs to"),
+            (
+                used,
+                "then 1\n    with bits\n    with bits",
+                "line 6: r: a method is chosen already",
+            ),
+            (used, "use f 1\n    with bits", "line 5: nothing can be"),
             (
                 used,
                 "then $q\n  unknown $q 1",

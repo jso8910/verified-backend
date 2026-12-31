@@ -16,7 +16,9 @@ use isa_spec::{
 use model::{
     TargetModel,
     conditions::{all, either},
-    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
+    sequence::{
+        Case, Cases, Conclusion, Help, Optional, RequirementKind, Semantics, Sequence, Verdict,
+    },
 };
 use rand::{
     RngExt, SeedableRng,
@@ -695,11 +697,17 @@ fn it_says_how_many_conclusions_are_shown() {
     let ask = |sequence: &Sequence, assumptions: &[Expr], conclusions: &[Expr]| {
         let (help, nothing_more) = (Help::default(), |_: &Claim, _: &[Optional]| Ok(None));
         let sequences = [&empty, sequence];
+        let conclusions = conclusions.iter().map(|claim| Conclusion {
+            claim,
+            has_time: true,
+            otherwise: &nothing_more,
+        });
+        let conclusions: Vec<_> = conclusions.collect();
         semantics.prove_each(
             &sequences,
             assumptions,
             help,
-            conclusions,
+            &conclusions,
             LIMIT,
             &nothing_more,
         )
