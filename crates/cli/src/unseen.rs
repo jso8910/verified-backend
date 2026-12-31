@@ -258,18 +258,14 @@ pub fn write(path: &Path, text: &str) -> Result<()> {
     let warning = warning.filter(|line| line.contains(MARK));
     let warning = warning.context("the folder has no warning")?;
     let line = format!("{} {warning}\n", comment(path)?);
-    // So that messages of the compiler have the same line numbers as without the warning.
-    let number = if is_c(path) { "#line 1\n" } else { "" };
-    Ok(fs::write(path, line + number + text)?)
+    Ok(fs::write(path, line + text)?)
 }
 
-/// By how much `write` makes the line numbers in messages about a file larger.
+/// By how much `write` makes the line numbers in messages about a file larger. `#line` would
+/// correct only some of them in C: Clang reads the line in debug information, which is
+/// corrected already, as one of the file, and corrects it again.
 pub fn added_lines(path: &Path) -> usize {
-    usize::from(is_in_protected_folder(path) && !is_c(path))
-}
-
-fn is_c(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "c")
+    usize::from(is_in_protected_folder(path))
 }
 
 pub(crate) fn is_in_protected_folder(path: &Path) -> bool {

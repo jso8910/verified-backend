@@ -211,6 +211,11 @@ impl<'a> Tools<'a> {
         self.bin.join(name)
     }
 
+    /// Where messages say that something is, for a line of the text that `write` got.
+    pub fn place(&self, name: &str, line: usize) -> String {
+        format!("{name}:{}:", line + unseen::added_lines(&self.path(name)))
+    }
+
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
         let path = self.path(name);
         unseen::write(&path, contents).unwrap();

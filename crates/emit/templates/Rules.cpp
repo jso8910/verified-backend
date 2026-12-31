@@ -1037,10 +1037,12 @@ void llvm::@ID@::maybeTestRules() {
   auto File = MemoryBuffer::getFile(TestFile);
   if (!File)
     reportFatalUsageError("cannot read " + Twine(TestFile));
-  // Each line has a rule's name and a value for each of its constants.
+  // Each line has a rule's name and a value for each of its constants, or a comment.
   SmallVector<StringRef> Lines;
   (*File)->getBuffer().split(Lines, '\n', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
   for (StringRef Line : Lines) {
+    if (Line.starts_with("#"))
+      continue;
     SmallVector<StringRef, 4> Words;
     Line.split(Words, ' ');
     const Rule *R =

@@ -431,7 +431,7 @@ fn check_lines(tools: &Tools) {
         let file = tools.write("lines.c", &code);
         for level in ["-O0", "-O2"] {
             let (run, has_output) = compile(tools, &[level, "-gline-tables-only"], &file);
-            assert_clear_error(&run, "lines.c:5:");
+            assert_clear_error(&run, &tools.place("lines.c", 5));
             assert_clear_error(&run, "in function 'f': ");
             assert!(!has_output);
         }

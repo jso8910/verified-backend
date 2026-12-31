@@ -89,13 +89,14 @@ fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
     let trap = "void f(int x) {\n  if (x)\n    __builtin_trap();\n}\n";
     let trap = tools.write("trap.c", trap);
     // Only debug information says in which line it is. That about lines is enough.
-    for (options, place) in [
-        ([].as_slice(), "trap.c:1:6: "),
-        (&["-gline-tables-only"], "trap.c:3:5: "),
+    for (options, line, column) in [
+        ([].as_slice(), 1, "6: "),
+        (&["-gline-tables-only"], 3, "5: "),
     ] {
         let run = compile(options, &trap);
         assert_clear_error(&run, "__builtin_trap is not supported");
-        assert!(run.errors.contains(place), "{}", run.errors);
+        let place = tools.place("trap.c", line) + column;
+        assert!(run.errors.contains(&place), "{}", run.errors);
     }
     let sanitizer = ["-fsanitize=signed-integer-overflow", "-fsanitize-trap=all"];
     let long = "unsigned long long f(void)";
@@ -365,7 +366,8 @@ pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     // Removing the lines of the instructions leaves that of the function.
     compile(&["-g", "-fstack-usage"], &plain);
     let usage = fs::read_to_string(tools.path("unsupported.su")).unwrap();
-    assert!(usage.contains("plain.c:2:f\t"), "{usage}");
+    let place = tools.place("plain.c", 2) + "f\t";
+    assert!(usage.contains(&place), "{usage}");
     // It also leaves the line that Clang writes at such a call.
     let call = "__attribute__((warning(\"x\"))) void f(void);\nvoid g(void) {\n  f();\n}\n";
     let call = tools.write("call-with-warning.c", call);

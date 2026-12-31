@@ -1027,6 +1027,7 @@ fn files_of_tests() {
     fs::write(&top, format!("> {warning}\n")).unwrap();
 
     for name in [
+        "a.c",
         "a.ll",
         "a.mir",
         "a.s",
@@ -1041,14 +1042,6 @@ fn files_of_tests() {
         let line = text.lines().position(|line| line == "one").unwrap();
         assert!(line == unseen::added_lines(&file), "{name}: line numbers");
     }
-    let file = folder.join("a.c");
-    unseen::write(&file, "one\n").unwrap();
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text == format!("// {warning}\n#line 1\none\n"), "a C file");
-    assert!(
-        unseen::added_lines(&file) == 0,
-        "#line corrects the numbers"
-    );
     assert!(
         unseen::write(&folder.join("a.new"), "x").is_err(),
         "unknown"
