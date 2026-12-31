@@ -43,7 +43,7 @@ You can use the accepted rules and the facts about the ISA, because every agent 
 The server refuses a rule that fits the list of another area. For a rule that fits no list, it asks you. Answer with `decide`. The agent only hears "in scope" or "outside of your area". Your reason goes only into the log, for people. Answer soon, because the idea waits for you.
 
 - **A new rule that fits no list:** it is in scope if it fits the description of the agent's area, and is not clearly the work of another agent. Your answer holds for all versions of the idea with the same outermost operation. If you said yes and the agent then changes the text of its note, you are asked again.
-- **Somebody wants to replace or remove a rule that fits no list and is not their own:** it is in scope if the rule belongs to what the agent works on, and not to the work of another one.
+- **Somebody wants to replace or remove a rule that fits no list and is not their own:** it is in scope if the rule belongs to what the agent works on, and not to the work of another one. `wants_to` says whether the agent wants to replace or to remove it. A yes to replacing does not allow removing.
 - **An agent thinks that a refusal was wrong:** if you agree, first change the lists with `change_areas` so that the rule fits its area, and then answer "in scope" with `decide`. Otherwise answer "outside of your area". The agent waits for this answer.
 - **Two agents have the same idea:** it is in scope for the one whose area it fits better, or else for the one that asked first. Tell neither of them about the other.
 

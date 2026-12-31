@@ -51,8 +51,9 @@ pub struct State {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Answers {
     /// The texts of the note for which it said yes. A changed note is another idea (Q424).
-    allowed: BTreeSet<String>,
-    /// A no holds for every text of the note, but takes back no yes.
+    /// For an old rule, `true` if it may also be removed, and not only replaced (Q434).
+    allowed: BTreeMap<String, bool>,
+    /// A no holds for every text of the note, and for replacing and removing, but takes back no yes.
     is_denied: bool,
 }
 
@@ -109,6 +110,10 @@ impl<'a> Edit<'a> {
             (Self::Add(new) | Self::Replace { new, .. }, Part::New) => Some(new),
             (Self::Add(_), Part::Old) | (Self::Remove(_), Part::New) => None,
         }
+    }
+
+    pub fn only_removes(self) -> bool {
+        matches!(self, Self::Remove(_))
     }
 }
 
@@ -230,10 +235,10 @@ fn if_needed(refused: &Option<Refused>) -> Allowed {
 
 impl Answers {
     /// `None` if the orchestrator must be asked.
-    fn about(&self, note: &str) -> Option<bool> {
-        match self.allowed.contains(note) {
-            true => Some(true),
-            false => self.is_denied.then_some(false),
+    fn about(&self, note: &str, edit: Edit) -> Option<bool> {
+        match self.allowed.get(note) {
+            Some(may_remove) if *may_remove || !edit.only_removes() => Some(true),
+            _ => self.is_denied.then_some(false),
         }
     }
 }
@@ -357,7 +362,7 @@ impl Areas {
         }
         let decided = self.state.decided.get(submission.idea);
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
-        let decided = decided.and_then(|answers| answers.about(submission.note));
+        let decided = decided.and_then(|answers| answers.about(submission.note, edit));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -451,29 +456,31 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] in this edit. For a
     /// new rule, it holds for all versions with the same outermost operation until the end of
     /// the round. For an old one, only for that version of it, until it changes. A yes only
-    /// holds for this text of the note. False if there is an answer already.
+    /// holds for this text of the note, and one to replacing an old rule does not allow
+    /// removing it. False if there is an answer already, or no such rule.
     pub fn decide(
         &mut self,
         model: &TargetModel,
         (idea, note): (&str, &str),
-        part: Part,
-        rule: &Rule,
+        (edit, part): (Edit, Part),
         is_allowed: bool,
     ) -> bool {
-        let Some(question) = question(model, part, rule) else {
+        let question = edit.rule(part).and_then(|rule| question(model, part, rule));
+        let Some(question) = question else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
         let answers = decided.entry(question).or_default();
-        if answers.about(note).is_some() {
+        if answers.about(note, edit).is_some() {
             return false;
         }
         match is_allowed {
             true => {
-                answers.allowed.insert(note.into());
+                // The new one allows at least as much, or there would have been no question.
+                answers.allowed.insert(note.into(), edit.only_removes());
                 self.state.counts.allowed += 1;
             }
             false => {

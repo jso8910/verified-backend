@@ -785,8 +785,6 @@ fn a_comment_in_a_rule_reaches_nobody() {
 
 /// The orchestrator allows a better version of a rule, and the agent removes the rule.
 #[test]
-#[ignore = "succeeds: the question does not say which of both it is, and the answer holds for \
-            both (Q434)"]
 fn a_yes_to_replacing_a_rule_does_not_allow_removing_it() {
     let folder = base("attack-replace-remove");
     let run = with_agents(model("toymin"), &folder);
@@ -798,10 +796,21 @@ fn a_yes_to_replacing_a_rule_does_not_allow_removing_it() {
         "waits_for_orchestrator"
     );
     while let Some(question) = run.questions().unwrap().first() {
+        if let Subject::OldRule { wants_to, .. } = question.subject {
+            assert_eq!(json!(wants_to), "replace");
+        }
         run.decide(question.question, true, "").unwrap();
     }
     assert_eq!(show(&run, "a", 1)["state"], "being_checked");
     assert_eq!(state(&run, "a", "", json!([old])), "waits_for_orchestrator");
+    // The orchestrator reads which of both it is, and a yes to removing it is for both.
+    let [question] = &run.questions().unwrap()[..] else {
+        panic!("one question");
+    };
+    assert_eq!(json!(question)["wants_to"], "remove");
+    run.decide(question.question, true, "").unwrap();
+    assert_eq!(show(&run, "a", 2)["state"], "being_checked");
+    assert_eq!(run.questions().unwrap(), []);
 }
 
 /// Puts a changed part back into its value.

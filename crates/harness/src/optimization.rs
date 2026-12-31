@@ -320,6 +320,7 @@ pub enum Subject {
     /// Whether the idea may replace or remove this accepted rule.
     OldRule {
         rule: String,
+        wants_to: OldRuleChange,
         note: Note,
     },
     /// The agent thinks that its submission was refused by mistake. For a yes, the areas must
@@ -335,6 +336,14 @@ pub enum Subject {
     AreaTooLarge {
         text: String,
     },
+}
+
+/// What the idea wants to do with an accepted rule (Q434).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldRuleChange {
+    Replace,
+    Remove,
 }
 
 impl<'m> Harness<'m> for Improvement<'m> {
@@ -2498,7 +2507,16 @@ impl<'m> Work<'m> {
                 let note = submission.note.clone();
                 let subject = match part {
                     Part::New => Subject::NewRule { rule, note },
-                    Part::Old => Subject::OldRule { rule, note },
+                    Part::Old => Subject::OldRule {
+                        rule,
+                        wants_to: match submission
+                            .judged(|submission| submission.edits[*edit].only_removes())
+                        {
+                            true => OldRuleChange::Remove,
+                            false => OldRuleChange::Replace,
+                        },
+                        note,
+                    },
                 };
                 (&submission.agent, subject)
             }
@@ -3072,10 +3090,13 @@ impl<'m> Work<'m> {
                 part,
             } => {
                 let submission = &self.submissions[&call];
-                let rule = submission.rule(edit, part);
+                let rule = submission.judged(|submission| {
+                    let edit = submission.edits[edit];
+                    let idea = (submission.idea, submission.note);
+                    self.areas.decide(model, idea, (edit, part), is_allowed);
+                    edit.rule(part).cloned()
+                });
                 let rule = rule.expect("the question is about it");
-                let idea = (&*submission.idea, &*submission.note.text);
-                self.areas.decide(model, idea, part, &rule, is_allowed);
                 let item = Item::Decided {
                     submission: call,
                     rule: rule.name,
