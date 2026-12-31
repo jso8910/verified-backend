@@ -1356,6 +1356,35 @@ The same run, from 10:15 to 10:46, with Haiku 5.5 at medium effort. The tool was
 
 [What the other three runs do not show](#three-real-isas) holds here too.
 
+### The practice run of phase C
+
+On 31 December 2026, 12:39 to 12:52, as [the designer ordered](progress.md#the-practice-run-of-phase-c), once. The first run of the [optimization harness](#starting-an-optimization) with a real LLM: OpenRISC, Haiku 5.5 with medium effort, one round, at most four agents at once. It started with the 44 rules of [the first small run](#the-three-small-runs). It tests the harness, and [its results do not count](decisions.md#details-of-the-optimization-harness). The coordinator read what all eight agents thought, called and submitted.
+
+**The harness works from the start to the report.** Nothing crashed, no session was lost, the prover and random inputs never disagreed, and no program gave a wrong result in the measurements. The run ended by itself.
+
+| | |
+|---|---|
+| Agents | 8: the orchestrator, six for areas, and one for the final report |
+| Weighted tokens | 1,595,253 of 5,000,000 |
+| Cost at API prices | About 16 cents, of at most 50 |
+| Time | 12.3 minutes |
+| Accepted | 6 submissions with 40 rules |
+| Proved and measured, but not accepted | 5: four had almost no effect on the programs that count, and one made them slower |
+| Refused | 5: no proof within 60 seconds (2), more than 5 questions at once (2), a wrong rule (1). Random inputs found the wrong one before anything used it |
+
+**The programs need 69% fewer cycles and 22% fewer bytes at `-O2`** (at `-Os` 68% and 21%). These are geometric means over the groups of the visible half. **This does not show how good the tool is.** Nearly all of it comes from four rules for multiplication and division (65% fewer cycles). The rules at the start had none, so the compiler called library functions. The next best were the rules for comparisons as values and for `select` (6%), and for branches that compare with a constant (5%). Nobody compared the result with LLVM's own backend. The benchmark is also [only partly representative](decisions.md#test-programs), and good for small loops.
+
+**What the log shows:**
+
+- **All agents for areas and the orchestrator thought that money was scarce,** because Claude Code tells them its limit of $0.50. So the orchestrator gave each agent only 200,000 tokens instead of 400,000, and first left out an area. Only a third of the budget was used. [The better text](decisions.md#what-the-prompt-says) (Q415.1) is decided, but was not built yet.
+- **Three of six agents ran out of these tokens.** At 80%, they hear that they must start no new idea. One then gave up a finished draft for bit fields and counting zeros, which had failed only because its note was missing. Another one lost a submission that was proved and measured, but not accepted yet.
+- **`submit_change` failed 4 of 22 times because its note did not exist yet.** The agents sent it together with `write_notes`, or before.
+- **Too many questions:** two submissions were refused for this, although one answer would have been enough for all of their rules. When the orchestrator answered such a question, its answers to the others got an error.
+- **The refusal of `accept` does not say which programs count.** One agent made two of our own test programs better, which belong to no group, and did not understand the refusal. It reported this. The orchestrator sees reports only in `overview`, and did not react.
+- **The last note of the orchestrator has a wrong claim:** it guesses that a rule set gave much gain that was slower and not accepted. The final report did not repeat this.
+- **The final report took 22% of all tokens.** The answers of `overview` are long, and the conversation was condensed once. The report is careful and mostly right, but mixes up which rules were in which submission.
+- **Slow steps:** two rules without a proof hold a submission for 2 minutes, and `accept` takes up to 38 seconds.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
