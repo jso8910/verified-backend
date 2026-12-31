@@ -38,6 +38,7 @@ const RUNS: usize = 300;
 /// For each proof. Few changes need more, and those stay unknown.
 const LIMIT: Duration = Duration::from_secs(5);
 const PROVED: &str = "proved";
+const UNKNOWN: &str = "unknown";
 /// These rules calculate in an odd way on purpose, so that a mistake of the
 /// compiler shows. Many of their changes are right too, for example because
 /// they only change what comes out for a far shift, which is undefined.
@@ -293,7 +294,33 @@ impl Outcome {
     }
 }
 
+/// A `rewrite` makes the same claim as a `combine`, so both must have the same answers. Only
+/// the time can make a difference, if one of the proofs has no answer.
 fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
+    let outcome = outcome_of(model, changed);
+    let Action::Rewrite(replacement) = &changed.action else {
+        return outcome;
+    };
+    let combine = Rule {
+        action: Action::Combine(replacement.clone()),
+        ..changed.clone()
+    };
+    let other = outcome_of(model, &combine);
+    let is_open = |outcome: &Outcome| outcome.answers[1] == UNKNOWN;
+    let is_same = match is_open(&outcome) || is_open(&other) {
+        true => outcome.answers[0] == other.answers[0],
+        false => outcome.answers == other.answers,
+    };
+    let other_answers = || format!("as a `combine`, the answers are {:?}", other.answers);
+    let mistake = other.mistake.clone();
+    let mistake = mistake.or_else(|| (!is_same).then(other_answers));
+    Outcome {
+        mistake: outcome.mistake.clone().or(mistake),
+        ..outcome
+    }
+}
+
+fn outcome_of(model: &TargetModel, changed: &Rule) -> Outcome {
     if check(model, changed).is_err() {
         return Outcome::new(["not run", "refused before"], [Duration::ZERO; 2], None);
     }
@@ -318,7 +345,7 @@ fn outcome(model: &TargetModel, changed: &Rule) -> Outcome {
     let proved = match both.proved {
         Ok(Answer::Proved) => PROVED,
         Ok(Answer::Wrong(_)) => "wrong",
-        Ok(Answer::Unknown(_)) => "unknown",
+        Ok(Answer::Unknown(_)) => UNKNOWN,
         Ok(Answer::Unsupported(_)) => "unsupported",
         Err(error) if error == NEVER => "can never apply",
         Err(error) => {
