@@ -987,6 +987,63 @@ On 30 December 2026, the designer also ordered two runs with Sonnet 5.6, with me
 
 **What this does not show:** the limits of the three small runs hold here too. The added numbers count each entry once, but programs use some of them much more often than others, and no program was compiled. The 18 cases are `eq`, `ne`, `ltu`, `lts`, `gtu` and `gts`, each compared with 0, compared with 5, or with 0 as the second value; which ones to count was the coordinator's choice. The times also depend on other work on the computer, mostly those with proofs. The program that counted is not in the repository.
 
+### Three real ISAs
+
+On 31 December 2026, between 1:45 and 3:07, as the designer [ordered for stage 4](next-steps.md#stages): RV32IM, OpenRISC and Lanai, once each, with Haiku 5.5 at medium effort. The search came first, and agents got the entries that it left open. The tool was at 9923ac04. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered on all three ISAs, and nearly all optional ones.** Each run cost at most 11 cents. All rules are proved, but no program was compiled with them yet.
+
+| | RV32IM | OpenRISC | Lanai |
+|---|---|---|---|
+| Required entries covered by the search alone, of 54 | 54 | 54 | 50 |
+| Rules of the search | 614 | 393 | 732 |
+| Open entries for agents | 34 | 28 | 31 |
+| – required, solved | none open | none open | 4 of 4 |
+| – optional, nothing fits, solved | 14 of 14 | 11 of 11 | 4 of 5 |
+| – optional, only for certain numbers, solved | 20 of 20 | 16 of 17 | 15 of 22 |
+| All entries covered in the end, of 105 | 105 | 104 | 97 |
+| Agents | 6 | 5 | 7 |
+| Submissions, of them accepted | 19, 12 | 16, 12 | 16, 13 |
+| Rules by agents at the end | 36 | 75 | 34 |
+| Proofs, of them without an answer | 1304, 0 | 939, 3 | 1594, 2 |
+| Weighted tokens, of 5,000,000 | 533,279 | 659,703 | 1,027,620 |
+| Cost at API prices | 5.3 cents | 6.6 cents | 10.3 cents |
+| Time from the first to the last line of the log | 443 s | 1350 s | 1290 s |
+
+**Do not compare the totals with [run 2](#the-three-small-runs).** There, agents got optional entries only if nothing fits. Here, they also got those that the search could solve only for certain numbers. The table shows both kinds separately.
+
+**What stayed open:**
+
+- **Lanai: `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu` and `rems`.** Lanai has no instruction for them, and a rule cannot contain a loop.
+- **Lanai: `bitreverse`.** The agent's rule has 31 instructions. The prover showed that its result is right, but not within 60 seconds that the assumptions of the proof do not contradict each other. So the rule does not count. This is a limit of the prover, and [question Q414](questions.md#stage-4-one-limit-of-the-prover-and-texts-for-agents-q414-to-q416).
+- **OpenRISC: `mulhs`.** The agents calculated it from `mulhu` with two corrections, and the prover ran out of time. Both asked for proof steps, which [are not built](prover.md).
+
+**Lengths,** in instructions, for the general case:
+
+| Entry | RV32IM | OpenRISC | Lanai |
+|---|---|---|---|
+| `bitreverse` | 31 | 30 | open |
+| `addsats` | 12 | 11 | 4 |
+| `rotl` | 4 | 2, by the search | 8 |
+| `avgflooru` and the other three averages | 4 | 4 | 4 |
+
+Where hand-written rules exist, the lengths are nearly always the same. On OpenRISC, `addsats` needs one instruction more than by hand, and `rotl` one less.
+
+**What the logs show:**
+
+- **Agents misunderstand the limit in dollars.** On OpenRISC and Lanai, every agent called it tight, and one on Lanai gave up multiplication and division partly for this reason, with 80% of the budget left. No agent used more than 6.2% of it.
+- **Second attempts helped once, and not on Lanai.** On RV32IM, the only one was solved. On OpenRISC, the only one was not. On Lanai, none of eight was, for 22% of the tokens of that run. Seven of these have no fitting instruction at all.
+- **Work was lost once.** An agent on Lanai was replaced because its conversation was too long. It had proved rules for `fshl` and `fshr` with `check`, but not submitted them, and its successor wrote them again.
+- **48 of the 75 rules on OpenRISC do little:** they multiply by one power of two each, for the upper half of the result. An agent added them after `mulhs` had failed.
+- **No agent used `compile`.**
+- **Only a few rules were wrong or badly written:** of 14 refused submissions, two had a wrong rule, and four an error in the format. Four used a name that was taken, one had a rule for an entry of nobody, and three were not decided.
+
+**What this does not show:**
+
+- Each run happened once, and the times depend on other work on the computer.
+- Nothing was compiled with these rules, so they say nothing about the speed or size of programs. The benchmark for that is [only partly representative](decisions.md#test-programs): it is good for small loops.
+- The search tries only one and two instructions, so longer rules come only from agents.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
