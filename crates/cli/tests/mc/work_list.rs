@@ -433,7 +433,7 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
             .lines()
             .filter(is_addition)
             .filter_map(number)
-            .last();
+            .next_back();
         let found = (0..used.len()).find(|index| last == Some(test_rules::nested_mark(*index)));
         assert_eq!(found, *expected, "{constants:?}:\n{function}");
         if let Some(index) = found {
