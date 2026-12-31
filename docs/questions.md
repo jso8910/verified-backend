@@ -35,7 +35,7 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 
 ## Prompts of the optimization harness: Q405
 
-**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)) and C6 part 2 (point 14) and part 3 (point 15), and later the round of questions with Haiku before the practice run. The work on the next parts goes on. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)) and C6 part 2 (point 14), part 3 (point 15) and part 4 (point 16), and later the round of questions with Haiku before the practice run. The work on the next parts goes on. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
 
 1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
 2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
@@ -58,7 +58,9 @@ A review of the texts on 31 December found five more. The first four are being c
 
 15. **What agents read about a measurement** (added on 31 December at 5:20), from C6 part 3: the parts from "news measured" to "all groups" in the [answers](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/answers.md), and `submit` and `work_list` in the [descriptions](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/tools.md). Example: "`totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most." New at 6:07: if a measurement stops because of a problem of the tool, `work_list` still names each visible program that had a wrong result until then, in a field `failed`. The agent can then correct its rules at once. *Other way:* only the log and the report name it.
 
-- **(a, recommended)** All 15 as described.
+16. **What agents read about `accept`** (added on 31 December at 6:18), from C6 part 4: `accept` in the [descriptions](https://github.com/jso8910/verified-backend/blob/fb8aefbc/prompts/optimization/tools.md), and the parts from "accepted already" to "accept not better" in the [answers](https://github.com/jso8910/verified-backend/blob/fb8aefbc/prompts/optimization/answers.md). Example: "New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. This is not accepted". They follow Q387 to Q401, and Q435 to Q439 as recommended.
+
+- **(a, recommended)** All 16 as described.
 - **(b)** Name the numbers that should be different, or change the texts directly.
 
 ## Continuing with a lower limit: Q406
@@ -403,7 +405,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes, both. The first version has only the place above, and refuses the other with "not built yet".
 - **(b)** Only above the first case, for good.
 
-**Q447: What does the method below a `then` count for?** An agent can write `with bits` or `with whole-numbers` below a step. Two `then` make three proofs, so one proof has no line of its own.
+**Q447: What does the method below a `then` count for?** An agent can write `with bits` or `with whole-numbers` below a step. Two `then` make three proofs, so one proof has no line of its own. In `select` rules, whole numbers cannot prove such a step directly yet, because they do not know the registers that LLVM chooses. The agent tried this with `remu` on RISC-V: the answer is "unknown", and through a helper fact with whole numbers the same rule is proved.
 
 - **(a, recommended)** For the proof that ends at this expression. The last proof uses the methods of today. Whoever wants to choose for it too writes the end as one more `then`.
 - **(b)** For the proof that starts at this expression. Then the first proof has no choice.
@@ -411,7 +413,51 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 **Q448: How much of the time limit may the steps use?** If a step has no proof, the tool still asks about the original rule, because only that can show that the rule is wrong. Both share the limit of the rule. For cases, you decided the same question in Q302: at most half for the check.
 
-- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured.
+- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured. As built, a `select` rule needs two proofs, and all the time of the first one counts against this half, so the steps of the second one can get much less (found by the strict review on 31 December).
 - **(b)** All that is left. Then more right rules are proved, but some wrong ones are "unknown" instead of "wrong".
 
-The next one is Q449.
+## An appeal for a submission with two kinds of refusals: Q449
+
+**Waits:** nothing. The case is rare, and today's behavior does no harm. Before the practice run is early enough.
+
+**Q449: May an agent ask the orchestrator about a submission if the orchestrator itself has refused one of its rules already?** An agent can [ask once for each idea](harnesses.md#optimization-harness) if a submission was refused as outside of its area. Here, a submission has two refused rules: one was refused by the orchestrator, and the other one only by the comparison with the areas. Today the agent may ask, and the question names both rules. But a yes would not help, because the submission keeps the rule that the orchestrator refused, and the agent's only question is used up.
+
+- **(a, recommended)** No. The answer says why, the agent submits the other rules alone, and can ask about them.
+- **(b)** Yes, but the question names only the rule that the comparison refused. The submission still cannot pass as it is.
+- **(c)** As today.
+
+## A submission that made a program give a wrong result: Q450
+
+**Waits:** merging C6 part 4 (`accept`), together with Q435 to Q439. Until the answer, (a) is built, in one place.
+
+**Q450: May a submission be accepted later if a program gave a wrong result with it?** All rules are proved, so a wrong result means that the tool has a mistake. The [decision about failed programs](decisions.md#harnesses-for-the-llm) (Q380) says only that the report names them first. If other rules are accepted afterwards, the submission can be measured again, and then all programs may pass. The strict review of `accept` found on 31 December that the code would accept it then, but the documentation on that branch says never.
+
+- **(a, recommended)** No, never. Other rules can hide the mistake in the measured programs, although it is still there for other programs. The agent can still submit the same rules again under a new number, and then the new measurement decides. So this stops no determined agent, but nobody accepts such a change by just trying again.
+- **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
+- **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
+
+## Starting and continuing an optimization run: Q451 to Q454
+
+**Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
+
+**Q451: What is in the public file with the visible programs?** This only matters if you choose (a) in Q402. A group of programs is [visible or hidden as a whole](decisions.md#test-programs).
+
+- **(a, recommended)** The names of the visible groups, one per line. The tool takes their programs from the list of all groups, without those that are [not measured](decisions.md#test-programs) (Q271). It refuses the file if it doesn't have exactly one group of each pair, and the error names no group.
+- **(b)** Each visible program by itself. Then a mistake in the file could make only a part of a group visible.
+
+**Q452: Which origin do rules have if an optimization starts from another one that was stopped?** You decided that [this is possible](decisions.md#runs-of-the-optimization-harness), and that a file may have the rules of one run and one of its parts. Here, the result has rules of the run, of the stopped optimization and of the new one.
+
+- **(a, recommended)** Each rule keeps its true origin. A file may then also have rules of the optimizations that the log of the new one names as its start.
+- **(b)** All rules of the stopped optimization get the name of the new one. This needs no exception, but the origin then names an agent that did not write the rule.
+
+**Q453: May an optimization also start from one that has ended normally?** Decided is only that it may start from a stopped one.
+
+- **(a, recommended)** No, with a clear error. A normal end means that it had all of its rounds or its budget, so going on from there is a larger budget, and you decide about that.
+- **(b)** Yes. As for a stopped one, the report says so, and it doesn't count in comparisons.
+
+**Q454: Which changes of our own code stop an optimization from continuing?** [Decided](decisions.md#runs-of-the-optimization-harness) is that it doesn't continue if the compiler, LLVM, the simulator, the cost tables or the programs changed. But it is not said which source files count as "the compiler".
+
+- **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
+- **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
+
+The next one is Q455.

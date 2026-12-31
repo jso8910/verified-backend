@@ -30,7 +30,7 @@ use rules::Rule;
 
 pub use found::{
     Compared, Found, SHAPE_LIMIT, TRIED, Undecided, Unread, Versions, Work, Works, find,
-    find_and_measure, find_larger,
+    find_and_measure, find_in_parts, find_larger,
 };
 pub use limits::{LIMIT, Limits, PATTERN_LIMIT};
 pub use parallel::{in_parallel, try_in_parallel};

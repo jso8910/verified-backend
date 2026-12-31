@@ -124,6 +124,16 @@ impl Rule {
     /// the first in the file. Many rules share the `decoder`, because making it takes
     /// long.
     pub fn priority(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<RuleCost, String> {
+        Ok(RuleCost {
+            cycles: self.cost_with(model, decoder)?,
+            registers: Registers::new(model, self)?.additional(model, self)?,
+            ..self.least_priority(model)
+        })
+    }
+
+    /// Never behind [`Self::priority`], and calculated in much less time. Only the numbers
+    /// of cycles and registers can be too small.
+    pub fn least_priority(&self, model: &TargetModel) -> RuleCost {
         let mut covered = self.pattern.size();
         let mut fixed = usize::from(self.into.is_some());
         let mut registers = HashSet::new();
@@ -147,15 +157,15 @@ impl Rule {
             Action::Select(_) => false,
             Action::Rewrite(_) | Action::Combine(_) => true,
         };
-        Ok(RuleCost {
+        RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
             is_rewrite,
-            cycles: self.cost_with(model, decoder)?,
-            registers: Registers::new(model, self)?.additional(model, self)?,
+            cycles: self.least_cycles(model),
+            registers: 0,
             bytes: self.bytes_with_words(model),
             flags: flags.count(),
-        })
+        }
     }
 
     /// Whether the condition holds and the instructions can hold the numbers.
