@@ -2,7 +2,7 @@
 use std::fmt::{self, Write};
 
 use harness::{
-    Run,
+    Run, fill_in as fill, section,
     tools::{Description, descriptions},
 };
 use model::TargetModel;
@@ -168,14 +168,6 @@ fn proofs() -> Result<String, String> {
     fill(PROOFS, &[("built-in facts", &facts.join("\n\n"))])
 }
 
-/// What a text says below this heading, up to the next one.
-pub fn section<'t>(text: &'t str, heading: &str) -> Result<&'t str, String> {
-    let section = text.split_once(&format!("\n### {heading}\n"));
-    let section = section.and_then(|(_, rest)| rest.split("\n### ").next());
-    let section = section.ok_or_else(|| format!("there is no heading {heading}"))?;
-    Ok(section.trim())
-}
-
 /// Only the table of the operations, without LLVM's names for them and without those that
 /// LLVM never makes. The text around it is about LLVM.
 fn operations() -> Result<String, String> {
@@ -208,20 +200,6 @@ fn tools(descriptions: &[Description]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Replaces each `{{name}}`. What is put in stays as it is, even if it looks the same.
-pub fn fill(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
-    let mut parts = template.split("{{");
-    let mut text = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let (name, rest) = part.split_once("}}").ok_or("a `{{` has no end")?;
-        let value = values.iter().find(|(known, _)| *known == name);
-        let (_, value) = value.ok_or_else(|| format!("nothing is known about {{{{{name}}}}}"))?;
-        text += value;
-        text += rest;
-    }
-    Ok(text)
-}
-
 /// Asks an agent for a short note, before another one takes its place.
 pub fn ask_for_note() -> &'static str {
     include_str!("../../../prompts/selection/note.md")
@@ -241,14 +219,6 @@ pub(crate) mod tests {
     use rules::{RuleSet, steps::proofs as read_steps};
 
     use super::*;
-
-    #[test]
-    fn puts_data_in_only_once() {
-        let values = [("a", "{{b}}"), ("b", "x")];
-        assert_eq!(fill("1 {{a}} 2 {{b}}", &values).unwrap(), "1 {{b}} 2 x");
-        assert!(fill("{{c}}", &values).is_err());
-        assert!(fill("{{a", &values).is_err());
-    }
 
     #[test]
     fn the_instructions_are_complete() {

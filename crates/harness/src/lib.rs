@@ -61,3 +61,4 @@ pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
 pub use run::{Run, SearchSummary};
 pub use shared::{LargerRules, Settings, default_folder, log_of};
+pub use texts::{fill_in, section};

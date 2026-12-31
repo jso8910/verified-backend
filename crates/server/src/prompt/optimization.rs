@@ -24,14 +24,6 @@ macro_rules! text {
     };
 }
 
-/// The names of three tools are open (Q404). They are only here, and the texts use these
-/// placeholders.
-const OPEN_NAMES: [(&str, &str); 3] = [
-    ("results", "work_list"),
-    ("areas", "list_areas"),
-    ("overview", "overview"),
-];
-
 /// What the version that runs can do. The instructions never describe anything else.
 #[derive(Clone, Copy)]
 struct Built {
@@ -310,7 +302,7 @@ fn first_message(
     filled(template, &[&[("isa", &*isa)], values].concat())
 }
 
-/// Like [`fill`], and also knows what more than one role needs.
+/// Like [`harness::fill_in`], and also knows what more than one role needs.
 fn filled(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
     let common = [
         ("limit in dollars", shared!("limit-in-dollars")),
@@ -318,7 +310,7 @@ fn filled(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
         ("later messages", text!("later-messages").trim_end()),
         ("how to read rules", text!("read-rules").trim_end()),
     ];
-    fill(template, &[values, &common, &OPEN_NAMES].concat())
+    fill(template, &[values, &common].concat())
 }
 
 /// In JSON, so that the note cannot end the block that it is in.

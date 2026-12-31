@@ -1,4 +1,4 @@
-Answers of the tools of the optimization harness. `crates/harness/src/optimization.rs` takes the text below each heading, and fills in what is in braces. This text and the headings are not sent.
+Answers of the tools of the optimization harness. `crates/harness/src/optimization.rs` takes the text below each heading, and fills in what is in double braces. This text and the headings are not sent.
 
 ### no agent
 
@@ -14,11 +14,11 @@ the round has ended. Stop here
 
 ### no note
 
-there is no note named `{name}`. Write one with `write_notes` first. It explains the idea of the submission
+there is no note named `{{name}}`. Write one with `write_notes` first. It explains the idea of the submission
 
 ### no such note
 
-you have no note named `{name}`
+you have no note named `{{name}}`
 
 ### note name
 
@@ -34,28 +34,28 @@ switching off a rule of LLVM is not built yet. Submit the change without it
 
 ### too many
 
-{count} of your submissions are still being checked, proved or measured, and at most {most} can be at the same time. Wait until one is ready
+{{count}} of your submissions are still being checked, proved or measured, and at most {{most}} can be at the same time. Wait until one is ready
 
 ### name taken
 
-there is already an accepted rule named `{name}`. If yours is a new version of it, name the old one in `replaces`. Otherwise, give yours another name
+there is already an accepted rule named `{{name}}`. If yours is a new version of it, name the old one in `replaces`. Otherwise, give yours another name
 
 ### replaced twice
 
-`replaces` names the rule `{name}` twice
+`replaces` names the rule `{{name}}` twice
 
 ### no rule
 
-there is no accepted rule named `{name}`
+there is no accepted rule named `{{name}}`
 
 ### outdated
 
-the rule `{name}` has changed. It has the number {number} now:
-{text}
+the rule `{{name}}` has changed. It has the number {{number}} now:
+{{text}}
 
 ### outside
 
-outside of your area: {rules}
+outside of your area: {{rules}}
 
 ### wrong
 
@@ -79,11 +79,11 @@ Say it in fewer words
 
 ### no question
 
-there is no open question {number}
+there is no open question {{number}}
 
 ### change areas first
 
-this is still outside of the agent's area: {rules}. First change the areas so that they include it
+this is still outside of the agent's area: {{rules}}. First change the areas so that they include it
 
 ### change list first
 
@@ -103,11 +103,11 @@ The tool cannot yet show how often the benchmark uses a rule
 
 ### no submission
 
-you have no submission {number}
+you have no submission {{number}}
 
 ### not refused
 
-submission {number} was not refused as outside of your area
+submission {{number}} was not refused as outside of your area
 
 ### asked before
 
@@ -115,7 +115,7 @@ you have already asked about this idea
 
 ### decided already
 
-the orchestrator has already decided about the rules of submission {number}
+the orchestrator has already decided about the rules of submission {{number}}
 
 ### asked about area
 
@@ -127,7 +127,7 @@ a question about a refused idea needs the number of the submission
 
 ### stopped
 
-the tool stopped before it could answer. The change is submission {number}, and the tool goes on with it
+the tool stopped before it could answer. The change is submission {{number}}, and the tool goes on with it
 
 ### stopped note
 
@@ -139,19 +139,19 @@ the tool stopped before it could answer. The question was asked
 
 ### accepted already
 
-submission {number} is accepted already
+submission {{number}} is accepted already
 
 ### not measured yet
 
-submission {number} is not measured yet. `work_list` shows its state
+submission {{number}} is not measured yet. `work_list` shows its state
 
 ### no result
 
-submission {number} has no measurement, so it cannot be accepted. `work_list` says why
+submission {{number}} has no measurement, so it cannot be accepted. `work_list` says why
 
 ### accept refused
 
-submission {number} is refused: {why}
+submission {{number}} is refused: {{why}}
 
 ### accept goes on
 
@@ -163,16 +163,16 @@ A program failed in the measurement, so this is not accepted
 
 ### accept wrong result
 
-A program gave a wrong result in the measurement of submission {number}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
+A program gave a wrong result in the measurement of submission {{number}}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
 
 ### accept missing
 
-Required entries would have no rule, so this is not accepted: {entries}
+Required entries would have no rule, so this is not accepted: {{entries}}
 
 ### accept lost function
 
 Programs can call these library functions. They compile with the accepted rules, and not with this submission, so it is not accepted:
-{functions}
+{{functions}}
 
 ### other error
 
@@ -208,35 +208,35 @@ New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with t
 
 ### news proved
 
-submission {number} is proved
+submission {{number}} is proved
 
 ### news measured
 
-submission {number} is measured. `work_list` shows the result
+submission {{number}} is measured. `work_list` shows the result
 
 ### news not measured
 
-submission {number} is proved, but not measured. `work_list` says why
+submission {{number}} is proved, but not measured. `work_list` says why
 
 ### news refused
 
-submission {number} is refused
+submission {{number}} is refused
 
 ### news in scope
 
-submission {number}: {rules} is in scope
+submission {{number}}: {{rules}} is in scope
 
 ### news outside
 
-submission {number}: {rules} is outside of your area
+submission {{number}}: {{rules}} is outside of your area
 
 ### news appeal
 
-submission {number}: it is in scope now. Submit it again
+submission {{number}}: it is in scope now. Submit it again
 
 ### news no appeal
 
-submission {number} stays outside of your area
+submission {{number}} stays outside of your area
 
 ### news area stays
 
@@ -256,7 +256,7 @@ The tool or this computer had a problem during the measurement. Your rules are n
 
 ### program failed
 
-{program} at {level}, {rules}: {problem}
+{{program}} at {{level}}, {{rules}}: {{problem}}
 
 ### with the accepted rules
 
@@ -320,11 +320,11 @@ the run stops. Stop here
 
 ### news ended
 
-The agent of the area {area} has ended: {reason}
+The agent of the area {{area}} has ended: {{reason}}
 
 ### news accepted
 
-Submission {number} of {agent}, in the area {area}, is accepted
+Submission {{number}} of {{agent}}, in the area {{area}}, is accepted
 
 ### run ended
 
@@ -336,15 +336,15 @@ an area needs a name of at most 60 letters, digits, `-` and `_`
 
 ### area name taken
 
-there was an area named {area} already. Choose another name
+there was an area named {{area}} already. Choose another name
 
 ### no area
 
-this round has no area named {area}
+this round has no area named {{area}}
 
 ### area twice
 
-the area {area} is there twice
+the area {{area}} is there twice
 
 ### no limits
 
@@ -360,15 +360,15 @@ too little of the budget is left for another round. End the run with `end_run`
 
 ### no more agents
 
-at most {most} agents can start in one round
+at most {{most}} agents can start in one round
 
 ### limit too large
 
-the limit must be at least 1 and at most {most}
+the limit must be at least 1 and at most {{most}}
 
 ### agents work
 
-agents still work on these areas: {areas}. Wait for them with `wait_for_news`
+agents still work on these areas: list_areas. Wait for them with `wait_for_news`
 
 ### nothing started
 
@@ -380,7 +380,7 @@ each agent counts its own submissions, so also give the agent
 
 ### no such submission
 
-{agent} has no submission {number}
+{{agent}} has no submission {{number}}
 
 ### report written
 

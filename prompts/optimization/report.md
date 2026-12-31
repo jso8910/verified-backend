@@ -2,7 +2,7 @@ Several agents have tried to make a compiler backend better, with rules that tra
 
 # Your task
 
-1. Read the results, all submissions and all reports of agents with `{{overview}}`, the notes with `read_notes`, and the accepted rules with `list_rules`.
+1. Read the results, all submissions and all reports of agents with `overview`, the notes with `read_notes`, and the accepted rules with `list_rules`.
 2. Hand in the report with `write_report`. Then answer with one short sentence, without another call. Nobody replies to you, so never ask a question.
 
 # What the report says

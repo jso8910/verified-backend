@@ -14,26 +14,38 @@ pub fn answer(name: &str) -> &'static str {
     below(ANSWERS, name)
 }
 
-/// The same with a value for each name in braces. Nothing is replaced inside of a value,
-/// because an agent can have written it.
+/// The same with a value for each name.
 pub fn fill(name: &str, values: &[(&str, &dyn Display)]) -> String {
-    let mut parts = answer(name).split('{');
-    let mut text = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let (key, rest) = part.split_once('}').expect("each brace has its other one");
-        let value = values.iter().find(|(name, _)| *name == key);
-        let (_, value) = value.unwrap_or_else(|| panic!("`{name}` needs `{key}`"));
-        text += &format!("{value}{rest}");
-    }
-    text
+    fill_in(answer(name), values).unwrap_or_else(|error| panic!("`{name}`: {error}"))
 }
 
 fn below(file: &'static str, name: &str) -> &'static str {
-    let mut sections = file.split("\n### ").skip(1);
-    let found = sections.find_map(|section| section.strip_prefix(name)?.strip_prefix("\n\n"));
-    found
-        .unwrap_or_else(|| panic!("no text is named `{name}`"))
-        .trim_end()
+    section(file, name).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The text below a heading of the third level.
+pub fn section<'t>(text: &'t str, heading: &str) -> Result<&'t str, String> {
+    let section = text.split_once(&format!("\n### {heading}\n"));
+    let section = section.and_then(|(_, rest)| rest.split("\n### ").next());
+    let section = section.ok_or_else(|| format!("there is no heading {heading}"))?;
+    Ok(section.trim())
+}
+
+/// Replaces each `{{name}}`. What is put in stays as it is, even if it looks the same, because
+/// an agent can have written it.
+pub fn fill_in<V: Display + ?Sized>(
+    template: &str,
+    values: &[(&str, &V)],
+) -> Result<String, String> {
+    let mut parts = template.split("{{");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (name, rest) = part.split_once("}}").ok_or("a `{{` has no end")?;
+        let value = values.iter().find(|(known, _)| *known == name);
+        let (_, value) = value.ok_or_else(|| format!("nothing is known about {{{{{name}}}}}"))?;
+        text += &format!("{value}{rest}");
+    }
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -43,9 +55,17 @@ mod tests {
     #[test]
     fn a_value_is_not_read_as_a_name() {
         let values: [(&str, &dyn Display); 3] =
-            [("name", &"{text}"), ("number", &7), ("text", &"{name}")];
+            [("name", &"{{text}}"), ("number", &7), ("text", &"{{name}}")];
         let text = fill("outdated", &values);
-        assert!(text.contains("`{text}`"), "{text}");
-        assert!(text.ends_with("now:\n{name}"), "{text}");
+        assert!(text.contains("`{{text}}`"), "{text}");
+        assert!(text.ends_with("now:\n{{name}}"), "{text}");
+    }
+
+    #[test]
+    fn puts_data_in_only_once() {
+        let values = [("a", "{{b}}"), ("b", "x")];
+        assert_eq!(fill_in("1 {{a}} 2 {{b}}", &values).unwrap(), "1 {{b}} 2 x");
+        assert!(fill_in("{{c}}", &values).is_err());
+        assert!(fill_in("{{a", &values).is_err());
     }
 }
