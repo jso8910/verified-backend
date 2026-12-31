@@ -9,6 +9,7 @@
 # hold-program  the compiler waits for the program until this file has disappeared
 # held      exists if it has waited
 # library-errors  the same for the functions that programs can call
+# killed-library  the compiler is killed for them
 # no-link   the linker fails with this text
 # hold-measured  as hold-program, but for the programs of a measurement
 # measuring exists if one has waited
@@ -61,6 +62,7 @@ clang)
     to=$(after -o "$@")
     case $to in
     */library-*)
+        if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1

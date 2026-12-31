@@ -1,11 +1,13 @@
 //! Submissions are measured with a stand-in for LLVM. Its linker takes one of a few small
 //! programs, depending on the rules that the compiler had, and the simulator really runs them.
-use std::time::Instant;
+use std::{sync::mpsc, time::Instant};
 
+use emit::trial::described_file;
 use harness::{
     Measuring,
     log::{ComparedRules, Measurement, ProgramProblem, ProgramResult},
 };
+use isa_spec::cost::CostTable;
 use programs::measure::{Arithmetic, Group, List, Program};
 use toy_isas::{
     asm::{
@@ -630,9 +632,18 @@ fn compile_works_during_a_measurement() {
         wait_for("the measurement", || {
             test.stand_in.place.join("measuring").exists()
         });
-        assert_eq!(show(&run, "a", 1)["state"], "being_measured");
+        // Without a limit, a locked state would make this test hang.
+        let (send, state) = mpsc::channel();
+        let run = &run;
+        scope.spawn(move || send.send(show(run, "a", 1)["state"].clone()));
+        let state = state.recv_timeout(Duration::from_secs(10));
+        if state.is_err() {
+            test.stand_in.remove("hold-measured");
+        }
+        let state = state.expect("the state is locked during a measurement");
+        assert_eq!(state, "being_measured");
         for _ in 0..2 {
-            let compiled = call(&run, "b", "compile", json!({ "program": PROGRAM })).unwrap();
+            let compiled = call(run, "b", "compile", json!({ "program": PROGRAM })).unwrap();
             // The compiler of the agents has only the accepted rules.
             let rules = compiled["rules"].as_array().unwrap();
             assert!(rules.len() > 5 && !rules.contains(&json!("add_sub")));
@@ -687,4 +698,116 @@ fn a_measurement_starts_again_after_a_crash() {
     let old = expected(OLD.0, OLD.1);
     let new = expected(RUNS - 5, OTHERS + 5);
     assert_eq!(both(&compared[1]), [old, new]);
+}
+
+/// The log keeps both numbers, and a change is accepted because of its cycles. So this machine
+/// has an instruction that takes two of them.
+#[test]
+fn cycles_are_not_instructions() {
+    let mut test = Test::new("cycles");
+    let (mut machine, abi) = (toymin::machine(), toymin::abi());
+    let names = machine.isa.instructions.iter().map(|one| one.name.clone());
+    let (slow, others): (Vec<_>, Vec<_>) = names.partition(|name| name == "nop");
+    let costs = CostTable::new("slow").row(slow, 2).row(others, 1);
+    machine.costs = vec![costs];
+    let (machine, abi) = Box::leak(Box::new((machine, abi)));
+    test.model = Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+
+    let result = |runs: usize, others: usize| ProgramResult::Numbers {
+        cycles: (2 * runs + 3) as u64,
+        instructions: (runs + 3) as u64,
+        bytes: 4 * (runs + 3 + others) as u64,
+    };
+    let wanted = [result(RUNS, OTHERS), result(RUNS - 5, OTHERS + 5)];
+    let compared = test.compared().remove(0);
+    assert_eq!(compared.programs.len(), 3);
+    for program in &compared.programs {
+        assert_eq!(program.levels, [wanted.clone(), wanted.clone()]);
+    }
+    let cycles = json!([2 * RUNS + 3, 2 * (RUNS - 5) + 3]);
+    assert_eq!(shown["measured"]["programs"][0]["cycles_at_O2"], cycles);
+}
+
+/// Otherwise, a wrong result could get lost.
+#[test]
+fn a_result_after_the_end_of_the_round_is_in_the_log() {
+    let test = Test::new("round");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert!(run.work().unwrap());
+    test.stand_in.write("hold-measured", "");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the measurement", || {
+            test.stand_in.place.join("measuring").exists()
+        });
+        run.end_round().unwrap();
+        assert!(test.results().is_empty());
+        test.stand_in.remove("hold-measured");
+    });
+    assert_eq!(test.results().len(), 1, "the result is not in the log");
+    let new = expected(RUNS - 5, OTHERS + 5);
+    assert_eq!(both(&test.compared()[0]), [expected(OLD.0, OLD.1), new]);
+}
+
+/// Without that function, a program that needs it would seem to fail because of the rules.
+#[test]
+fn a_killed_library_function_gives_no_result() {
+    let test = Test::new("killed-library");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("killed-library", "");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "not_measured", "{shown}");
+    let why = shown["not_measured"].as_str().unwrap();
+    assert!(why.contains("Your rules are not the reason"), "{why}");
+    let failures = test.failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].contains("signal: 9"), "{failures:?}");
+
+    // The functions of the accepted rules are still there, and those of the others are made.
+    test.stand_in.remove("killed-library");
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    let (_, Measurement::Compared(compared)) = test.results().remove(1) else {
+        panic!("no numbers");
+    };
+    assert_eq!(compared.broken_functions, []);
+}
+
+/// LLVM keeps the register classes of all earlier submissions. No rule for this ISA needs a new
+/// one, so the test adds it to those that LLVM was built with.
+#[test]
+fn says_if_the_compiler_has_other_registers() {
+    let test = Test::new("classes");
+    let run = test.start();
+    let has_note = |rule: &str, number: u64| {
+        submit(&run, "a", rule, json!([])).unwrap();
+        let shown = finish(&run, "a", number);
+        assert_eq!(shown["state"], "measured", "{shown}");
+        let compared = test.compared().pop().unwrap();
+        let notes = shown["measured"]["notes"].as_array().unwrap().iter();
+        let mut notes = notes.map(|note| note.as_str().unwrap());
+        let is_shown =
+            notes.any(|note| note.contains("a set of registers that the final one would not have"));
+        [compared.has_unneeded_classes, is_shown]
+    };
+    assert_eq!(has_note(ADD_SUB, 1), [false; 2]);
+
+    let compiler = log(&test.folder).with_file_name("compiler");
+    let target = compiler.join("targets").join(&test.model.names.id);
+    let path = described_file(&target);
+    let mut described: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let classes = described["classes"].as_array_mut().unwrap();
+    let mut fewer = classes[0].clone();
+    fewer.as_array_mut().unwrap().truncate(3);
+    classes.push(fewer);
+    fs::write(&path, described.to_string()).unwrap();
+    assert_eq!(has_note(DOUBLE, 2), [true; 2]);
+    // LLVM was built again with this class, which then stays.
+    assert_eq!(test.stand_in.builds().len(), 2);
+    assert_eq!(has_note(SMALLER, 3), [true; 2]);
 }

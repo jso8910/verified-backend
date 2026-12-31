@@ -995,8 +995,13 @@ fn at(path: &Path, error: io::Error) -> String {
 mod tests {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
+    use rules::stack_pointer::StackPointer;
+
     use super::*;
-    use crate::common::folder;
+    use crate::{
+        common::{LIMIT, folder, model},
+        stand_in::StandIn,
+    };
 
     fn agent(failed: Failed) -> String {
         match failed {
@@ -1157,5 +1162,53 @@ mod tests {
         assert_eq!(shorten(&lines, 7), ("f:".into(), 2));
         // Nothing after a line that is left out.
         assert_eq!(shorten(&["f:", "a long line", "b"], 6), ("f:".into(), 2));
+    }
+
+    /// Another build would replace the compiler that the measurement still uses.
+    #[test]
+    fn llvm_stays_as_long_as_a_measurement_uses_it() {
+        // Needs an instruction that LLVM does not know without it.
+        const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
+                              MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
+        let model = model("toymin");
+        let folder = folder("in-use");
+        let stand_in = StandIn::new(model, &folder.join("stand-in"));
+        let trials = Trials::new(model, folder.join("trials"), stand_in.compiler.clone());
+        let none = RuleSet { rules: vec![] };
+        let mut branch = RuleSet::parse(model, BRANCH).unwrap();
+        branch.rules[0].moves_sp = Some(StackPointer::May);
+        let builds = || trials.work().builds;
+        let sides = || trials.sides((&none, 0), (&branch, 1), &mut vec![]).unwrap();
+        fn wait<T>(mut get: impl FnMut() -> Option<T>) -> T {
+            let start = Instant::now();
+            loop {
+                if let Some(found) = get() {
+                    return found;
+                }
+                assert!(start.elapsed() < LIMIT);
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let side = wait(|| trials.accepted((&none, 0), &mut vec![]).unwrap());
+        assert_eq!(builds(), 1);
+        for _ in 0..3 {
+            assert!(sides().is_none());
+            assert_eq!(builds(), 1, "a build began although the last one is in use");
+        }
+        assert!(side.made.folder.exists());
+        drop(side);
+        let sides = wait(sides);
+        assert_eq!(builds(), 2);
+
+        thread::scope(|scope| {
+            let removed = scope.spawn(|| trials.remove_build());
+            thread::sleep(Duration::from_millis(500));
+            let is_there = stand_in.compiler.build.exists();
+            drop(sides);
+            assert!(is_there, "the build was deleted although it is in use");
+            assert_eq!(removed.join().unwrap(), (vec![], Ok(())));
+        });
+        assert!(!stand_in.compiler.build.exists());
     }
 }
