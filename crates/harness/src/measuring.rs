@@ -2,6 +2,7 @@
 //! rules. `programs::measure` compiles and runs, and [`Trials`] has both sets of rules. What
 //! comes out goes into the log, and [`shown`] makes the answer for the author of it.
 use std::{
+    collections::BTreeMap,
     path::Path,
     sync::{Mutex, PoisonError},
     thread,
@@ -382,6 +383,14 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
             bytes_at_o2: numbers(0, bytes),
         }
     });
+    let has_failed = |name: &str| failures.iter().any(|failure| failure.program == name);
+    let (unchanged, programs): (Vec<_>, Vec<_>) =
+        programs.partition(|one| one.is_unchanged() && !has_failed(&one.program));
+    let mut unchanged_programs = BTreeMap::<_, Vec<_>>::new();
+    for MeasuredProgram { program, group, .. } in unchanged {
+        let group = group.unwrap_or_else(|| text("without a group").into());
+        unchanged_programs.entry(group).or_default().push(program);
+    }
     let [at_o2, at_os, _] = compared.changed.map(|changed| ChangedCount {
         changed: changed.files,
         of: changed.compared,
@@ -400,7 +409,8 @@ pub fn shown(compared: &ComparedRules) -> MeasuredChange {
         failed,
         totals: totals.filter(is_there).collect(),
         groups: groups.map(|g| row(g.name.clone(), g.levels)).collect(),
-        programs: programs.collect(),
+        programs,
+        unchanged_programs,
         changed_files_at_o2: at_o2,
         changed_files_at_os: at_os,
         notes: notes.into_iter().flatten().collect(),

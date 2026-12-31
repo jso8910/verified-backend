@@ -1,1 +1,1 @@
-Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it.
+Claude Code may tell you a limit in dollars, such as $0.50. It is a safety net for the whole run, and one agent uses only a small part of it. So it is never a reason to skip a step, to give up an entry, or to accept a rule that could be better.

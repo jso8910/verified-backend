@@ -282,7 +282,9 @@ impl<'m> Texts<'m> {
         }
     }
 
+    /// Agents often choose names such as `mul_reg` too, so these have a mark in front.
     fn rule(&mut self, mut rule: Rule) -> String {
+        rule.name.insert_str(0, "search.");
         let count = self.names.entry(rule.name.clone()).or_insert(0);
         *count += 1;
         if *count > 1 {

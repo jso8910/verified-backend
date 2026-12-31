@@ -469,6 +469,18 @@ fn refused_before_any_test() {
     }
 }
 
+/// An agent that writes `#32` means the number, so the refusal says how to write it (Q415).
+#[test]
+fn a_number_is_no_constant_of_the_pattern() {
+    let rule = |zero: &str| format!("rewrite rotate\n (rotl $a $b)\n (rotr $a (sub {zero} $b))\n");
+    for zero in ["#0", "(value #0)"] {
+        let advice = "no constant `0`. Write the number itself without `#`, as in `(add $a 0)`.";
+        fails(toymin(), &rule(zero), advice);
+    }
+    passes(toymin(), &rule("0"));
+    passes(toymin(), &rule("(value 0)"));
+}
+
 /// The compiler has a bit for each node of a pattern.
 #[test]
 fn patterns_have_a_limited_size() {
