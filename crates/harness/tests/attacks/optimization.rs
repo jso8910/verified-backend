@@ -1194,7 +1194,11 @@ fn a_hidden_program_is_a_name_like_any_other() {
         "memory": { "0x100": "78 56 34 12" },
     });
     let calls: [(&str, &str, Value); _] = [
-        ("a", "work_list", json!({ "submission": 1, "wait": false })),
+        (
+            "a",
+            "work_list",
+            json!({ "submission": 1, "wait": false, "facts": false }),
+        ),
         ("a", "list_areas", json!({ "pattern": "(add _ _)" })),
         (
             "a",
@@ -1223,7 +1227,12 @@ fn a_hidden_program_is_a_name_like_any_other() {
         (
             "a",
             "submit_change",
-            json!({ "rules": ADD_SUB, "replaces": [{ "name": "add", "number": 0 }], "note": "n" }),
+            json!({
+                "rules": ADD_SUB,
+                "replaces": [{ "name": "add", "number": 0 }],
+                "note": "n",
+                "proofs": "proof add_sub\n  fact same $x\n    (eq $x $x)\n  use same $a\n",
+            }),
         ),
         ("a", "accept", json!({ "submission": 1, "reason": "x" })),
         (

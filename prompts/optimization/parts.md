@@ -60,6 +60,26 @@ Use it for operations that have rules already, where other operations are better
 
 - `proof steps`: you give the prover facts or steps in between, for a right rule that it cannot prove in time.
 
+### with steps
+
+# Steps for the prover
+
+### steps, the tool
+
+`submit_change`
+
+### steps, the answer
+
+the results of `work_list`
+
+### steps, the facts
+
+the facts that were proved for your submissions
+
+### steps, giving up
+
+leave the idea and write down what you tried
+
 ### without combine
 
 - `combine`: a kind of rule that replaces operations by cheaper operations before the compiler chooses instructions, for example a multiplication by a constant by shifts and additions.

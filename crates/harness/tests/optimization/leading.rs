@@ -3,20 +3,22 @@
 use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use harness::{
-    Idea, Job, Leading, Optimization,
+    Idea, Job, Leading, Optimization, Settings,
     log::{Event, OptimizationEvent, RoundEndedBy, RunnerEvent},
 };
 use serde_json::{Value, json};
 
 use super::{
-    ADD_SUB, DOUBLE, SUB_ADD, Target, XOR_XOR,
+    ADD_SUB, DOUBLE, NAME, RUN, SUB_ADD, Target, XOR_XOR,
     accepting::{accept_and_work, together},
-    base, call, happened, lines, log,
+    base,
+    base::only_start,
+    call, happened, lines, log,
     measuring::{OTHERS, RUNS, Test, finish},
-    model, news, note, options, resume, round_ends, show, start, submit, work,
+    model, news, note, options, resume, round_ends, settings, show, submit, work,
 };
 
-const LEADING: Leading = Leading {
+pub const LEADING: Leading = Leading {
     rounds: 2,
     agents_in_a_round: 2,
     limit: 400,
@@ -24,20 +26,32 @@ const LEADING: Leading = Leading {
 const SOON: Duration = Duration::from_secs(60);
 
 fn begin(model: Target, name: &str) -> (Optimization<'static>, PathBuf) {
+    begin_with(model, name, settings())
+}
+
+pub fn begin_with(
+    model: Target,
+    name: &str,
+    settings: Settings,
+) -> (Optimization<'static>, PathBuf) {
     let folder = base(name);
-    let run = start(model, &folder);
+    let run = {
+        let _only = only_start();
+        let finished = folder.join("rules");
+        Optimization::start(model, &folder, (RUN, NAME), &finished, settings, options()).unwrap()
+    };
     run.lead_with(LEADING);
     run.budget_is(37, true);
     run.begin("o", None).unwrap();
     (run, folder)
 }
 
-fn wanted(name: &str, list: &[&str]) -> Value {
+pub fn wanted(name: &str, list: &[&str]) -> Value {
     json!({ "name": name, "description": format!("the plan of {name}"), "list": list })
 }
 
 /// What the runner does for an area.
-fn place(run: &Optimization, group: usize, area: &str, agent: &str) {
+pub fn place(run: &Optimization, group: usize, area: &str, agent: &str) {
     let event = RunnerEvent::Place {
         round: 0,
         group,
@@ -50,7 +64,7 @@ fn place(run: &Optimization, group: usize, area: &str, agent: &str) {
     run.begin(agent, Some(area)).unwrap();
 }
 
-fn end(run: &Optimization, group: usize) {
+pub fn end(run: &Optimization, group: usize) {
     let event = RunnerEvent::GroupEnded {
         round: 0,
         group,
@@ -60,7 +74,7 @@ fn end(run: &Optimization, group: usize) {
 }
 
 /// The areas `sums` with the agent `a`, and `shifts` with `b`.
-fn two_agents(run: &Optimization) {
+pub fn two_agents(run: &Optimization) {
     for (group, name, list, agent) in [
         (0, "sums", ["(add _ _)", "(sub _ _)"], "a"),
         (1, "shifts", ["(shl _ _)", "(shl _ #_)"], "b"),
@@ -70,7 +84,7 @@ fn two_agents(run: &Optimization) {
     }
 }
 
-fn wait(run: &Optimization) -> Value {
+pub fn wait(run: &Optimization) -> Value {
     call(run, "o", "wait_for_news", json!({})).unwrap()
 }
 

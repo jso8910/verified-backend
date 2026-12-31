@@ -1,4 +1,4 @@
-A prover shows that each rule is right for all inputs. If it finds no answer in time, the `problem` of the rule in the answer to `submit_rule` is `unknown`, and not `wrong`. Then nothing is known about your rule. You can give it steps, in the argument `proofs` of `submit_rule`. The rules stay in `rules`. `check` takes no steps.
+A prover shows that each rule is right for all inputs. If it finds no answer in time, the `problem` of the rule in {{the answer}} is `unknown`, and not `wrong`. Then nothing is known about your rule. You can give it steps, in the argument `proofs` of {{the tool}}. The rules stay in `rules`. `check` takes no steps.
 
 Each step is proved too, so a wrong one does no harm: the answer names it. Steps never change what must be proved, and a rule that is wrong stays wrong.
 
@@ -38,7 +38,7 @@ The prover adds them by itself for the divisions and remainders in your rule. Na
 
 {{built-in facts}}
 
-With `facts`, `work_list` shows them again, and the facts that were proved for your submissions and for earlier attempts at entries that you took over. A fact counts only in its own block, so copy it if another rule needs it.
+With `facts`, `work_list` shows them again, and {{the facts}}. A fact counts only in its own block, so copy it if another rule needs it.
 
 ## If the problem is `unknown`
 
@@ -56,7 +56,7 @@ Often slow are:
 - signed division in one piece: split it by the signs of both numbers
 - multiplication or division mixed with bit operations in one step
 
-If several different attempts fail, choose another rule, or give the entry up and say what you tried. An unproved rule is never used, so a slower rule that is proved is worth more.
+If several different attempts fail, choose another rule, or {{giving up}}. An unproved rule is never used, so a slower rule that is proved is worth more.
 
 ## Examples of steps
 

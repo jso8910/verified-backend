@@ -10,7 +10,8 @@ use std::{
 use harness::log::{Contradiction, Log, Optimizes};
 
 use super::{
-    accepting::{FASTER, accept, measured, together},
+    accepting::{FASTER, accept, measured, measured_in_steps, together},
+    in_steps::{TRUE, facts, steps},
     measuring::Test,
     *,
 };
@@ -71,7 +72,8 @@ fn submitted(folder: &Path, name: &str) -> u64 {
 fn starts_with_what_a_stopped_one_accepted() {
     let test = Test::new("from");
     let run = test.start();
-    measured(&run, "a", DOUBLE, json!([]));
+    let proofs = steps("double", TRUE);
+    measured_in_steps(&run, "a", DOUBLE, json!([]), Some(&proofs));
     accept(&run, "a", 1).unwrap();
     // Measured, and never accepted.
     measured(&run, "b", SUB_ADD, json!([]));
@@ -97,6 +99,7 @@ fn starts_with_what_a_stopped_one_accepted() {
     // It is a start of its own: the agents of the first one are not there.
     next.begin("a", Some("all")).unwrap();
     note(&next, "a", "idea", "text");
+    assert_eq!(facts(&next, "a"), [], "facts of another optimization");
     together(&test, "double+add_sub", FASTER.0, FASTER.1);
     measured(&next, "a", ADD_SUB, json!([]));
     let answer = accept(&next, "a", 1).unwrap();
@@ -106,7 +109,15 @@ fn starts_with_what_a_stopped_one_accepted() {
     let third = first_line(&test.folder, "third");
     assert_eq!(source(&third, "double"), double);
     assert_eq!(old.steps.len(), 1);
-    assert_eq!((&new.steps, &third.steps), (&old.steps, &old.steps));
+    // Together with those of the rule that the first one accepted.
+    assert_eq!(new.steps.len(), 2);
+    assert!(new.steps["double"].contains("fact secret"));
+    assert!(
+        old.steps
+            .iter()
+            .all(|(rule, steps)| new.steps[rule] == *steps)
+    );
+    assert_eq!(third.steps, new.steps);
     let add_sub = (Some("next".to_owned()), submitted(&test.folder, "next"));
     assert_eq!(source(&third, "add_sub"), add_sub);
 

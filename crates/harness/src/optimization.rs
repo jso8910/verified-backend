@@ -21,7 +21,7 @@ use std::{
 
 use model::TargetModel;
 use proofs::Origin;
-use rules::{Rule, RuleSet, outline::Outline, work_list::WorkList};
+use rules::{Rule, RuleSet, outline::Outline, steps, work_list::WorkList};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -30,6 +30,9 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
+    in_steps::{
+        AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
+    },
     log::{
         self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Limit,
         Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
@@ -42,16 +45,16 @@ use crate::{
     },
     review::{endless, missing, objections, review},
     shared::{
-        AllSteps, COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in,
-        current, files_of, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in,
-        reason_of, shown_length, store,
+        COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
+        files_of, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
+        shown_length, store,
     },
     texts::{answer as text, fill},
     tools::{
         self, AcceptArguments, Accepted, AllNotes, Answer, AskAbout, AskOrchestratorArguments,
         Call, Done, ListAllRulesArguments, ListAreasArguments, ListRulesArguments, ListedAreas,
         ListedNotes, ListedRule, ListedRules, ListedSubmissions, Note, NoteOf, PatternIsIn,
-        ReadAllNotesArguments, ReadNotesArguments, RuleCost, RuleId, SlowerProgram,
+        ProvedFact, ReadAllNotesArguments, ReadNotesArguments, RuleCost, RuleId, SlowerProgram,
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
@@ -219,6 +222,12 @@ struct Submission {
     idea: String,
     text: String,
     new: Vec<(String, Rule)>,
+    /// The steps for these rules, as the agent wrote them.
+    proofs: Option<String>,
+    /// The same, read. Every proof of the rules must use them.
+    blocks: Vec<steps::Proof>,
+    /// The facts in them that any program has proved.
+    facts: Vec<ProvedFact>,
     replaced: Vec<Version>,
     /// The same rules.
     old: Vec<Rule>,
@@ -1027,25 +1036,27 @@ fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
     for line in lines {
         let wrong = |line: u64, error: &str| format!("line {} of the log: {error}", line + 1);
         let explain = |error: &str| wrong(line.number, error);
-        let read = |line: u64, text: &str| match RuleSet::split(model, text) {
-            Ok(_) => Ok(()),
-            Err(error) => Err(wrong(line, &String::from(error))),
+        let read = |line: u64, text: &str| {
+            RuleSet::split(model, text).map_err(|error| wrong(line, &String::from(error)))
         };
         match &line.event {
             Event::Called {
                 call: Call::SubmitChange(arguments),
                 ..
             } => {
-                calls.insert(line.number, &arguments.rules);
+                calls.insert(line.number, arguments);
             }
             Event::Optimization(Happened::Submitted { call, replaced, .. }) => {
-                let rules = calls.get(call);
-                let rules = rules.ok_or_else(|| explain("it submits nothing"))?;
-                // The rules are in the line of the call.
-                read(*call, rules)?;
-                replaced
-                    .iter()
-                    .try_for_each(|old| read(line.number, &old.text))?;
+                let submitted = calls.get(call);
+                let submitted = submitted.ok_or_else(|| explain("it submits nothing"))?;
+                // The rules and their steps are in the line of the call.
+                let rules = read(*call, &submitted.rules)?;
+                submitted
+                    .blocks(model, &rules)
+                    .map_err(|error| wrong(*call, &format!("`proofs`: {error}")))?;
+                for old in replaced {
+                    read(line.number, &old.text)?;
+                }
             }
             Event::Optimization(happened) if leading::follow_areas(&mut areas, happened) => {
                 Areas::new(model, true, areas.clone()).map_err(|error| explain(&error))?;
@@ -1638,7 +1649,7 @@ impl<'m> Optimization<'m> {
             }
             // It is in the log. The number of its line would show how much others do.
             (_, Call::Report(_)) if !is_reporter => Answer::Done(Done { is_done: true }),
-            (true, Call::Overview(arguments)) => self.overview(is_reporter, &arguments)?,
+            (true, Call::Overview(arguments)) => self.overview(agent, is_reporter, &arguments)?,
             (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
                 self.list_rules(None, pattern.as_deref())?
             }
@@ -1688,6 +1699,16 @@ impl<'m> Optimization<'m> {
         agent: &str,
         arguments: &SubmissionsArguments,
     ) -> Result<Answer, String> {
+        if arguments.facts {
+            let state = self.working(agent)?;
+            let submissions = state.own.submissions.values().rev();
+            let seen = submissions.filter(|submission| submission.shows_steps_to(agent));
+            let seen = seen.flat_map(|submission| &submission.facts);
+            return Ok(Answer::Facts(fact_list(
+                seen,
+                self.settings.shown_characters,
+            )));
+        }
         let most = if arguments.wait { WAIT } else { Duration::ZERO };
         let Some(number) = arguments.submission else {
             self.wait_for(most, || {
@@ -1718,10 +1739,15 @@ impl<'m> Optimization<'m> {
         })?;
         let mut state = self.working(agent)?;
         self.note_shown(&mut state, line, call)?;
-        Ok(self.whole_submission(&state, call))
+        Ok(self.whole_submission(&state, agent, call))
     }
 
-    fn whole_submission(&self, state: &State<'m, Improvement<'m>>, call: u64) -> Answer {
+    fn whole_submission(
+        &self,
+        state: &State<'m, Improvement<'m>>,
+        reader: &str,
+        call: u64,
+    ) -> Answer {
         let submission = &state.own.submissions[&call];
         let replaced = submission.replaced.iter().zip(&submission.old);
         let replaces = replaced.map(|(old, rule)| tools::CurrentRule {
@@ -1732,19 +1758,23 @@ impl<'m> Optimization<'m> {
             text: without_comments(self.model, rule),
         });
         Answer::WholeSubmission(Box::new(WholeSubmission {
-            details: self.details_in(state, call),
+            details: self.details_in(state, reader, call),
             rules: submission.text.clone(),
+            proofs: match submission.shows_steps_to(reader) {
+                true => submission.proofs.clone(),
+                false => (!submission.blocks.is_empty()).then(|| HIDDEN_STEPS.into()),
+            },
             replaces: replaces.collect(),
             note: submission.note.clone(),
         }))
     }
 
-    /// What the answer to the call `line` says about a submission.
-    fn details(&self, line: u64, call: u64) -> Result<SubmissionDetails, String> {
+    /// What the answer to the call `line` of this agent says about a submission.
+    fn details(&self, line: u64, agent: &str, call: u64) -> Result<SubmissionDetails, String> {
         let mut state = self.state()?;
         // Only what the answer shows, so in the same step.
         self.note_shown(&mut state, line, call)?;
-        Ok(self.details_in(&state, call))
+        Ok(self.details_in(&state, agent, call))
     }
 
     /// Before the author of a submission gets an answer with its result. The orchestrator can
@@ -1766,7 +1796,13 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    fn details_in(&self, state: &State<'m, Improvement<'m>>, call: u64) -> SubmissionDetails {
+    /// What `reader` may see of it. This is the only place that shows the results of the proofs.
+    fn details_in(
+        &self,
+        state: &State<'m, Improvement<'m>>,
+        reader: &str,
+        call: u64,
+    ) -> SubmissionDetails {
         let submission = &state.own.submissions[&call];
         let costs = submission.new.iter().filter_map(|(_, rule)| {
             Some(RuleCost {
@@ -1774,13 +1810,17 @@ impl<'m> Optimization<'m> {
                 cost: self.catalog.costs.of_rule(rule)?,
             })
         });
-        let (refused, results) = match &submission.state {
+        let (refused, mut results) = match &submission.state {
             Progress::Refused { why, rules, .. } => (why.clone(), rules.clone()),
             Progress::Proved { rules } if !state.own.is_proved_before(call) => {
                 (vec![], rules.clone())
             }
             _ => (vec![], Value::Array(vec![])),
         };
+        if !submission.shows_steps_to(reader) {
+            let in_steps = submission.blocks.iter().map(|block| &*block.rule);
+            hide_steps(&mut results, &in_steps.collect());
+        }
         // Like the proof, it only counts after this program has proved the rules.
         let result = submission.measured.as_ref();
         let result = result.filter(|_| !state.own.is_proved_before(call));
@@ -2033,7 +2073,7 @@ impl<'m> Optimization<'m> {
             notes.refused.insert(Reason::ProofError);
         })?;
         drop(working);
-        let details = self.details(call, call)?;
+        let details = self.details(call, agent, call)?;
         self.reach(Step::Described);
         Ok(Answer::Submission(Box::new(details)))
     }
@@ -2057,6 +2097,9 @@ impl<'m> Optimization<'m> {
         if new.is_empty() && arguments.replaces.is_empty() {
             return Err(vec![(Reason::Format, text("nothing submitted").into())]);
         }
+        // The submission gets them from the log, with [`SubmitChangeArguments::blocks`].
+        self.read_steps(arguments.proofs(), &new, notes)
+            .map_err(|why| vec![why])?;
         let mut state = self
             .working(agent)
             .map_err(|why| vec![(Reason::Ended, why)])?;
@@ -2622,7 +2665,7 @@ impl<'m> Optimization<'m> {
                 if !problems.is_empty() {
                     return Ok(self.not_proved(new, "wrong", problems, questions));
                 }
-                match self.mark_all(new, &AllSteps::new(), questions)? {
+                match self.mark_all(new, &self.steps_of(submission), questions)? {
                     Ok(rules) => marked.insert(rules),
                     Err(problems) => {
                         return Ok(self.not_proved(new, "stack pointer", problems, questions));
@@ -2666,6 +2709,11 @@ impl<'m> Optimization<'m> {
         })
     }
 
+    /// What each question to the prover about the rules of this submission has to use.
+    fn steps_of(&self, submission: &Submission) -> AllSteps {
+        with_settings(&submission.blocks, self.settings.in_steps())
+    }
+
     /// The refusal because of these answers about rules, which are the last ones in
     /// `questions`.
     fn not_proved(
@@ -2689,7 +2737,7 @@ impl<'m> Optimization<'m> {
     fn shown_results(
         &self,
         new: &[(String, Rule)],
-        proofs: &[crate::log::Proof],
+        proofs: &[log::Proof],
         results: &[Result<ProvedRule<'m>, NotProved>],
     ) -> Value {
         let results = self.results_of(new, proofs, results);
@@ -2716,7 +2764,7 @@ impl<'m> Optimization<'m> {
                 let rules = proofs.shown.clone();
                 (Progress::Proved { rules }, Some(proofs))
             }
-            None => match self.mark_all(new, &AllSteps::new(), questions)? {
+            None => match self.mark_all(new, &self.steps_of(&submission), questions)? {
                 Err(problems) => (
                     self.not_proved(new, "stack pointer", problems, questions),
                     None,
@@ -3564,6 +3612,8 @@ impl<'m> Work<'m> {
                     let rules = RuleSet::split(model, text).map_err(String::from);
                     rules.expect("they were read before, also when an optimization continues")
                 };
+                let new = read(&arguments.rules);
+                let blocks = arguments.blocks(model, &new);
                 let old = replaced.iter().flat_map(|old| read(&old.text));
                 let submission = Submission {
                     agent: agent.clone(),
@@ -3571,7 +3621,10 @@ impl<'m> Work<'m> {
                     area: by.area.clone().unwrap_or_default(),
                     idea: idea.expect("two texts can always be written"),
                     text: arguments.rules.clone(),
-                    new: read(&arguments.rules),
+                    proofs: arguments.proofs.clone(),
+                    blocks: blocks.expect("they were read before, like the rules"),
+                    facts: vec![],
+                    new,
                     replaced: replaced.clone(),
                     old: old.map(|(_, rule)| rule).collect(),
                     note: note.clone(),
@@ -3589,8 +3642,15 @@ impl<'m> Work<'m> {
                 };
                 self.submissions.insert(*call, submission);
             }
-            Happened::Moved { submission, to, .. } => {
-                self.moved(model, line, *submission, to);
+            Happened::Moved {
+                submission: call,
+                to,
+                questions,
+            } => {
+                if let Some(submission) = self.submissions.get_mut(call) {
+                    submission.add_facts(model, &questions.proofs);
+                }
+                self.moved(model, line, *call, to);
                 // Now, because an answer can come before a thread looks for work again.
                 self.leave_queue();
             }
@@ -3891,7 +3951,40 @@ impl Telling {
     }
 }
 
+impl SubmitChangeArguments {
+    fn proofs(&self) -> &str {
+        self.proofs.as_deref().unwrap_or_default()
+    }
+
+    /// The steps for these rules, which are its own. Without the limits, which may have changed
+    /// since the submission got its number.
+    fn blocks(
+        &self,
+        model: &TargetModel,
+        rules: &[(String, Rule)],
+    ) -> Result<Vec<steps::Proof>, String> {
+        blocks(model, self.proofs(), rules)?.collect()
+    }
+}
+
 impl Submission {
+    /// Whether this agent may see its steps, what the answers say about them, and its facts:
+    /// only the author, and whoever has the submission from it ("Facts and the proof helper" in
+    /// docs/decisions.md). Only this decides it.
+    fn shows_steps_to(&self, reader: &str) -> bool {
+        self.agent == reader
+    }
+
+    /// Remembers which facts these proofs have shown. What is proved again after a restart may
+    /// have no answer in time, but its facts stay proved.
+    fn add_facts(&mut self, model: &TargetModel, proofs: &[log::Proof]) {
+        for fact in proved_facts(model, &self.blocks, proofs) {
+            if !self.facts.contains(&fact) {
+                self.facts.push(fact);
+            }
+        }
+    }
+
     /// It goes on with an agent of a later round, which has not seen its result yet.
     fn hand_over(&mut self, agent: &str, area: &str, number: u64) {
         let before = mem::replace(&mut self.agent, agent.into());
@@ -4074,7 +4167,16 @@ mod tests {
     }
 
     fn start_in(folder: &Path, name: &str, rules: Vec<StartRule>) -> Optimization<'static> {
-        let model = model("toymin");
+        start_on(model("toymin"), folder, name, rules, Settings::new(LIMIT))
+    }
+
+    fn start_on(
+        model: &'static TargetModel<'static>,
+        folder: &Path,
+        name: &str,
+        rules: Vec<StartRule>,
+        settings: Settings,
+    ) -> Optimization<'static> {
         let options = Options {
             versions: BTreeMap::new(),
             has_areas: true,
@@ -4086,7 +4188,7 @@ mod tests {
         };
         let first = Event::Optimizes(Box::new(Optimizes {
             from: None,
-            isa: "toymin".into(),
+            isa: model.machine.name.clone(),
             run: "run".into(),
             proof_seconds: 0.0,
             question_seconds: 0.0,
@@ -4101,7 +4203,6 @@ mod tests {
             not_checked: vec![],
             questions: Questions::default(),
         }));
-        let settings = Settings::new(LIMIT);
         let line = Line {
             number: 0,
             milliseconds: 0,
@@ -4177,6 +4278,53 @@ mod tests {
         run.decide(question.question, true, "").unwrap();
         while run.work().unwrap() {}
         assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// Without any time, the answer about the stack pointer names the fact. So both times that
+    /// the question is asked, before and during the proof, it gets the steps, and only their
+    /// author hears about them.
+    #[test]
+    fn the_questions_about_the_stack_pointer_use_the_steps() {
+        let settings = Settings {
+            stack_pointer_limit: Duration::ZERO,
+            ..Settings::new(LIMIT)
+        };
+        // Here, the result of a rule with several instructions can be in `sp`.
+        let machine = Box::leak(Box::new(isa_arm::machine()));
+        let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
+        let model = Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
+        let folder = folder("optimization-sp-steps");
+        let run = start_on(model, &folder, "optimization-sp-steps", vec![], settings);
+        run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
+        let rule = "select same\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
+                    MOV_I rd=$zero imm=0\n  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq";
+        let proofs = "proof same\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
+        let arguments = json!({ "rules": rule, "note": "idea", "proofs": proofs });
+        run.call_json("a", "submit_change", &arguments).unwrap();
+        while run.work().unwrap() {}
+        let shown = |agent: &str, tool: &str, arguments: Value| {
+            json!(run.call_json(agent, tool, &arguments).unwrap())
+        };
+        let mine = shown("a", "work_list", json!({ "submission": 1 }));
+        assert_eq!(mine["state"], "proved", "{mine}");
+        let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        let mut asked = 0;
+        for line in text.lines() {
+            let line: Line = serde_json::from_str(line).unwrap();
+            if let Event::Optimization(Happened::Moved { questions, .. }) = line.event {
+                for question in questions.stack_pointer {
+                    let open = question.solver.open.unwrap();
+                    assert!(open.contains("the fact `secret`"), "{open}");
+                    asked += 1;
+                }
+            }
+        }
+        assert_eq!(asked, 2);
+        let answer = mine["results"][0]["stack_pointer"].as_str().unwrap();
+        assert!(answer.contains("secret"), "{mine}");
+        let other = shown("o", "overview", json!({ "agent": "a", "submission": 1 }));
+        assert_eq!(other["results"][0]["stack_pointer"], HIDDEN_STEPS);
+        assert!(!other.to_string().contains("secret"), "{other}");
     }
 
     /// The orchestrator can allow more submissions at once than one agent may have in the

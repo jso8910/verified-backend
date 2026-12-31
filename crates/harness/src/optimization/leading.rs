@@ -452,6 +452,7 @@ impl<'m> Optimization<'m> {
 
     pub(super) fn overview(
         &self,
+        reader: &str,
         is_reporter: bool,
         arguments: &OverviewArguments,
     ) -> Result<Answer, String> {
@@ -464,7 +465,7 @@ impl<'m> Optimization<'m> {
             let values: [(&str, &dyn std::fmt::Display); 2] =
                 [("agent", &agent), ("number", number)];
             let (call, _) = found.ok_or_else(|| fill("no such submission", &values))?;
-            return Ok(self.whole_submission(&state, *call));
+            return Ok(self.whole_submission(&state, reader, *call));
         }
         let state = self.state()?;
         let own = &state.own;
