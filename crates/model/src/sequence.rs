@@ -12,14 +12,18 @@
 //! way to prove anything about sequences.
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    fmt, ptr, slice,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fmt,
+    ops::Range,
+    ptr,
+    rc::Rc,
+    slice,
     time::{Duration, Instant},
 };
 
 use isa_spec::{
     claim::{Answer, Claim, ClaimError, Defined, Definition, Example, Reason, Unknown},
-    evaluator::{EvalError, ReadState},
+    evaluator::{EvalError, ReadState, evaluate_with_endianness},
     instruction_semantics::{
         Effect, Expr, bool_const, concat, constant, equal, extract, read_memory, read_register,
         sub, unsigned_less_than,
@@ -32,7 +36,8 @@ use isa_spec::{
 use crate::{
     TargetModel, accesses,
     context::{
-        Context, all, any, both, conjuncts, constant_value, either, negate, number, same_number,
+        Context, all, any, both, conjuncts, constant_value, either, is_bool, negate, number,
+        same_number,
     },
     form::{
         Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
@@ -42,6 +47,7 @@ use crate::{
     products::{self, Shared},
     refuse_undescribed_effect,
     relocation::{Relocated, relocated},
+    unknown::{self, replace},
 };
 
 /// For showing that the factors of two products are equal. This takes milliseconds
@@ -147,7 +153,7 @@ impl<'a> Semantics<'a> {
         conclusion: &Expr,
         limit: Duration,
     ) -> Result<Verdict, String> {
-        let nothing_more = |_: &Claim| Ok(None);
+        let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
         self.prove_with(
             sequences,
             assumptions,
@@ -161,17 +167,17 @@ impl<'a> Semantics<'a> {
 
     /// Like [`Self::prove`], with help for the solver.
     ///
-    /// `otherwise` gets each question that is still open when the time is over. It
-    /// must answer exactly this question, or say `None`. So its time comes on top of
-    /// `limit`.
+    /// `otherwise` gets each question that is still open when the time is over, and the
+    /// uses that it may add to the assumptions. It must answer exactly this question, or
+    /// say `None`. So its time comes on top of `limit`.
     pub fn prove_with(
         &self,
         sequences: &[&Sequence],
         assumptions: &[Expr],
-        Help { facts, uses }: Help,
+        help: Help,
         conclusion: &Expr,
         limit: Duration,
-        otherwise: &dyn Fn(&Claim) -> Result<Option<Answer>, NoVerdict>,
+        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
     ) -> Result<Verdict, NoVerdict> {
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
@@ -179,16 +185,18 @@ impl<'a> Semantics<'a> {
             return Err("a sequence of another target cannot be in this claim".into());
         }
         let given = || sequences.iter().flat_map(|sequence| sequence.given());
+        let facts = help.facts;
         let known_before: Vec<_> = assumptions.iter().chain(facts).cloned().collect();
         self.needed(&known_before, given()).ok_or(
             "an assumption or a fact uses a value that an instruction calculates, or one of a \
              sequence that is not in the claim",
         )?;
         let defined = || sequences.iter().flat_map(|sequence| &sequence.definitions);
-        self.needed(uses, defined())
+        let steps = Steps::new(help);
+        self.needed(&steps.exprs(), defined())
             .ok_or("a used fact has a value of a sequence that is not in the claim")?;
-        let is_before = |used: &&Expr| self.needed(slice::from_ref(used), given()).is_some();
-        let uses_before: Vec<_> = uses.iter().filter(is_before).cloned().collect();
+        let is_before = |expr: &Expr| self.needed(slice::from_ref(expr), given()).is_some();
+        let steps_before = steps.before(is_before);
         let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
             let all = sequence.requirements.iter();
             all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
@@ -206,6 +214,12 @@ impl<'a> Semantics<'a> {
         // that it is about what was possible up to its instruction.
         let possible = sequences.iter().map(|sequence| sequence.possible.clone());
         let possible: Vec<_> = assumptions.iter().cloned().chain(possible).collect();
+        if let Some(cases) = help.cases
+            && !(cases.assumptions == assumptions
+                && cases.possible.iter().all(|part| possible.contains(part)))
+        {
+            return Err("the cases are shown to cover another claim".into());
+        }
         let needed = |parts: &[&Expr]| {
             let used: Vec<_> = possible
                 .iter()
@@ -221,6 +235,14 @@ impl<'a> Semantics<'a> {
         // The parts ask the same again and again. A name means the same in all of them, and
         // no two have the same new names for products.
         let asked: RefCell<HashMap<Vec<Expr>, HashMap<Expr, bool>>> = RefCell::default();
+        // For each list of assumptions, states in which these are true and two values were
+        // different. They answer most questions about two values that are not equal.
+        let examples: RefCell<HashMap<Vec<Expr>, Vec<Example>>> = RefCell::default();
+        let left = || {
+            deadline.map_or(limit, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            })
+        };
         for (requirement, part) in parts {
             let mut definitions = needed(&[part])?;
             // Without products, the facts say nothing about the claim.
@@ -232,14 +254,9 @@ impl<'a> Semantics<'a> {
             if !facts.is_empty() {
                 definitions = needed(&Vec::from_iter([part].into_iter().chain(facts)))?;
             }
-            let (assumptions, uses) = match requirement {
-                Some(_) => (assumptions, &uses_before[..]),
-                None => (&possible[..], uses),
-            };
-            let left = || {
-                deadline.map_or(limit, |deadline| {
-                    deadline.saturating_duration_since(Instant::now())
-                })
+            let (assumptions, steps) = match requirement {
+                Some(_) => (assumptions, &steps_before),
+                None => (&possible[..], &steps),
             };
             let ask =
                 |definitions: &[Definition], assumptions: &[Expr], conclusion: &Expr, limit| {
@@ -256,35 +273,69 @@ impl<'a> Semantics<'a> {
             let check = |definitions: &[Definition], conclusion: &Expr, limit| {
                 ask(definitions, assumptions, conclusion, limit)
             };
+            // Whether two values are equal wherever these assumptions are true.
+            let remember =
+                |assumptions: &[Expr],
+                 are_equal: &Expr,
+                 ask: &dyn Fn() -> Result<Answer, NoVerdict>| {
+                    let known = asked.borrow().get(assumptions).and_then(|asked| {
+                        let answer: Option<&bool> = asked.get(are_equal);
+                        answer.copied()
+                    });
+                    if let Some(answer) = known {
+                        return answer;
+                    }
+                    let is_true = decided(&ask());
+                    if let Some(is_true) = is_true {
+                        let mut asked = asked.borrow_mut();
+                        let asked = asked.entry(assumptions.to_vec()).or_default();
+                        asked.insert(are_equal.clone(), is_true);
+                    }
+                    is_true == Some(true)
+                };
             // Fewer assumptions than there are only leave more factors different.
-            let share = |definitions: &[Definition], facts: &[Expr], assumptions: &[Expr]| {
+            //
+            // `with_products` are more assumptions, for a question with steps. Each counts as
+            // soon as everything in it has its new form. Then the products have any value
+            // here too. In every state of the claim, all of this is true for the real ones.
+            //
+            // `left` says how much time there still is, here and in `prepare`.
+            let share = |definitions: &[Definition],
+                         facts: &[Expr],
+                         assumptions: &[Expr],
+                         with_products: Option<&[Expr]>,
+                         left: &dyn Fn() -> Duration| {
                 let are_equal = |done: &[Definition], conditions: &[Expr], a: &Expr, b: &Expr| {
+                    // Even a question without time costs some, and there can be thousands.
+                    let limit = left().min(FACTORS);
+                    if limit.is_zero() {
+                        return false;
+                    }
                     // A fact has the names of products themselves, and the claim can
                     // hide them in definitions. So comparing the two needs both. For
                     // other claims, a name of a product says nothing here. That shows
                     // more than needed.
                     let done = if facts.is_empty() { &[] } else { done };
+                    let is_ready = |assumption: &&Expr| {
+                        let assumption = slice::from_ref(*assumption);
+                        !products::are_in(assumption, &[])
+                            && self.needed(assumption, done).is_some()
+                    };
+                    let ready = with_products.iter().copied().flatten().filter(is_ready);
+                    let assumptions: Vec<_> = assumptions.iter().chain(ready).cloned().collect();
+                    let is_general = with_products.is_some();
+                    let is_kept = |done: &&Definition| {
+                        !is_general || !products::are_in(&[], slice::from_ref(*done))
+                    };
                     // The assumptions can need any definition.
                     let is_open = |open: &&Definition| done.iter().all(|d| d.name != open.name);
                     let open = definitions.iter().filter(is_open);
-                    let definitions: Vec<_> = done.iter().chain(open).cloned().collect();
+                    let done = done.iter().filter(is_kept);
+                    let definitions: Vec<_> = done.chain(open).cloned().collect();
                     let applies = all(conditions.iter().cloned());
                     let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
-                    let known = asked
-                        .borrow()
-                        .get(assumptions)
-                        .and_then(|asked| asked.get(&are_equal).copied());
-                    if let Some(answer) = known {
-                        return answer;
-                    }
-                    let answer = ask(&definitions, assumptions, &are_equal, left().min(FACTORS));
-                    let is_true = answer == Ok(Answer::AlwaysTrue);
-                    if is_true || matches!(answer, Ok(Answer::Counterexample(_))) {
-                        let mut asked = asked.borrow_mut();
-                        let asked = asked.entry(assumptions.to_vec()).or_default();
-                        asked.insert(are_equal, is_true);
-                    }
-                    is_true
+                    let ask = || ask(&definitions, &assumptions, &are_equal, limit);
+                    remember(&assumptions, &are_equal, &ask)
                 };
                 let new_name = || self.context.new_name();
                 Shared::new(definitions, part, facts, new_name, are_equal)
@@ -292,40 +343,229 @@ impl<'a> Semantics<'a> {
             // Whether the assumptions can be true must not depend on products that nothing
             // is known about.
             let is_general = !products::are_in(assumptions, &needed(&[])?);
-            // Only shows that the claim is true, for any products. As the names stand for the
-            // same products in the uses and in all assumptions, what is shown is true for the
-            // real ones.
-            let is_true_with_uses = |limit| -> Result<bool, NoVerdict> {
-                if uses.is_empty() {
-                    return Ok(false);
-                }
+            // The same question for one of the cases, with all steps that help there. Each
+            // part of it is true for the real products and unknown values if it is true in
+            // the claim itself, because the names only stand where these values were.
+            let prepare = |case: &Case,
+                           left: &dyn Fn() -> Duration|
+             -> Result<Prepared, NoVerdict> {
                 let has_products = |assumption: &Expr| {
                     let assumption = slice::from_ref(assumption);
                     let needed = self.needed(assumption, defined());
                     needed.is_none_or(|needed| products::are_in(assumption, &needed))
                 };
+                let condition = slice::from_ref(&case.condition);
+                let condition = condition.iter().filter(|_| !steps.cases.is_empty());
+                let assumptions: Vec<_> = assumptions.iter().chain(condition).cloned().collect();
                 let (others, simple): (Vec<_>, Vec<_>) = self
-                    .split(assumptions, defined())
+                    .split(&assumptions, defined())
                     .into_iter()
                     .partition(has_products);
-                let known = [facts, uses, &others].concat();
-                let definitions = needed(&Vec::from_iter([part].into_iter().chain(&known)))?;
-                let (definitions, known, conclusion) = match share(&definitions, &known, &simple) {
-                    Some(shared) => (shared.without_products(), shared.facts, shared.conclusion),
-                    None => (definitions, known, part.clone()),
+                let uses = [&steps.uses[..], &case.uses].concat();
+                let unknown = [&steps.unknown[..], &case.unknown].concat();
+                // About an unknown value, only the uses say something.
+                let facts = if unknown.is_empty() { facts } else { &[] };
+                let known = [facts, &uses, &others, &unknown].concat();
+                let all_parts = [part].into_iter().chain(&known).chain(&simple);
+                let definitions = needed(&Vec::from_iter(all_parts))?;
+                let (definitions, general, known, conclusion) =
+                    match share(&definitions, &known, &simple, Some(&others), left) {
+                        Some(shared) => {
+                            let general = shared.without_products();
+                            (shared.definitions, general, shared.facts, shared.conclusion)
+                        }
+                        None => (definitions.clone(), definitions, known, part.clone()),
+                    };
+                let (known, unknown) = known.split_at(known.len() - unknown.len());
+                let mut prepared = Prepared {
+                    definitions,
+                    general,
+                    known: [&simple, known].concat(),
+                    facts: simple.len()..simple.len() + facts.len(),
+                    uses: uses.len(),
+                    conclusion,
+                    is_case: !steps.cases.is_empty(),
+                    has_unknown: !unknown.is_empty(),
                 };
-                let known = [simple, known].concat();
-                Ok(ask(&definitions, &known, &conclusion, limit)? == Answer::AlwaysTrue)
+                if unknown.is_empty() {
+                    return Ok(prepared);
+                }
+                let order = self.model.machine.data_endianness;
+                // Without the uses, which nobody needs for this.
+                let assumed = [&simple, &known[facts.len() + uses.len()..]].concat();
+                let general = &prepared.general;
+                let names = general.iter().map(|d| (d.name, &d.value));
+                let names: HashMap<_, _> = names.collect();
+                let is_shown = |conditions: &[Expr], a: &Expr, b: &Expr| {
+                    let limit = left().min(FACTORS);
+                    if limit.is_zero() {
+                        return false;
+                    }
+                    let applies = all(conditions.iter().cloned());
+                    let are_equal = either(negate(applies), equal(a.clone(), b.clone()));
+                    let is_different = |example: &Example| {
+                        evaluate_with_endianness(&are_equal, example, order)
+                            == Ok(BitWord::bool(false))
+                    };
+                    let known = examples.borrow();
+                    if known
+                        .get(&assumed)
+                        .is_some_and(|known| known.iter().any(is_different))
+                    {
+                        return false;
+                    }
+                    drop(known);
+                    remember(&assumed, &are_equal, &|| {
+                        let answer = ask(general, &assumed, &are_equal, limit);
+                        if let Ok(Answer::Counterexample(example)) = &answer {
+                            // With the values of all names, for the next questions.
+                            let mut all = example.clone();
+                            if let Ok(defined) = Defined::new(example, general, order) {
+                                let values = names.keys();
+                                let values = values
+                                    .filter_map(|n| Some((*n, defined.read_register(*n).ok()?)));
+                                all.registers.extend(values);
+                            }
+                            let mut examples = examples.borrow_mut();
+                            examples.entry(assumed.clone()).or_default().push(all);
+                        }
+                        answer
+                    })
+                };
+                let with_products = prepared.definitions.iter();
+                let with_products: HashMap<_, _> =
+                    with_products.map(|d| (d.name, &d.value)).collect();
+                let product = |last_name: &Expr| value_of(last_name, &with_products);
+                let are_equal = |conditions: &[Expr], a: &Expr, b: &Expr| {
+                    // Most values only have several names.
+                    let [whole_a, whole_b] = [a, b];
+                    let [a, b] = [a, b].map(|expr| last_name(expr, &names));
+                    if a == b {
+                        return true;
+                    }
+                    // Nothing is known about a product here, but its operands are. In an arm,
+                    // they can be equal without having the same name.
+                    let operands = |a: &Expr, b: &Expr| is_shown(conditions, a, b);
+                    match (product(a), product(b)) {
+                        (Some(a), Some(b)) if products::have_equal_operands(a, b, operands) => true,
+                        // The same question with the last names can take Z3 twice as long.
+                        _ => is_shown(conditions, whole_a, whole_b),
+                    }
+                };
+                let names = unknown.iter().map(|value| {
+                    let width = value.expr_width();
+                    let width = width.ok_or("an unknown value has no width")?;
+                    Ok(unknown::Unknown {
+                        value: value.clone(),
+                        name: Definition::read(self.context.new_name(), width),
+                    })
+                });
+                let names: Vec<_> = names.collect::<Result<_, NoVerdict>>()?;
+                let mut exprs = prepared.known.clone();
+                exprs.push(prepared.conclusion.clone());
+                let (definitions, mut exprs) =
+                    replace(&prepared.definitions, &exprs, &names, are_equal);
+                let conclusion = exprs.pop().expect("the conclusion is the last one");
+                let kept: HashSet<_> = prepared.general.iter().map(|d| d.name).collect();
+                let general = definitions.iter().filter(|d| kept.contains(&d.name));
+                prepared.general = general.cloned().collect();
+                prepared.definitions = definitions;
+                prepared.known = exprs;
+                prepared.conclusion = conclusion;
+                Ok(prepared)
             };
-            // If an assumption has products, comparing factors takes long. So the uses come
+            // Whoever asks again gets the same names, also when there is no time any more.
+            let prepared: RefCell<Vec<Rc<Prepared>>> = RefCell::default();
+            // `is_shown` for all cases, or for the only one.
+            let in_each_case =
+                |left: &dyn Fn() -> Duration,
+                 is_shown: &dyn Fn(&Prepared) -> Result<bool, NoVerdict>| {
+                    let only = Case {
+                        condition: bool_const(true),
+                        uses: vec![],
+                        unknown: vec![],
+                    };
+                    let cases = match steps.cases.is_empty() {
+                        true => slice::from_ref(&only),
+                        false => &steps.cases[..],
+                    };
+                    for (index, case) in cases.iter().enumerate() {
+                        let known = prepared.borrow().get(index).cloned();
+                        let question = match known {
+                            Some(known) => known,
+                            None => {
+                                let new = Rc::new(prepare(case, left)?);
+                                prepared.borrow_mut().push(new.clone());
+                                new
+                            }
+                        };
+                        if !is_shown(&question)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                };
+            // Only shows that the claim is true. If it does not, that says nothing.
+            let is_true_with_steps = |limit: Duration| -> Result<bool, NoVerdict> {
+                if steps.is_empty() {
+                    return Ok(false);
+                }
+                let start = Instant::now();
+                let left = || limit.saturating_sub(start.elapsed());
+                in_each_case(&left, &|question| {
+                    let Prepared {
+                        general,
+                        definitions,
+                        known,
+                        conclusion,
+                        ..
+                    } = question;
+                    // For any products first.
+                    let has_second = general.len() < definitions.len()
+                        && (question.has_unknown || question.is_case);
+                    let first = if has_second { left() / 2 } else { left() };
+                    if question.is_shown(&ask(general, known, conclusion, first)?) {
+                        return Ok(true);
+                    }
+                    Ok(has_second
+                        && question.is_shown(&ask(definitions, known, conclusion, left())?))
+                })
+            };
+            // The same for the other solver. The rule itself has this question already if
+            // the uses are the only steps.
+            let is_true_otherwise = || -> Result<bool, NoVerdict> {
+                if steps.unknown.is_empty() && steps.cases.is_empty() {
+                    return Ok(false);
+                }
+                in_each_case(&left, &|question| {
+                    // With the real products, the facts say nothing new.
+                    let (before, rest) = question.known.split_at(question.facts.start);
+                    let (uses, after) = rest[question.facts.len()..].split_at(question.uses);
+                    let assumptions = [before, after].concat();
+                    let all_parts = assumptions.iter().chain([&question.conclusion]);
+                    let claim = Claim {
+                        definitions: &self.used(all_parts, &question.definitions),
+                        assumptions: &assumptions,
+                        conclusion: &question.conclusion,
+                        data_endianness: self.model.machine.data_endianness,
+                    };
+                    let optional = uses.iter().map(|used| Optional {
+                        definitions: self.used([used], &question.definitions),
+                        assumption: used.clone(),
+                    });
+                    let answer = otherwise(&claim, &Vec::from_iter(optional))?;
+                    Ok(answer.is_some_and(|answer| question.is_shown(&answer)))
+                })
+            };
+            // If an assumption has products, comparing factors takes long. So the steps come
             // before it.
-            let is_shown = has_products && !is_general && is_true_with_uses(left() / 2)?;
-            let shared = (!is_shown).then(|| share(&definitions, facts, assumptions));
+            let is_shown = has_products && !is_general && is_true_with_steps(left() / 2)?;
+            let shared = (!is_shown).then(|| share(&definitions, facts, assumptions, None, &left));
             let answer = match shared.flatten() {
                 _ if is_shown => Answer::AlwaysTrue,
-                None if uses.is_empty() => check(&definitions, part, left())?,
+                None if steps.is_empty() => check(&definitions, part, left())?,
                 None => match check(&definitions, part, left() / 2)? {
-                    Answer::Unknown(_) if is_true_with_uses(left())? => Answer::AlwaysTrue,
+                    Answer::Unknown(_) if is_true_with_steps(left())? => Answer::AlwaysTrue,
                     answer => answer,
                 },
                 Some(shared) => {
@@ -340,7 +580,7 @@ impl<'a> Semantics<'a> {
                     });
                     match general.transpose()? {
                         Some(Answer::AlwaysTrue) => Answer::AlwaysTrue,
-                        _ if is_general && is_true_with_uses(left() / 2)? => Answer::AlwaysTrue,
+                        _ if is_general && is_true_with_steps(left() / 2)? => Answer::AlwaysTrue,
                         _ => match check(&shared.definitions, conclusion, left())? {
                             // The products are only equal where the assumptions are
                             // true. So an example must come from the claim itself.
@@ -354,14 +594,25 @@ impl<'a> Semantics<'a> {
                 Answer::Unknown(
                     Unknown::Conclusion(Reason::TimeLimit(_))
                     | Unknown::Assumptions(Reason::TimeLimit(_)),
+                ) if is_true_otherwise()? => Answer::AlwaysTrue,
+                Answer::Unknown(
+                    Unknown::Conclusion(Reason::TimeLimit(_))
+                    | Unknown::Assumptions(Reason::TimeLimit(_)),
                 ) => {
                     let claim = Claim {
-                        definitions: &needed(&Vec::from_iter([part].into_iter().chain(uses)))?,
-                        assumptions: &[assumptions, uses].concat(),
+                        definitions: &needed(&[part])?,
+                        assumptions,
                         conclusion: part,
                         data_endianness: self.model.machine.data_endianness,
                     };
-                    otherwise(&claim)?.unwrap_or(answer)
+                    let optional = steps.uses.iter().map(|used| {
+                        Ok(Optional {
+                            definitions: needed(&[used])?,
+                            assumption: used.clone(),
+                        })
+                    });
+                    let optional: Vec<_> = optional.collect::<Result<_, NoVerdict>>()?;
+                    otherwise(&claim, &optional)?.unwrap_or(answer)
                 }
                 answer => answer,
             };
@@ -389,6 +640,63 @@ impl<'a> Semantics<'a> {
         Ok(Verdict::Proved)
     }
 
+    /// Shows that at least one of these cases holds wherever all assumptions do, so that a
+    /// proof can go through them one by one. An impossible case is allowed: it is not needed
+    /// to cover anything.
+    ///
+    /// This is a claim like that of [`Self::prove_with`], about the same sequences or fewer.
+    /// Every verdict but `Proved` means that there are no cases, and is the reason.
+    pub fn cover(
+        &self,
+        sequences: &[&Sequence],
+        assumptions: &[Expr],
+        help: Help,
+        cases: Vec<Case>,
+        limit: Duration,
+        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+    ) -> Result<Result<Cases, Verdict>, NoVerdict> {
+        if help.cases.is_some() {
+            return Err("cases cannot cover each other".into());
+        }
+        let one_holds = any(cases.iter().map(|case| case.condition.clone()));
+        let verdict =
+            self.prove_with(sequences, assumptions, help, &one_holds, limit, otherwise)?;
+        Ok(match verdict {
+            Verdict::Proved => {
+                let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+                let possible = possible.filter(|possible| !is_bool(possible, true));
+                Ok(Cases {
+                    cases,
+                    assumptions: assumptions.to_vec(),
+                    possible: possible.collect(),
+                })
+            }
+            verdict => Err(verdict),
+        })
+    }
+
+    /// The definitions that these expressions depend on, in their old order. A name that has
+    /// none stands for any value.
+    fn used<'e>(
+        &self,
+        exprs: impl IntoIterator<Item = &'e Expr>,
+        definitions: &[Definition],
+    ) -> Vec<Definition> {
+        let names = exprs
+            .into_iter()
+            .flat_map(|expr| self.context.names_in(expr));
+        let mut names: BTreeSet<_> = names.collect();
+        let mut used = vec![];
+        for definition in definitions.iter().rev() {
+            if names.contains(&definition.name.value) {
+                names.extend(self.context.names_in(&definition.value));
+                used.push(definition.clone());
+            }
+        }
+        used.reverse();
+        used
+    }
+
     /// The parts of conjunctions, also of those that only have a name here.
     fn split<'d>(
         &self,
@@ -402,14 +710,8 @@ impl<'a> Semantics<'a> {
             let mut found = vec![];
             conjuncts(&expr, &mut found);
             for part in found {
-                let value = match &part {
-                    Expr::ReadRegister { register, .. } => {
-                        constant_value(register).and_then(|name| known.get(&name))
-                    }
-                    _ => None,
-                };
-                match value {
-                    Some(value) => open.push((*value).clone()),
+                match value_of(&part, &known) {
+                    Some(value) => open.push(value.clone()),
                     None => parts.push(part),
                 }
             }
@@ -454,6 +756,128 @@ pub struct Help<'h> {
     /// With these, a contradiction between assumptions about products can go unnoticed,
     /// because the claim is shown without them. So ask for an example too.
     pub uses: &'h [Expr],
+    /// Values of the claim about which the solver knows nothing but the uses. They get a new
+    /// name wherever the solver shows that a part of the claim has this value. This only
+    /// serves to show a claim: if it fails, the claim is asked without that too.
+    pub unknown: &'h [Expr],
+    /// The claim is shown for each of them.
+    pub cases: Option<&'h Cases>,
+}
+
+/// What holds in one case, and what helps to show a claim there. Both `uses` and `unknown`
+/// come on top of those in [`Help`].
+#[derive(Clone, Debug)]
+pub struct Case {
+    pub condition: Expr,
+    pub uses: Vec<Expr>,
+    pub unknown: Vec<Expr>,
+}
+
+/// Cases of which at least one always holds. Only [`Semantics::cover`] gives them.
+#[derive(Debug)]
+pub struct Cases {
+    cases: Vec<Case>,
+    /// Where one of them holds. These two are for the claim that uses the cases to compare.
+    assumptions: Vec<Expr>,
+    /// The same for values that instructions calculate.
+    possible: Vec<Expr>,
+}
+
+/// The [help](Help) of an agent that one part of a claim can use.
+struct Steps {
+    uses: Vec<Expr>,
+    unknown: Vec<Expr>,
+    /// Empty if there is only one.
+    cases: Vec<Case>,
+    /// Whether the cases cover everything for every value that an instruction calculates.
+    /// Before the requirements hold, nothing else is known about these.
+    cover_before: bool,
+}
+
+impl Steps {
+    fn new(help: Help) -> Self {
+        Self {
+            uses: help.uses.to_vec(),
+            unknown: help.unknown.to_vec(),
+            cases: help.cases.map_or(vec![], |cases| cases.cases.clone()),
+            cover_before: help.cases.is_none_or(|cases| cases.possible.is_empty()),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.uses.is_empty() && self.unknown.is_empty() && self.cases.is_empty()
+    }
+
+    fn exprs(&self) -> Vec<Expr> {
+        let cases = self.cases.iter().flat_map(|case| {
+            let condition = [&case.condition].into_iter();
+            condition.chain(&case.uses).chain(&case.unknown)
+        });
+        let exprs = self.uses.iter().chain(&self.unknown).chain(cases);
+        exprs.cloned().collect()
+    }
+
+    /// Only what is about the state before the sequences. If one case is not, all are left
+    /// out, because the others do not cover everything.
+    fn before(&self, is_before: impl Fn(&Expr) -> bool) -> Self {
+        let only_before = |exprs: &[Expr]| -> Vec<Expr> {
+            let exprs = exprs.iter().filter(|expr| is_before(expr));
+            exprs.cloned().collect()
+        };
+        let mut conditions = self.cases.iter().map(|case| &case.condition);
+        let cases = match self.cover_before && conditions.all(&is_before) {
+            true => &self.cases[..],
+            false => &[],
+        };
+        let cases = cases.iter().map(|case| Case {
+            condition: case.condition.clone(),
+            uses: only_before(&case.uses),
+            unknown: only_before(&case.unknown),
+        });
+        Self {
+            uses: only_before(&self.uses),
+            unknown: only_before(&self.unknown),
+            cases: cases.collect(),
+            ..*self
+        }
+    }
+}
+
+/// A question in which products and unknown values have names.
+struct Prepared {
+    definitions: Vec<Definition>,
+    /// The same without those of products.
+    general: Vec<Definition>,
+    /// Everything that is assumed.
+    known: Vec<Expr>,
+    /// Where the facts are in `known`. The uses come right after them.
+    facts: Range<usize>,
+    /// How many uses there are.
+    uses: usize,
+    conclusion: Expr,
+    is_case: bool,
+    has_unknown: bool,
+}
+
+impl Prepared {
+    /// Whether this answer shows the claim. In an impossible case, there is nothing to show.
+    /// That is no reason to believe anything without cases, and [`Cases`] cover everything.
+    fn is_shown(&self, answer: &Answer) -> bool {
+        match answer {
+            Answer::AlwaysTrue => true,
+            Answer::Contradiction => self.is_case,
+            Answer::Counterexample(_) | Answer::Unknown(_) => false,
+        }
+    }
+}
+
+/// An assumption that is true in every state, so a claim means the same without it. Whoever
+/// cannot understand it may leave it out. Then only less can be proved.
+#[derive(Clone, Debug)]
+pub struct Optional {
+    /// Everything that it needs, also what the claim defines already.
+    pub definitions: Vec<Definition>,
+    pub assumption: Expr,
 }
 
 /// The answer of [`Semantics::prove`]. Only one of them is a proof.
@@ -462,8 +886,11 @@ pub struct Help<'h> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Whenever the assumptions are true, all requirements hold and the
-    /// conclusion is true. There is a state in which the assumptions are true, if
-    /// they do not read a hard-wired register [without a sequence](Semantics::prove).
+    /// conclusion is true.
+    ///
+    /// Without [help](Help::uses) of an agent, there is also a state in which the
+    /// assumptions are true, if they do not read a hard-wired register
+    /// [without a sequence](Semantics::prove). With such help, nothing says so.
     Proved,
     /// No state makes all assumptions true. This says nothing about the
     /// sequences.
@@ -1191,6 +1618,37 @@ fn check_widths<'r>(
     Ok(())
 }
 
+/// The value that a definition gives this name. `None` for anything else.
+fn value_of<'e>(expr: &Expr, definitions: &HashMap<BitWord, &'e Expr>) -> Option<&'e Expr> {
+    match expr {
+        Expr::ReadRegister { register, .. } => {
+            constant_value(register).and_then(|name| definitions.get(&name).copied())
+        }
+        _ => None,
+    }
+}
+
+/// The name that others only repeat. Anything but a name stays as it is.
+fn last_name<'e>(expr: &'e Expr, definitions: &HashMap<BitWord, &'e Expr>) -> &'e Expr {
+    let mut last = expr;
+    while let Some(value) = value_of(last, definitions)
+        && matches!(value, Expr::ReadRegister { .. })
+    {
+        last = value;
+    }
+    last
+}
+
+/// Whether a claim is true, if this answer decides it. Any other answer, such as one without
+/// enough time, says nothing, so nobody may remember it.
+fn decided(answer: &Result<Answer, NoVerdict>) -> Option<bool> {
+    match answer {
+        Ok(Answer::AlwaysTrue) => Some(true),
+        Ok(Answer::Counterexample(_)) => Some(false),
+        Ok(Answer::Contradiction | Answer::Unknown(_)) | Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use isa_spec::{
@@ -1200,6 +1658,27 @@ mod tests {
 
     use super::*;
     use crate::context::visit;
+
+    #[test]
+    fn only_an_answer_decides_a_claim() {
+        let out_of_time = || Reason::TimeLimit(Duration::ZERO);
+        for (answer, expected) in [
+            (Ok(Answer::AlwaysTrue), Some(true)),
+            (Ok(Answer::Counterexample(Example::default())), Some(false)),
+            (Ok(Answer::Contradiction), None),
+            (
+                Ok(Answer::Unknown(Unknown::Conclusion(out_of_time()))),
+                None,
+            ),
+            (
+                Ok(Answer::Unknown(Unknown::Assumptions(out_of_time()))),
+                None,
+            ),
+            (Err("no verdict".into()), None),
+        ] {
+            assert_eq!(decided(&answer), expected, "{answer:?}");
+        }
+    }
 
     /// The texts are those of `replay` and `add_inputs` in `isa-spec`.
     #[test]

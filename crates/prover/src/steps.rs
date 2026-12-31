@@ -19,7 +19,7 @@ use model::{
 use rules::{
     Node,
     operation::Meaning,
-    steps::{Fact, Method, Proof, Use},
+    steps::{Case, Fact, Method, Proof, Step, Use},
     tree::{Access, Side, Source, describe},
 };
 
@@ -35,8 +35,16 @@ pub struct Help<'h> {
     /// For tests, and to find out whether a proof needs [the fact](crate::division).
     pub leaves_out_division: bool,
     pub proved: Proved<'h>,
-    /// Of the proved facts.
-    pub uses: &'h [Use],
+    /// For every case. The uses are of the proved facts.
+    pub steps: &'h [Step],
+    pub cases: &'h [Case],
+}
+
+impl Help<'_> {
+    /// Whether nothing here can name a value of an instruction.
+    pub fn has_no_steps(&self) -> bool {
+        self.steps.is_empty() && self.cases.is_empty()
+    }
 }
 
 /// Facts that the solver has proved for all values. Only [`prove`] adds one.
@@ -95,8 +103,8 @@ impl Proved<'_> {
         let uses: Vec<_> = uses.collect::<Result<_, _>>()?;
         let verdict = budget.bits(|left| {
             let help = sequence::Help {
-                facts: &[],
                 uses: &uses,
+                ..Default::default()
             };
             semantics.prove_with(
                 &[&sequence],
@@ -104,7 +112,7 @@ impl Proved<'_> {
                 help,
                 &statement,
                 left,
-                &|claim| budget.whole_numbers(claim),
+                &|claim, optional| budget.whole_numbers(claim, optional),
             )
         });
         let reason = match verdict? {
@@ -114,8 +122,12 @@ impl Proved<'_> {
             Verdict::Unknown { reason, .. } => {
                 let mut open = budget.explain(open(reason, budget.limit, ""));
                 // The agent has chosen the method, so it may know what that cannot do.
-                if fact.method == Some(Method::WholeNumbers) && budget.has_refused() {
-                    open.for_agents.clone_from(&open.reason);
+                if fact.method == Some(Method::WholeNumbers) {
+                    if budget.has_refused() {
+                        open.for_agents.clone_from(&open.reason);
+                    } else if let Some(left_out) = budget.left_out() {
+                        open.for_agents = format!("{}. {left_out}", open.for_agents);
+                    }
                 }
                 return Err(Failure::Unknown(open));
             }
@@ -170,14 +182,22 @@ fn truths(
 }
 
 /// Whether an expression is not 0.
-fn truth(node: &Node, known: &[(Node, Expr)], sequence: &mut Sequence) -> Result<Expr, Failure> {
+pub fn truth(
+    node: &Node,
+    known: &[(Node, Expr)],
+    sequence: &mut Sequence,
+) -> Result<Expr, Failure> {
     let value = value(node, known, sequence)?;
     Ok(negate(equal(value, constant(0, 32))))
 }
 
 /// The 32 bits of an expression. It always has a value: where an operation is undefined, it
 /// is the one that the evaluator calculates.
-fn value(node: &Node, known: &[(Node, Expr)], sequence: &mut Sequence) -> Result<Expr, Failure> {
+pub fn value(
+    node: &Node,
+    known: &[(Node, Expr)],
+    sequence: &mut Sequence,
+) -> Result<Expr, Failure> {
     let mut values = Values { known, sequence };
     // Side and alignment only matter for what is undefined.
     let tree = describe(node, Side::Replacement, true, &mut values)?;
@@ -292,7 +312,10 @@ mod tests {
             for (a, b) in edges.iter().flat_map(|a| edges.map(|b| (*a, b))) {
                 let known = [("a", a), ("b", b)]
                     .map(|(name, value)| (Node::Register(name.into()), constant(value, 32)));
-                for used in &proof.uses {
+                for step in &proof.steps {
+                    let Step::Use(used) = step else {
+                        panic!("{step:?}");
+                    };
                     let mut sequence = semantics.sequence();
                     let statement = proved.statement(used, &known, &mut sequence);
                     let statement =
@@ -325,7 +348,10 @@ mod tests {
             ] {
                 let known = [(Node::Register("a".into()), value)];
                 let mut sequence = semantics.sequence();
-                let statement = proved.statement(&proof.uses[0], &known, &mut sequence);
+                let [Step::Use(used)] = &proof.steps[..] else {
+                    panic!("{:?}", proof.steps);
+                };
+                let statement = proved.statement(used, &known, &mut sequence);
                 match statement {
                     Ok(_) => assert!(is_right, "{known:?}"),
                     Err(failure) => {
@@ -352,7 +378,7 @@ mod tests {
                 let proof = read(model, &fact);
                 let help = Help {
                     proved: Proved(vec![&proof.facts[0]]),
-                    uses: &proof.uses,
+                    steps: &proof.steps,
                     ..Help::default()
                 };
                 let budget = Budget::new(Some(Method::Bits), LIMIT);
@@ -370,6 +396,29 @@ mod tests {
             // One that is false everywhere does not even prove the rule.
             let answer = ask(rule, "(ne $x $x)").unwrap();
             assert!(matches!(answer, crate::Answer::Wrong(_)), "{answer:?}");
+        });
+    }
+
+    /// The same for a fact that only one case uses.
+    #[test]
+    fn a_wrong_fact_in_a_case_is_a_contradiction() {
+        on_toymin(|model| {
+            let rule = "rewrite r\n (ltu (mul $a $b) 5)\n (ltu $a $a)";
+            let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+            let proof = read(
+                model,
+                "  fact f $x\n    (leu 5 $x)\n  case (eq $a $a)\n    use f (mul $a $b)\n  case else",
+            );
+            let help = Help {
+                proved: Proved(vec![&proof.facts[0]]),
+                steps: &proof.steps,
+                cases: &proof.cases,
+                ..Help::default()
+            };
+            let budget = Budget::new(Some(Method::Bits), LIMIT);
+            let error = crate::solve_within(model, rule, About::Rule, &help, &budget).unwrap_err();
+            assert!(crate::is_contradiction(&error), "{error}");
+            assert!(error.contains("a fact that is false"), "{error}");
         });
     }
 }

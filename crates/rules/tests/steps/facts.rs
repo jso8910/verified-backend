@@ -1,79 +1,18 @@
-//! Proofs in steps: helper facts of an agent, and what must never happen with them.
-mod common;
-
+//! Helper facts of an agent.
 use std::time::Duration;
 
-use prover::{Answer, InSteps, Method, NEVER, solve_in_steps, solve_with};
+use prover::{Answer, Method, NEVER, solve_in_steps, solve_with};
 use rules::{
     Node, RuleSet,
-    steps::{self, Proof, Use},
+    steps::{self, Proof, Step, Use},
     test::About,
 };
 
-use common::{LIMIT, Target, Toy, toymin};
-
-fn or1k() -> Toy {
-    (isa_or1k::machine(), isa_or1k::abi::abi())
-}
-
-/// Proves one rule with the steps for it, without the built-in fact about division.
-/// `change` can break the steps in a way that the reader would refuse.
-#[track_caller]
-fn prove_changed(
-    target: impl Target,
-    rule: &str,
-    proof: &str,
-    limit: Duration,
-    change: impl FnOnce(&mut Proof),
-) -> Result<InSteps, String> {
-    target.with(|model| {
-        let set = RuleSet::parse(model, rule).expect(rule);
-        let mut proofs = steps::proofs(model, proof).expect(proof);
-        let ([rule], [proof]) = (&set.rules[..], &mut proofs[..]) else {
-            panic!("one rule at a time: {rule}");
-        };
-        change(proof);
-        solve_in_steps(model, rule, About::Rule, proof, false, limit)
-    })
-}
-
-#[track_caller]
-fn prove(target: impl Target, rule: &str, proof: &str) -> Answer {
-    let result = prove_changed(target, rule, proof, LIMIT, |_| {});
-    result.expect(rule).answer
-}
-
-/// The answer is unknown, with this text for both people and agents.
-#[track_caller]
-fn is_unknown(answer: &Answer, expected: &str) {
-    let Answer::Unknown(open) = answer else {
-        panic!("{answer:?} should be unknown");
-    };
-    for text in [&open.reason, &open.for_agents] {
-        assert!(text.contains(expected), "{text} has no {expected}");
-    }
-}
-
-#[track_caller]
-fn is_wrong(answer: &Answer, expected: &str) {
-    let Answer::Wrong(example) = answer else {
-        panic!("{answer:?} should be wrong");
-    };
-    assert!(example.contains(expected), "{example} has no {expected}");
-}
-
-const REMU: &str = "rewrite remu
-  (remu $a $b)
-  (sub $a (mul (divu $a $b) $b))
-";
-
-const REMU_PROOF: &str = "proof remu
-  fact division $x $y
-    if (ne $y 0)
-    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
-    with whole-numbers
-  use division $a $b
-";
+use crate::{
+    MULHU, REMU, REMU_PROOF,
+    common::{LIMIT, Target, toymin},
+    is_unknown, is_wrong, or1k, prove, prove_changed, riscv,
+};
 
 /// Without the use, bits have no answer, and leave it to whole numbers.
 #[test]
@@ -98,27 +37,7 @@ fn a_remainder_without_the_built_in_fact() {
     assert_eq!(method, Some(Method::WholeNumbers));
 }
 
-const MULHU: &str = "select mulhu
-  (mulhu $a $b)
-  SRLI rd=$ah ra=$a shamt=16
-  ANDI rd=$al ra=$a imm=0xffff
-  SRLI rd=$bh ra=$b shamt=16
-  ANDI rd=$bl ra=$b imm=0xffff
-  MUL rd=$hh ra=$ah rb=$bh
-  MUL rd=$hl ra=$ah rb=$bl
-  MUL rd=$lh ra=$al rb=$bh
-  MUL rd=$ll ra=$al rb=$bl
-  SRLI rd=$c ra=$ll shamt=16
-  ADD rd=$m ra=$hl rb=$c
-  ANDI rd=$ml ra=$m imm=0xffff
-  ADD rd=$n ra=$lh rb=$ml
-  SRLI rd=$mh ra=$m shamt=16
-  SRLI rd=$nh ra=$n shamt=16
-  ADD rd=$s ra=$hh rb=$mh
-  ADD rd=$dst ra=$s rb=$nh
-";
-
-const MULHU_PROOF: &str = "proof mulhu
+pub const MULHU_PROOF: &str = "proof mulhu
   fact small $x $y
     if (ltu $x 65536)
     if (ltu $y 65536)
@@ -158,6 +77,60 @@ fn a_product_in_halves() {
     let limit = Duration::from_secs(5);
     let result = prove_changed(or1k(), MULHU, &missing, limit, |_| {});
     is_unknown(&result.unwrap().answer, "it is not decided");
+}
+
+/// Whole numbers leave out a use with an operation that they do not know, and answer
+/// without it. The answer says so, to an agent only if it has chosen them.
+#[test]
+fn whole_numbers_leave_out_a_use() {
+    let xor = "  fact swap $x $y\n    (eq (xor $x $y) (xor $y $x))\n    with bits\n";
+    let left_out = "Whole numbers left out the use of a fact, because they do not know `Xor`";
+    let ask = |rule: &str, steps: &str, limit| {
+        let name = rule.split_whitespace().nth(1).unwrap();
+        let proof = format!("proof {name}\n{xor}{steps}");
+        prove_changed(toymin(), rule, &proof, limit, |_| {}).unwrap()
+    };
+    // Bits have no answer, with and without it.
+    let limit = Duration::from_secs(2);
+    let result = ask(REMU, "  use swap $a $b\n", limit);
+    assert_eq!(result.answer, Answer::Proved);
+    assert_eq!(result.times.method(), Some(Method::WholeNumbers));
+
+    // Without another use, the claim is open.
+    let about = |used: &str, conclusion: &str| {
+        let fact = format!(
+            "  fact other $x $y\n{used}    {conclusion}\n    with whole-numbers\n  \
+             use other $a $b\n"
+        );
+        ask(REMU, &fact, limit).answer
+    };
+    let used = "    use swap $x $y\n";
+    let true_one = "(eq (mul $x $y) (mul $y $x))";
+    assert_eq!(about(used, true_one), Answer::Proved);
+    // The factors of a prime.
+    let open = "(ne (mul $x $y) 2147483647)";
+    let small = "    if (ltu $x 65536)\n    if (ltu $y 65536)\n";
+    let used_too = &format!("{small}{used}");
+    let Answer::Unknown(reasons) = about(used_too, open) else {
+        panic!("nobody finds that out so fast");
+    };
+    for text in [&reasons.reason, &reasons.for_agents] {
+        assert!(text.contains(left_out), "{text}");
+    }
+    assert!(!reasons.for_agents.contains("2s"), "{}", reasons.for_agents);
+    // What it says is still true, so an example against the claim is one.
+    let example = "the fact `other`: it is wrong for $x = ";
+    is_unknown(&about(used, "(ltu $x $y)"), example);
+
+    // Nobody has chosen a method for the rule. It is about the factors of a larger prime.
+    let open = "rewrite r\n (select (eq (mulhu $a $b) 0x1fffffff) (eq (mul $a $b) -1) 0)\n \
+                (ltu $a $a)";
+    let result = ask(open, "  use swap $a $b\n", Duration::from_secs(1));
+    let Answer::Unknown(reasons) = result.answer else {
+        panic!("{result:?}");
+    };
+    assert!(reasons.reason.contains(left_out), "{}", reasons.reason);
+    assert!(!reasons.for_agents.contains("hole numbers"));
 }
 
 /// A fact about products of numbers below 2^16. `(mul $a $b)` can be more.
@@ -237,7 +210,12 @@ fn facts_use_only_facts_that_are_proved() {
     assert!(error.contains("the fact `first` is not proved"), "{error}");
     // Another number of values.
     let proof = "proof r\n  fact f $x\n    (eq $x $x)\n  use f $a";
-    let none = |proof: &mut Proof| proof.uses[0].values.clear();
+    let none = |proof: &mut Proof| {
+        let Some(Step::Use(used)) = proof.steps.first_mut() else {
+            panic!("the first step is a use");
+        };
+        used.values.clear();
+    };
     let error = prove_changed(toymin(), rule, proof, LIMIT, none).unwrap_err();
     assert!(error.contains("another number of values"), "{error}");
 }
@@ -263,6 +241,11 @@ fn a_fact_without_a_proof_is_named() {
                 "the fact `f`: it is wrong for $x = ",
             ),
             ("  fact f\n    0\n", "the fact `f`: it is wrong"),
+            // Every value but 0 is a true condition, for a proof as for a use.
+            (
+                "  fact f $x\n    if $x\n    (eq $x 1)\n",
+                "the fact `f`: it is wrong for $x = ",
+            ),
             // It would prove everything, but nobody can use it.
             (
                 "  fact f $x\n    if (ltu $x $x)\n    0\n",
@@ -363,10 +346,39 @@ fn steps_of_another_rule_are_refused() {
 /// itself is still found.
 #[test]
 fn a_rule_that_never_applies_is_not_proved() {
-    let rule = "rewrite r\n (mul $a #c)\n if c < c\n (add (mul $a #c) 1)";
+    // The solver only sees the second contradiction with the real product.
+    for condition in ["c < c", "c * c == 2"] {
+        let rule = format!("rewrite r\n (mul $a #c)\n if {condition}\n (mul #c $a)");
+        let proof = format!("proof r\n{SMALL}  use small $a #c");
+        let error = prove_changed(toymin(), &rule, &proof, LIMIT, |_| {}).unwrap_err();
+        assert_eq!(error, NEVER, "{condition}");
+    }
+}
+
+/// Q264: also if the rule does not name them.
+#[test]
+fn steps_can_name_registers_that_never_change() {
+    let rule = "select r\n (add $a 1)\n ADDI rd=$dst rs1=$a imm=1";
+    let steps = "proof r\n  fact f $x\n    (eq (add $x 0) $x)\n  use f sp\n";
+    let ask = |register: &str| {
+        let proof = format!("{steps}  use f {register}\n  unknown $q {register}\n");
+        prove_changed(riscv(), rule, &proof, LIMIT, |_| {})
+    };
+    assert_eq!(ask("zero").unwrap().answer, Answer::Proved);
+    let error = ask("ra").unwrap_err();
+    assert!(error.contains("other code can change it"), "{error}");
+}
+
+/// 2^61 - 1 is a prime number and both factors are below 2^31, so this rule never applies.
+/// That takes the solver too long. The claim itself is easy.
+#[test]
+fn a_rule_without_an_example_is_not_proved() {
+    let rule = "rewrite r\n (add (mul $a #c) #d)\n \
+                if c > 1 && d > 1 && c * d == 2305843009213693951\n (add #d (mul #c $a))";
     let proof = format!("proof r\n{SMALL}  use small $a #c");
-    let error = prove_changed(toymin(), rule, &proof, LIMIT, |_| {}).unwrap_err();
-    assert_eq!(error, NEVER);
+    let result = prove_changed(toymin(), rule, &proof, Duration::from_secs(4), |_| {});
+    let proved = matches!(&result, Ok(result) if result.answer == Answer::Proved);
+    assert!(!proved, "{result:?}");
 }
 
 /// Steps that say nothing useful change no answer, for both questions about a rule.
@@ -377,7 +389,7 @@ fn other_answers_stay_the_same() {
         for (rule, uses) in [
             (
                 "(add $a #c)\n ADDI rd=$dst ra=$a imm=c",
-                "  use f $dst\n  use f #(c << 40)\n",
+                "  use f $dst\n  use f #(c << 40)\n  use f sp\n",
             ),
             ("(add $a 1)\n ADDI rd=$dst ra=$a imm=2", "  use f $dst\n"),
             (
@@ -389,6 +401,27 @@ fn other_answers_stay_the_same() {
                 "(value @s)\n MOVHI rd=$t imm=reloc(\"hi\", @s)\n \
               ORI rd=$dst ra=$t imm=reloc(\"lo\", @s)",
                 "  use f @s\n",
+            ),
+            (
+                "(add $a #c)\n ADDI rd=$dst ra=$a imm=c",
+                "  unknown $q (mul $a #c)\n  case (eq $dst 5)\n    unknown $r $dst\n  case else\n",
+            ),
+            (
+                "(add $a 1)\n ADDI rd=$dst ra=$a imm=2",
+                "  unknown $q $a\n  unknown $r $dst\n",
+            ),
+            (
+                "(add $a 8)\n ADDI rd=$t ra=$a imm=4\n ADDI rd=$dst ra=$t imm=4",
+                "  case $a\n    unknown $q $t\n    use f $q\n  case (eq $a 0)\n",
+            ),
+            (
+                "(add $a sp)\n ADD rd=$dst ra=$a rb=sp",
+                "  unknown $q sp\n  case (ltu sp $a)\n  case else\n",
+            ),
+            (
+                "(value @s)\n MOVHI rd=$t imm=reloc(\"hi\", @s)\n \
+                 ORI rd=$dst ra=$t imm=reloc(\"lo\", @s)",
+                "  unknown $q @s\n  unknown $r $t\n",
             ),
         ] {
             let set = RuleSet::parse(model, &format!("select r\n {rule}")).expect(rule);

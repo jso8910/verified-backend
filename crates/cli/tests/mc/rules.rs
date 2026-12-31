@@ -100,6 +100,43 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     compare(&read(isa, model), model, tools, "eval-rules.txt");
 }
 
+/// A load of a word near the code and a store in one rule. LLVM must hear about the
+/// store only at the store. Without a memory operand, it assumes that the load may access
+/// anything.
+pub fn check_memory_operands(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !has_test_rules(isa) {
+        println!("only {} has a rule for this", test_rules::ISA);
+        return;
+    }
+    let ir = "define void @store(ptr %p, i32 %x) {\n  \
+              %q = getelementptr i8, ptr %p, i32 64\n  \
+              store i32 %x, ptr %q\n  ret void\n}\n";
+    let input = tools.write("store-from-word.ll", ir);
+    let rule = format!(
+        "-{}-test-preferred-rule={}",
+        model.names.triple,
+        test_rules::FROM_WORD
+    );
+    let stop = "-stop-after=instruction-select";
+    let run = tools.llc(
+        &["-O2", "-verify-machineinstrs", &rule, stop, "-o", "-"],
+        &input,
+    );
+    run.succeeded();
+    for (opcode, access) in [("I_LDPC", None), ("I_SW", Some("(store (s32) into %ir.q)"))] {
+        let mut lines = run.output.lines().filter(|line| line.contains(opcode));
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("no {opcode}: {}", run.output));
+        assert!(lines.next().is_none(), "{}", run.output);
+        assert_eq!(
+            line.split_once(" :: ").map(|(_, access)| access),
+            access,
+            "{line}"
+        );
+    }
+}
+
 /// Whether the compiler has the rules of [`test_rules`] too.
 pub fn has_test_rules(isa: &str) -> bool {
     isa == test_rules::ISA && !only_required()
@@ -161,7 +198,7 @@ impl RuleNumbers {
 /// without the rule, and for others.
 pub fn check_calculations(isa: &str, model: &TargetModel, tools: &Tools) {
     if !has_test_rules(isa) {
-        println!("only {} has rules for this", test_rules::ISA);
+        println!("only {} has a rule for this", test_rules::ISA);
         return;
     }
     let (mut set, known) = test_rules::all_rules(model);

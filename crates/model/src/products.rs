@@ -127,19 +127,15 @@ where
             }
             expr => expr.map_children(|child| self.share(child)),
         };
-        let Some(ours) = operands(&expr) else {
+        if operands(&expr).is_none() {
             return expr;
-        };
+        }
         let width = expr.expr_width().expect("both factors have the same width");
         for index in 0..self.known.len() {
             let (known, name) = self.known[index].clone();
-            let theirs = operands(&known).expect("only these are known");
-            let is_same = theirs.kind == ours.kind
-                && theirs.left.expr_width() == ours.left.expr_width()
-                && (self.are_both_equal([ours.left, ours.right], [theirs.left, theirs.right])
-                    || ours.kind == Kind::Product
-                        && self
-                            .are_both_equal([ours.left, ours.right], [theirs.right, theirs.left]));
+            let is_same = have_equal_operands(&expr, &known, |a, b| {
+                (self.are_equal)(&self.definitions, &self.path, a, b)
+            });
             if is_same {
                 return Definition::read(name, width);
             }
@@ -149,11 +145,28 @@ where
         self.definitions.push(Definition { name, value: expr });
         Definition::read(name, width)
     }
+}
 
-    fn are_both_equal(&mut self, ours: [&Expr; 2], theirs: [&Expr; 2]) -> bool {
+/// Whether both are products, both quotients or both remainders, of the same two values.
+/// Then they are equal. `are_equal` is only asked about operands that are written in
+/// different ways.
+pub fn have_equal_operands(
+    ours: &Expr,
+    theirs: &Expr,
+    mut are_equal: impl FnMut(&Expr, &Expr) -> bool,
+) -> bool {
+    let (Some(ours), Some(theirs)) = (operands(ours), operands(theirs)) else {
+        return false;
+    };
+    let mut are_both_equal = |ours: [&Expr; 2], theirs: [&Expr; 2]| {
         let mut pairs = ours.into_iter().zip(theirs);
-        pairs.all(|(a, b)| a == b || (self.are_equal)(&self.definitions, &self.path, a, b))
-    }
+        pairs.all(|(a, b)| a == b || are_equal(a, b))
+    };
+    theirs.kind == ours.kind
+        && theirs.left.expr_width() == ours.left.expr_width()
+        && (are_both_equal([ours.left, ours.right], [theirs.left, theirs.right])
+            || ours.kind == Kind::Product
+                && are_both_equal([ours.left, ours.right], [theirs.right, theirs.left]))
 }
 
 /// The low bits of a product, as a product of the factors' low bits. The other
