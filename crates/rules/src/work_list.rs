@@ -24,7 +24,6 @@ use crate::{
     number::{Constants, Number, NumberOperator},
     operation::{Binary, Comparison, OPERATIONS, Operation, Ternary},
     paths::{Failure, name as constant_name},
-    registers::Registers,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -1101,22 +1100,9 @@ impl<'a> Review<'a> {
 
     /// Rules without any effect.
     fn warnings(&self) -> Result<Vec<Warning>, String> {
-        // The registers that all of a rule's values can be in, and those that at
-        // least one can.
-        let registers = |rule: &Rule| -> Result<_, String> {
-            let registers = Registers::new(self.compiler.model, rule)?;
-            let classes = registers.classes().map(|(_, class)| class.to_vec());
-            let classes: Vec<_> = classes.collect();
-            let some: HashSet<_> = classes.iter().flatten().copied().collect();
-            let all = move |register: &_| classes.iter().all(|class| class.contains(register));
-            Ok((all, some))
-        };
         let mut warnings = vec![];
         for (index, rule) in self.rules() {
-            let (_, own) = registers(rule)?;
-            let is_wide =
-                |other: &Rule| registers(other).is_ok_and(|(in_all, _)| own.iter().all(in_all));
-            let hidden = self.compiler.why_hidden(index, is_wide)?;
+            let hidden = self.compiler.why_hidden(index)?;
             let Some(text) = hidden.or_else(|| self.why_never_made(&rule.pattern, true)) else {
                 continue;
             };

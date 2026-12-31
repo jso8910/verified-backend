@@ -1062,7 +1062,7 @@ fn growing_constants_are_steps() {
         with(&[], &[hidden, times, &grow].concat(), |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
             let index = compiler.rules().position(|rule| rule.name == "hidden");
-            let why = compiler.why_hidden(index.unwrap(), |_| true).unwrap();
+            let why = compiler.why_hidden(index.unwrap()).unwrap();
             assert_eq!(why.is_some(), is_found, "{constant}: {why:?}");
         });
     }

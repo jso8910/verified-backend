@@ -223,6 +223,42 @@ fn a_selection_rule_is_compared_with_the_others() {
     // Only the bytes and the registers differ.
     let long = "select long\n(add $a $b)\nXOR rd=$t ra=$a rb=$a\nADD rd=$dst ra=$t rb=$b\n\n";
     let double = "select double\n(add $a $b)\nSRLI rd=$dst ra=$a shamt=0\n\n";
-    sides(&[long, double], "double", &[(Some(2), 9, true)]);
+    sides(&[ADDITION, double], "double", &[(Some(1), 9, true)]);
+    // `long` has a temporary register, which can never be `sp`. So it does not count for a rule
+    // that can take `sp`, as for the warning that a rule is never used.
+    sides(&[long, double], "double", &[(None, 9, false)]);
     sides(&[long, double], "long", &[(Some(9), 2, false)]);
+}
+
+/// Q527: a rule that changes flags does not count for one that leaves them alone, because it
+/// cannot be used while flags are in use. The warning that a rule is never used agrees.
+#[test]
+fn only_rules_that_can_be_used_as_widely_count() {
+    common::toyshort().with(|model| {
+        let text = fs::read_to_string("../../tests/unproved-rules/toyshort.rules").unwrap();
+        let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
+        let slow = "select slow\n  (copy $a)\n  MOV rd=$t rs=$a\n  MOV rd=$u rs=$t\n  \
+                    MOV rd=$dst rs=$u\n\n";
+        let flags = [copy, "  CMP rs=$dst rb=$dst\n"].concat();
+        let sum = "select add_constant\n  (add $a #c)\n  ADDI rd=$a -> $dst imm=c\n";
+        assert!(text.contains(copy) && text.contains(sum));
+        // If no rule for a copy applies, the compiler adds 0, which also leaves the flags alone.
+        // `slow` would take the place of that, so it is used, but costs more.
+        for (other, sum_or_none, is_dearer, is_never_used) in [
+            (copy, "", true, true),
+            (&flags, "", false, false),
+            (&flags, sum, true, false),
+        ] {
+            let text = text.replace(copy, &[slow, other].concat());
+            let rules = common::marked(model, &text.replace(sum, sum_or_none));
+            let sides = Compiler::new(model, &rules).unwrap();
+            let sides = sides.compare_selection("slow").unwrap();
+            assert!(!sides.is_empty());
+            let found = sides.iter().all(Sides::is_dearer);
+            assert_eq!(found, is_dearer, "{other}{sum_or_none}: {sides:?}");
+            let warnings = WorkList::decided(model, &rules).unwrap().warnings;
+            let is_hidden = warnings.iter().any(|warning| warning.rule == "slow");
+            assert_eq!(is_hidden, is_never_used, "{other}{sum_or_none}");
+        }
+    });
 }

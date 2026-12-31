@@ -907,25 +907,15 @@ impl<'a> Compiler<'a> {
     }
 
     /// Why the compiler never uses a rule for the program that its pattern
-    /// describes, if it does not. `is_wide` says which rules can be used with all
-    /// registers that this one takes. If this needs too many steps, nobody hears about it.
-    pub fn why_hidden(
-        &self,
-        index: usize,
-        is_wide: impl Fn(&Rule) -> bool,
-    ) -> Result<Option<String>, String> {
+    /// describes, if it does not. If this needs too many steps, nobody hears about it.
+    pub fn why_hidden(&self, index: usize) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
         let (tree, path) = self.own_program(index)?;
         let tree = Rc::new(tree);
         let Some(path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        // Later, when another one cannot apply any more, this one still can.
-        let others = self.rules.iter().enumerate();
-        let is_used = others.map(|(number, other)| {
-            number == index || other.latest >= prepared.latest && is_wide(other.rule)
-        });
-        let is_used: Vec<_> = is_used.collect();
+        let is_used = self.usable_instead(index)?;
         let mut left = MAX_STEPS_FOR_WARNING;
         let mut is_best = |tree: &Rc<Tree>, path: Path| -> Result<bool, String> {
             let free = Free::New {
