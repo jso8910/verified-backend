@@ -1,7 +1,9 @@
-//! What the harnesses share: the files and folders of a run.
+//! What the harnesses share of a run: its files, its state and what follows from its log.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -10,10 +12,15 @@ use model::TargetModel;
 use proofs::store_contradictions;
 use prover::STACK_POINTER_LIMIT;
 use rules::RuleSet;
+#[cfg(test)]
+use rules::test::About;
 
 use crate::{
-    log::{Contradiction, Event, Log},
-    proved::NotAgain,
+    answers::Answers,
+    compiler::Trials,
+    instructions::Catalog,
+    log::{CompilerNote, Contradiction, Event, Line, Log, Questions, Reason, RunnerEvent},
+    proved::{NotAgain, Rules},
 };
 
 /// Where the logs of all runs are: `$VB_RUNS`, or a folder beside LLVM.
@@ -78,6 +85,374 @@ impl Settings {
             calls_at_once: 4,
         }
     }
+}
+
+/// What all harnesses share of a run: its log, its rules, their proofs and the calls of its
+/// agents. `H` has the rest.
+///
+/// Many threads can call the tools of one run at the same time.
+pub struct Shared<'m, H: Harness> {
+    pub(crate) model: &'m TargetModel<'m>,
+    pub(crate) name: String,
+    /// Where the log is.
+    pub(crate) folder: PathBuf,
+    pub(crate) settings: Settings,
+    pub(crate) catalog: Catalog<'m>,
+    /// How many calls of each agent have no answer yet.
+    pub(crate) calls: Mutex<BTreeMap<String, usize>>,
+    /// What a test does when a call reaches this place, once.
+    #[cfg(test)]
+    pub(crate) hook: Mutex<Option<(Step, Hook<'m, H>)>>,
+    /// The question and the name of a rule about which a test lets two answers contradict
+    /// each other.
+    #[cfg(test)]
+    pub(crate) contradicts: Mutex<Option<(About, String)>>,
+    /// The only lock for everything that follows from the log, also for what `H` keeps.
+    pub(crate) state: Mutex<State<'m, H>>,
+    /// See [`Shared::with_compiler`].
+    pub(crate) trials: Option<Trials<'m>>,
+    pub(crate) harness: H,
+}
+
+#[cfg(test)]
+type Hook<'m, H> = Box<dyn FnOnce(&Shared<'m, H>) + Send + 'm>;
+
+/// What only one harness has. Its value is what it keeps beside the state.
+pub trait Harness: Default {
+    /// What it follows in the log besides, under the same lock.
+    type Own;
+
+    /// For the rules of a run, before any line of the log. An error if it cannot have them.
+    fn own(model: &TargetModel, rules: &Rules) -> Result<Self::Own, String>;
+
+    /// Remembers what follows from a line of the log.
+    fn add(own: &mut Self::Own, model: &TargetModel, number: u64, event: &Event);
+}
+
+/// A place in a call, in [`Shared::finish`] or in [`crate::Run::search`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Called,
+    /// The submission fits the other rules.
+    Checked,
+    Proved,
+    /// The state is locked, and the change comes next.
+    Locked,
+    /// The run ends, and all of its rules are proved again.
+    ProvedAgain,
+    /// The rules of the search are proved, and they change the run next.
+    SearchProved,
+}
+
+/// Everything here follows from the lines of the log.
+pub(crate) struct State<'m, H: Harness> {
+    pub log: Log,
+    pub rules: Rules<'m>,
+    pub history: History,
+    /// No tool may show this.
+    pub answers: Answers,
+    /// The file with the proofs, if this run has written one or was about to.
+    pub proofs: Option<PathBuf>,
+    pub own: H::Own,
+}
+
+/// Why a run accepts nothing more.
+pub(crate) enum End {
+    /// See [`Event::Ending`].
+    Ending,
+    /// Its rules are fixed. Everybody can still look at them.
+    Finished,
+    /// See [`Event::Contradicted`]. With its reason.
+    Contradicted(String),
+    /// A compiled program gave a wrong result. Unlike the others, this is not in the
+    /// history of the log, so the run can be continued. With its reason.
+    WrongProgram(String),
+}
+
+#[derive(Default)]
+pub(crate) struct History {
+    /// The last version of the rules for which the log has a warning about register classes.
+    pub warned: Option<u64>,
+    pub end: Option<End>,
+    /// See [`Event::Writing`]. The last one can be only in the log, if the program was
+    /// killed before it had written them.
+    pub written: Vec<Files>,
+    /// No tool may show this.
+    pub runner: Vec<RunnerEvent>,
+}
+
+impl<'m, H: Harness> Shared<'m, H> {
+    /// Starts a run that nobody has started before. The name becomes a folder.
+    pub(crate) fn open_new(
+        model: &'m TargetModel<'m>,
+        folder: &Path,
+        name: &str,
+        settings: Settings,
+    ) -> Result<Self, String> {
+        let folder = folder_of(folder, name)?;
+        let (mut log, lines) = Log::open(&folder)?;
+        if !lines.is_empty() {
+            return Err(format!("the run {name} has already started"));
+        }
+        let started = Event::Started {
+            isa: model.machine.name.clone(),
+            proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
+            prover: Some(::search::Versions::current()),
+        };
+        let number = log.append(started.clone())?;
+        let mut answers = Answers::default();
+        answers.add(model, number, &started);
+        let state = State::new(model, log, Rules::new(model), answers)?;
+        Ok(Self::with(model, name, folder, settings, state, vec![]))
+    }
+
+    /// Continues a run from its log, whenever it stopped. All of its rules are proved
+    /// again: a run uses no stored proofs. Also returns the calls for
+    /// [`Self::answer_rest`].
+    ///
+    /// `finished` is the folder that [`Self::finish`] and [`Self::write_unfinished`] get. If
+    /// two answers about a rule contradict each other, the proofs there say so too (Q317).
+    pub(crate) fn open_again(
+        model: &'m TargetModel<'m>,
+        folder: &Path,
+        name: &str,
+        finished: &Path,
+        settings: Settings,
+    ) -> Result<(Self, Unanswered), String> {
+        let folder = folder_of(folder, name)?;
+        if !folder.exists() {
+            return Err(format!("there is no run {name}"));
+        }
+        let (mut log, lines) = Log::open(&folder)?;
+        let isa = &model.machine.name;
+        match lines.first().map(|line| &line.event) {
+            Some(Event::Started { isa: started, .. }) if started == isa => {}
+            Some(Event::Started { isa: other, .. }) => {
+                return Err(format!("the run {name} is for {other}, not {isa}"));
+            }
+            _ => return Err(format!("the run {name} has not started")),
+        }
+        let mut events = lines.iter().map(|line| &line.event);
+        let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
+        let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
+        let contradictions = lines.iter().filter_map(|line| match &line.event {
+            Event::Contradicted(all) => Some(all),
+            _ => None,
+        });
+        let contradictions: Vec<_> = contradictions.flatten().cloned().collect();
+        if let Some(reason) = reason_of(&contradictions) {
+            // The program can have been killed before it had changed the file.
+            return Err(with_files(
+                model,
+                reason,
+                &contradictions,
+                proofs.as_deref(),
+            ));
+        }
+        let mut answers = Answers::read(model, &lines);
+        let rules = Rules::restore(model, &lines, &answers, &settings);
+        let (rules, questions) =
+            rules.map_err(|why| not_again(model, &mut log, proofs.as_deref(), why))?;
+        let continued = Event::Continued {
+            proof_seconds: settings.proof_limit.as_secs_f64(),
+            question_seconds: model.question_limit.as_secs_f64(),
+            prover: Some(::search::Versions::current()),
+            questions,
+        };
+        let number = log.append(continued.clone())?;
+        answers.add(model, number, &continued);
+        let unanswered = unanswered(&lines);
+        let mut state = State::new(model, log, rules, answers)?;
+        state.proofs = proofs;
+        let run = Self::with(model, name, folder, settings, state, lines);
+        Ok((run, unanswered))
+    }
+
+    /// Answers the calls that the program did not answer before it stopped. A harness first
+    /// restores what it keeps beside the state.
+    pub(crate) fn answer_rest(&self, unanswered: Unanswered) -> Result<(), String> {
+        for (call, (answer, refused)) in unanswered {
+            self.state()?.record(
+                self.model,
+                Event::Answered {
+                    call,
+                    answer: Err(answer),
+                    milliseconds: 0,
+                    questions: Questions::default(),
+                    refused,
+                    limit: None,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn with(
+        model: &'m TargetModel<'m>,
+        name: &str,
+        folder: PathBuf,
+        settings: Settings,
+        mut state: State<'m, H>,
+        lines: Vec<Line>,
+    ) -> Self {
+        for Line { number, event, .. } in lines {
+            state.follow(model, number, &event);
+        }
+        Self {
+            model,
+            name: name.into(),
+            folder,
+            settings,
+            catalog: Catalog::new(model),
+            calls: Mutex::default(),
+            #[cfg(test)]
+            hook: Mutex::default(),
+            #[cfg(test)]
+            contradicts: Mutex::default(),
+            state: Mutex::new(state),
+            trials: None,
+            harness: H::default(),
+        }
+    }
+
+    pub fn model(&self) -> &'m TargetModel<'m> {
+        self.model
+    }
+
+    /// The text of all rules, as a rule file.
+    pub fn rules(&self) -> Result<String, String> {
+        Ok(self.state()?.rules.text())
+    }
+
+    /// Writes what the program that starts the agents did.
+    /// Also after a wrong result: the run can continue, so its log must have all tokens.
+    pub fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
+        let mut state = self.locked()?;
+        if let Some(End::Contradicted(reason)) = &state.history.end {
+            return Err(reason.clone());
+        }
+        state.record(self.model, Event::Runner(event))
+    }
+
+    /// All of these events since the run started, also before it was continued. Without
+    /// the messages, which are only in the log.
+    pub fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
+        Ok(self.state()?.history.runner.clone())
+    }
+
+    /// Only does something in tests that want it.
+    pub(crate) fn reach(&self, step: Step) {
+        #[cfg(test)]
+        {
+            let hook = self.hook.lock().unwrap().take_if(|(at, _)| *at == step);
+            if let Some((_, act)) = hook {
+                act(self);
+            }
+        }
+        #[cfg(not(test))]
+        let _ = step;
+    }
+
+    /// The state, whether the run goes on or not.
+    pub(crate) fn locked(&self) -> Result<MutexGuard<'_, State<'m, H>>, String> {
+        // After a crash in the middle of a change, only the log is right.
+        let state = self.state.lock();
+        state.map_err(|_| "the tool crashed, so the run must be continued again".into())
+    }
+
+    /// The state of a run that nobody has to look at first.
+    pub(crate) fn state(&self) -> Result<MutexGuard<'_, State<'m, H>>, String> {
+        let state = self.locked()?;
+        match &state.history.end {
+            Some(End::Contradicted(reason) | End::WrongProgram(reason)) => Err(reason.clone()),
+            _ => Ok(state),
+        }
+    }
+}
+
+impl<'m, H: Harness> State<'m, H> {
+    /// Without the history, and without files.
+    fn new(
+        model: &'m TargetModel<'m>,
+        log: Log,
+        rules: Rules<'m>,
+        answers: Answers,
+    ) -> Result<Self, String> {
+        let own = H::own(model, &rules)?;
+        Ok(Self {
+            log,
+            rules,
+            history: History::default(),
+            answers,
+            proofs: None,
+            own,
+        })
+    }
+
+    /// Writes a line, and remembers what follows from it.
+    pub(crate) fn record(&mut self, model: &TargetModel, event: Event) -> Result<u64, String> {
+        let number = self.log.append(event.clone())?;
+        self.follow(model, number, &event);
+        self.answers.add(model, number, &event);
+        Ok(number)
+    }
+
+    /// Remembers what follows from a line of the log.
+    fn follow(&mut self, model: &TargetModel, number: u64, event: &Event) {
+        self.history.add(event);
+        H::add(&mut self.own, model, number, event);
+    }
+}
+
+impl History {
+    fn add(&mut self, event: &Event) {
+        match event {
+            Event::Writing { files } => self.written.push(files.clone()),
+            Event::Ending => self.end = Some(End::Ending),
+            // The rules could not be written then, and the run went on.
+            Event::Changed(_) => self.end = None,
+            Event::Finished => self.end = Some(End::Finished),
+            Event::CompilerNoted {
+                note: CompilerNote::UnneededClasses { version, .. },
+                ..
+            } => self.warned = Some(*version),
+            // Nobody reads these again during a run, and they are long.
+            Event::Runner(RunnerEvent::Message { .. }) => {}
+            Event::Runner(event) => self.runner.push(event.clone()),
+            _ => {}
+        }
+    }
+}
+
+/// By the line of the call: the answer, and why it counts as refused.
+pub(crate) type Unanswered = BTreeMap<u64, (String, BTreeSet<Reason>)>;
+
+/// The calls that the program did not answer before it stopped, with an answer that
+/// says what happened, and the reason if this was a refused change.
+fn unanswered(lines: &[Line]) -> Unanswered {
+    let mut calls = BTreeMap::new();
+    for line in lines {
+        match &line.event {
+            Event::Called { call, .. } => {
+                let answer = "the tool stopped before it could answer. Nothing was changed";
+                let refused = call.is_change().then_some(Reason::Stopped);
+                calls.insert(line.number, (answer.into(), refused.into_iter().collect()));
+            }
+            Event::Changed(change) => {
+                let answer = "the tool stopped before it could answer. The change was made";
+                // The change of the search belongs to no call.
+                if let Some(call) = calls.get_mut(&change.call()) {
+                    *call = (answer.into(), BTreeSet::new());
+                }
+            }
+            Event::Answered { call, .. } => {
+                calls.remove(call);
+            }
+            _ => {}
+        }
+    }
+    calls
 }
 
 /// What everybody hears if there are contradictions.

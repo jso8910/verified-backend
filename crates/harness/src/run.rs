@@ -2,8 +2,8 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    path::Path,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -29,19 +29,20 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    answers::{Answers, New},
+    answers::New,
     compiler::{Compiler, Failed, Trials, run_of},
-    instructions::Catalog,
     log::{
-        CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason,
-        RunnerEvent, StackPointer, Verdict, milliseconds,
+        CompilerNote, Contradiction, Event, Limit, Notes, Proof, Questions, Reason, StackPointer,
+        Verdict, milliseconds,
     },
     proved::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
         only_selection, preview, prove, set_of,
     },
     review::{differences, endless, missing, no_list, objections, review},
-    shared::{files_of, folder_of, not_again, proofs_in, reason_of, with_files, write_whole},
+    shared::{
+        End, Harness, Shared, State, Step, files_of, not_again, proofs_in, reason_of, write_whole,
+    },
     tools::{
         self, Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
         CurrentRule, EntryDetails, FindInstructionsArguments, ForOthers, GivenNumber, Level,
@@ -50,77 +51,22 @@ use crate::{
     },
 };
 
-/// Many threads can call the tools of one run at the same time.
-pub struct Run<'m> {
-    model: &'m TargetModel<'m>,
-    name: String,
-    /// Where the log is.
-    folder: PathBuf,
-    settings: Settings,
-    catalog: Catalog<'m>,
-    /// How many calls of each agent have no answer yet.
-    calls: Mutex<BTreeMap<String, usize>>,
-    /// What a test does when a call reaches this place, once.
-    #[cfg(test)]
-    hook: Mutex<Option<(Step, tests::Hook<'m>)>>,
-    /// The question and the name of a rule about which a test lets two answers contradict
-    /// each other.
-    #[cfg(test)]
-    contradicts: Mutex<Option<(About, String)>>,
-    state: Mutex<State<'m>>,
+/// A run of the selection harness.
+pub type Run<'m> = Shared<'m, Selection>;
+
+/// What the selection harness keeps beside its state.
+#[derive(Default)]
+pub struct Selection {
     /// Only one search at a time.
     searching: Mutex<()>,
-    /// See [`Run::with_compiler`].
-    trials: Option<Trials<'m>>,
     /// Set as soon as the search is complete. See [`Run::with_searches`].
     searches: OnceLock<Usable>,
 }
 
-/// A place in a call, in [`Run::finish`] or in [`Run::search`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
-    Called,
-    /// The submission fits the other rules.
-    Checked,
-    Proved,
-    /// The state is locked, and the change comes next.
-    Locked,
-    /// The run ends, and all of its rules are proved again.
-    ProvedAgain,
-    /// The rules of the search are proved, and they change the run next.
-    SearchProved,
-}
-
-/// Everything here follows from the lines of the log.
-struct State<'m> {
-    log: Log,
-    rules: Rules<'m>,
-    /// Belongs to these rules.
+/// The work list, and what the log says about its entries.
+pub struct Entries {
+    /// Belongs to the rules of the run.
     list: Arc<WorkList>,
-    history: History,
-    /// No tool may show this.
-    answers: Answers,
-    /// The file with the proofs, if this run has written one or was about to.
-    proofs: Option<PathBuf>,
-}
-
-/// Why a run accepts nothing more.
-enum End {
-    /// See [`Event::Ending`].
-    Ending,
-    /// Its rules are fixed. Everybody can still look at them.
-    Finished,
-    /// See [`Event::Contradicted`]. With its reason.
-    Contradicted(String),
-    /// A compiled program gave a wrong result. Unlike the others, this is not in the
-    /// history of the log, so the run can be continued. With its reason.
-    WrongProgram(String),
-}
-
-#[derive(Default)]
-struct History {
-    /// The last version of the rules for which the log has a warning about register classes.
-    warned: Option<u64>,
     /// The entries of each agent.
     agents: BTreeMap<String, BTreeSet<String>>,
     /// By the line of the call.
@@ -129,13 +75,7 @@ struct History {
     searched: BTreeSet<u64>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
-    end: Option<End>,
     search: Progress,
-    /// See [`Event::Writing`]. The last one can be only in the log, if the program was
-    /// killed before it had written them.
-    written: Vec<Files>,
-    /// No tool may show this.
-    runner: Vec<RunnerEvent>,
 }
 
 struct Submission {
@@ -146,6 +86,33 @@ struct Submission {
     answer: Option<Result<Value, String>>,
 }
 
+impl Harness for Selection {
+    type Own = Entries;
+
+    fn own(model: &TargetModel, rules: &Rules) -> Result<Entries, String> {
+        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+        // Another version of the tool can say something else than before, and so can a rule
+        // without an answer about the stack pointer that had one before.
+        if let Some(reason) = &list.refused {
+            return Err(format!(
+                "`vb generate` refuses the rules of this run: {reason}"
+            ));
+        }
+        Ok(Entries {
+            list: Arc::new(list),
+            agents: BTreeMap::new(),
+            submissions: BTreeMap::new(),
+            searched: BTreeSet::new(),
+            given_up: BTreeMap::new(),
+            search: Progress::default(),
+        })
+    }
+
+    fn add(own: &mut Entries, model: &TargetModel, number: u64, event: &Event) {
+        own.add(model, number, event);
+    }
+}
+
 impl<'m> Run<'m> {
     /// Starts a run that nobody has started before. The name becomes a folder.
     pub fn start(
@@ -154,22 +121,7 @@ impl<'m> Run<'m> {
         name: &str,
         settings: Settings,
     ) -> Result<Self, String> {
-        let folder = folder_of(folder, name)?;
-        let (mut log, lines) = Log::open(&folder)?;
-        if !lines.is_empty() {
-            return Err(format!("the run {name} has already started"));
-        }
-        let started = Event::Started {
-            isa: model.machine.name.clone(),
-            proof_seconds: settings.proof_limit.as_secs_f64(),
-            question_seconds: model.question_limit.as_secs_f64(),
-            prover: Some(::search::Versions::current()),
-        };
-        let number = log.append(started.clone())?;
-        let mut answers = Answers::default();
-        answers.add(model, number, &started);
-        let state = State::new(model, log, Rules::new(model), answers)?;
-        Self::with(model, name, folder, settings, state, vec![])
+        Self::open_new(model, folder, name, settings)
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
@@ -184,96 +136,9 @@ impl<'m> Run<'m> {
         finished: &Path,
         settings: Settings,
     ) -> Result<Self, String> {
-        let folder = folder_of(folder, name)?;
-        if !folder.exists() {
-            return Err(format!("there is no run {name}"));
-        }
-        let (mut log, lines) = Log::open(&folder)?;
-        let isa = &model.machine.name;
-        match lines.first().map(|line| &line.event) {
-            Some(Event::Started { isa: started, .. }) if started == isa => {}
-            Some(Event::Started { isa: other, .. }) => {
-                return Err(format!("the run {name} is for {other}, not {isa}"));
-            }
-            _ => return Err(format!("the run {name} has not started")),
-        }
-        let mut events = lines.iter().map(|line| &line.event);
-        let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
-        let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
-        let contradictions = lines.iter().filter_map(|line| match &line.event {
-            Event::Contradicted(all) => Some(all),
-            _ => None,
-        });
-        let contradictions: Vec<_> = contradictions.flatten().cloned().collect();
-        if let Some(reason) = reason_of(&contradictions) {
-            // The program can have been killed before it had changed the file.
-            return Err(with_files(
-                model,
-                reason,
-                &contradictions,
-                proofs.as_deref(),
-            ));
-        }
-        let mut answers = Answers::read(model, &lines);
-        let rules = Rules::restore(model, &lines, &answers, &settings);
-        let (rules, questions) =
-            rules.map_err(|why| not_again(model, &mut log, proofs.as_deref(), why))?;
-        let continued = Event::Continued {
-            proof_seconds: settings.proof_limit.as_secs_f64(),
-            question_seconds: model.question_limit.as_secs_f64(),
-            prover: Some(::search::Versions::current()),
-            questions,
-        };
-        let number = log.append(continued.clone())?;
-        answers.add(model, number, &continued);
-        let unanswered = unanswered(&lines);
-        let mut state = State::new(model, log, rules, answers)?;
-        state.proofs = proofs;
-        let run = Self::with(model, name, folder, settings, state, lines)?;
-        for (call, (answer, refused)) in unanswered {
-            run.state()?.record(
-                model,
-                Event::Answered {
-                    call,
-                    answer: Err(answer),
-                    milliseconds: 0,
-                    questions: Questions::default(),
-                    refused,
-                    limit: None,
-                },
-            )?;
-        }
-        Ok(run)
-    }
-
-    fn with(
-        model: &'m TargetModel<'m>,
-        name: &str,
-        folder: PathBuf,
-        settings: Settings,
-        mut state: State<'m>,
-        lines: Vec<Line>,
-    ) -> Result<Self, String> {
-        for Line { number, event, .. } in lines {
-            state.history.add(model, &state.list, number, &event);
-        }
-        let run = Self {
-            model,
-            name: name.into(),
-            folder,
-            settings,
-            catalog: Catalog::new(model),
-            calls: Mutex::default(),
-            #[cfg(test)]
-            hook: Mutex::default(),
-            #[cfg(test)]
-            contradicts: Mutex::default(),
-            state: Mutex::new(state),
-            searching: Mutex::default(),
-            trials: None,
-            searches: OnceLock::new(),
-        };
+        let (run, unanswered) = Self::open_again(model, folder, name, finished, settings)?;
         run.restore_searches()?;
+        run.answer_rest(unanswered)?;
         Ok(run)
     }
 
@@ -281,7 +146,7 @@ impl<'m> Run<'m> {
     pub fn assign(&self, agent: &str, entries: &[String]) -> Result<(), String> {
         let mut state = self.state()?;
         for name in entries {
-            state.entry(name)?;
+            state.own.entry(name)?;
         }
         state.record(
             self.model,
@@ -293,39 +158,14 @@ impl<'m> Run<'m> {
         Ok(())
     }
 
-    pub fn model(&self) -> &'m TargetModel<'m> {
-        self.model
-    }
-
-    /// The text of all rules, as a rule file.
-    pub fn rules(&self) -> Result<String, String> {
-        Ok(self.state()?.rules.text())
-    }
-
     pub fn work_list(&self) -> Result<Arc<WorkList>, String> {
-        Ok(Arc::clone(&self.state()?.list))
+        Ok(Arc::clone(&self.state()?.own.list))
     }
 
     /// The entries that agents gave up, with the reason. The rules may cover one now.
     pub fn given_up(&self) -> Result<Vec<(String, String)>, String> {
         let state = self.state()?;
-        Ok(state.history.given_up.values().cloned().collect())
-    }
-
-    /// Writes what the program that starts the agents did.
-    /// Also after a wrong result: the run can continue, so its log must have all tokens.
-    pub fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
-        let mut state = self.locked()?;
-        if let Some(End::Contradicted(reason)) = &state.history.end {
-            return Err(reason.clone());
-        }
-        state.record(self.model, Event::Runner(event))
-    }
-
-    /// All of these events since the run started, also before it was continued. Without
-    /// the messages, which are only in the log.
-    pub fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
-        Ok(self.state()?.history.runner.clone())
+        Ok(state.own.given_up.values().cloned().collect())
     }
 
     /// Answers a call in JSON. The error is for the agent, too.
@@ -556,35 +396,6 @@ impl<'m> Run<'m> {
         }
     }
 
-    /// Only does something in tests that want it.
-    fn reach(&self, step: Step) {
-        #[cfg(test)]
-        {
-            let hook = self.hook.lock().unwrap().take_if(|(at, _)| *at == step);
-            if let Some((_, act)) = hook {
-                act(self);
-            }
-        }
-        #[cfg(not(test))]
-        let _ = step;
-    }
-
-    /// The state, whether the run goes on or not.
-    fn locked(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
-        // After a crash in the middle of a change, only the log is right.
-        let state = self.state.lock();
-        state.map_err(|_| "the tool crashed, so the run must be continued again".into())
-    }
-
-    /// The state of a run that nobody has to look at first.
-    fn state(&self) -> Result<MutexGuard<'_, State<'m>>, String> {
-        let state = self.locked()?;
-        match &state.history.end {
-            Some(End::Contradicted(reason) | End::WrongProgram(reason)) => Err(reason.clone()),
-            _ => Ok(state),
-        }
-    }
-
     /// Ends the run: proves all rules again, and writes them to `ISA/RUN` inside of
     /// `folder`, with a file that has their proofs. `versions` says what the proofs depend
     /// on. Returns why the compiler would fail, which the folder says too.
@@ -636,10 +447,10 @@ impl<'m> Run<'m> {
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());
         }
-        let missing = missing(&state.list);
+        let missing = missing(&state.own.list);
         let proofs = ProofFile {
             versions: versions.clone(),
-            entries: rules.entries(|number| state.history.origin(number, &self.name))?,
+            entries: rules.entries(|number| state.own.origin(number, &self.name))?,
         };
         let rules_file = format!("{isa}.rules");
         let mut files = Files::from([
@@ -692,11 +503,11 @@ impl<'m> Run<'m> {
 
     fn show(&self, agent: &str, arguments: WorkListArguments) -> Result<Answer, String> {
         let state = self.state()?;
-        let entries = state.list.entries.iter();
+        let entries = state.own.list.entries.iter();
         if let Some(name) = arguments.entry {
-            let entry = state.entry(&name)?;
+            let entry = state.own.entry(&name)?;
             let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
-            let submissions = state.history.submissions.values();
+            let submissions = state.own.submissions.values();
             let attempts = submissions.filter(|submission| submission.entries.contains(&name));
             let all: Vec<_> = attempts.map(Submission::show).collect();
             let count = all.len();
@@ -704,7 +515,7 @@ impl<'m> Run<'m> {
             attempts.reverse();
             return Ok(Answer::Entry(Box::new(EntryDetails {
                 entry: entry.clone(),
-                all_yours_are_covered: state.covers_all(agent),
+                all_yours_are_covered: state.own.covers_all(agent),
                 rules: rules.map(current).collect(),
                 attempts_left_out: count - attempts.len(),
                 attempts,
@@ -713,19 +524,19 @@ impl<'m> Run<'m> {
         let entries = entries.filter(|entry| arguments.section.is_none_or(|s| s == entry.section));
         let (covered, missing): (Vec<_>, Vec<_>) =
             entries.partition(|entry| entry.state == EntryState::Covered);
-        let yours = state.history.agents.get(agent);
+        let yours = state.own.agents.get(agent);
         Ok(Answer::WorkList(Overview {
             yours: yours.into_iter().flatten().cloned().collect(),
-            all_yours_are_covered: state.covers_all(agent),
+            all_yours_are_covered: state.own.covers_all(agent),
             covered: covered.len(),
             all: covered.len() + missing.len(),
             missing: missing.into_iter().cloned().collect(),
-            warnings: warnings_of(&state.list, |name| state.rules.number_of(name)),
+            warnings: warnings_of(&state.own.list, |name| state.rules.number_of(name)),
         }))
     }
 
     fn find(&self, wanted: &FindInstructionsArguments) -> Result<Answer, String> {
-        let list = self.state()?.list.clone();
+        let list = self.state()?.own.list.clone();
         let most = self.settings.full_matches;
         let found = self.catalog.find(wanted, &list.instructions, most)?;
         Ok(Answer::Instructions(found))
@@ -1093,7 +904,7 @@ impl<'m> Run<'m> {
         if let Answer::Change(changed) = &mut answer
             && !changed.is_done
         {
-            changed.all_yours_are_covered = self.locked()?.covers_all(agent);
+            changed.all_yours_are_covered = self.locked()?.own.covers_all(agent);
         }
         Ok(answer)
     }
@@ -1126,8 +937,8 @@ impl<'m> Run<'m> {
                 if let Some(why) = state.why_ended() {
                     return refuse(notes, vec![(Reason::Ended, why)]);
                 }
-                let own = state.history.agents.get(agent).cloned();
-                (state.rules.clone(), Arc::clone(&state.list), own)
+                let own = state.own.agents.get(agent).cloned();
+                (state.rules.clone(), Arc::clone(&state.own.list), own)
             };
             let own = own.unwrap_or_default();
             let is_own = |rule: &Rule| {
@@ -1419,7 +1230,7 @@ impl<'m> Run<'m> {
             } = &mut *state;
             match current.commit(rules.version(), call, &removed, ready, log) {
                 Ok(()) => {
-                    state.list = after;
+                    state.own.list = after;
                     return Ok(answer);
                 }
                 Err(NotChanged::Outdated) => {}
@@ -1436,16 +1247,16 @@ impl<'m> Run<'m> {
     ) -> Result<Answer, String> {
         let state = self.state()?;
         if let Some(name) = &arguments.entry {
-            state.entry(name)?;
+            state.own.entry(name)?;
         }
         if arguments.kind.gives_up() {
             let entry = arguments.entry.as_ref();
             let entry = entry.ok_or("giving up needs the name of the entry")?;
-            let own = state.history.agents.get(agent);
+            let own = state.own.agents.get(agent);
             if !own.is_some_and(|own| own.contains(entry)) {
                 return Err(format!("{entry} is not one of your entries"));
             }
-            let is_frame = state.entry(entry)?.section == Section::Frame;
+            let is_frame = state.own.entry(entry)?.section == Section::Frame;
             if arguments.kind == ProblemKind::TooManyValues && !is_frame {
                 return Err(format!(
                     "{entry} is not in the section `frame`, and only rules for these entries have \
@@ -1580,45 +1391,7 @@ fn covers(list: &WorkList, own: &BTreeSet<String>) -> bool {
     entries.peek().is_some() && entries.all(|entry| entry.state == EntryState::Covered)
 }
 
-impl<'m> State<'m> {
-    /// Without the history, and without files.
-    fn new(
-        model: &'m TargetModel<'m>,
-        log: Log,
-        rules: Rules<'m>,
-        answers: Answers,
-    ) -> Result<Self, String> {
-        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
-        // Another version of the tool can say something else than before, and so can a rule
-        // without an answer about the stack pointer that had one before.
-        if let Some(reason) = &list.refused {
-            return Err(format!(
-                "`vb generate` refuses the rules of this run: {reason}"
-            ));
-        }
-        Ok(Self {
-            log,
-            rules,
-            list: Arc::new(list),
-            history: History::default(),
-            answers,
-            proofs: None,
-        })
-    }
-
-    fn covers_all(&self, agent: &str) -> bool {
-        let own = self.history.agents.get(agent);
-        own.is_some_and(|own| covers(&self.list, own))
-    }
-
-    /// Writes a line, and remembers what follows from it.
-    fn record(&mut self, model: &TargetModel, event: Event) -> Result<u64, String> {
-        let number = self.log.append(event.clone())?;
-        self.history.add(model, &self.list, number, &event);
-        self.answers.add(model, number, &event);
-        Ok(number)
-    }
-
+impl<H: Harness> State<'_, H> {
     /// The error if rules are not proved again. After a contradiction, the run has ended.
     fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> String {
         if let NotAgain::Wrong(all) = &why {
@@ -1634,6 +1407,13 @@ impl<'m> State<'m> {
             End::Contradicted(reason) | End::WrongProgram(reason) => reason.clone(),
         })
     }
+}
+
+impl Entries {
+    fn covers_all(&self, agent: &str) -> bool {
+        let own = self.agents.get(agent);
+        own.is_some_and(|own| covers(&self.list, own))
+    }
 
     fn entry(&self, name: &str) -> Result<&rules::work_list::Entry, String> {
         let mut entries = self.list.entries.iter();
@@ -1647,9 +1427,7 @@ impl<'m> State<'m> {
             format!("the work list has no entry named {name}. {hint}")
         })
     }
-}
 
-impl History {
     /// Who added a rule to the run with this name. The number of the rule is the line of the
     /// call, or of the search.
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
@@ -1668,7 +1446,7 @@ impl History {
     /// Remembers what follows from a line of the log. The breakdown of a run also follows
     /// submissions and entries that were given up, in `Reading::add` of the runner. Both must
     /// understand them in the same way.
-    fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
+    fn add(&mut self, model: &TargetModel, number: u64, event: &Event) {
         self.search.add(number, event);
         match event {
             Event::Assigned { agent, entries } => {
@@ -1679,7 +1457,7 @@ impl History {
                 Call::SubmitRule(arguments) => {
                     // The answer says what is wrong with rules that nobody can read.
                     let rules = RuleSet::split(model, &arguments.rules).unwrap_or_default();
-                    let entries = list.entries.iter();
+                    let entries = self.list.entries.iter();
                     let entries =
                         entries.filter(|entry| rules.iter().any(|(_, rule)| entry.is_for(rule)));
                     let submission = Submission {
@@ -1704,18 +1482,6 @@ impl History {
                 _ => {}
             },
             Event::Searched(_) => _ = self.searched.insert(number),
-            Event::Writing { files } => self.written.push(files.clone()),
-            Event::Ending => self.end = Some(End::Ending),
-            // The rules could not be written then, and the run went on.
-            Event::Changed(_) => self.end = None,
-            Event::Finished => self.end = Some(End::Finished),
-            Event::CompilerNoted {
-                note: CompilerNote::UnneededClasses { version, .. },
-                ..
-            } => self.warned = Some(*version),
-            // Nobody reads these again during a run, and they are long.
-            Event::Runner(RunnerEvent::Message { .. }) => {}
-            Event::Runner(event) => self.runner.push(event.clone()),
             // What only the log says about proofs is not remembered, so that no tool can
             // show it by accident.
             Event::Answered { call, answer, .. } => {
@@ -1764,33 +1530,6 @@ impl Submission {
     }
 }
 
-/// The calls that the program did not answer before it stopped, with an answer that
-/// says what happened, and the reason if this was a refused change.
-fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
-    let mut calls = BTreeMap::new();
-    for line in lines {
-        match &line.event {
-            Event::Called { call, .. } => {
-                let answer = "the tool stopped before it could answer. Nothing was changed";
-                let refused = call.is_change().then_some(Reason::Stopped);
-                calls.insert(line.number, (answer.into(), refused.into_iter().collect()));
-            }
-            Event::Changed(change) => {
-                let answer = "the tool stopped before it could answer. The change was made";
-                // The change of the search belongs to no call.
-                if let Some(call) = calls.get_mut(&change.call()) {
-                    *call = (answer.into(), BTreeSet::new());
-                }
-            }
-            Event::Answered { call, .. } => {
-                calls.remove(call);
-            }
-            _ => {}
-        }
-    }
-    calls
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1801,12 +1540,11 @@ mod tests {
     use super::*;
     use crate::{
         common::{LIMIT, folder, model, versions},
+        log::{Log, RunnerEvent},
         times::time_in,
     };
 
     const RUN: &str = "run";
-
-    pub type Hook<'m> = Box<dyn FnOnce(&Run<'m>) + Send + 'm>;
 
     /// Does something as soon as a call, or the end of the run, reaches this place.
     pub fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
