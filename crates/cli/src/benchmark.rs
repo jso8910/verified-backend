@@ -7,6 +7,11 @@ use crate::names::Text;
 
 pub const LIST: &str = include_str!("../../../tests/benchmark.txt");
 
+/// A program with fewer instructions on any ISA does not count.
+const TOO_SHORT: u64 = 10_000;
+/// A program with more instructions on any ISA waits for a faster simulator.
+const TOO_LONG: u64 = 200_000_000;
+
 const SUITES: [&str; 3] = ["Embench", "TACLeBench", "DeviceLibraries"];
 
 /// Programs that do nearly the same thing.
@@ -130,6 +135,44 @@ pub fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
         Some(group) => Err(format!("no programs: {}", group.name)),
         None => Ok(groups),
     }
+}
+
+/// Two groups of similar length. One of them gets hidden.
+pub type Pair<'a> = [&'a str; 2];
+
+/// The pairs that a list gives. They are no secret.
+pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
+    // Integer, floating point, and the groups that have only programs that wait.
+    let mut kinds = [vec![], vec![], vec![]];
+    for group in groups {
+        let counted = group.programs.iter().map(|program| program.instructions);
+        let counted: Vec<_> = counted.filter(|i| i.smallest >= TOO_SHORT).collect();
+        if counted.is_empty() {
+            continue;
+        }
+        let logarithms = counted.iter().map(|i| (i.mean as f64).ln());
+        let length = logarithms.sum::<f64>() / counted.len() as f64;
+        let kind = match group.arithmetic {
+            _ if counted.iter().all(|i| i.largest > TOO_LONG) => 2,
+            Arithmetic::Integer => 0,
+            Arithmetic::FloatingPoint => 1,
+        };
+        kinds[kind].push((length, group.name));
+    }
+    let mut pairs = vec![];
+    let mut left_over = vec![];
+    for mut kind in kinds {
+        kind.sort_by(|(a, first), (b, second)| a.total_cmp(b).then(first.cmp(second)));
+        let (neighbours, longest) = kind.as_chunks::<2>();
+        pairs.extend(neighbours.iter().map(|pair| pair.map(|(_, name)| name)));
+        left_over.extend(longest.iter().map(|(_, name)| *name));
+    }
+    match left_over[..] {
+        [] => {}
+        [first, second] => pairs.push([first, second]),
+        _ => return Err(format!("{} groups have no neighbour", left_over.len())),
+    }
+    Ok(pairs)
 }
 
 #[test]
