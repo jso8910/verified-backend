@@ -221,4 +221,17 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(b, recommended, also by the author)** As (a), but the tool first tries once more by itself. Programs that already passed come from the stored results, so little is repeated. A short overload of the computer then costs no tokens.
 - **(c)** As (a), and the submission is measured again when a stopped optimization continues.
 
-The next one is Q423.
+## Two more limits of the search by cost: Q423
+
+**Waits:** merging C1 part 3 (`costs-3`), like Q410, Q412, Q413, Q418 and Q419. Both come from its author. The numbers are theirs too, and the coordinator checked only where the limit of 40 is in the code.
+
+**Q423: Are these two changes of limits OK?**
+
+1. **The tool counts at most 40 rewrites for one operation** (`MAX_FOLLOWED` in `crates/rules/src/compiler.rs`). The compiler never had this limit. The search tries all ways and not only the first one, so this number no longer says how long one way is.
+   - **(a, recommended, also by the author)** This limit goes, because the limit of 1,000,000 steps (Q385) covers it. The limit of 20 rewrites inside each other stays. With it, no hand-written set of rules gets a new open or undecided entry.
+   - **(b)** The tool counts 40 again, but only along the way that it chooses. It would then refuse rules that compile.
+2. **The warning "it is never used" can become slow.** It now searches with all constants unknown. In one example on toymin, with a rewrite that makes an addition longer and longer, the work list takes 73 s instead of 6.7 s, mostly for this warning. The hand-written sets did not become slower.
+   - **(a, recommended, also by the author)** This warning gets a smaller limit of steps of its own. If it is reached, there is no warning. You get the number after a measurement. It changes no entry and no accepted rule, but agents see these warnings too.
+   - **(b)** Leave it.
+
+The next one is Q424.
