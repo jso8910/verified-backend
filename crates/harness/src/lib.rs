@@ -4,9 +4,11 @@
 //! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
+//! - [`areas`] says which agent may change a rule. No run uses it yet.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+pub mod areas;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;

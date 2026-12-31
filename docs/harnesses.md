@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -372,6 +372,24 @@ Two problems need different solutions.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
 
+#### Areas
+
+Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the log and the orchestrator are missing. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
+
+- **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
+- **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` remembers the authors of accepted rules that fit no list, and counts.
+- **An answer of the orchestrator** holds for one idea and one outermost operation until the end of the round, also if it is "no". `ltu` and `gtu` count as the same.
+- **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
+- **Off** is one setting. Then every rule is in scope.
+- **The state** can be saved and read, without anything that needs the model.
+
+**Two cases are open,** and marked OPEN in the code. Both are about a rule that fits no list, in the round in which it was accepted. For now, the code does this:
+
+- **Another agent wants to change it** (Q341): the orchestrator decides.
+- **Its author replaces it by one with another outermost operation** that fits no list either (Q342): the orchestrator decides. With the same operation, it is allowed.
+
+**What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
+
 #### Tools of the optimization harness
 
 Those of the selection harness, with these differences:
@@ -592,6 +610,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched and a rule for a larger pattern: the report must name the first, and the run must not take the second.
+  `crates/harness/tests/areas.rs` tests the [areas](#areas) alone: wrong lists, random lists, in which no left side may have two areas, and who decides about each kind of change.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.

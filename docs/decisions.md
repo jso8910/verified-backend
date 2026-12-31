@@ -1446,7 +1446,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 ### Areas of the optimization harness
 
-Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
+Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas), and no run uses it yet. The tools, the log and the orchestrator follow with the optimization harness, in step 6. Areas are checked, and not only described.
 
 **An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that.
 
