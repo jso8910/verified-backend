@@ -1536,7 +1536,7 @@ Decided on 29 December 2026. Not built. A fact is a statement about arithmetic t
 - With the message board, facts are shared like everything else there.
   - As soon as a fact is proved, all agents of the round can list it, but never the facts of the proof helper (Q492, 31 December 2026, passed on by vb-advisor). Not built.
 - An agent that takes over an entry gets the facts from earlier attempts at it, except those from the proof helper. In the optimization harness, facts follow the [notes](harnesses.md#notes): an agent that takes over an area in the same round gets its facts, and one of a later round only those that belong to an idea that it is handed.
-  - If it takes over only some of the entries of a submission, it gets only the steps and facts for the rules of these entries (Q478, 31 December 2026, passed on by vb-advisor). Not built: until then, it gets those of the whole submission.
+  - If it takes over only some of the entries of a submission, it gets only the steps and facts for the rules of these entries (Q478, 31 December 2026, passed on by vb-advisor). Built, for the harness that writes the selection rules.
 
 This also holds for indirect ways, such as error messages and names that are already taken:
 

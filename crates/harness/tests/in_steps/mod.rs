@@ -636,6 +636,124 @@ fn nobody_sees_the_steps_of_others() {
     lines(&folder);
 }
 
+/// Q478. Whoever takes over only some entries of a submission sees only the steps for the
+/// rules of these entries.
+#[test]
+fn an_entry_that_is_taken_over_shows_only_its_steps() {
+    let model = model("toymin");
+    let folder = folder("some-steps");
+    let run = start_in_steps(model, &folder, Duration::from_secs(2));
+    let both_entries = ["`add`".to_owned(), "`sub`".to_owned()];
+    run.assign("author", &both_entries).unwrap();
+    let both = format!("{ADD}\n{SUB}");
+    let block = |rule: &str, fact: &str, body: &str| {
+        format!("proof {rule}\n  fact {fact} $x $y\n{body}  use {fact} $a $b\n")
+    };
+    let same = "    (eq $x $x)\n";
+    let submit = |agent: &str, proofs: &str| submit_with(&run, agent, &both, proofs);
+    // Only one block can be read, no block can be, and one is for a rule that is not there.
+    let add = block("add", "mine", same);
+    let wrong = "    (eq $x 0xbeef)\n";
+    submit("author", &format!("{add}proof sub\n  fact secret $x\n")).unwrap_err();
+    submit(
+        "author",
+        &format!("{add}{}", block("secret", "secret", same)),
+    )
+    .unwrap_err();
+    // Both have no answer, and then only one.
+    let secret = block("sub", "secret", wrong);
+    let mine = block("add", "mine", wrong);
+    assert!(
+        !submit("author", &format!("{mine}{secret}"))
+            .unwrap()
+            .is_done
+    );
+    // The comment is about steps of the other rule. Both rules have the same fact.
+    let shared = "  fact shared $x\n    (eq $x (or $x $x))\n  use shared $a\n";
+    let with_shared = |rule: &str, fact: &str| {
+        block(rule, fact, same).replace("  use", &format!("{shared}  use"))
+    };
+    let good = format!(
+        "; secret\n{}{}",
+        with_shared("add", "mine"),
+        with_shared("sub", "secret")
+    );
+    let changed = submit("author", &good).unwrap();
+    assert!(changed.is_done, "{changed:?}");
+
+    run.assign("some", &["`add`".to_owned()]).unwrap();
+    run.assign("rest", &["`sub`".to_owned()]).unwrap();
+    run.assign("other", &["`xor`".to_owned()]).unwrap();
+    run.assign("all", &both_entries).unwrap();
+    let attempts = |run: &Run, agent: &str, entry: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "entry": entry }));
+        serde_json::to_value(answer.unwrap()).unwrap()["attempts"].clone()
+    };
+    let facts = |run: &Run, agent: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "facts": true }));
+        let facts = serde_json::to_value(answer.unwrap()).unwrap()["proved"].clone();
+        let of = |fact: &Value| {
+            let text = fact["text"].as_str().unwrap().trim_start();
+            let name = text.split(' ').nth(1).unwrap();
+            format!("{} {name}", fact["rule"].as_str().unwrap())
+        };
+        facts.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let check = |run: &Run| {
+        // The same for both entries: what counts is the rule.
+        for entry in ["`add`", "`sub`"] {
+            let seen = attempts(run, "some", entry);
+            assert_eq!(seen.as_array().unwrap().len(), 4);
+            let text = seen.to_string();
+            assert!(
+                !text.contains("fact secret") && !text.contains("; secret"),
+                "{text}"
+            );
+            assert!(!text.contains("`secret`"), "{text}");
+            assert_eq!(seen[0]["proofs"], seen[0]["error"]);
+            for attempt in seen.as_array().unwrap() {
+                let proofs = attempt["proofs"].as_str().unwrap();
+                assert!(proofs.contains("not shown"), "{proofs}");
+                if let Some(error) = attempt["error"].as_str() {
+                    assert!(error.starts_with("not shown"), "{error}");
+                }
+            }
+            // The steps, and what the answer says about them.
+            for number in 1..4 {
+                let proofs = seen[number]["proofs"].as_str().unwrap();
+                assert!(
+                    proofs.starts_with("proof add\n  fact mine $x $y\n"),
+                    "{proofs}"
+                );
+            }
+            let rules = &seen[2]["answer"]["rules"];
+            assert_eq!([&rules[0]["name"], &rules[1]["name"]], ["add", "sub"]);
+            let problem = |rule: usize| rules[rule]["problem"]["unknown"].as_str().unwrap();
+            assert!(problem(0).contains("the fact `mine`"), "{}", problem(0));
+            assert!(problem(1).starts_with("not shown"), "{}", problem(1));
+
+            // Somebody with both entries sees everything, as it was written.
+            assert_eq!(attempts(run, "all", entry), attempts(run, "author", entry));
+            assert_eq!(attempts(run, "all", entry)[3]["proofs"], good);
+            let hidden = attempts(run, "other", entry).to_string();
+            assert!(
+                !hidden.contains("fact ") && !hidden.contains("`mine`"),
+                "{hidden}"
+            );
+        }
+        assert_eq!(facts(run, "some"), ["add mine", "add shared"]);
+        // Its shared fact is there, although the hidden one has the same text.
+        assert_eq!(facts(run, "rest"), ["sub secret", "sub shared"]);
+        assert_eq!(facts(run, "all"), facts(run, "author"));
+        assert_eq!(facts(run, "all").len(), 3);
+        assert!(facts(run, "other").is_empty());
+    };
+    check(&run);
+    drop(run);
+    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), alone(LIMIT)).unwrap();
+    check(&run);
+}
+
 /// The question about the stack pointer gets the steps too, and then its answer can name one.
 #[test]
 fn nobody_sees_the_steps_in_the_question_about_the_stack_pointer() {
