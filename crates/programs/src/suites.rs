@@ -85,9 +85,21 @@ impl Suite {
         }
     }
 
+    /// The one with this [`Self::name`].
+    pub fn named(name: &str) -> Result<Self, String> {
+        let all = [
+            Self::C,
+            Self::Embench,
+            Self::TacleBench,
+            Self::DeviceLibraries,
+        ];
+        let found = all.into_iter().find(|suite| suite.name() == name);
+        found.ok_or_else(|| format!("there is no suite {name}"))
+    }
+
     /// All of its programs, **for the tests of a finished compiler.** Nobody may measure the
     /// hidden half of the benchmark, so what measures takes the names of programs from its
-    /// caller instead: `measure::named`.
+    /// caller instead: [`crate::measure::named`].
     pub fn programs(self) -> Result<Vec<Program>, String> {
         match self {
             Self::C => own_programs(),
@@ -401,3 +413,11 @@ pub const LARGE: Options = Options {
     records_executed: false,
     has_interrupts: false,
 };
+
+/// The limits of a program, without simulated interrupts.
+pub fn limits(is_large: bool) -> Options {
+    match is_large {
+        true => LARGE,
+        false => Options::steps(USUAL_STEPS),
+    }
+}

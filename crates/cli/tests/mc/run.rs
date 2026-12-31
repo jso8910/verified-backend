@@ -22,11 +22,11 @@ use programs::{
     FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel, options_of, programs,
     run_limited, stem,
     suites::{
-        self, LARGE, Suite, USUAL_STEPS,
+        self, Suite, limits,
         lists::{Excuse, excuse_of},
     },
 };
-use sim::{Caller, Exit, Options, Program, Reason, Simulator};
+use sim::{Caller, Exit, Program, Reason, Simulator};
 
 use crate::{
     codegen::return_mir,
@@ -366,10 +366,7 @@ impl Machine {
     ) -> Result<Exit, String> {
         match self {
             Self::Simulator { compares_versions } => {
-                let mut options = match is_large {
-                    true => LARGE,
-                    false => Options::steps(USUAL_STEPS),
-                };
+                let mut options = limits(is_large);
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
                 let run = |simulator| {

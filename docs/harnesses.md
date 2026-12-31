@@ -492,7 +492,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 #### Measuring a change
 
-**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and the real list of the benchmark is not connected. Nobody has measured a benchmark program with it: its tests use only invented programs and one linked program of the simulator's tests, and three programs of `tests/c` ran once by hand.
+**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and nothing gives it the names of benchmark programs. Which ones are visible is [an open question](questions.md) (Q402). Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
 
 **What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
 
@@ -506,7 +506,9 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 **How it works:**
 
-- The caller gives everything: the programs, their options and limits, whether they run with simulated interrupts, the compiler with each set of rules, and the compiled library functions. The code knows no other programs, so it cannot name one of the hidden half. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
+- **`named` makes the programs from names** that the caller gives, each with its suite. It uses the same code as [the tests of a finished compiler](testing.md): the files, the options, the expected output, the lists of programs that cannot work on an ISA, and the limits. An unknown name is an error, and there is no way to ask for all programs. If a program cannot work on the ISA, the caller gets the reason instead of the program. The programs run [without simulated interrupts](decisions.md#harnesses-for-the-llm).
+- The caller gives the rest too: the groups, the compiler with each set of rules, and the compiled library functions. `Measure` knows no other programs, so it cannot name one of the hidden half.
+- **Each program has an expected output,** also if it is empty. So a changed output is always a failure, and never only a changed number. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
 - **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
 - Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
 - **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. **A measurement of the hidden half must not use a file,** because the cycles of its single programs [must not exist](decisions.md#test-programs) before the last run.

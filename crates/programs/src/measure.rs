@@ -17,10 +17,12 @@ use crate::{check, unseen};
 
 mod compare;
 mod list;
+mod named;
 mod stored;
 
 pub use compare::{Changed, Compared, Comparison, Group, GroupMeans, List, Ratios, Totals};
 pub use list::{LEVELS, Linked, Outcome, Program, Rules};
+pub use named::{Named, named};
 
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -209,7 +209,7 @@ fn program(name: &str) -> Program {
         files: vec![format!("{name}.c").into()],
         clang: vec![],
         linker: vec![],
-        expected: Some(Ok(vec![])),
+        expected: Ok(vec![]),
         options: Options::steps(1000),
     }
 }
@@ -459,10 +459,10 @@ fn failures_come_first_and_leave_no_mean() {
             program.linker.push("-fail".to_owned())
         }),
         ("wrong output", |program| {
-            program.expected = Some(Ok(b"text".to_vec()))
+            program.expected = Ok(b"text".to_vec())
         }),
         ("reason", |program| {
-            program.expected = Some(Err("reason".to_owned()))
+            program.expected = Err("reason".to_owned())
         }),
     ];
     for (reason, change) in change {
