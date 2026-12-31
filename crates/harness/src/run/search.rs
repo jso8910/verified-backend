@@ -31,7 +31,7 @@ use rules::{
 use search::{Found, Limits, Progress as Saying, try_in_parallel};
 use source_hash::Hash;
 
-use super::{LargerRules, Run, State, Step};
+use super::{LargerRules, Run, Selection};
 use crate::{
     log::{
         Contradiction, Event, LeftOut, Proof, Questions, Reason, SearchChecked, Searched,
@@ -42,6 +42,7 @@ use crate::{
         unproved,
     },
     review::{objections, review},
+    shared::{State, Step},
 };
 
 const FILE: &str = "search.json";
@@ -154,15 +155,15 @@ impl<'m> Run<'m> {
     /// Nobody waits for the search or the proofs. But it must come before every other
     /// change of the rules.
     pub fn search(&self, limit: Duration) -> Result<(), String> {
-        let searching = self.searching.lock();
+        let searching = self.harness.searching.lock();
         let _searching = searching.map_err(|_| "the search crashed before")?;
         let list = {
             let state = self.state()?;
-            if state.history.search.is_done {
+            if state.own.search.is_done {
                 return Ok(());
             }
             self.is_early(&state)?;
-            Arc::clone(&state.list)
+            Arc::clone(&state.own.list)
         };
         let limits = Limits {
             candidate: limit,
@@ -199,7 +200,7 @@ impl<'m> Run<'m> {
         } = self.prove_found(&texts, &proofs)?;
         let (proved, after) = together(self.model, &list, proved, &mut left_out)?;
         // Whoever makes a list after the change must find this. The proofs cannot change it.
-        let _ = self.searches.set(usable);
+        let _ = self.harness.searches.set(usable);
         let after = self.with_searches(after);
         self.reach(Step::SearchProved);
 
@@ -218,19 +219,15 @@ impl<'m> Run<'m> {
         };
         state.record(self.model, Event::SearchChecked(checked))?;
         let State {
-            log,
-            rules,
-            list,
-            history,
-            ..
+            log, rules, own, ..
         } = &mut *state;
         let changed = rules.commit(rules.version(), line, &[], proved, log);
         changed.map_err(|why| match why {
             NotChanged::Refused(reason) => reason,
             NotChanged::Outdated => unreachable!("the state is locked"),
         })?;
-        *list = after.into();
-        history.search.is_done = true;
+        own.list = after.into();
+        own.search.is_done = true;
         Ok(())
     }
 
@@ -243,8 +240,8 @@ impl<'m> Run<'m> {
         versions: &Versions,
     ) -> Result<Vec<String>, String> {
         {
-            let history = &self.state()?.history;
-            if !history.runner.is_empty() || !history.agents.is_empty() {
+            let state = self.state()?;
+            if !state.history.runner.is_empty() || !state.own.agents.is_empty() {
                 return Err("this run has agents, so it is not one with only the search".into());
             }
         }
@@ -253,7 +250,7 @@ impl<'m> Run<'m> {
     }
 
     /// An error if the rules have changed already, or cannot change any more.
-    fn is_early(&self, state: &State) -> Result<(), String> {
+    fn is_early(&self, state: &State<Selection>) -> Result<(), String> {
         if let Some(why) = state.why_ended() {
             return Err(why);
         }
@@ -286,7 +283,7 @@ impl<'m> Run<'m> {
         let time = (!is_saved).then(|| milliseconds(start.elapsed()));
         let mut state = self.state()?;
         // The last line can be about another version, another limit or another file.
-        if let Some((line, old)) = state.history.search.searched.as_ref().filter(|_| is_saved)
+        if let Some((line, old)) = state.own.search.searched.as_ref().filter(|_| is_saved)
             && *old == Searched::new(&usable.found, &usable.hash, old.milliseconds)
         {
             return Ok((*line, usable));
@@ -405,7 +402,8 @@ impl<'m> Run<'m> {
     /// and in a run without it.
     pub fn optional_for_agents(&self) -> Result<BTreeSet<String>, String> {
         let state = self.state()?;
-        let (Some(usable), Some(checked)) = (self.searches.get(), &state.history.search.checked)
+        let (Some(usable), Some(checked)) =
+            (self.harness.searches.get(), &state.own.search.checked)
         else {
             return Ok(BTreeSet::new());
         };
@@ -424,7 +422,7 @@ impl<'m> Run<'m> {
             ];
             search.state == SearchState::NotSearched || names.iter().any(|names| !names.is_empty())
         };
-        let entries = state.list.entries.iter().filter(|entry| {
+        let entries = state.own.list.entries.iter().filter(|entry| {
             !entry.is_required
                 && entry.state == EntryState::Open
                 && (entry.search.as_ref().is_some_and(is_related)
@@ -436,7 +434,7 @@ impl<'m> Run<'m> {
     /// What the search did for this run, or `None` if it has not changed the rules.
     pub fn search_summary(&self) -> Result<Option<SearchSummary>, String> {
         let state = self.state()?;
-        let progress = &state.history.search;
+        let progress = &state.own.search;
         let (Some((_, searched)), Some(checked), true) =
             (&progress.searched, &progress.checked, progress.is_done)
         else {
@@ -458,17 +456,17 @@ impl<'m> Run<'m> {
     /// `not_searched`.
     pub(super) fn restore_searches(&self) -> Result<(), String> {
         let mut state = self.locked()?;
-        let progress = &state.history.search;
+        let progress = &state.own.search;
         if let Some((_, searched)) = progress.searched.as_ref().filter(|_| progress.is_done) {
             let path = self.folder.join(FILE);
             // An older log is of another version, so no saved result fits it.
             let pattern = searched.pattern_limit_seconds.unwrap_or_default();
             let limits = (searched.limit_seconds, pattern);
-            let usable = Usable::read(self.model, &state.list, &path, limits)?;
+            let usable = Usable::read(self.model, &state.own.list, &path, limits)?;
             let is_same = |usable: &Usable| searched.file.as_ref() == Some(&usable.hash);
             if let Some(usable) = usable.filter(is_same) {
-                let _ = self.searches.set(usable);
-                state.list = self.with_searches(WorkList::clone(&state.list)).into();
+                let _ = self.harness.searches.set(usable);
+                state.own.list = self.with_searches(WorkList::clone(&state.own.list)).into();
             }
         }
         Ok(())
@@ -476,7 +474,7 @@ impl<'m> Run<'m> {
 
     /// Adds what the search says. Every new work list of the run goes through here.
     pub(super) fn with_searches(&self, mut list: WorkList) -> WorkList {
-        if let Some(usable) = self.searches.get() {
+        if let Some(usable) = self.harness.searches.get() {
             for (entry, search) in list.entries.iter_mut().zip(&usable.searches) {
                 entry.search.clone_from(search);
             }
