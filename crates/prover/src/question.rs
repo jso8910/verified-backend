@@ -536,18 +536,30 @@ impl<'q> Question<'q> {
             mut later,
         } = calculated;
         later.push(self.are_valid.clone());
-        let (verdict, open) = match gap {
+        let shown = match &gap {
             None if !steps.is_empty() => {
-                let parts = all(parts.into_iter().chain(later));
-                self.show_steps(&sequences, parts, &whole, &steps, help, budget)?
+                Some(budget.half(|| self.show_steps(&sequences, &steps, help, budget))?)
             }
-            gap => {
-                let claim = all(parts.into_iter().chain(whole).chain(later));
-                (self.ask(&sequences, &claim, help, budget)?, gap)
-            }
+            _ => None,
         };
-        if let (Verdict::Proved | Verdict::Unknown { .. }, Some(open)) = (&verdict, open) {
-            return Err(open);
+        // Only steps that are all shown stand for this part of the claim.
+        let (whole, open) = match shown {
+            Some(Ok(())) => (vec![], None),
+            Some(Err(open)) => (whole, Some(open)),
+            None => (whole, None),
+        };
+        let claim = all(parts.into_iter().chain(whole).chain(later));
+        let verdict = self.ask(&sequences, &claim, help, budget)?;
+        // Without the steps or the cases, this can only show that the rule is wrong.
+        if let Verdict::Proved | Verdict::Unknown { .. } = verdict {
+            if let Some(open) = open {
+                // It has those of its step already.
+                budget.forget_operations();
+                return Err(open);
+            }
+            if let Some(gap) = gap {
+                return Err(gap);
+            }
         }
         match verdict {
             Verdict::Proved => {}
@@ -591,52 +603,53 @@ impl<'q> Question<'q> {
         }
     }
 
-    /// Shows `parts`, and each step in between in place of `whole`.
+    /// Shows each step in between. The caller does this in [half of the time](Budget::half).
     ///
-    /// If a step is not shown, there is no proof, and the failure names the step. An example
-    /// against it says nothing about the rule. So the verdict is then the one about `whole`,
-    /// which can only show that the rule is wrong.
+    /// The inner error names the first step that is not shown. An example against it says
+    /// nothing about the rule, so nobody replays it.
     fn show_steps(
         &self,
         sequences: &[&Sequence],
-        parts: Expr,
-        whole: &[Expr],
         steps: &[Link],
         help: sequence::Help,
         budget: &Budget,
-    ) -> Result<(Verdict, Option<Failure>), Failure> {
+    ) -> Result<Result<(), Failure>, Failure> {
         let claims = steps.iter().map(|step| (&step.claim, step.method));
-        let claims: Vec<_> = [(&parts, None)].into_iter().chain(claims).collect();
-        let (verdict, shown) = self.ask_each(sequences, &claims, help, budget)?;
-        // The first claim is no step.
-        let step = shown.checked_sub(1).and_then(|index| steps.get(index));
-        let Some(Link { name, method, .. }) = step else {
-            return Ok((verdict, None));
-        };
+        let (verdict, shown) = self.ask_each(sequences, &Vec::from_iter(claims), help, budget)?;
+        let limit = budget.limit / 2;
         let open = match verdict {
+            Verdict::Proved => Ok(()),
+            Verdict::Contradiction => return Err(Failure::Error(crate::NEVER.into())),
+            // The question about the rule finds this mistake too.
+            Verdict::Broken { .. } => Err("a requirement comes before the steps in between".into()),
+            Verdict::Unknown {
+                requirement: Some(_),
+                reason,
+            } => Err(open(
+                reason,
+                limit,
+                " (a requirement before the steps in between)",
+            )),
             Verdict::Refuted(example) => {
                 let inputs = self.inputs(sequences, &example)?;
                 let example = match inputs.is_empty() {
                     true => String::new(),
                     false => format!(", for example for {inputs}"),
                 };
-                (&*format!("{name} is wrong{example}")).into()
+                Err((&*format!("{} is wrong{example}", steps[shown].name)).into())
             }
             Verdict::Unknown { reason, .. } => {
-                let open = open(reason, budget.limit, "");
+                let Link { name, method, .. } = &steps[shown];
+                let open = open(reason, limit, "");
                 let Open { reason, for_agents } = budget.explain_choice(*method, open);
-                Open {
+                Err(Open {
                     reason: format!("{name}: {reason}"),
                     for_agents: format!("{name}: {for_agents}"),
-                }
+                })
             }
-            verdict => return Ok((verdict, None)),
         };
-        let claim = all(whole.iter().cloned());
-        let verdict = self.ask(sequences, &claim, help, budget)?;
-        // `open` has those of its step already.
         budget.forget_operations();
-        Ok((verdict, Some(Failure::Unknown(open))))
+        Ok(open.map_err(Failure::Unknown))
     }
 
     /// The inputs of an example that have a name in the rule.

@@ -192,8 +192,11 @@ fn other_parts_are_never_left_out() {
         // It stores to another address, or twice.
         "(store32 $p $a)\n SW rs2=$a rs1=$p offset=4",
         "(store32 $p $a)\n SW rs2=$a rs1=$p offset=0\n SW rs2=$a rs1=$p offset=4",
+        // It changes memory, and the pattern does not.
+        "(add $a 1)\n ADDI rd=$dst rs1=$a imm=1\n SW rs2=$a rs1=$a offset=0",
     ] {
         is_wrong(&select(rule, "  then $a"), "");
+        is_wrong(&select(rule, "  then (add $a 1)"), "");
     }
     for rule in [
         "(store32 $p $a)\n (store32 (add $p 4) $a)",
@@ -295,10 +298,13 @@ fn each_step_has_its_own_method() {
     assert!(times.bits.is_some() && times.whole_numbers.is_some());
     let (answer, times) = ask(toymin(), &rule, bits);
     is_unknown(&answer, "the step from the pattern to");
-    assert_eq!(times.whole_numbers, None);
+    assert!(times.bits >= Some(SHORT / 2), "{times:?}");
     let wrong = rule.replace(" 1))", " 2))");
     assert_ne!(rule, wrong);
-    is_wrong(&ask(toymin(), &wrong, whole).0, "");
+    // A step without an answer leaves half of the time for the rule itself.
+    for method in [whole, bits] {
+        is_wrong(&ask(toymin(), &wrong, method).0, "");
+    }
 
     // Whole numbers cannot read a register that LLVM chooses, so for instructions they only
     // help through a fact, see `with_facts_and_unknown_values`.
