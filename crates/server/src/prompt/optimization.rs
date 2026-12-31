@@ -1,15 +1,21 @@
-//! What the agents of the optimization harness are told. No run uses this yet.
+//! What the agents of the optimization harness are told.
 //!
 //! The texts are in `prompts/optimization/`, and what both harnesses need is in
 //! `prompts/shared/`.
 use std::fmt::Write;
 
-use harness::{areas::Area, tools::descriptions};
+use harness::{
+    areas::Area,
+    tools::{self, Description, describe},
+};
 use model::TargetModel;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Prompt, fill, isa, operations, refuse_examples, rule_format, section, tools};
+use super::{
+    Prompt, fill, isa, operations, refuse_examples, rule_format, section, tools as described,
+};
+use crate::Role;
 
 macro_rules! text {
     ($name:literal) => {
@@ -53,72 +59,21 @@ pub enum StartingRules {
     WithoutSearch,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    Agent,
-    Orchestrator,
-    /// Writes the final report.
-    Reporter,
+/// The tools of this role.
+pub fn tools_of(role: Role) -> Vec<Description> {
+    describe(match role {
+        Role::Agent => tools::AGENT,
+        Role::Orchestrator => tools::ORCHESTRATOR,
+        Role::Reporter => tools::REPORTER,
+    })
 }
 
-impl Role {
-    /// The tools that this role has, by name. Those that are not built have no description
-    /// yet.
-    pub fn tools(self) -> Vec<&'static str> {
-        let [results, areas, overview] = OPEN_NAMES.map(|(_, name)| name);
-        match self {
-            Self::Agent => vec![
-                results,
-                areas,
-                "list_rules",
-                "find_instructions",
-                "check",
-                "compile",
-                "write_notes",
-                "read_notes",
-                "submit_change",
-                "accept",
-                "ask_orchestrator",
-                "report_problem",
-            ],
-            Self::Orchestrator => vec![
-                overview,
-                "list_rules",
-                "read_notes",
-                "start_agent",
-                "wait_for_news",
-                "change_areas",
-                "decide",
-                "end_round",
-                "end_run",
-            ],
-            Self::Reporter => vec![overview, "list_rules", "read_notes", "write_report"],
-        }
-    }
-
-    /// The descriptions of the tools that exist. `work_list` is left out, because it will
-    /// show something else than in the selection harness.
-    fn descriptions(self) -> Result<String, String> {
-        let names = self.tools();
-        let mut all = descriptions();
-        all.retain(|tool| tool.name != "work_list" && names.contains(&tool.name));
-        let is_missing = |name: &&&str| all.iter().all(|tool| tool.name != **name);
-        let missing: Vec<_> = names.iter().filter(is_missing).copied().collect();
-        // Only for people: no run starts before all of them have a description.
-        Ok(format!(
-            "{}(Not described yet: {})\n",
-            tools(&all)?,
-            missing.join(", ")
-        ))
-    }
-
-    fn prompt(self, system: String, first_message: String) -> Result<Prompt, String> {
-        Ok(Prompt {
-            system,
-            first_message,
-            tools: self.descriptions()?,
-        })
-    }
+fn prompt(role: Role, system: String, first_message: String) -> Result<Prompt, String> {
+    Ok(Prompt {
+        system,
+        first_message,
+        tools: described(&tools_of(role))?,
+    })
 }
 
 /// Settings of a run that the orchestrator hears. Agents do not hear their limit.
@@ -172,7 +127,7 @@ pub fn agent_prompt(
     });
     let values = [("area", &*pretty(&area)?), ("before", &text)];
     let first = first_message(model, text!("agent-start"), &values)?;
-    Role::Agent.prompt(agent(BUILT, rules)?, first)
+    prompt(Role::Agent, agent(BUILT, rules)?, first)
 }
 
 /// `is_taken_over` says whether another orchestrator led the run before.
@@ -196,24 +151,19 @@ pub fn orchestrator_prompt(
         ("before", &before),
     ];
     let first = first_message(model, text!("orchestrator-start"), &values)?;
-    Role::Orchestrator.prompt(orchestrator(rules)?, first)
+    prompt(Role::Orchestrator, orchestrator(rules)?, first)
 }
 
 /// For the agent that writes the final report, with the last note of the orchestrator.
 pub fn report_prompt(model: &TargetModel, note: Option<&str>) -> Result<Prompt, String> {
     let values = [("before", &*short_note(note)?)];
     let first = first_message(model, text!("report-start"), &values)?;
-    Role::Reporter.prompt(reporter()?, first)
+    prompt(Role::Reporter, reporter()?, first)
 }
 
 /// Asks an agent or the orchestrator for a short note, before another one takes its place.
 pub fn ask_for_note() -> &'static str {
     text!("note")
-}
-
-/// Asks the orchestrator for its last note, for the final report.
-pub fn ask_for_last_note() -> &'static str {
-    text!("last-note")
 }
 
 /// Tells any of them to go on after its process stopped.
@@ -262,7 +212,6 @@ pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, 
             "Orchestrator that takes over: first message",
             second.first_message,
         ),
-        ("Orchestrator, at the end", ask_for_last_note().into()),
         (
             "Agent that writes the final report",
             report_prompt(model, note)?.to_string(),
@@ -384,6 +333,8 @@ fn pretty(value: &impl Serialize) -> Result<String, String> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use harness::tools::descriptions;
+
     use super::*;
     use crate::prompt::{EXAMPLES, tests::prove_examples};
 
@@ -417,6 +368,10 @@ mod tests {
         test(&TargetModel::derive(&machine, &abi).unwrap());
     }
 
+    fn names(role: Role) -> BTreeSet<&'static str> {
+        tools_of(role).into_iter().map(|tool| tool.name).collect()
+    }
+
     /// The words in backticks that can be names of tools.
     fn quoted(text: &str) -> BTreeSet<&str> {
         let words = text.split('`').skip(1).step_by(2);
@@ -430,11 +385,11 @@ mod tests {
     /// A run with a prompt that names a tool of another role would only waste tokens.
     #[test]
     fn each_role_hears_only_about_its_tools() {
-        let all: BTreeSet<_> = ROLES.into_iter().flat_map(Role::tools).collect();
+        let all: BTreeSet<_> = ROLES.into_iter().flat_map(names).collect();
         let selection = descriptions().into_iter().map(|tool| tool.name);
         let all: BTreeSet<_> = all.into_iter().chain(selection).collect();
         for role in ROLES {
-            let own: BTreeSet<_> = role.tools().into_iter().collect();
+            let own = names(role);
             for system in systems(role) {
                 // Without the blocks, whose three backticks would change what is quoted.
                 let system: String = system.split("```").step_by(2).collect();
@@ -456,11 +411,11 @@ mod tests {
             assert!(
                 quoted(&text)
                     .iter()
-                    .all(|name| Role::Agent.tools().contains(name))
+                    .all(|name| names(Role::Agent).contains(name))
             );
         }
         let text = filled(text!("orchestrator-handover"), &[]).unwrap();
-        let own = Role::Orchestrator.tools();
+        let own = names(Role::Orchestrator);
         assert!(quoted(&text).iter().all(|name| own.contains(name)));
     }
 

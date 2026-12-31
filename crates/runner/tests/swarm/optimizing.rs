@@ -1,0 +1,386 @@
+//! An orchestrator, its agents and the agent of the final report, all with the real tools of
+//! an optimization.
+use harness::{Optimization, log::OptimizationEvent};
+use runner::{Budget, Interrupts, Optimizing, Stop, optimize};
+use server::optimization::StartingRules;
+
+use super::{base, *};
+
+/// The test whose runner is in another process.
+pub const INTERRUPTED: &str = "optimizing_interrupted";
+const ORCHESTRATOR: &str = FIRST;
+const SUMS: &str = "round1-group2-agent1";
+const SHIFTS: &str = "round1-group3-agent1";
+const DONE: &str = "the agent has nothing more to do";
+const LIMIT_USED: &str = "the token limit is used up";
+
+/// The settings of all tests here.
+const OPTIONS: Optimizing = Optimizing {
+    budget: Budget {
+        whole: 100_000.0,
+        reserve: 1000.0,
+        for_a_round: 100.0,
+    },
+    rounds: 1,
+    agents_in_a_round: 3,
+    orchestrator_limit: 10_000.0,
+    before_limit_share: 0.8,
+    raise_budget_to: None,
+    starting: StartingRules::WithoutSearch,
+};
+
+/// Where [`base::base`] makes the first run.
+fn folder_of(name: &str) -> String {
+    format!("optimization-{name}/{RUN}")
+}
+
+/// The optimization is a folder in the one of its first run, and has the same name.
+fn at(name: &str) -> Test {
+    let mut test = Test::at(&folder_of(name), 0);
+    test.settings.agents = 2;
+    test.settings.entry_limit = 5000.0;
+    test
+}
+
+fn test(name: &str) -> Test {
+    let first = base::base(name);
+    let log = fs::read(first.join(RUN).join("log.jsonl")).unwrap();
+    let mut test = Test::new(&folder_of(name), 0);
+    fs::write(test.folder.join("log.jsonl"), log).unwrap();
+    let Test { settings, .. } = at(name);
+    test.settings = settings;
+    test
+}
+
+fn open(test: &Test) -> Optimization<'static> {
+    let runs = test.folder.parent().unwrap();
+    let names = (RUN, RUN);
+    match test.log().is_empty() {
+        true => base::try_start(model("toymin"), runs, names, base::options()).unwrap(),
+        false => base::try_resume(model("toymin"), runs, names, base::options()).unwrap(),
+    }
+}
+
+/// Starts it, or continues it.
+fn work(test: &Test, options: &Optimizing) -> Result<Result<(), Stop>, String> {
+    let interrupts = Interrupts::listen().unwrap();
+    optimize(&open(test), &test.settings, options, &interrupts)
+}
+
+fn start_agent(name: &str, list: &[&str]) -> String {
+    let arguments = json!({
+        "name": name,
+        "description": format!("the plan of {name}"),
+        "list": list,
+    });
+    format!("call start_agent '{arguments}'\n")
+}
+
+/// Waits for news until nobody works.
+const WAIT_FOR_ALL: &str = r#"
+while ! grep -qF 'working\":[]' "$seen/wait_for_news" 2>/dev/null; do
+    call wait_for_news '{}'
+done
+"#;
+
+/// Answers the question in the last news.
+fn decide(answer: &str) -> String {
+    format!(
+        r#"number=$(sed 's/.*question[^0-9]*\([0-9]*\).*/\1/' "$seen/wait_for_news" | grep '^[0-9]')
+call decide '{{"question": '"$number"', "answer": "{answer}", "reason": "secretreason"}}'
+"#
+    )
+}
+
+fn end_run() -> String {
+    let done = finished("done");
+    format!("call end_run '{{\"note\": \"the last note\"}}'\n{done}")
+}
+
+fn write_report() -> String {
+    let done = finished("done");
+    format!("call overview '{{}}'\ncall write_report '{{\"text\": \"the report\"}}'\n{done}")
+}
+
+fn happened(test: &Test) -> Vec<OptimizationEvent> {
+    let events = test.lines().into_iter().map(|line| line.event);
+    let events = events.filter_map(|event| match event {
+        Event::Optimization(happened) => Some(happened),
+        _ => None,
+    });
+    events.collect()
+}
+
+fn reports(test: &Test) -> Vec<String> {
+    let reports = happened(test).into_iter().filter_map(|event| match event {
+        OptimizationEvent::ReportWritten { text, .. } => Some(text),
+        _ => None,
+    });
+    reports.collect()
+}
+
+/// The names of the areas with a place, in the order of the log.
+fn places(test: &Test) -> Vec<String> {
+    test.pick(|event| match event {
+        RunnerEvent::Place {
+            text,
+            is_outside: false,
+            is_report: false,
+            ..
+        } => Some(text),
+        _ => None,
+    })
+}
+
+/// Everything that this agent heard.
+fn heard(test: &Test, name: &str) -> String {
+    let mut calls = vec![];
+    let mut heard = String::new();
+    for line in test.lines() {
+        match line.event {
+            Event::Called { agent, .. } if agent == name => calls.push(line.number),
+            Event::Answered { call, answer, .. } if calls.contains(&call) => {
+                heard += &json!(answer).to_string();
+            }
+            Event::Runner(RunnerEvent::Agent {
+                agent,
+                system,
+                first_message,
+                tools,
+                ..
+            }) if agent == name => heard += &[system, first_message, tools].concat(),
+            _ => {}
+        }
+    }
+    heard
+}
+
+/// Two areas, a question that is refused and one that is allowed, a smaller area, and an agent
+/// more. No agent hears why, or of the others.
+#[test]
+fn an_orchestrator_leads_its_agents() {
+    let test = test("optimizing");
+    let change = json!({ "areas": [{ "name": "shifts", "list": ["(shl _ _)"] }] });
+    let orchestrator = [
+        &*start_agent("sums", &["(add _ _)", "(sub _ _)"]),
+        &start_agent("shifts", &["(shl _ _)", "(shl _ #_)"]),
+        "call wait_for_news '{}'\n",
+        &decide("outside_of_area"),
+        "touch \"$steps/refused\"\ncall wait_for_news '{}'\n",
+        &format!("call change_areas '{change}'\n"),
+        &start_agent("late", &["(shl _ #_)"]),
+        &decide("in_scope"),
+        "touch \"$steps/allowed\"\n",
+        WAIT_FOR_ALL,
+        "call end_round '{}'\n",
+        &end_run(),
+    ];
+    test.step(ORCHESTRATOR, 0, &orchestrator.concat());
+    let note = json!({ "name": "idea", "text": "secretnote" });
+    let submission = json!({
+        "rules": "select xor_xor\n  (xor (xor $a $b) $b)\n  MOV rd=$dst ra=$a",
+        "replaces": [],
+        "note": "idea",
+    });
+    let sums = [
+        &*format!("call write_notes '{note}'\ncall submit_change '{submission}'\n"),
+        "wait_for refused\ncall work_list '{\"submission\": 1}'\n",
+        &finished("done"),
+    ];
+    test.step(SUMS, 0, &sums.concat());
+    let large = json!({ "about": "area_too_large", "text": "secrethalf" });
+    let shifts = [
+        &*format!("wait_for refused\ncall ask_orchestrator '{large}'\n"),
+        "wait_for allowed\ncall list_areas '{}'\ncall read_notes '{}'\n",
+        &finished("done"),
+    ];
+    test.step(SHIFTS, 0, &shifts.concat());
+    let late = "round1-group4-agent1";
+    let more = "call list_areas '{}'\ncall list_rules '{\"others\": true}'\n";
+    test.step(late, 0, &[more, &*finished("done")].concat());
+    let report = "round1-group5-agent1";
+    test.step(report, 0, &write_report());
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+
+    assert_eq!(places(&test), ["sums", "shifts", "late"]);
+    assert_eq!(test.ends(), [DONE; 5]);
+    assert_eq!(reports(&test), ["the report"]);
+    let decided = happened(&test).into_iter().filter_map(|event| match event {
+        OptimizationEvent::Decided { is_allowed, .. } => Some(is_allowed),
+        _ => None,
+    });
+    assert_eq!(decided.collect::<Vec<_>>(), [false, true]);
+    let sums = heard(&test, SUMS);
+    assert!(sums.contains("outside of your area"), "{sums}");
+    let shifts = heard(&test, SHIFTS);
+    assert!(shifts.contains(r#""yours":["(shl _ _)"]"#), "{shifts}");
+    for (agent, own, others) in [
+        (SUMS, "sums", ["plan of shifts", "plan of late"]),
+        (SHIFTS, "shifts", ["plan of sums", "plan of late"]),
+        (late, "late", ["plan of sums", "plan of shifts"]),
+    ] {
+        let heard = heard(&test, agent);
+        assert!(heard.contains(&format!("the plan of {own}")), "{heard}");
+        for secret in ["secretreason", "used_percent", "last note"]
+            .iter()
+            .chain(&others)
+        {
+            assert!(!heard.contains(secret), "{agent} heard {secret}");
+        }
+        for text in ["secretnote", "secrethalf"] {
+            // Only its author can read it again.
+            assert!(agent == SUMS || !heard.contains(text), "{agent}: {text}");
+        }
+    }
+    assert!(heard(&test, report).contains("the last note"));
+    // Nothing starts again after the end.
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    assert_eq!(test.agents().len(), 5);
+}
+
+/// A runner that never lets the orchestrator stop would spend everything.
+#[test]
+fn each_role_has_its_limit() {
+    let mut test = test("optimizing_limits");
+    test.settings.agents = 1;
+    test.settings.entry_limit = 1000.0;
+    // The second area still waits when the orchestrator has used up its limit.
+    let orchestrator = [
+        &*start_agent("sums", &["(add _ _)"]),
+        &start_agent("shifts", &["(shl _ _)"]),
+        "wait_for sums\nsleep 1\n",
+        &working(300, 0),
+    ];
+    test.step(ORCHESTRATOR, 0, &orchestrator.concat());
+    // It hears that its limit is near, and then uses it up.
+    let near = "touch \"$steps/sums\"\nsleep 3\n";
+    test.step(SUMS, 0, &[near, &*working(850, 0)].concat());
+    test.step(SUMS, 1, &working(200, 0));
+    let report = "round1-group4-agent1";
+    test.step(report, 0, &write_report());
+    let options = Optimizing {
+        orchestrator_limit: 250.0,
+        ..OPTIONS
+    };
+    assert_eq!(work(&test, &options), Ok(Ok(())));
+    let ends = [
+        LIMIT_USED,
+        "the orchestrator works no more",
+        LIMIT_USED,
+        DONE,
+    ];
+    assert_eq!(test.ends(), ends);
+    let told = test.arguments(SUMS, 1).join("\n");
+    assert!(told.contains("Your work in this area ends soon"), "{told}");
+    assert_eq!(reports(&test), ["the report"]);
+}
+
+/// Then only the final report is written, from the reserve.
+#[test]
+fn the_report_comes_also_without_a_budget() {
+    let test = test("optimizing_budget");
+    let orchestrator = [
+        &*start_agent("sums", &["(add _ _)"]),
+        "touch \"$steps/started\"\ncall wait_for_news '{}'\n",
+    ];
+    test.step(ORCHESTRATOR, 0, &orchestrator.concat());
+    test.step(SUMS, 0, &format!("wait_for started\n{}", working(1000, 0)));
+    test.step("round1-group3-agent1", 0, &write_report());
+    let options = Optimizing {
+        budget: Budget {
+            whole: 1900.0,
+            ..OPTIONS.budget
+        },
+        ..OPTIONS
+    };
+    assert_eq!(work(&test, &options), Ok(Err(Stop::BudgetUsed)));
+    assert_eq!(reports(&test), ["the report"]);
+}
+
+/// What `runner_in_another_process` does.
+pub fn in_this_process(name: &str) {
+    let result = work(&at(name), &OPTIONS);
+    assert_eq!(result, Ok(Err(Stop::Interrupted)));
+    std::process::exit(7);
+}
+
+/// Its call has no end of its own, and the server waits for all calls.
+#[test]
+fn ctrl_c_ends_waiting_for_news() {
+    let test = test(INTERRUPTED);
+    let orchestrator = start_agent("sums", &["(add _ _)"]);
+    let waits = [&*orchestrator, WAIT_FOR_ALL].concat();
+    test.step(ORCHESTRATOR, 0, &waits);
+    test.step(SUMS, 0, &working(100, 0));
+    let mut runner = in_another_process(INTERRUPTED).spawn().unwrap();
+    let is_waiting = || {
+        let mut lines = test.lines().into_iter();
+        let is_it = |line: Line| match line.event {
+            Event::Called { call, .. } => json!(call).to_string().contains("wait_for_news"),
+            _ => false,
+        };
+        lines.any(is_it) && test.seen(SUMS, 0, "id").is_some()
+    };
+    wait_until(is_waiting);
+    interrupt(&runner);
+    assert_eq!(status_of_stopped(&mut runner).code(), Some(7));
+    // The news of the end come to the next process of the same orchestrator.
+    let goes_on = [WAIT_FOR_ALL, &*end_run()].concat();
+    test.step(ORCHESTRATOR, 1, &goes_on);
+    test.step(SUMS, 1, &finished("done"));
+    test.step("round1-group3-agent1", 0, &write_report());
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    let last = test.seen(ORCHESTRATOR, 1, "wait_for_news").unwrap();
+    assert!(last.contains("`sums` has ended"), "{last}");
+    assert_eq!(reports(&test), ["the report"]);
+}
+
+/// As if the runner had been killed after each line of the log that changes who works. The
+/// agents do the same again, and everything is there once.
+#[test]
+fn it_continues_wherever_it_was_killed() {
+    let whole = test("optimizing_killed");
+    let orchestrator = [
+        &*start_agent("sums", &["(add _ _)"]),
+        WAIT_FOR_ALL,
+        &end_run(),
+    ];
+    let script = format!(
+        "case $agent in\nround1-group1-*)\n{}\n;;\nround1-group3-*)\n{}\n;;\n*)\n{}\n;;\nesac\n",
+        orchestrator.concat(),
+        write_report(),
+        finished("done"),
+    );
+    whole.default_step(&script);
+    assert_eq!(work(&whole, &OPTIONS), Ok(Ok(())));
+    let log = whole.log();
+    let lines: Vec<_> = log.split_inclusive('\n').collect();
+    let path = whole.folder.join(RUN).join("log.jsonl");
+    for (index, line) in whole.lines().into_iter().enumerate() {
+        let changes = match &line.event {
+            Event::Optimization(_) => true,
+            Event::Runner(event) => matches!(
+                event,
+                RunnerEvent::Began { .. }
+                    | RunnerEvent::Round { .. }
+                    | RunnerEvent::Place { .. }
+                    | RunnerEvent::Agent { .. }
+                    | RunnerEvent::Session { .. }
+                    | RunnerEvent::GroupEnded { .. }
+                    | RunnerEvent::RoundClosed { .. }
+            ),
+            _ => false,
+        };
+        if !changes {
+            continue;
+        }
+        fs::write(&path, lines[..=index].concat()).unwrap();
+        assert_eq!(work(&whole, &OPTIONS), Ok(Ok(())), "{index}: {line:?}");
+        assert_eq!(places(&whole), ["sums"], "{index}: {line:?}");
+        assert_eq!(reports(&whole), ["the report"], "{index}: {line:?}");
+        assert_eq!(whole.ends().len(), 3, "{index}: {line:?}");
+        let ended = happened(&whole).into_iter();
+        let ended = ended.filter(|event| matches!(event, OptimizationEvent::RunEnded { .. }));
+        assert_eq!(ended.count(), 1, "{index}: {line:?}");
+    }
+}

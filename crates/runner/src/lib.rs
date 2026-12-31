@@ -2,6 +2,7 @@
 //! keeps the budget, and stops and continues them. It contains no text for an LLM.
 //!
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
+//! - [`optimize`] lets an orchestrator and its agents work on an optimization.
 //! - [`Swarm`] decides what each agent does next, and [`Round`] gets new places while agents
 //!   work.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
@@ -33,6 +34,7 @@ use server::{Server, serve};
 
 pub mod breakdown;
 pub mod models;
+mod optimize;
 mod progress;
 mod report;
 mod swarm;
@@ -42,6 +44,7 @@ pub mod messages;
 pub mod process;
 pub mod tokens;
 
+pub use optimize::{Optimizing, optimize};
 pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
