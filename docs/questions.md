@@ -47,4 +47,13 @@ An agent measured both compiler passes that combine operations, with all 43 prog
 - **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
 - **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
 
-The next one is Q372.
+## The faster simulator and delay slots: Q372
+
+**Waits:** the end of part B of [the faster simulator](decisions.md#order-of-the-work-and-long-tests), from about 31 December, 2:00.
+
+**Q372: How does the slow version take over between a branch and its delay slot?** On some ISAs, the instruction after a branch still runs before the jump. If the fast version runs the branch, and the next instruction is an unusual case, the slow version must run it (Q182). But then the slow version in isa-spec does not know that a jump is waiting, because its field for that is private (read in the code). Q182 allows about 10 lines in isa-spec that make "effects, undefined cases and costs" readable, and this is something else.
+- **(a, recommended)** isa-spec gets about 10 more lines to read and set the waiting jump. Its behaviour does not change, and all errors and rules for delay slots still come from the slow version.
+- **(b)** Our simulator repeats these rules in about 25 lines. isa-spec stays as it is, but this is nearly a copy, and two errors no longer come from the slow version.
+- **(c)** The slow version runs the branch again from a copy of the registers. isa-spec stays as it is and nothing is copied, but this takes about 40 lines that are harder to understand.
+
+The next one is Q373.
