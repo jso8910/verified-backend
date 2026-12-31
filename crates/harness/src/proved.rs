@@ -22,7 +22,8 @@ use std::{
 };
 
 use model::TargetModel;
-use prover::{Answer, Open, Times};
+use proofs::{Entry, Origin, rule_hash};
+use prover::{Answer, Decision, Open, Times};
 use rules::{
     Rule, RuleSet,
     stack_pointer::StackPointer as Known,
@@ -85,6 +86,15 @@ impl<'m> Marked<'m> {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The rule as the prover gets it. With the mark, the proof would leave out the stack
+    /// pointer where the answer is `no`.
+    fn unmarked(&self) -> Rule {
+        Rule {
+            moves_sp: None,
+            ..self.rule.clone()
+        }
     }
 
     /// Whether the solver had no answer in time.
@@ -154,9 +164,10 @@ fn not_proved(error: String) -> NotProved {
     }
 }
 
-/// A rule that the prover has proved, for the target of the [`Marked`].
+/// A rule that the prover has proved, for the target of the [`Marked`], with its answers to
+/// both questions.
 #[derive(Clone)]
-pub struct ProvedRule<'m>(Marked<'m>);
+pub struct ProvedRule<'m>(Marked<'m>, Decision);
 
 impl<'m> ProvedRule<'m> {
     pub fn marked(&self) -> &Marked<'m> {
@@ -362,18 +373,20 @@ fn prove_with<'m>(
     ask: impl FnOnce(&Rule) -> Result<(Result<Inputs, Failure>, Answer, Times), String>,
 ) -> (Result<ProvedRule<'m>, NotProved>, Proof) {
     let start = Instant::now();
-    // With the mark, the proof would leave out the stack pointer where it is `no`.
-    let rule = Rule {
-        moves_sp: None,
-        ..marked.rule.clone()
-    };
+    let rule = marked.unmarked();
     let (answer, tested, only_near, solver) = match no_crash(|| ask(&rule)) {
         Ok((tested, answer, times)) => {
             let only_near = tested.as_ref().ok().and_then(Inputs::only_near);
             let only_near = only_near.map(ToString::to_string);
+            let decision = Decision {
+                tested: tested.clone(),
+                answer: answer.clone(),
+                times,
+                stack_pointer: marked.stack_pointer.clone().map(Ok),
+            };
             let tested = tested.map_or_else(|failure| failure.to_string(), |i| i.to_string());
             let solver = Solver::new(&times, &answer);
-            (Ok(answer), tested, only_near, solver)
+            (Ok((answer, decision)), tested, only_near, solver)
         }
         Err(error) => (Err(error), String::new(), None, Solver::default()),
     };
@@ -384,10 +397,10 @@ fn prove_with<'m>(
     };
     // Every other answer is listed, so that a new one cannot count as a proof.
     let result = match answer {
-        Ok(Answer::Proved) => Ok(ProvedRule(marked.clone())),
-        Ok(Answer::Wrong(example)) => Err(NotProved::Wrong(example)),
-        Ok(Answer::Unknown(open)) => Err(NotProved::Unknown(open.for_agents)),
-        Ok(Answer::Unsupported(reason)) => Err(NotProved::Unsupported(reason)),
+        Ok((Answer::Proved, decision)) => Ok(ProvedRule(marked.clone(), decision)),
+        Ok((Answer::Wrong(example), _)) => Err(NotProved::Wrong(example)),
+        Ok((Answer::Unknown(open), _)) => Err(NotProved::Unknown(open.for_agents)),
+        Ok((Answer::Unsupported(reason), _)) => Err(NotProved::Unsupported(reason)),
         Err(error) => Err(not_proved(error)),
     };
     (result, proof)
@@ -524,22 +537,52 @@ impl<'m> Rules<'m> {
         Ok((rules, questions))
     }
 
-    /// Proves all rules again, several at the same time. Returns them as the text of a rule
-    /// file, and what the log says about the proofs, both in the order of the rules.
-    pub fn prove_again(&self, limit: Duration) -> Result<(String, Questions), NotAgain> {
+    /// Proves all rules again, several at the same time. Returns the same rules with the new
+    /// answers, and what the log says about the proofs, both in the order of the rules.
+    pub fn prove_again(&self, limit: Duration) -> Result<(Self, Questions), NotAgain> {
         let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
             let prove = |limit| prove(marked, limit);
             prove_again(limit, &marked.rule.name, &marked.text, prove)
         };
         let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
-        let mut texts = vec![];
+        let mut again = self.clone();
         let mut questions = Questions::default();
-        for (rule, proof) in proved {
-            texts.push(rule.0.text);
+        for (accepted, (rule, proof)) in again.rules.iter_mut().zip(proved) {
+            accepted.rule = rule;
             questions.proofs.push(proof);
         }
-        Ok((texts.join("\n\n") + "\n", questions))
+        Ok((again, questions))
+    }
+
+    /// The text of a rule file.
+    pub fn text(&self) -> String {
+        let texts: Vec<_> = self.views().map(|view| view.text).collect();
+        texts.join("\n\n") + "\n"
+    }
+
+    /// What the file with the proofs says about the rules, in their order. `origin_of` gets
+    /// the number of a rule. Nothing is proved for this: the answers are those that let the
+    /// rules in.
+    pub fn entries(
+        &self,
+        origin_of: impl Fn(u64) -> Result<Origin, String>,
+    ) -> Result<Vec<Entry>, String> {
+        let entries = self.rules.iter().map(|Accepted { rule, number }| {
+            let ProvedRule(marked, decision) = rule;
+            let name = &marked.rule.name;
+            let explain = |error| format!("the proof of `{name}` cannot be stored: {error}");
+            let answer = proofs::Answer::new(&Ok(decision.clone()));
+            Ok(Entry {
+                name: name.clone(),
+                hash: rule_hash(self.model, &marked.unmarked()).map_err(explain)?,
+                answer: answer.map_err(explain)?,
+                // After a contradiction, the run ends without any file.
+                contradicted: false,
+                origin: origin_of(*number).map_err(explain)?,
+            })
+        });
+        entries.collect()
     }
 
     pub fn version(&self) -> u64 {
@@ -1056,7 +1099,7 @@ mod tests {
         let mut rules = Rules::new(model);
         let prove_again = |rules: &Rules, limit| {
             let proved = rules.prove_again(limit);
-            proved.map(|(text, questions)| (text, questions.proofs.len()))
+            proved.map(|(rules, questions)| (rules.text(), questions.proofs.len()))
         };
         assert_eq!(prove_again(&rules, LIMIT), Ok(("\n".into(), 0)));
         let added = vec![proved(model, ADD), proved(model, SUB)];
@@ -1108,8 +1151,10 @@ mod tests {
         let asked = questions.stack_pointer.iter().map(|asked| &asked.rule);
         assert!(asked.eq(&names));
         assert_eq!(of(questions), names);
-        let (text, questions) = rules.prove_again(LIMIT).unwrap();
-        assert_eq!(text, texts.join("\n\n") + "\n");
+        let (rules, questions) = rules
+            .prove_again(LIMIT)
+            .unwrap_or_else(|why| panic!("{why:?}"));
+        assert_eq!(rules.text(), texts.join("\n\n") + "\n");
         assert_eq!(of(questions), names);
 
         let Err(NotAgain::Unproved(error)) = restore(&[2, 5]) else {
@@ -1147,9 +1192,12 @@ mod tests {
 
         // The same at the end of a run. Only a test can get a wrong rule into one.
         let mut rules = Rules::new(model);
-        let added = added.iter().map(|text| ProvedRule(marked(model, text)));
+        let added = added.iter().map(|text| {
+            let proved = || Ok((Ok(Inputs::default()), Answer::Proved, Times::default()));
+            prove_with(&marked(model, text), |_| proved()).0.unwrap()
+        });
         rules.replace(0, &[], added.collect()).unwrap();
-        let why = rules.prove_again(Duration::ZERO).unwrap_err();
+        let why = rules.prove_again(Duration::ZERO).err().unwrap();
         assert!(matches!(why, NotAgain::Wrong(why) if why.rule == WRONG));
     }
 

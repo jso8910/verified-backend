@@ -21,10 +21,11 @@ use std::{
 };
 
 use model::TargetModel;
+use proofs::Versions;
 use rules::{
     Node, Rule, RuleSet,
     operation::Operation,
-    work_list::{Search, WorkList},
+    work_list::{Search, SearchState, State as EntryState, WorkList},
 };
 use search::{Found, Progress as Saying, try_in_parallel};
 use source_hash::Hash;
@@ -117,6 +118,19 @@ impl Usable {
     }
 }
 
+/// For the report of a run with agents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchSummary {
+    /// The rules that a run can take.
+    pub found: usize,
+    /// Those of them that are not in the run.
+    pub left_out: usize,
+    /// Candidates about which the solver did not decide.
+    pub undecided: usize,
+    /// The entries that its rules covered, before any agent started.
+    pub covered: BTreeSet<String>,
+}
+
 /// Rules that are proved, and those that are not, with what the log says about both.
 struct Outcome<'m> {
     proved: Vec<ProvedRule<'m>>,
@@ -198,7 +212,12 @@ impl<'m> Run<'m> {
 
     /// The run with only the search: does [`Self::search`] and [`Self::finish`]. An error if
     /// agents have worked on this run, because this would end it for good.
-    pub fn finish_search(&self, limit: Duration, folder: &Path) -> Result<Vec<String>, String> {
+    pub fn finish_search(
+        &self,
+        limit: Duration,
+        folder: &Path,
+        versions: &Versions,
+    ) -> Result<Vec<String>, String> {
         {
             let history = &self.state()?.history;
             if !history.runner.is_empty() || !history.agents.is_empty() {
@@ -206,7 +225,7 @@ impl<'m> Run<'m> {
             }
         }
         self.search(limit)?;
-        self.finish(folder)
+        self.finish(folder, versions)
     }
 
     /// An error if the rules have changed already, or cannot change any more.
@@ -349,6 +368,61 @@ impl<'m> Run<'m> {
         }
     }
 
+    /// The open optional entries that an agent gets because of the search: a rule was found
+    /// but left out, one instruction or a sequence of two does the same only for certain
+    /// numbers, the solver did not decide about some, or the time of the search was over. If
+    /// only some candidates could not be compared, it gets none ("The search inside a run" in
+    /// `docs/decisions.md`). Only this function has the choice. Empty before the search,
+    /// and in a run without it.
+    pub fn optional_for_agents(&self) -> Result<BTreeSet<String>, String> {
+        let state = self.state()?;
+        let (Some(usable), Some(checked)) = (self.searches.get(), &state.history.search.checked)
+        else {
+            return Ok(BTreeSet::new());
+        };
+        // A larger pattern is no reason.
+        let one_operation: BTreeSet<_> = usable.found.rules_for_operations().collect();
+        let left_out = checked.left_out.iter().map(|left_out| &*left_out.rule);
+        let left_out = left_out.filter(|rule| one_operation.contains(rule));
+        // One that nobody can read is for no entry.
+        let left_out = left_out.filter_map(|rule| RuleSet::parse(self.model, rule).ok());
+        let left_out: Vec<_> = left_out.flat_map(|set| set.rules).collect();
+        let is_related = |search: &Search| {
+            let names = [
+                &search.only_with_numbers,
+                &search.undecided,
+                &search.undecided_with_numbers,
+            ];
+            search.state == SearchState::NotSearched || names.iter().any(|names| !names.is_empty())
+        };
+        let entries = state.list.entries.iter().filter(|entry| {
+            !entry.is_required
+                && entry.state == EntryState::Open
+                && (entry.search.as_ref().is_some_and(is_related)
+                    || left_out.iter().any(|rule| entry.is_for(rule)))
+        });
+        Ok(entries.map(|entry| entry.name.clone()).collect())
+    }
+
+    /// What the search did for this run, or `None` if it has not changed the rules.
+    pub fn search_summary(&self) -> Result<Option<SearchSummary>, String> {
+        let state = self.state()?;
+        let progress = &state.history.search;
+        let (Some((_, searched)), Some(checked), true) =
+            (&progress.searched, &progress.checked, progress.is_done)
+        else {
+            return Ok(None);
+        };
+        let states = checked.states.iter().flatten();
+        let covered = states.filter(|(_, state)| **state == word(&EntryState::Covered));
+        Ok(Some(SearchSummary {
+            found: searched.proved,
+            left_out: checked.left_out.len(),
+            undecided: searched.undecided,
+            covered: covered.map(|(name, _)| name.clone()).collect(),
+        }))
+    }
+
     /// Reads what the search says at each entry, if its rules are in the run. **Known gap:**
     /// if the saved file is missing, changed or of another version, the work list says
     /// `not_searched`.
@@ -458,30 +532,14 @@ mod tests {
     use std::sync::Mutex;
 
     use rules::test::About;
-    use search::pattern::patterns;
 
     use super::*;
     use crate::{
         Settings,
-        common::{LIMIT, folder, model},
+        common::{LIMIT, folder, model, versions},
         run::tests::{at, names, submit},
+        saved::found,
     };
-
-    /// A result with this rule for the first pattern.
-    fn with_rule(model: &TargetModel, rule: &str) -> Found {
-        let compared = patterns().into_iter().map(|pattern| search::Compared {
-            pattern: pattern.node.text(model),
-            proved: vec![],
-            undecided: vec![],
-        });
-        let mut found = Found::complete(model, LIMIT, compared.collect());
-        let index = found
-            .compared
-            .iter()
-            .position(|c| c.pattern == "(add $a $b)");
-        found.compared[index.unwrap()].proved.push(rule.into());
-        found
-    }
 
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
 
@@ -498,7 +556,7 @@ mod tests {
             read.is_some()
         };
         assert!(Usable::read(model, &list, &path, 60).unwrap().is_none());
-        let good = with_rule(model, ADD);
+        let good = found(model, ADD);
         assert!(is_usable(&good.save()));
         assert!(!is_usable(&good.save()[..500]));
         let changed = |change: &dyn Fn(&mut Found)| {
@@ -531,8 +589,9 @@ mod tests {
             assert!(!older(field), "{field}");
         }
         // A rule of another ISA.
-        let foreign = ADD.replace("ra=$a rb=$b", "rs1=$a rs2=$b");
-        assert!(!is_usable(&with_rule(model, &foreign).save()));
+        let foreign = good.save().replace("ra=$a rb=$b", "rs1=$a rs2=$b");
+        assert_ne!(foreign, good.save());
+        assert!(!is_usable(&foreign));
     }
 
     /// Q274: on a busy computer, a run must not lose a rule that another one has.
@@ -679,11 +738,11 @@ mod tests {
         for ends in [false, true] {
             let folder = folder(&format!("search-overtaken-{ends}"));
             let run = Run::start(model, &folder, "run", Settings::new(LIMIT)).unwrap();
-            write_file(&run.folder.join(FILE), &with_rule(model, ADD).save()).unwrap();
+            write_file(&run.folder.join(FILE), &found(model, ADD).save()).unwrap();
             run.assign("a", &["`sub`".into()]).unwrap();
             let rules = folder.join("rules");
             at(&run, Step::SearchProved, move |run| match ends {
-                true => _ = run.finish(&rules).unwrap(),
+                true => _ = run.finish(&rules, &versions(run.model())).unwrap(),
                 false => _ = submit(run, "sub", "SUB").unwrap(),
             });
             let error = run.search(LIMIT).unwrap_err();
@@ -736,14 +795,18 @@ mod tests {
                 }
                 Some(about) => {
                     let file = run.folder.join(FILE);
-                    write_file(&file, &with_rule(model, ADD).save()).unwrap();
+                    write_file(&file, &found(model, ADD).save()).unwrap();
                     *run.contradicts.lock().unwrap() = Some((about, "add".into()));
                     run.search(LIMIT).unwrap_err()
                 }
             };
             assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
             assert_eq!(run.rules().unwrap_err(), error);
-            assert_eq!(run.finish(&folder.join("rules")).unwrap_err(), error);
+            assert_eq!(
+                run.finish(&folder.join("rules"), &versions(run.model()))
+                    .unwrap_err(),
+                error
+            );
             drop(run);
             let again = Run::resume(model, &folder, "run", settings.clone());
             assert_eq!(again.err(), Some(error));

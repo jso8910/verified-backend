@@ -21,7 +21,7 @@ mod common;
 #[allow(dead_code, reason = "the tests of `harness` need more of it")]
 mod runs;
 use common::{Client, next_message, request, result};
-use runs::{LIMIT, folder, model, path};
+use runs::{LIMIT, folder, model, path, versions};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
 const WRONG: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
@@ -179,7 +179,8 @@ fn a_refusal_says_why() {
             assert_eq!(both["is_done"], true, "{both}");
             assert_eq!(both["refused"], json!([]));
 
-            run.finish(&path("refusals").join("rules")).unwrap();
+            let rules = path("refusals").join("rules");
+            run.finish(&rules, &versions(run.model())).unwrap();
             let late = submit(ADD).unwrap();
             let reason = late["refused"][0].as_str().unwrap();
             assert!(reason.starts_with("the run has ended"), "{reason}");

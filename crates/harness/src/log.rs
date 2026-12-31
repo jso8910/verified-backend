@@ -94,8 +94,9 @@ pub enum Event {
     /// proved rule turned out to be wrong. The run never continues after this.
     Contradicted(Contradiction),
     /// All rules are proved again, and these files are about to be written to the folder of
-    /// finished runs, but the run can go on. Then later files replace them. Only files
-    /// that such a line names are ever replaced, and no others.
+    /// finished runs: the rules with their proofs, and perhaps what is missing. Later files
+    /// can replace them if the run goes on, or if the program is killed before the run has
+    /// ended. Only files that such a line names are ever replaced, and no others.
     Writing {
         files: emit::Files,
     },
@@ -213,6 +214,10 @@ pub enum RunnerEvent {
     Round {
         round: usize,
         groups: Vec<Vec<String>>,
+        /// The optional entries that agents get because of what the search says about them,
+        /// although the compiler works without them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        optional: BTreeSet<String>,
     },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {
