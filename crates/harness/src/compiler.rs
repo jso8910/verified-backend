@@ -180,6 +180,9 @@ impl From<String> for Failed {
 pub struct Trials<'m> {
     model: &'m TargetModel<'m>,
     compiler: Compiler,
+    /// Whether there can be `combine` rules. Only then, the limit of combining steps is an
+    /// error: otherwise only LLVM's own rules can reach it, and no agent can change that.
+    has_combines: bool,
     folder: PathBuf,
     simulator: OnceLock<Result<Simulator<'m>, String>>,
     work: Mutex<Work>,
@@ -277,8 +280,8 @@ struct Made {
     build: u64,
     /// Everything below is there, and nothing else uses it.
     folder: PathBuf,
-    /// The options that load the rules, and with which the limit of combining steps is an
-    /// error. Without the second, the compiler only stops combining there.
+    /// The options that load the rules, and in an optimization, the one with which the limit of
+    /// combining steps is an error. Without it, the compiler only stops combining there.
     options: Vec<String>,
     /// The functions that programs can call.
     objects: Vec<PathBuf>,
@@ -358,10 +361,16 @@ impl Drop for Work {
 
 impl<'m> Trials<'m> {
     /// `folder` belongs only to this.
-    pub fn new(model: &'m TargetModel<'m>, folder: PathBuf, compiler: Compiler) -> Self {
+    pub fn new(
+        model: &'m TargetModel<'m>,
+        folder: PathBuf,
+        compiler: Compiler,
+        has_combines: bool,
+    ) -> Self {
         Self {
             model,
             compiler,
+            has_combines,
             folder,
             simulator: OnceLock::new(),
             work: Mutex::default(),
@@ -758,8 +767,11 @@ impl<'m> Trials<'m> {
         let tools = self.tools(folder.join("functions"))?;
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let limit = format!("-{}-test-PostLegalizer-steps-error", tools.triple());
-        let options = [rules, limit].map(|option| ["-mllvm".to_owned(), option]);
-        let options = options.concat();
+        let options = [Some(rules), self.has_combines.then_some(limit)];
+        let options = options.into_iter().flatten();
+        let options: Vec<_> = options
+            .flat_map(|option| ["-mllvm".to_owned(), option])
+            .collect();
         let files = library_files(&self.compiler.source)?;
         let with_level: Vec<_> = options.iter().map(String::as_str).chain(["-O2"]).collect();
         let compiled = in_parallel(&files, |file| {
@@ -1414,7 +1426,12 @@ mod tests {
         let model = model("toymin");
         let folder = folder("in-use");
         let stand_in = StandIn::new(model, &folder.join("stand-in"));
-        let trials = Trials::new(model, folder.join("trials"), stand_in.compiler.clone());
+        let trials = Trials::new(
+            model,
+            folder.join("trials"),
+            stand_in.compiler.clone(),
+            true,
+        );
         let none = RuleSet { rules: vec![] };
         let mut branch = RuleSet::parse(model, BRANCH).unwrap();
         branch.rules[0].moves_sp = Some(StackPointer::May);

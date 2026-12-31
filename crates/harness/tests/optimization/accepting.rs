@@ -484,6 +484,9 @@ fn the_limit_of_combining_steps_is_refused() {
         assert!(!why.contains("witch off"), "{name}: {why}");
         assert_eq!(reasons(&test.folder).0, [Reason::StepLimit], "{name}");
         assert_eq!(accepted(&test.folder), (vec![], 0), "{name}");
+        // Otherwise the real compiler would only stop combining.
+        let is_there = |name| test.stand_in.place.join(name).exists();
+        assert!(is_there("limit-is-error") && !is_there("limit-is-no-error"));
     }
 }
 

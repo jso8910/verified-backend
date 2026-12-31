@@ -1169,7 +1169,7 @@ fn measure_in<'m>(
 ) -> Result<(Trials<'m>, Measurer<'m>), String> {
     let compiler = measuring.compiler.clone();
     Ok((
-        Trials::new(model, folder.join(COMPILER), compiler),
+        Trials::new(model, folder.join(COMPILER), compiler, true),
         Measurer::new(model, folder, measuring)?,
     ))
 }
