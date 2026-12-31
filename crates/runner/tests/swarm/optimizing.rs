@@ -84,22 +84,6 @@ fn work_with(
     optimize(&open(test, harness), &test.settings, options, &interrupts)
 }
 
-fn start_agent(name: &str, list: &[&str]) -> String {
-    let arguments = json!({
-        "name": name,
-        "description": format!("the plan of {name}"),
-        "list": list,
-    });
-    format!("call start_agent '{arguments}'\n")
-}
-
-/// Waits for news until nobody works.
-const WAIT_FOR_ALL: &str = r#"
-while ! grep -qF '"working":[]' "$seen/wait_for_news" 2>/dev/null; do
-    call wait_for_news '{}'
-done
-"#;
-
 /// Waits for news with a question. The end of an agent can come before it.
 const WAIT_FOR_QUESTION: &str = r#"
 call wait_for_news '{}'
@@ -117,16 +101,6 @@ fn decide(answer: &str) -> String {
 call decide '{{"question": '"$number"', "answer": "{answer}", "reason": "secretreason"}}'
 "#
     )
-}
-
-fn end_run() -> String {
-    let done = finished("done");
-    format!("call end_run '{{\"note\": \"the last note\"}}'\n{done}")
-}
-
-fn write_report() -> String {
-    let done = finished("done");
-    format!("call overview '{{}}'\ncall write_report '{{\"text\": \"the report\"}}'\n{done}")
 }
 
 fn happened(test: &Test) -> Vec<OptimizationEvent> {

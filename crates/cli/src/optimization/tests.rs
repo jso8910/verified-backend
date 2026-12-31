@@ -8,11 +8,13 @@ mod base;
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
 #[path = "../../../harness/tests/common/mod.rs"]
 mod common;
-#[allow(dead_code, reason = "the tests of the harness need more of it")]
-#[path = "../../../harness/tests/common/compiler.rs"]
-mod compiler;
 #[path = "../../../../tests/hand_written.rs"]
 mod hand_written;
+#[allow(dead_code, reason = "the tests of the harness need more of it")]
+#[path = "../../../harness/tests/common/measured.rs"]
+mod measured;
+mod practice;
+use measured::compiler;
 
 /// Every value is another one, so none can be in the wrong place.
 const ALL: &str = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --effort xhigh \

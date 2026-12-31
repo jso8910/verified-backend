@@ -135,6 +135,7 @@ dependencies = [
  "isa-spec",
  "isa-testing",
  "model",
+ "nix",
  "object",
  "programs",
  "proofs",

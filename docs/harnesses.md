@@ -568,6 +568,8 @@ The hash of LLVM is from when `vb` was built, but LLVM is built from what is in 
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
 
+**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+
 **What is missing:** the agents. After its start, the command stops with an error that says so.
 
 ##### Measuring a submission
