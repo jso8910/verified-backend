@@ -379,7 +379,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), and [the compiler applies them](instruction-selection.md#combine-rules), but no harness takes them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), [the compiler applies them](instruction-selection.md#combine-rules), and [the optimization harness](#waiting-because-of-costs) takes them. The selection harness refuses them.
 
 #### Structure of the optimization harness
 
@@ -532,7 +532,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted. So the instructions for agents do not offer them yet (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.

@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored, and the compiler applies them. No harness writes some yet.
+**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored, and the compiler applies them. The optimization harness takes them.
 
 ## What it does
 
