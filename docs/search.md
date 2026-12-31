@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes the rules for one operation in [a run](harnesses.md#the-search-runs-first), and only counts the larger patterns. That it takes them too is [decided](decisions.md#the-search-inside-a-run), and not built. Not built: longer sequences. For ARM, [one kind of pattern is not searched in time](#sequences-of-two).
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences. For ARM, [one kind of pattern is not searched in time](#sequences-of-two).
 
 ## What it does
 
@@ -48,6 +48,14 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
 
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
+
+**All proofs of one pattern together get 10 minutes** ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). `limits.rs` has this limit:
+
+- Only the solver's times count, added up over candidates with one instruction and with two: whether a rule is right, and whether its result may be in the stack pointer. Waiting and random inputs do not count, and neither do the questions that [look for a constant](#instructions-for-one-constant).
+- The proof that uses up the time goes on until its own limit. No new one starts after it.
+- Random inputs still sort out wrong candidates afterwards. The others are undecided, with this limit as the reason.
+- A run can change it with `--pattern-seconds`. `vb find-operations` and `vb work-list` always use 10 minutes.
+- Complete larger patterns with their [cases](#larger-patterns) are tried in a second round. If a pattern was in the first round too, its time there counts.
 
 A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error that ends the search, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
@@ -161,7 +169,7 @@ Patterns of different shapes are decided at the same time. So the time for decis
 
 `Found::read` returns nothing if one of them has changed. It reads the versions first, because another version can have other fields. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
 
-[A run](harnesses.md#the-search-runs-first) uses this, so that it does not search again when it continues. **`Found::read` does not compare the time limit.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare. A run does.
+[A run](harnesses.md#the-search-runs-first) uses this, so that it does not search again when it continues. **`Found::read` does not compare the time limits.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limits in `limit_seconds` and `pattern_limit_seconds`, so whoever reads it can compare. A run does.
 
 Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
 
@@ -240,6 +248,8 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
   - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
+  - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
+  - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second
   - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
   - reads larger patterns on three toy ISAs, and compares all of them with a list. On ARM, it proves eight of them.

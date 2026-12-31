@@ -11,14 +11,17 @@ use std::{
 };
 
 use harness::{
-    Group,
-    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched, word},
+    Group, Logged,
+    log::{
+        CompilerNote, Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked,
+        Searched, word,
+    },
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
 };
 use model::TargetModel;
-use rules::{Action, Rule, RuleSet, work_list::Entry};
+use rules::{Action, Rule, RuleSet, refuse_combines, work_list::Entry};
 use serde_json::Value;
 
 use crate::progress::Progress;
@@ -44,6 +47,13 @@ pub fn isa(lines: &[Line]) -> Result<&str, String> {
     }
 }
 
+/// Whether two answers about a rule contradicted each other in this run. Then its result does
+/// not count.
+pub fn is_contradicted(lines: &[Line]) -> bool {
+    let mut events = lines.iter().map(|line| &line.event);
+    events.any(|event| matches!(event, Event::Contradicted(_)))
+}
+
 /// The breakdown as Markdown. `is_cut` says that the last line was not complete.
 pub fn breakdown(
     model: &TargetModel,
@@ -63,9 +73,12 @@ pub fn breakdown(
     }
     run.end(model);
     let mut rules = vec![];
-    for (name, text, origin) in rules_after(model, lines)? {
+    for rule in rules_after(model, lines)? {
+        let Logged {
+            name, text, call, ..
+        } = rule;
         let read = read(model, &text).map_err(|error| format!("the rule {name}: {error}"))?;
-        if run.search.is_from(origin) {
+        if run.search.is_from(call) {
             run.search.left += read.len();
         }
         rules.extend(read);
@@ -87,6 +100,8 @@ pub fn breakdown(
 
 fn read(model: &TargetModel, text: &str) -> Result<Vec<Rule>, String> {
     let rules = RuleSet::split(model, text).map_err(String::from)?;
+    // They would look like rules that cover something.
+    refuse_combines(rules.iter().map(|(_, rule)| rule))?;
     Ok(rules.into_iter().map(|(_, rule)| rule).collect())
 }
 
@@ -103,6 +118,10 @@ struct Reading<'a> {
     not_read: Vec<Refusal<'a>>,
     search: Search<'a>,
     reports: Vec<Report<'a>>,
+    /// Of `compile`, with their lines.
+    compiler_failures: Vec<(u64, &'a str)>,
+    /// The programs that `compile` stopped, with their options and the first line of each.
+    stopped_programs: BTreeMap<&'a str, u64>,
     unknown_proofs: Vec<UnknownProof<'a>>,
     /// The rules of the run that needed steps of the proof helper, in the proof that let them
     /// in or in a repeated one. The steps stay in the log.
@@ -130,6 +149,9 @@ struct Search<'a> {
     /// again.
     searched: Vec<(u64, &'a Searched)>,
     checked: Vec<(u64, &'a SearchChecked)>,
+    /// Whether the run has taken its rules. Until then, whoever continues the run can choose
+    /// again which ones it takes.
+    is_taken: bool,
     /// The rules that it added.
     added: WithEntries<'a>,
     /// How many of them the run has at the end.
@@ -196,6 +218,8 @@ enum End<'a> {
     /// reason.
     Stopped(u64, &'a str),
     Contradicted(u64, &'a str),
+    /// With the line, and with the name of the program that gave a wrong result.
+    WrongProgram(u64, &'a str),
     Finished,
 }
 
@@ -216,6 +240,8 @@ impl<'a> Reading<'a> {
             not_read: vec![],
             search: Search::default(),
             reports: vec![],
+            compiler_failures: vec![],
+            stopped_programs: BTreeMap::new(),
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
             late_questions: 0,
@@ -290,6 +316,7 @@ impl<'a> Reading<'a> {
                     called.is_changed = true;
                     called.added += added.len();
                 } else {
+                    self.search.is_taken = true;
                     let checked = self.search.checked.last();
                     match checked.and_then(|(_, checked)| checked.states.as_ref()) {
                         Some(states) => {
@@ -355,15 +382,38 @@ impl<'a> Reading<'a> {
                 self.help(questions);
                 self.ask(None, questions);
             }
-            Event::Contradicted(why) => {
-                self.end = End::Contradicted(line.number, &why.reason);
+            Event::Contradicted(all) => {
+                // The worst one is the first, also if an old log has several such lines.
+                if let Some(why) = all.first()
+                    && !matches!(self.end, End::Contradicted(..))
+                {
+                    self.end = End::Contradicted(line.number, &why.reason);
+                }
             }
+            Event::CompilerFailed {
+                why, wrong_program, ..
+            } => {
+                self.compiler_failures.push((line.number, why));
+                if let Some(program) = wrong_program {
+                    self.end = End::WrongProgram(line.number, program);
+                }
+            }
+            Event::CompilerNoted { note, .. } => match note {
+                CompilerNote::Stopped(program) => {
+                    self.stopped_programs.entry(program).or_insert(line.number);
+                }
+                // Only the log says this.
+                CompilerNote::UnneededClasses { .. } => {}
+            },
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,
             Event::Runner(event) => {
                 match event {
                     RunnerEvent::Stopped { reason } => {
-                        self.end = End::Stopped(line.number, reason);
+                        // After a wrong result, this line only repeats it.
+                        if !matches!(self.end, End::WrongProgram(..)) {
+                            self.end = End::Stopped(line.number, reason);
+                        }
                         self.cut_wait(line.milliseconds);
                     }
                     // No agent works any more, so nobody waits.
@@ -562,7 +612,7 @@ fn why(answer: &Result<Value, String>) -> String {
 fn length(rule: &Rule) -> Option<usize> {
     match &rule.action {
         Action::Select(steps) => Some(steps.len()),
-        Action::Rewrite(_) => None,
+        Action::Rewrite(_) | Action::Combine(_) => None,
     }
 }
 

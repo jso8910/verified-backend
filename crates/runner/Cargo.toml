@@ -13,6 +13,7 @@ workspace = true
 harness.workspace = true
 model.workspace = true
 nix = { workspace = true, features = ["fs"] }
+proofs.workspace = true
 prover.workspace = true
 rules.workspace = true
 rustix.workspace = true
@@ -23,4 +24,5 @@ serde_json.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
+isa-riscv.workspace = true
 toy-isas.workspace = true

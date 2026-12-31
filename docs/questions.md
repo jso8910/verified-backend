@@ -6,53 +6,171 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The three small runs with an LLM: Q323
+## The visible half of the benchmark: Q402 and Q403
 
-**Waits:** each of [the three runs](next-steps.md#stages). The tool is ready for the first one when the harness parts [#91](https://github.com/jso8910/verified-backend/pull/91), [#94](https://github.com/jso8910/verified-backend/pull/94) and [#95](https://github.com/jso8910/verified-backend/pull/95) are merged. The other two also need [#97](https://github.com/jso8910/verified-backend/pull/97). **Claude starts none of them without your own message for it in the coordinator's chat.** A message can also say "as soon as it is merged".
+**Q402: How does the tool learn which programs are visible?** **Waits:** every measurement with the real benchmark, so the practice run of the optimization harness (C9), where time goes (C5) and C0. The parts that are being built now use invented programs and `tests/c`. The draw wrote both halves into [the secret file](testing.md#benchmark-programs), and nothing else has them. Nobody may open it, so at the moment no tool knows the visible half either. The coordinator found this in the script and the plans on 31 December.
 
-| | Run 1 | Run 2 | Run 3 |
-|---|---|---|---|
-| Model | Haiku 5.5 | Haiku 5.5 | Opus 5.6 |
-| ISA | OpenRISC | `toymin` | `toymin` |
-| Search first | no | yes | yes |
-| Entries | all 54 required ones | about 21: 6 required, and 15 optional for which nothing fits | the same as run 2 |
-| Budget, weighted tokens | 5 million | 5 million | 5 million |
-| At most, at API prices | 0.50 dollars | 0.50 dollars | 20 dollars |
-| Of the weekly limit, at most | below 0.1% | below 0.1% | about 1% |
+One thing holds for every option: the list of all programs is public, so whoever knows the visible ones also knows the names of the hidden ones. Agents of a run see results of visible programs, and the coordinator reads the log. So the names can't stay secret from those who develop the tool. What can stay secret are the hidden programs' numbers.
+- **(a, recommended)** A small command, reviewed first, writes only the visible names to `tests/visible-half.txt`, which goes into git. You run it once yourself, because it opens the secret file, and it takes the permissions away again. Afterwards, every tool reads only this public list, and nobody needs the secret file until the hidden half is measured. The agents of a run still have no access to files, and never see a list of all programs.
+- **(b)** The program of the harness reads the secret file at the start of each run, and you open it each time. No list is in git, but the log of the first run shows the same names, and the secret file is opened often.
+- **(c)** As a, but the list stays outside of git, beside the secret file and readable for the tool. This keeps the names from the public until the last run, but not from us.
 
-- **Everything else as in [the practice run](harnesses.md#the-practice-run):** medium effort, four agents at once, at most ten entries for each, two attempts, 150,000 weighted tokens for each entry, and 60 seconds for each proof. That run used 526,098 tokens for 64 entries.
-- **Why OpenRISC for run 1:** it is a real ISA, and LLVM has no backend for it (checked in the source of our version), so a model can copy less from memory than on RV32IM. The search alone covers 50 of its 54 required entries, so there is something to compare with. RV32IM would be easier for a model, and `toyshort` cannot be remembered at all, but is not a real ISA.
-- **What the runs show:** run 1, whether Haiku alone could write a backend for a real ISA, and what the search is worth. Runs 2 and 3, whether an LLM finds rules where the search finds none, and whether Opus finds more than Haiku.
-- **What they don't show:** one run of each kind says little about the difference between two models. The search only tries one and two instructions. All numbers about the speed of programs come from benchmarks that are only [partly representative](testing.md#benchmark-programs).
-- **The share of the week is an estimate.** This week, about 2,400 dollars at API prices were 77% of the limit (added up from the logs of Claude Code on this computer). It assumes that the limit counts models by their prices, which Claude has not checked.
+**Q403: What may those who develop the tool measure until the last run?** **Waits:** comparing the next compiler versions, such as choosing by cost (C1), probably from the evening of 31 December. The decision says that [results before the last run are only totals](decisions.md#test-programs), because a program is not hidden any more if somebody sees its numbers and then changes the tool. But it only speaks about the command that measures the hidden half. `scripts/compare-quality.sh` compares two versions of our compiler, and names the best and the worst program out of all, also hidden ones.
+- **(a, recommended)** Single programs only from `tests/c` and the visible half, as soon as Q402 has given the list. For all programs together, only means. The tests still run all programs, and a wrong result is always shown with its name, because correctness comes first.
+- **(b)** Like a, but without means over all programs. This is stricter: even a mean could influence a change of the tool a little. But then nobody notices if a change helps only visible programs.
+- **(c)** Developers may see everything, and only the LLMs of a run may not. This is easiest, but the hidden half then only shows whether agents fitted their rules to the visible programs, and not whether we did.
 
-**Q323: May the three runs have this ISA and these budgets?**
-- **(a, recommended)** Yes, as in the table.
-- **(b)** Run 3 gets 2.5 million, so at most 10 dollars. Then runs 2 and 3 are harder to compare, because one may stop earlier.
-- **(c)** Something else, for example RV32IM for run 1.
+Until the answer, the coordinator and all agents do as in a, and look at no numbers of single benchmark programs at all.
 
-## What comes after the three small runs: Q324 and Q325
+## Names of three tools: Q404
 
-**Waits:** nothing now. The answers decide what is prepared after the small runs. [Stage 4](next-steps.md#stages) was "the chosen model, three times on each of the other ISAs".
+**Q404: What are these tools of the optimization harness called?** **Waits:** the final prompts (C10), and the parts of C6 and C8 that build these tools, from the morning of 31 December. Until the answer, drafts use the recommended names, which are easy to replace. Q401 decided the orchestrator's tools, but three jobs that are decided have no tool with a name yet. The names reach the prompts, so this is no small detail that the coordinator may settle.
 
-**Q324: Does stage 4 stay?** The search now covers all 54 required entries on five ISAs, so most of these 18 or more runs would show little about the LLM.
-- **(a, recommended)** One run on each of the four real ISAs (RV32IM, ARM, OpenRISC, Lanai), with the search first. The toy ISAs are left out. RV32IM is still compared with LLVM's own backend. A run is repeated only if its result looks strange.
-- **(b)** It stays as it was, three times on each ISA.
-- **(c)** It is dropped, and stage 5 comes directly after phase C.
+1. **Showing the result of a submission,** and waiting for it up to two minutes ([Q395](decisions.md#details-of-the-optimization-harness)).
+2. **Showing the lists of all areas,** and whether a pattern is in the agent's own area, in another one or in none.
+3. **What the orchestrator and the writer of the final report read** besides notes and rules: submissions with their results, reports of agents, and the share of the budget that is used.
 
-**Q325: How is the model for stages 4 and 5 chosen?**
-- **(a, recommended)** Stage 4 uses Haiku, unless Opus covers entries in run 3 that Haiku does not in run 2. Stage 5, the real test, uses what the large comparison in phase C shows.
-- **(b)** Both wait for the large comparison in phase C.
-- **(c)** You choose after the small runs, without a rule set before.
+- **(a, recommended)** For 1, `work_list` with the number of a submission: it already shows the agent's area and results. For 2, a new tool `list_areas`, with an optional pattern. For 3, one new tool `overview`. This adds only two tools, and each description stays short.
+- **(b)** For 1, a new tool `show_submission`. For 2, a part of `work_list`. For 3, one tool for each kind. Each tool then does only one thing, but every agent pays for more descriptions in each call.
 
-## An optional entry that was only partly searched: Q326
+## Prompts of the optimization harness: Q405
 
-**Waits:** nothing. It matters for runs with the search whose results count.
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)), and later the round of questions with Haiku before the practice run. Nothing else waits. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
 
-You decided that an entry gets an agent if the time of the search was over ([Q316.3](decisions.md#the-search-inside-a-run)). The search looks at two forms of an entry, such as `(mul $a $b)` and `(mul $a #c)`, and each has its own limit of 30 minutes. The tool looks only at the first form. So if the time was over only for the form with a number, the entry says "nothing fits" and gets no agent. The reviewer found this in the code (`Found::add_to` in `crates/search`), and found no real case.
+1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
+2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
+3. **When an agent ends:** when it has no idea left that is likely to help. *Other way:* it goes on until its limit, which uses the whole budget, but probably for weaker ideas.
+4. **"Do not try small variations without a reason."** This saves tokens and measurements. It could also stop a trial that would have helped.
+5. **Agents hear where the search is weak:** patterns with several operations, and rules with several instructions.
+6. **The orchestrator hears the normal limit of an area in tokens,** because it may give an agent less. It also hears that agents don't know their limits, and that it must not mention them.
+7. **Not in the drafts yet: the orchestrator also gets `report_problem` and `find_instructions`.** Then it can say what does not work, and see what the CPU can do before it divides the areas. *Other way:* neither, which makes each of its calls a little shorter.
+8. **Not in the drafts yet: `accept` gets a field for the reason** that an agent must give if a single program gets clearly slower. The reason is decided, but no tool has a place for it. *Other way:* the reason goes into the agent's note.
 
-**Q326: Does such an entry get an agent?**
-- **(a, recommended)** Yes, and the report names the form that was not searched to the end. This follows the reason of your decision: time that is over never means "nothing fits".
-- **(b)** No, only the first form counts, and the documentation says so.
+A review of the texts on 31 December found five more. The first four are being corrected in the drafts as described here:
 
-The next one is Q327.
+9. **Shortly before its limit, an agent accepts the best submission for each of its ideas,** and first waits for those that are still being measured. The decision says "its best submission", only one. An agent with good results for two ideas would then lose one of them. *Other way:* only one, as the decision says now.
+10. **What agents hear about the search fits the rules that the run starts with.** The texts say that rules for single operations are "probably good already", because a search found them. That is wrong for the practice run: its 44 rules come from Haiku without the search. With such rules, agents hear that they should also look at single operations. *Other way:* the same text for both, but then agents leave out rules that are easy to improve.
+11. **An agent may improve a rule after it was accepted,** by submitting a replacement. The first draft said that it accepts only one version for each idea. *Other way:* only one, which costs fewer measurements.
+12. **As long as costs are not compared, a rule outside of the agent's area is refused,** also if the agent needs it to make its own rule worthwhile. It can ask the orchestrator. *Other way:* allowed if the submission also has a rule inside of the area. But then agents could add any rule anywhere.
+13. **Smaller sentences,** which are easy to change: how the orchestrator answers an agent that disagrees with a refusal, when it ends a round or the run, how large an area is, the order of the final report, and what a last note contains. The coordinator will show the complete final texts before the first run, as decided.
+
+- **(a, recommended)** All 13 as described.
+- **(b)** Name the numbers that should be different, or change the texts directly.
+
+## Continuing with a lower limit: Q406
+
+**Q406: If an optimization run continues with a lower limit for each area, what holds for areas that were already started?** **Waits:** piece 3 of the orchestrator (C8), probably from the morning of 31 December. The reviewer of [the first piece](harnesses.md#optimization-harness) found that nothing decides this. The coordinator checked it in the code of both harnesses.
+
+- **(a, recommended)** They keep the limit that they got, which is in the log. Only new areas get the new one. So no agent loses its limit in the middle of an experiment. The budget of the whole run still holds for everything. It is built like this now.
+- **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
+- **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
+
+## Three details of the budget: Q407, Q408 and Q411
+
+Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and all are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
+
+**Q407: May you raise the budget of an optimization run that ended because too little was left for another round?** Decided is that [a run whose budget is used up can go on with a larger one](decisions.md#the-runner), if you say so. But an optimization run also ends earlier: it starts no round for which the rest is too small. The code allows a raise only after the budget is really used up.
+- **(a, recommended)** Yes, also then, because the budget is the reason for the end here too. It still needs your order each time.
+- **(b)** No, only if it is really used up. It is built like this now. A larger budget then needs a new run.
+
+**Q408: How many tokens may the agent that writes the final report use?** Decided is only that the runner keeps a part back for the report, 500,000 weighted tokens in the practice run. If a run ends early, much more is left.
+- **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
+- **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
+
+**Q411: Does an agent that replaces another one hear again that its limit is near?** Each area has one limit of tokens, which its replacements share. At 80%, the agent hears that it should accept its best submission or leave it. If it crashes afterwards, or its conversation gets too long, a new agent takes over the rest.
+- **(a, recommended by the coordinator)** Yes, right at the start. Otherwise the new agent does not know that its work ends soon, begins new ideas, and good results can be lost. This costs one short message, and is a small change.
+- **(b, recommended by the agent that built it)** No, once for each area, as it is built now. The new agent sees the notes and submissions of the old one anyway.
+
+## Flags of Lanai's conditional instructions: Q409
+
+**Q409: What happens to the flags if the condition of a Lanai instruction is false?** **Waits:** nothing. Lanai's instructions with two registers can have a condition, such as `and.f.eq`. LLVM's description, which has the text of the manual (`LanaiInstrFormats.td`, "Register Register"), says that the result is written "iff condition DDDI is true", and that `F` decides whether the instruction changes the flags. It does not say what holds for the flags if the condition is false. Our specification lets them change anyway (`rr` in `definitions.rs` of `isa-lanai`). That was the author's reading, and nobody asked you.
+
+The coordinator noticed it on 31 December, because a new program fails if Google's own compiler for Lanai compiles it. That code is wrong with both readings, but in different cases, so it does not show which one is right. No hand-written rule and no rule from the search uses such an instruction to set flags, so no result so far depends on it.
+- **(a, recommended)** The flags are unknown then, with [the effect for unknown values](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away). A proof then holds for both readings. No rule can use these flags after a false condition, which probably costs nothing.
+- **(b)** They change anyway, as now. If this is wrong, a rule could be proved and still give a wrong program on a real CPU.
+- **(c)** They stay as they were, as on ARM. The same risk, if this is wrong.
+
+It is a small change in `isa-spec`, and Lanai's rules are proved again. It should come before a run on Lanai whose results count.
+
+## Four details of choosing by cost in the compiler: Q410
+
+**Q410: Are these four details OK?** **Waits:** merging the part of the compiler that chooses by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (C1, branch `costs-3`), probably from the evening of 31 December. The agent that builds it asked, and the coordinator checked the places in the code. Nothing has been measured yet. Until the answer, the branch gets the recommended options, each in one place, and is not merged.
+
+1. **Reading and writing the stack frame after register allocation.** If some way needs no further register, the compiler keeps no place on the stack for one (`mayNeedScavenger` in `FrameLowering.cpp`). A cheaper way could need one after all.
+   - **(a, recommended)** If there is a way without a further register, the compiler takes the cheapest of those. This is always safe, and the work list can say the same.
+   - **(b)** Only in functions without such a place. This saves a few cycles in rare cases, but the work list must then show both cases.
+2. **A `rewrite` whose result no rule can write for some constants,** although other rules cover the operation. Today, the set of rules is refused, because the compiler tries nothing else after a rewrite. With the search, it takes another way.
+   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and two checks are not needed any more (`check_rewrite` and `is_rewrite_wrong`).
+   - **(b)** The set of rules is refused as today, although the compiler would work.
+
+   **This also touches Q187,** decided on 30 December: [a submitted rewrite that surely leads back to itself](decisions.md#harnesses-for-the-llm) is refused at once. With the search, such a rewrite would do no harm any more.
+   - **(a, recommended)** Q187 stays, because such a rewrite is always useless, and the answer tells the agent so. One detail changes with the search: the rewrite is refused only if no other rule can write the operation. Until now, the order of the rules decided this.
+   - **(b)** Such a rewrite is no longer refused.
+3. **The finished compiler reaches the limit of steps** before it has found any way for the outermost operation. Decided is that it takes the best way so far, and stops only if there is none.
+   - **(a, recommended)** It then follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile, and it still ends quickly.
+   - **(b)** It stops with an error at once.
+4. **Few free registers after register allocation.** The cheapest way for one operand can use up the registers that the next one needs.
+   - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
+   - **(b)** No second search. A set of rules that works today could then stop working.
+
+## Circles of rewrites without a rule, and growing constants: Q412, Q413
+
+**Waits:** merging the search by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (#112) and its C++ version (C1, branch `costs-3`), probably from the morning of 31 December. The second review of #112 found both, with examples that it ran. The coordinator read the examples and the code, but did not run them again.
+
+**Q412: May an operation in a circle of rewrites use the last resort of another operation in the same circle?** Decided is that each one takes its own (Q386). But then one more correct rewrite can remove the only way. In the example, `set` turns `a < b` into `a < b ? 1 : 0`, `unset` turns it back, and there are rules for `>=` and `xor`, but none for branches:
+
+| Expression | only `unset` | `set` and `unset` |
+|---|---|---|
+| `a < b` | costs 3 | costs 3 |
+| `a < b ? 1 : 0` | costs 3 | no way |
+
+With rules for branches, there is a way, but it can be dearer: in a random example, 24 instead of 18. The author found no such circle in the hand-written rules. The rules of an LLM can have one.
+
+- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. How to build it, and how much time it costs, is not known yet. The author of #112 looks into both.
+- **(b)** No, as now, and the documentation says so.
+
+**Q413: How does the limit of steps count constants that grow?** This is only about the tool, when it looks at all constants at once. If a rewrite names the same constant twice and follows itself, the expression of the constant doubles each time. In the review, 14 such rewrites inside each other took 23 s, and 20 did not end within 60 s. The limit of steps does not notice it, although Q367 wants a clear error. The search on main has the same growth, but is faster (2 s for 14).
+
+- **(a, recommended)** Each operation in a new constant counts as a step too. Then the entry stays undecided with a clear message, as with other long searches. The limit itself stays the same.
+- **(b)** A limit of its own for the size of a constant. That is one more number to choose.
+- **(c)** Leave it. Such rules are unlikely, and the time limit of the tool that asks ends the search.
+
+## Stage 4: one limit of the prover, and texts for agents: Q414 to Q416
+
+All three come from [the runs on three real ISAs](harnesses.md#three-real-isas). The coordinator read the logs of the runs and the code that is named here. **Waits:** nothing that is being built. The answers should come before the next runs with an LLM whose results count.
+
+**Q414: May an example show that the assumptions of a proof do not contradict each other?** The prover asks two things about a rule: is there an input with a wrong result, and can all assumptions be true at the same time? Without the second, a rule could count as proved only because no input is allowed. For `bitreverse` on Lanai, the first was answered with "no", but the second reached 60 seconds, twice (`whole.rs` in `crates/prover`, `claim.rs` in `isa-spec`). One input that fulfils all assumptions would answer it at once.
+
+- **(a, recommended)** If the solver runs out of time at the second question, the tool puts concrete inputs into the prover's own assumptions. If one makes all of them true, the second question is answered. The first question still needs the solver. This decides what counts as proved, so it gets the strict review. The random tester alone is not enough, because it uses other code for the choice of registers. How well inputs can be found is not checked yet.
+- **(b)** As now. Such long rules stay unproved, although nothing is wrong with them.
+
+**Q415: Are these changes of texts for agents OK?** Each one misled an agent or cost calls. If you agree, you see the exact wording of 2 to 7 before it is merged.
+
+1. **The limit in dollars** (`prompts/selection/agent.md`). Now: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it." New: "Claude Code may tell you a limit in dollars, such as $0.50. It is a safety net for the whole run, and one agent uses only a small part of it. So it is never a reason to skip a step, to give up an entry, or to accept a rule that could be better."
+2. **A constant such as `#32` or `0` in a replacement** is refused with "the pattern has no constant". The answer should also say how to write a plain number.
+3. **Names that the search has already used,** such as the most obvious one for an entry. Its rules should get a mark in their names, so that they never collide with an agent's.
+4. **Two sentences about the tool's own code** in the description of rules: the one about `Rule::text`, and the link about numbers inside names. Agents cannot use them, so they are left out of the prompts.
+5. **`find_instructions` should understand the names of operations in rules,** such as `mulhs` or `shl`. Agents asked for them on OpenRISC and Lanai, in vain.
+6. **The warning "it is never used"** should name the rule that always comes first.
+7. **"From -0x8000 to 0x7fff, but not all of them"** should say which numbers an operand allows.
+
+- **(a, recommended)** All seven.
+- **(b)** Only some of them. Please say which.
+
+**Q416: What happens with the work of an agent that stops?**
+
+1. **Rules that were proved with `check`, but not submitted.**
+   - **(a, recommended)** The agent that replaces it gets their texts. It still has to submit them, and they are proved as always.
+   - **(b)** As now: it gets only the note of the first agent.
+2. **A second attempt for an entry that an agent gave up.** On Lanai, eight of them solved nothing, for 22% of the tokens. On RV32IM, the only one was solved.
+   - **(a, recommended)** As now. The cost was 2 cents, and nobody can say for certain beforehand that an entry is impossible.
+   - **(b)** None if the first agent says that no instruction can do it.
+
+## Notes for an agent that takes over: Q417
+
+**Q417: Which notes does an agent get that takes over an area in the middle of a round?** [The table](harnesses.md#notes) says "all notes about the area". The new part of the optimization harness gives it only the notes of the agents that it follows. This is the same as long as each area has one agent. It differs only with the setting for several agents in one area. **Waits:** nothing, until that setting is used.
+
+- **(a, recommended)** Only the notes of the agents that it follows. Two agents in one area should have independent ideas, and other notes would mix them. The table then says this.
+- **(b)** All notes about the area, as the table says.
+
+The next one is Q418.

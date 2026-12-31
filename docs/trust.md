@@ -8,7 +8,7 @@ A rule with a proof is only as correct as what the proof builds on. This page li
 
 > For every choice of registers that LLVM can make, all values in them, all memory, and all constants and addresses to which the rule applies: if the behavior of the pattern is defined, the instructions do exactly what the pattern does, and change nothing else that LLVM may rely on. If only the result of the pattern is undefined, they may give any result, but still do nothing else.
 
-This holds **if** everything in the next three sections is right. It is a claim about one rule, never about the whole backend or a compiled program. For a `rewrite` rule, it is about the operations of the replacement instead of instructions, and there are no registers yet.
+This holds **if** everything in the next three sections is right. It is a claim about one rule, never about the whole backend or a compiled program. For a `rewrite` or `combine` rule, it is about the operations of the replacement instead of instructions, and there are no registers yet. Only a compiler for tests applies `combine` rules yet.
 
 ## 1. The inputs
 
@@ -135,6 +135,15 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
 - There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance. This is tested and not proved: the simulator refuses a change from one unaligned value to another, but accepts one between an aligned and an unaligned value from every instruction, also where it is wrong.
 
+### Rules of a trial
+
+[A compiler for trials](generator.md#a-compiler-for-trials) loads its rules from a library. No proof depends on it, and the final compiler cannot load anything. But results of trials decide which rules a run keeps.
+
+- **The library is code that runs with the rights of the user.** Its fingerprint finds mistakes, such as a library for another ISA or an old build. It does not stop an attack: the system loads the file before the compiler can read the fingerprint, and anybody can copy one.
+- **So only files that the tool has just written itself may be loaded.** In Rust, only the function that compiles a library can make a `trial::Library`. The harness must take the path from there, never from an agent, and keep the file where agents cannot write.
+- That a trial gives the same assembly as the final compiler is tested, not proved.
+- **Known gap: the compiler for trials can have a register class that the final one does not have.** It keeps the classes of all rules that it was built with, also if the rules of a trial do not need them. This could change which registers LLVM chooses, and so the measured cycles. Nobody has seen that yet, and `scripts/compare-trial.sh` cannot show it, because both compilers have the same classes in all its sets. `vb trial-rules` accepts this and [warns](generator.md#a-compiler-for-trials). The final measurements use the final compiler.
+
 ### Why proved rules also work together
 
 Each proof is about one rule alone. Why is a whole function right then?
@@ -146,6 +155,8 @@ Each proof is about one rule alone. Why is a whole function right then?
 - *Undefined values:* LLVM lets each use read something else, and has [a bug](https://github.com/llvm/llvm-project/issues/60429) because of that. So [selection replaces them by 0](instruction-selection.md#undefined-values). That no later pass of LLVM makes new ones is only tested, and read in its code.
 - *Undefined operations,* such as a shift by 40: two rules can calculate different numbers for the same one. So a value that the replacement of a `rewrite` uses more than once, or once if the pattern has a `select`, [is calculated once](instruction-selection.md#one-value-one-calculation).
 - *LLVM's own steps:* LLVM may calculate an undefined operation again for each of its uses. This is right as long as everything that is calculated from it counts as undefined too, except in a `select` that does not choose it, in a PHI, and after `freeze`. So LLVM must put a `freeze` before it turns a `select` into `and` and `or`, and may move a `freeze` only over operations that cannot make an undefined value.
+
+**The pass that applies `combine` rules must guarantee the same.** Here a register is not enough, because rules of LLVM still run on the result, and two uses of an undefined value may differ for LLVM. So the pass [puts LLVM's operation `G_FREEZE`](instruction-selection.md#combine-rules) on each value that is not constant and that the replacement uses more than once, or once if the pattern has a `select` ([decision](decisions.md#one-value-one-calculation)). No proof covers this. It is trusted and tested. `vb generate` still refuses `combine` rules.
 
 **And a limit must hold for undefined operands too.** LLVM can access an element of a vector early whose index is undefined, such as `v[x << n]` for n = 40, and then not use it. It keeps the address inside the vector with `index & 3`, for example. A proof promises less: if an operand is undefined, a proved rule may give any number, also a large one. So [the index gets a `freeze`](instruction-selection.md#indexes-of-vectors).
 

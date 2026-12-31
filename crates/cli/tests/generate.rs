@@ -9,19 +9,29 @@ use std::{
 
 use cli::{
     rule_files::{RuleSource, proofs_of, read_proofs},
+    targets,
     unseen::PUBLIC,
     with_model,
 };
-use rules::stack_pointer::StackPointer;
+use emit::trial;
+use harness::{Run, Settings, tools::Answer};
+use rules::{Rule, RuleSet, stack_pointer::StackPointer};
+use serde_json::json;
 
+#[path = "../../harness/tests/common/mod.rs"]
+mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "../../harness/tests/common/saved.rs"]
+mod saved;
 
 /// Hand-written rules without a proof need both.
 const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    // So that a test can name what is in this folder with a relative path.
+    let command = command.current_dir(env!("CARGO_TARGET_TMPDIR"));
     command.args(arguments).output().unwrap()
 }
 
@@ -424,6 +434,111 @@ fn needs_a_valid_proof_for_each_rule() {
     assert_eq!(fs::read_to_string(&proofs).unwrap(), contradicted);
 }
 
+/// The files of a run need no option, and only once its rules are complete. The search adds
+/// some of them, and an agent adds the others, before and after a stop.
+#[test]
+fn takes_the_files_of_a_run() {
+    let model = common::model("toymin");
+    let versions = common::versions(model);
+    let folder = common::folder("files-of-a-run");
+    let settings = || Settings::new(common::LIMIT);
+    saved::save(&folder, &saved::found(model, saved::RULES));
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let mut rules = RuleSet::split(model, &text).unwrap();
+    let searched = RuleSet::parse(model, saved::RULES).unwrap().rules;
+    rules.retain(|(_, rule)| searched.iter().all(|other| other.name != rule.name));
+    let (first, second) = rules.split_at(rules.len() / 2);
+    let submit = |run: &Run, rules: &[(String, Rule)]| {
+        let rules: Vec<_> = rules.iter().map(|(text, _)| text.trim_end()).collect();
+        let arguments = json!({ "rules": rules.join("\n\n") });
+        let answer = run.call_json("a", "submit_rule", &arguments);
+        assert!(
+            matches!(&answer, Ok(Answer::Change(changed)) if changed.is_done),
+            "{answer:?}"
+        );
+    };
+    let output = folder.join("rules");
+    let files = output.join("toymin").join(saved::RUN);
+    let use_files = || generate("of-a-run", &["--rules", files.to_str().unwrap()]);
+
+    let started = Run::start(model, &folder, saved::RUN, settings()).unwrap();
+    started.search(common::LIMIT).unwrap();
+    let list = started.work_list().unwrap();
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    started.assign("a", &entries).unwrap();
+    submit(&started, first);
+    let missing = started.write_unfinished(&output, &versions).unwrap();
+    assert!(!missing.is_empty());
+    drop(started);
+    let error = use_files().unwrap_err();
+    assert!(error.contains("no rule covers"), "{error}");
+    let proofs = proofs_of(&files.join("toymin.rules"));
+    let of_fewer_rules = fs::read_to_string(&proofs).unwrap();
+
+    let continued = Run::resume(
+        model,
+        &folder,
+        saved::RUN,
+        &folder.join("rules"),
+        settings(),
+    )
+    .unwrap();
+    submit(&continued, second);
+    assert_eq!(continued.finish(&output, &versions), Ok(vec![]));
+    drop(continued);
+    let code = fs::read_to_string(use_files().unwrap().join("Rules.inc")).unwrap();
+    assert!(!code.contains("HAND-WRITTEN") && !code.contains("UNPROVED"));
+
+    // `vb prove` has nothing to do, and keeps who added the rules.
+    let known = fs::read_to_string(&proofs).unwrap();
+    let rules = files.join("toymin.rules");
+    let prove = [
+        "prove",
+        "toymin",
+        rules.to_str().unwrap(),
+        "--seconds",
+        "60",
+    ];
+    run(&prove).unwrap();
+    run(&[&prove[..], &["--again"]].concat()).unwrap();
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), known);
+
+    // Wrong files.
+    let text = fs::read_to_string(&rules).unwrap();
+    let add = "ADDI rd=$dst ra=$a imm=c";
+    let changed = text.replacen(add, &add.replace("imm=c", "imm=c + 0"), 1);
+    assert_ne!(changed, text);
+    fs::write(&rules, changed).unwrap();
+    let error = use_files().unwrap_err();
+    assert!(error.contains("has changed since its proof"), "{error}");
+    fs::write(&rules, &text).unwrap();
+    let [search, llm] = ["search", "llm"].map(|who| format!("{who}:{}", saved::RUN));
+    assert!(known.contains(&search) && known.contains(&llm));
+    for (wrong, why) in [
+        (of_fewer_rules, "the file has no entry for the rule"),
+        (
+            known.replacen(&llm, "hand-written", 1),
+            "--allow-hand-written",
+        ),
+        (
+            known.replacen(&llm, "llm:other", 1),
+            "one run: `other`, `run`",
+        ),
+    ] {
+        fs::write(&proofs, wrong).unwrap();
+        let error = use_files().unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    // Only the log of the run shows these mistakes, and `vb generate` does not read it.
+    let swapped = known.replacen(&llm, &search, 1);
+    let of_another_run = known.replace(":run", ":other");
+    for wrong in [swapped, of_another_run] {
+        assert_ne!(wrong, known);
+        fs::write(&proofs, wrong).unwrap();
+        use_files().unwrap();
+    }
+}
+
 #[test]
 fn refuses_incomplete_rules() {
     let rules = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
@@ -590,4 +705,212 @@ fn every_command_refuses_rules_that_give_wrong_programs() {
             assert!(error.contains(reason), "{arguments:?}: {error}");
         }
     }
+}
+
+/// A compiler that was built with the hand-written rules knows all that they need.
+#[test]
+fn hand_written_rules_need_no_other_build() {
+    let isas: Vec<_> = targets().into_iter().map(|(isa, _)| isa.name).collect();
+    assert_eq!(isas.len(), 8);
+    for isa in isas {
+        with_model(&isa, |model, number| {
+            let file = hand_written::rule_file(&isa);
+            let source = RuleSource::for_tests(file.parent().unwrap(), false);
+            let (rules, note) = source.read(&PUBLIC, model)?;
+            let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("same-build");
+            let place = place.join(&isa);
+            let _ = fs::remove_dir_all(&place);
+            let target = || trial::Target::new(model, number, &rules, &note, &place).unwrap();
+            emit::write(&place, &target().files).unwrap();
+            // The next thing that it needs is the build itself, which is not there.
+            let library = place.join("rules.so");
+            let error = trial::build(&target(), &place, &place, &library).unwrap_err();
+            assert!(error.contains("compile_commands.json"), "{isa}: {error}");
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+/// The folder for an unseen ISA: a trial for a public one changes nothing there.
+#[test]
+fn a_trial_stays_out_of_a_protected_folder() {
+    let rules = hand_written::rule_file("toymin");
+    let rules = rules.parent().unwrap().to_str().unwrap();
+    let from = [&["--rules", rules], &ALLOW[..]].concat();
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial-protected");
+    let _ = fs::remove_dir_all(&place);
+    let protected = place.join("unseen-isa");
+    fs::create_dir_all(&protected).unwrap();
+    let library = protected.join("rules.so");
+    fs::write(&library, "a library").unwrap();
+    let names = [&place, &protected, &library].map(|path| path.to_str().unwrap());
+    let [open, folder, inside] = names;
+    let outside = place.join("rules.so");
+    let outside = outside.to_str().unwrap();
+    // A link with the name of the target, which no argument names.
+    let links = place.join("links");
+    fs::create_dir_all(&links).unwrap();
+    std::os::unix::fs::symlink(&protected, links.join("VBToymin")).unwrap();
+    let new = links.join("VBToymin/new/rules.so");
+    // Links inside folders that are not protected themselves.
+    let described = trial::described_file(&place.join("described/VBToymin"));
+    let commands = trial::commands_file(&place.join("build"));
+    for link in [&described, &commands] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&library, link).unwrap();
+    }
+    let [described, build] = ["described", "build"].map(|name| place.join(name));
+    let paths = [&links, &new, &described, &build].map(|path| path.to_str().unwrap());
+    let [links, new, described, build] = paths;
+    let trials = [
+        [links, open, outside],
+        [open, open, new],
+        [described, open, outside],
+        [open, build, outside],
+        [open, open, inside],
+        [open, folder, outside],
+        [folder, open, outside],
+    ];
+    let trials = trials.map(|places| [&["trial-rules"], &places[..], &from, &["toymin"]].concat());
+    let targets = [folder, links, described]
+        .map(|to| [&["generate", to], &from[..], &["--for-trials", "toymin"]].concat());
+    for arguments in trials.into_iter().chain(targets) {
+        let output = vb(&arguments);
+        assert!(!output.status.success(), "{arguments:?}");
+        // The fixed answer, and no reason that another check has found.
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert_eq!(text.trim(), "not passed", "{arguments:?}");
+        let files = fs::read_dir(&protected).unwrap();
+        let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(files, ["rules.so"], "{arguments:?}");
+        assert_eq!(fs::read_to_string(&library).unwrap(), "a library");
+    }
+}
+
+/// Only `scripts/compare-trial.sh` has a real build of LLVM. Here, a script takes the
+/// place of the C++ compiler.
+#[test]
+fn a_trial_needs_a_build_that_fits() {
+    // Without the stored proofs of the repository, which are only valid for one Z3.
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let folder = write_rules("trial-rules", &text);
+    let rules = folder.to_str().unwrap();
+    let from = [&["--rules", rules], &ALLOW[..]].concat();
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial");
+    let _ = fs::remove_dir_all(&place);
+    let build = place.join("build");
+    fs::create_dir_all(&build).unwrap();
+    let library = place.join("rules.so");
+    let last = generate("trial/final", &from).unwrap();
+    let directory = place.join("target");
+    let trial = |rules: &str, allow: &[&str]| {
+        // Relative, although the compiler starts in another folder.
+        let places = [&directory, &build, &library]
+            .map(|path| path.strip_prefix(env!("CARGO_TARGET_TMPDIR")).unwrap());
+        let places = places.map(|path| path.to_str().unwrap());
+        let from = [&["--rules", rules], allow].concat();
+        let output = vb(&[&["trial-rules"], &places[..], &from, &["toymin"]].concat());
+        let messages = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), messages)
+    };
+    // The library of an earlier trial must not stay, or it would pass for the new one.
+    let refused_with = |rules: &str, allow: &[&str], reason: &str| {
+        fs::write(&library, "an earlier library").unwrap();
+        let (is_done, error) = trial(rules, allow);
+        assert!(!is_done && error.contains(reason), "{error}");
+        assert!(!library.exists());
+    };
+    let refused = |reason: &str| refused_with(rules, &ALLOW, reason);
+    let wrong = write_rules("trial-wrong", "no rule");
+    refused_with(wrong.to_str().unwrap(), &ALLOW, "toymin.rules");
+    refused("is no target for trials");
+
+    let target = generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
+    assert!(last.join("Rules.inc").exists() && !last.join("Trial").exists());
+    assert!(!target.join("Rules.inc").exists() && target.join("Trial").exists());
+    refused("compile_commands.json");
+
+    let [compiler, object] = ["compiler", "Rules.o"].map(|name| build.join(name));
+    // It gets the options of the build, without the names of its files.
+    let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
+                  [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
+                  case \"$*\" in *-fno-crash-diagnostics*) ;; *) exit 5;; esac\n\
+                  while [ \"$1\" != -I ]; do shift; done\n\
+                  [ \"$TMPDIR\" = \"$2\" ] || exit 6\n\
+                  [ -f \"$5\" ] || exit 3\n\
+                  grep -q '^#include \"Note.inc\"' \"$5\" || exit 4\n\
+                  cat \"$2/Rules.inc\" \"$2/Note.inc\" >\"$4\"\n";
+    let describe = |target: &Path| {
+        let file = target.join("Rules.cpp").canonicalize().unwrap();
+        let entry = serde_json::json!([{
+            "directory": build,
+            "file": file,
+            "command": format!("ccache {} -DA=1 -o old.o -O3 -c old.cpp", compiler.display()),
+            "output": "Rules.o",
+        }]);
+        fs::write(build.join("compile_commands.json"), entry.to_string()).unwrap();
+    };
+    describe(&last);
+    refused("was not built from");
+    describe(&target);
+    refused("is older than");
+    let header = fs::read_to_string(target.join("Trial/RuleTable.h")).unwrap();
+    // The same header with the fingerprint of another target.
+    let (before, hash) = header.split_once("\"vb-trial-\"").unwrap();
+    let (space, hash) = hash.split_once('"').unwrap();
+    let other = if hash.starts_with('0') { "1" } else { "0" };
+    let other = format!("{before}\"vb-trial-\"{space}\"{other}{}", &hash[1..]);
+    assert_eq!(other.len(), header.len());
+    fs::write(&object, other).unwrap();
+    refused("is older than");
+    fs::write(&object, header).unwrap();
+    refused("cannot start");
+    // It fails halfway through its output.
+    let script_of_failure = "#!/bin/sh\nwhile [ \"$1\" != -o ]; do shift; done\n\
+                             echo half >\"$2\"\necho wrong >&2\nexit 1\n";
+    fs::write(&compiler, script_of_failure).unwrap();
+    let mut mode = fs::metadata(&compiler).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o700);
+    fs::set_permissions(&compiler, mode).unwrap();
+    refused("cannot compile the rules:\nwrong");
+
+    fs::write(&compiler, script).unwrap();
+    let (is_done, messages) = trial(rules, &ALLOW);
+    assert!(is_done, "{messages}");
+    // The same table as in the final compiler, and what is not proved, as text.
+    let read = |path: &Path| fs::read_to_string(path).unwrap();
+    let written = read(&library);
+    let note = written
+        .strip_prefix(&read(&last.join("Rules.inc")))
+        .unwrap();
+    let note = note.strip_prefix("R\"note(").unwrap();
+    let note = note.strip_suffix(")note\"\n").unwrap();
+    assert!(note.contains("HAND-WRITTEN: "), "{note}");
+    assert!(messages.contains(note), "{messages}");
+
+    // LLVM was built with a register class that no rule needs, as after a rule is removed.
+    const WARNING: &str = "toymin: warning: the cycles may differ from the final compiler";
+    assert!(!messages.contains(WARNING), "{messages}");
+    let path = trial::described_file(&target);
+    let mut described: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    let register = described["classes"][0][0].clone();
+    let classes = described["classes"].as_array_mut().unwrap();
+    classes.push(serde_json::json!([register]));
+    fs::write(&path, described.to_string()).unwrap();
+    generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
+    fs::write(&object, read(&target.join("Trial/RuleTable.h"))).unwrap();
+    let (is_done, messages) = trial(rules, &ALLOW);
+    assert!(is_done && messages.contains(WARNING), "{messages}");
+    assert!(library.exists());
+
+    let left = fs::read_dir(&place).unwrap().count();
+    assert_eq!(left, 4, "the build, both targets and the library");
+
+    // Everything else fits now, so only the missing option can stop these.
+    refused_with(rules, &ALLOW[..1], "needs --allow-unproved");
+    refused_with(rules, &ALLOW[1..], "needs --allow-hand-written");
+    let file = folder.join("toymin.rules");
+    run(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]).unwrap();
+    refused_with(rules, &[], "needs --allow-hand-written");
 }

@@ -1,12 +1,12 @@
 //! The breakdown of runs with the scripted client. Its numbers are compared with what the
 //! runner itself reported, or with what the script did.
-use harness::log::{complete, parse};
+use harness::log::{Contradiction, complete, parse};
 use runner::breakdown::{Options, breakdown};
 
 use super::*;
 
 /// The breakdown of these bytes of a log.
-fn of(log: &str) -> Result<String, String> {
+pub fn of(log: &str) -> Result<String, String> {
     with(log, None, &|_| true)
 }
 
@@ -26,7 +26,7 @@ fn with(
 }
 
 #[track_caller]
-fn has(text: &str, parts: &[&str]) {
+pub fn has(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "{part} is missing in\n{text}");
     }
@@ -201,6 +201,32 @@ fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
     );
     assert_eq!(row(&text, "`add`")[3], "covered");
     assert_eq!(row(&text, "`sub`")[3], "open");
+}
+
+/// The worst one is the first, in one line and in the several lines of an old log.
+#[test]
+fn a_breakdown_names_the_first_contradiction() {
+    let test = Test::new("breakdown_contradiction", 1);
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    test.start().unwrap();
+    let log = test.log();
+    let why = |reason: &str| {
+        let about = rules::test::About::Rule;
+        json!(Contradiction::new(about, "select x", reason.into()))
+    };
+    let both = json!([why("the first"), why("the second")]);
+    for events in [vec![both], vec![why("the first"), why("the second")]] {
+        let mut log = log.clone();
+        let line = log.lines().count();
+        for (number, event) in (line..).zip(events) {
+            let event = json!({ "contradicted": event });
+            let line = json!({ "number": number, "milliseconds": 0, "event": event });
+            log += &format!("{line}\n");
+        }
+        let text = of(&log).unwrap();
+        has(&text, &["because of a mistake in the tool:** the first\n"]);
+        assert!(!text.contains("the second"), "{text}");
+    }
 }
 
 #[test]
@@ -415,7 +441,7 @@ fn a_breakdown_withholds_what_may_not_be_shown() {
 }
 
 /// Changes each line of a log.
-fn edited(log: &str, change: impl Fn(&mut Value)) -> String {
+pub fn edited(log: &str, change: impl Fn(&mut Value)) -> String {
     let lines = log.lines().map(|line| {
         let mut line: Value = serde_json::from_str(line).unwrap();
         change(&mut line);
@@ -434,29 +460,13 @@ fn numbered(lines: &[&str]) -> String {
     lines.collect()
 }
 
-/// Saves these rules as the result of the search, so that no test has to search.
-fn save_search(test: &Test, rules: &[&str]) {
-    let toymin = model("toymin");
-    let patterns = search::pattern::patterns().into_iter();
-    let compared = patterns.map(|pattern| search::Compared {
-        pattern: pattern.node.text(toymin),
-        proved: vec![],
-        undecided: vec![],
+/// Rules for these operations as the result of the search, so that no test has to search.
+fn searched(operations: &[&str]) -> search::Found {
+    let rules = operations.iter().map(|operation| {
+        let instruction = operation.to_uppercase();
+        format!("select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
     });
-    let mut compared: Vec<_> = compared.collect();
-    compared[0].proved = rules
-        .iter()
-        .map(|operation| {
-            let instruction = operation.to_uppercase();
-            format!(
-                "select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n"
-            )
-        })
-        .collect();
-    let found = search::Found::complete(toymin, LIMIT, compared);
-    let folder = test.folder.join(RUN);
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("search.json"), found.save()).unwrap();
+    saved::found(model("toymin"), &rules.collect::<String>())
 }
 
 /// The log as it was before it had the states after the search.
@@ -478,10 +488,20 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
     let stop = print(&[begun("session"), refused(401)]);
     test.step(FIRST, 0, &stop);
     test.start().unwrap_err();
-    // The runner does not search yet, so the test does it before the agent changes a rule.
+    // The run is without the search. So the test does it, before the agent changes a rule.
     // The second rule with the same name is left out.
-    save_search(&test, &["sub", "and", "xor", "xor"]);
-    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
+    let mut found = searched(&["sub", "and", "xor"]);
+    let mut compared = found.compared.iter_mut();
+    let xor = compared.find(|c| c.pattern == "(xor $a $b)").unwrap();
+    xor.proved.push(xor.proved[0].clone());
+    saved::save(&test.folder, &found);
+    let run = harness::Run::resume(
+        model("toymin"),
+        &test.folder,
+        RUN,
+        &test.folder.join("rules"),
+        test.harness.clone(),
+    );
     run.unwrap().search(LIMIT).unwrap();
     let text = of(&test.log()).unwrap();
     has(
@@ -549,10 +569,10 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
 #[test]
 fn a_run_with_only_the_search_has_the_states_of_its_entries() {
     let test = Test::new("breakdown_only_search", 1);
-    save_search(&test, &["add", "sub"]);
+    saved::save(&test.folder, &searched(&["add", "sub"]));
     let toymin = model("toymin");
     let run = harness::Run::start(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
-    run.finish_search(LIMIT, &test.folder.join("rules"))
+    run.finish_search(LIMIT, &test.folder.join("rules"), &versions(run.model()))
         .unwrap();
     let list = run.work_list().unwrap();
     drop(run);
@@ -694,6 +714,37 @@ fn a_rule_that_is_not_in_the_run_did_not_need_the_helper() {
             "needed the proof helper: 0\n",
         ],
     );
+}
+
+/// Each program once. Only the log says that the compiler has a register class too many.
+#[test]
+fn a_breakdown_names_the_programs_that_compile_stopped() {
+    let test = Test::new("breakdown_compile_stopped", 1);
+    test.start().unwrap();
+    let log = test.log();
+    let mut lines: Vec<_> = log.lines().collect();
+    let stopped = |program: &str| noted(json!({ "stopped": program }));
+    let classes = json!({ "version": 1, "warning": "the cycles may differ" });
+    let more = [
+        stopped("crc32 at -O2"),
+        stopped("crc32 at -Os"),
+        stopped("crc32 at -O2"),
+        noted(json!({ "unneeded_classes": classes })),
+    ];
+    lines.extend(more.iter().map(String::as_str));
+    let text = of(&numbered(&lines)).unwrap();
+    for program in ["crc32 at -O2", "crc32 at -Os"] {
+        assert_eq!(text.matches(program).count(), 1, "{text}");
+    }
+    has(&text, &["**`compile` stopped a program at its limit"]);
+    assert!(!text.contains("may differ"), "{text}");
+    assert!(!of(&log).unwrap().contains("stopped a program"));
+}
+
+/// A line of a log.
+fn noted(note: Value) -> String {
+    let event = json!({ "compiler_noted": { "call": null, "note": note } });
+    json!({ "number": 0, "milliseconds": 0, "event": event }).to_string()
 }
 
 /// The log has tokens only for each agent, so nobody knows which entry they were for.

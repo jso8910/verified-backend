@@ -113,7 +113,9 @@ fi
 exec 6>&- 7>&- 9>&-
 echo "heavy.sh: $(date '+%F %T') starts after $SECONDS s" >&2
 
-ulimit -c 0
+# With 1 byte, Linux does not even start a program that collects core dumps. With 0 it does,
+# and that program logs the command line. If the limit is 0 already, it cannot become 1.
+prlimit --pid "$$" --core=1 2>/dev/null || ulimit -c 0
 # Only the soft limit, so that a script can lift it where that makes no sense.
 ulimit -S -d $((4 * 1024 * 1024))
 group=(systemd-run --user --scope --quiet --expand-environment=no

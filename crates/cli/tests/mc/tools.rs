@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
+use cli::unseen;
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
@@ -66,7 +67,9 @@ impl<'a> Tools<'a> {
         let mut abi = model.abi.clone();
         abi.elf.machine = machine_number;
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
-        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
+        let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let folder = unseen::folder_for_tests(&model.machine.name, temporary);
+        let directory = folder.join(&model.names.id);
         let triple = format!("{}-unknown-elf", model.names.triple);
         Self {
             tools: programs::Tools::new(path("VB_BIN"), triple, directory).unwrap(),
@@ -129,6 +132,15 @@ impl<'a> Tools<'a> {
     pub fn llc(&self, arguments: &[&str], file: &Path) -> Run {
         let run = self.try_llc(arguments, file);
         run.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// The option for `llc` with which reaching the limit of combining steps is an error, so
+    /// that our tests notice it. Users do not. Nothing if `options` have a limit of their own.
+    pub fn fails_at_limit(&self, options: &[&str]) -> Option<String> {
+        let architecture = self.triple().split('-').next().unwrap();
+        let limit = format!("-{architecture}-test-PostLegalizer-steps");
+        let is_chosen = options.iter().any(|option| option.starts_with(&limit));
+        (!is_chosen).then(|| format!("{limit}-error"))
     }
 
     /// Options for `llc` that print the machine code for `undefined_values`.

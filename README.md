@@ -8,7 +8,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 - **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written. 638 of the 639 are proved.
 - **The prover** decides with Z3 whether a rule is right for all inputs.
-- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
+- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It also did so on OpenRISC, a real ISA, but no program has been compiled with those rules yet ([the small runs](docs/harnesses.md#the-three-small-runs)).
 
 What is missing:
 
@@ -69,9 +69,9 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
 `--show-unseen-details` is the option for authorized readers. It
-prints the warning before any details. The public end-to-end script and
-`generate` refuse unseen targets. Writing their files to `target/unseen-isa` is
-decided, but not built.
+prints the warning before any details. `generate` writes an unseen target only to
+`target/unseen-isa`, and refuses it with `--rules`. The public end-to-end script
+hides everything about them, but cannot build a compiler for them yet.
 See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested
@@ -81,7 +81,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture), [TACLeBench](tests/tacle-bench) and [libraries of real devices](tests/device-libraries) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 

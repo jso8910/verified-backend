@@ -19,12 +19,14 @@ add_llvm_target(@ID@CodeGen
   AsmPrinter.cpp
   Branches.cpp
   CallLowering.cpp
+  Combines.cpp
   DelaySlotFiller.cpp
   FrameLowering.cpp
   Idioms.cpp
   InstrInfo.cpp
   InstructionSelector.cpp
   LegalizerInfo.cpp
+  Operations.cpp
   PostLegalizerCombiner.cpp
   PreLegalizerCombiner.cpp
   RegisterBankInfo.cpp

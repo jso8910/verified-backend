@@ -10,9 +10,9 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 
 | Command | What it runs | Needs |
 |---|---|---|
-| `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | |
+| `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | Clang |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
-| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests and TACLeBench. [Missing answers about the stack pointer](prover.md#stored-proofs) are asked for, never left out. | A long LLVM build the first time |
+| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests, TACLeBench and the device libraries. [Missing answers about the stack pointer](prover.md#stored-proofs) are asked for, never left out. | A long LLVM build the first time |
 | `scripts/e2e.sh ISA mc-all` | The same with the complete versions, in the background | The same |
 | `scripts/e2e.sh ISA required` | The same with only the rules for [required entries](work-list.md#entries) of the work list | Another LLVM build. Not at the same time as `mc` for one ISA. |
 | `vb check-rules ISA FILE` | Runs each [rule](rules.md) on random inputs | |
@@ -34,7 +34,8 @@ in the model. The child reads the same standard input, so rules can come from a
 pipe. `--show-unseen-details` prints the warning and explains it on both streams
 before the command runs.
 
-- **Core dumps** are off for a marked command, with and without details. The limit
+- **Core dumps** are off for a marked command, with and without details, and in
+  `scripts/heavy.sh` and the machine-code tests for all ISAs. The limit
   is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
   command line.
 - **After Ctrl-C** or another signal that ends the command, Linux ends the child
@@ -47,29 +48,71 @@ before the command runs.
   if its name contains the name of an unseen ISA. A copy without the warning and
   with another name is not found.
 
-Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
-can open a marked target. New commands start in the public dispatcher.
-`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
-`generate` refuses a request that includes a marked target before it writes
-any files. The public end-to-end script builds `vb` and then refuses marked
-targets before it compares models, builds LLVM, or runs tests. Errors of this
-build and mistyped names of public ISAs stay visible. **Known gap:** once an unseen
-specification has a crate of its own, a compiler error could quote it here. That
-must be hidden before such a crate exists. Direct machine-code tests
-also refuse marked targets before constructing a model.
+Only `model`, `check-rules`, `work-list`, `prove`, `find-operations`, and
+`generate` without rules can open a marked target. All but `generate` write no
+files: a test runs the two that search for instructions in an empty folder, which
+stays empty. New commands start in the public dispatcher. `prompt`, `mcp`, `run`,
+and `generate --rules` refuse a marked target before they write any file, so no
+agent gets anything about it. Where the rules, proofs and logs of a run about an
+unseen ISA go is an open question.
 
-Generating and running a marked target is not built. Its files will go to
-`target/unseen-isa`, as [decided](decisions.md#the-warning).
+`generate` writes a marked target only into `target/unseen-isa`,
+[as decided](decisions.md#the-warning). `README.md` at its top has the warning, and so
+does the first line of each generated file. A kind of file whose comments `add_warning`
+does not know is an error. If the command also names public ISAs, their files get the
+warning too.
+
+`generate` also deletes other files in the folder of a target, `DIRECTORY/NAME`. So for
+every ISA, it checks this folder just before it writes:
+
+- It refuses if this folder is itself a link, and removes links inside it.
+- `DIRECTORY` can be or contain a link. Where it really leads must be in a folder
+  `unseen-isa` for a marked target, and in none for a public one.
+
+This is no protection from somebody who changes the folders at the same moment.
+
+**`scripts/e2e.sh ISA mc`, `mc-all` and `required`** have a protected form for a marked
+target. The script asks `vb unseen-folder`, which succeeds only for one. Then all output
+of CMake, Ninja and the tests goes to `target/unseen-isa/logs/STAGE.log`, and the terminal
+shows only `passed` or `not passed`. With `--show-unseen-details` at the end, the output
+goes to the terminal, after the warning. An error of the script itself also gives only
+`not passed`, such as for a full disk.
+
+| Files | Where, for a marked target |
+|---|---|
+| Generated targets | `target/unseen-isa/llvm-targets` |
+| Files of the machine-code tests | `target/unseen-isa/tests`. `Tools::write` of the crate `programs` puts the warning into each text file, also for later callers of this crate. |
+| Temporary files of compilers and of ccache | `target/unseen-isa/tmp` |
+| The LLVM build | `build/unseen-isa/NAME` in `VB_ROOT`. Above it are `README.md` with the warning, and `.ignore`, so that `rg` leaves out the build. |
+
+Text files that CMake, Ninja and LLVM write have no warning, and are only in these
+folders. The compiler cache is shared, so such a build only reads it. The script does not
+check for links that somebody put into these folders on purpose, or for a `VB_BUILD` with
+`..`: both can lead out of them.
+
+**A real run is not possible yet.** The tests need rules, and where those of a marked
+target are is an open question. So the script prints `not passed` when it generates the
+target. Only stubs of Cargo, CMake and Ninja have tested the rest. The stage `model`
+refuses a marked target.
+
+Every call of Cargo in the script goes through one function, also for public ISAs. Each call
+can repeat stored warnings, which quote code. If what Cargo says names a folder
+`unseen-isa`, the function leaves out all of it, and prints only `not passed` if Cargo
+failed. Other errors and warnings, mistyped names of public ISAs, and what the started
+programs print stay visible. **Known gap:** once an unseen specification has a crate of its
+own, a compiler error or warning can still quote it when somebody calls `cargo` directly,
+or through another script. Direct machine-code tests also refuse marked targets before constructing a
+model.
 
 Keep private material in `unseen-isa/` directories. Start every file with the
-warning, using a comment prefix where the file format requires one. The header
-check reads the first line and reports only filenames for missing warnings. The
-names that a warning may have are in `WARNING_NAMES`, so files can come before the
-specification. It
-checks the fixture directory, and every file that Git has in `docs/unseen-isa`. A
-missing file is a failure. Only if a sparse checkout leaves out the whole folder, as
-on the server, the test prints that these files are not checked. Leaving out some of
-them is a failure.
+warning, using a comment prefix where the file format requires one. The names that
+a warning may have are in `WARNING_NAMES`, so files can come before the
+specification. The header check reads only the first line of each file, in every
+folder `unseen-isa` that has files in Git, and also of files there that Git does not
+know yet. A missing file is a failure. **It only prints how many files are wrong,**
+never a name or a line. Only if a sparse checkout leaves out a whole folder, as on the
+server, the test prints that files are not checked, without their number. Leaving out some files of a
+folder is a failure.
 
 `.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
 marks their files as binary, so Git prints no content, but still the names of files
@@ -117,16 +160,18 @@ A test is only useful if the expected result does not come from the code that it
 | C programs | The same program on the host |
 | Embench and GCC's torture tests | Each program checks its own result |
 | TACLeBench | The same, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
+| Device libraries | The same program on the host. The two with cryptography also with official test vectors. |
 | The specification of Lanai | [Programs from Google's backend](#lanai-programs-from-another-backend) |
 
 ### Programs
 
-- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
+- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Agents can compile them too, with [`compile`](harnesses.md#compiling-a-program). Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
+- **[Device libraries](../tests/device-libraries)**, ten libraries that real devices use, such as a file system and a network stack, at four levels. Each has a small program of our own.
 
-`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's. All tests of a run share the compiled library and runtime: one set for the simulator, one for QEMU, and one for the installed Clang.
+`scripts/fetch-programs.sh` downloads the last four, but not our own small programs. The tests fail if a program of the last three is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's. Its `memcpy`, `memmove` and `memset` [have a test of their own](../tests/libc). All tests of a run share the compiled library and runtime: one set for the simulator, one for QEMU, and one for the installed Clang.
 
 In the machine code of all these programs, no instruction may read or make an undefined value, because proved rules rely on that.
 
@@ -139,7 +184,9 @@ The tests compile and run these programs too, and print the lists with the reaso
 
 ### Short and complete versions
 
-On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18:
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [device libraries](../tests/device-libraries) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. This is [decided](decisions.md#order-of-the-work-and-long-tests) too.
+
+The rule:
 
 - **At `-O2`, all programs run on every ISA,** except for the large ones: [three of GCC's tests](../tests/gcc-torture/large.txt) and [eight of TACLeBench](../tests/tacle-bench/large.txt).
 - **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so together they cover every program at every level. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
@@ -156,13 +203,15 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 
 ### Rules in generated C++
 
-`rule_constants` checks how the generated compiler applies the hand-written rules. For three more tests, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
+`rule_constants` checks how the generated compiler applies the hand-written rules. For four more tests, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
 
 - `rule_calculations` checks all operators with a fixed seed: 517 calculations with two constants, each in four rules. Three have it in their condition: compared with the right result, compared with everything else, and as the condition itself. These check all 64 bits. The fourth has pieces of the result in its operands. The calculations include negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place. Each rule is then also compared for the same constants as the hand-written rules.
 - `opposite_branch_condition` checks which rule the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
 - `scavenger_slots` prefers a rule for stores to the stack that needs another register, while all registers are in use. LLVM's scavenger must save registers without that rule.
+- `memory_operands` prefers a rule for a store that loads its offset from a word near the code. The load must not get the memory operand of the store.
+- `nested_conditions` has rules for two or three additions of constants, with conditions on each of the constants. For constants at the borders of these conditions, the compiler must take the right rule or none, and add the right number.
 
-These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. The one for branches has the same instructions as the rule that it stands before. The one for stores has more instructions than the usual rule, so the compiler tries that one first. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
+These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. LLVM also adds nested constants itself, so no program should use those rules. The one for branches has the same instructions as the rule that it stands before. The one for stores has more instructions than the usual rule, so the compiler tries that one first. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
 ### Random mixes of rules
 
@@ -175,6 +224,14 @@ The normal compiler always takes the first rule that fits. So a mistake in the C
 | `-test-frame-bytes=N` | Each stack frame is N bytes larger. A function without a frame gets none. |
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
+
+Three more options are for the [combining rules](instruction-selection.md). `PASS` is `PreLegalizer` or `PostLegalizer`. The mixes do not use them, but the tests `combining_steps` and `applied_combines` do:
+
+| Option, after `-TRIPLE` | What it does |
+|---|---|
+| `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option, `PostLegalizer` has [its usual limit](instruction-selection.md#combine-rules), and `PreLegalizer` none. |
+| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
+| `-test-combines=A,B` | The pass after the legalizer also applies these [`combine` rules](instruction-selection.md#combine-rules). Without the option, none applies. An unknown name is an error. |
 
 Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
 
@@ -210,34 +267,34 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The tests `embench` and `tacle_bench` check that the list has exactly the programs of each suite.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench, TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026) and our [device libraries](../tests/device-libraries) ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The tests `embench`, `tacle_bench` and `device_libraries` check that the list has exactly the programs of each suite.
 
-- **74 programs in 42 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+- **84 programs in 52 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share. Each device library is a group of its own.
 - **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
 - **Four programs work only on little-endian ISAs:** `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`. The lists for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt) give the reasons, and the tests fail if such a program works on a big-endian ISA.
 - **Integer or floating point:** a group is mostly floating point if more than half of its executed instructions are in the functions of the floating-point library. Integer functions such as `__mulsi3` count when this library calls them. The share of a group is the average of its programs, over all ISAs and both levels. This holds for 8 groups. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
 
-**Measured** on 30 December 2026, with the compiler and simulator of main, at `-O2` and `-Os`, on all eight ISAs:
+**Measured** on 30 and 31 December 2026, at `-O2` and `-Os`, on all eight ISAs:
 
-- All programs compile, and give the right results. The four above were wrong on the three big-endian ISAs, or were not tried there.
-- At these two levels, they execute between 30 instructions (`cover`) and 1,106 million (`ammunition` on toyshort).
-- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 58 to 70% of the time in the simulator.
+- All programs compile, and give the right results. The four above were not measured on the three big-endian ISAs.
+- At these two levels, they execute between 30 instructions (`cover`) and 1,137 million (`ammunition` on toyshort).
+- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 37 to 58% of the time in the simulator, depending on the ISA.
 
 **Not all of them count** ([decided](decisions.md#test-programs) on 30 December 2026):
 
-- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
+- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 46 of the 52 groups are left. The tests still run these programs.
 - **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is not chosen yet.** The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) does it once, for all ISAs and runs, and prints nothing:
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. No tool knows the visible half yet, because only the secret file has it ([Q402](questions.md)):
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
 - **The choice:** one random bit for each pair says which group is hidden.
 - **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
 - **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
-- **The draw** waits for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and for the designer's own message. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **The draw** ran once, as the designer had ordered, in a clean checkout of main at 7d7752a8, with [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark) and all lengths measured again. It ended without an error, and `tests/hidden-half.sha256` was committed and pushed one second later, in 2228a3ea.
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
@@ -245,6 +302,8 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 ### Speed and size
 
 For each successful simulator run, the tests write one line to `target/tmp/VB<ISA>/*.quality`: the name of the program, the number of executed instructions, the size of the ELF `.text` section in bytes, the [cycles](instruction-costs.md), and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the first three numbers of two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one. The full messages of programs that fail are in `*.problems`.
+
+**The size counts only code that a program can use.** For Embench, TACLeBench and the device libraries, the linker leaves out functions that nobody calls ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The test `unused_functions` checks that they are gone, and that functions stay if only a table has their address. On rv32im, the code of Embench's programs is on average 63% smaller than before, so older sizes cannot be compared with new ones. All other tests link everything, because the linker would not notice what is missing in a function that nobody calls.
 
 ## What is trusted
 
@@ -256,12 +315,20 @@ The tests of the tests are:
 
 - `cargo test -p cli --test unseen` checks the fixed output and exit status, the
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
-  links and copies of protected files, and the public end-to-end script's early
-  refusal with a stub instead of a build. With `git check-attr`, it checks that
-  every file below a folder `unseen-isa` has the attribute `binary`. The test
+  links and copies of protected files, generated files and their warnings, also
+  those of the tool `compile` with a stand-in for LLVM, links in the
+  folders that `generate` empties, the search in an empty folder, and the public
+  end-to-end script's early refusal and hidden errors. Stubs of Cargo, CMake and Ninja
+  print names of the ISA, fail or crash at each step, and nothing may be on the terminal or
+  outside of the protected folders. The real Cargo builds a small workspace with a warning
+  in a crate below `unseen-isa`. With `git check-attr`, it checks that every file below a folder `unseen-isa` has the attribute `binary`. The test
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.
+- `cargo test -p runner --test swarm search_first` starts runs that search before
+  their agents. It needs no LLM and no real search: the agents are a script, and the
+  result of the search is a small saved file. [Harnesses](harnesses.md#how-to-test)
+  has the other tests of the harness.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 

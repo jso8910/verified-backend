@@ -6,7 +6,7 @@ use rules::{
     stack_pointer::StackPointer,
     work_list::{Entry, Search, SearchState, State as EntryState},
 };
-use search::{Compared, Found, SHAPE_LIMIT, TRIED, Undecided};
+use search::{Found, SHAPE_LIMIT, TRIED, Undecided};
 
 use super::Run;
 use crate::{Group, log::LeftOut, proved::View};
@@ -15,7 +15,7 @@ impl Run<'_> {
     /// The report of a run whose search is complete.
     pub fn search_report(&self) -> Result<String, String> {
         let state = self.state()?;
-        let progress = &state.history.search;
+        let progress = &state.own.search;
         let (Some((line, searched)), Some(checked)) = (&progress.searched, &progress.checked)
         else {
             return Err("the search of this run is not complete".into());
@@ -40,11 +40,15 @@ impl Run<'_> {
             versions.tool,
             versions.z3
         ));
+        let pattern = searched.pattern_limit_seconds;
+        let pattern =
+            pattern.map(|limit| format!(", {limit} seconds for all proofs of one pattern"));
         say(&format!(
-            "Limits: {} seconds for each candidate of the search, {} seconds for looking for the \
+            "Limits: {} seconds for each candidate of the search{}, {} seconds for looking for the \
              sequences for all patterns of one shape, and {} seconds for each proof of a rule \
              that it found.",
             searched.limit_seconds,
+            pattern.unwrap_or_default(),
             SHAPE_LIMIT.as_secs(),
             checked.proof_seconds
         ));
@@ -57,15 +61,33 @@ impl Run<'_> {
         ));
         let views = state.rules.views();
         let taken: Vec<_> = views.filter(|view| view.number == *line).collect();
+        let one = searched.operations;
         say(&format!(
-            "Rules for one operation: {} found for {} patterns, {} taken, {} left out. {} candidates were not \
-             decided.",
-            searched.proved,
-            searched.patterns,
-            taken.len(),
-            checked.left_out.len(),
-            searched.undecided
+            "Rules for one operation: {} found for {} patterns. {} candidates were not decided.",
+            one.proved, one.patterns, one.undecided
         ));
+        say(&match searched.larger {
+            Some(larger) => format!(
+                "Rules for larger patterns, only looked for with one instruction: {} found for {} \
+                 patterns. {} candidates were not decided.",
+                larger.proved, larger.patterns, larger.undecided
+            ),
+            None => "Rules for larger patterns: not known, because the log is too old. At that \
+                     time, a run did not take them."
+                .into(),
+        });
+        say(&format!(
+            "Of all these rules, {} were taken and {} left out.",
+            taken.len(),
+            checked.left_out.len()
+        ));
+        if checked.larger_left_out > 0 {
+            say(&format!(
+                "Besides, all {} rules for larger patterns were left out, because whoever ran this \
+                 chose that.",
+                checked.larger_left_out
+            ));
+        }
         let is_late = |view: &&View| view.rule.moves_sp == Some(StackPointer::Unknown);
         say(&format!(
             "The solver had no answer in time whether the results of {} of the taken rules may be \
@@ -73,7 +95,7 @@ impl Run<'_> {
             taken.iter().filter(is_late).count()
         ));
 
-        let entries = &state.list.entries;
+        let entries = &state.own.list.entries;
         // Covered and all, for required and for optional entries.
         let mut groups = BTreeMap::<Group, [[usize; 2]; 2]>::new();
         for entry in entries {
@@ -98,50 +120,39 @@ impl Run<'_> {
             .collect();
         // Those that make the compiler fail come first.
         open.sort_by_key(|entry| !entry.is_error());
-        list(&mut say, "Open entries:", open.into_iter().map(describe));
+        let found = self.harness.searches.get().map(|usable| &usable.found);
+        let open = open.into_iter().map(|entry| describe(entry, found));
+        list(&mut say, "Open entries:", open);
         let rules = checked.left_out.iter();
         let rules = rules.map(|LeftOut { rule, reason }| with_reason(rule, reason));
         list(&mut say, "Found, but left out:", rules);
-        match self.searches.get() {
+        match self.harness.searches.get() {
             Some(usable) => {
                 let found = &usable.found;
-                let undecided = undecided(&found.compared);
+                let all = found.compared.iter().chain(&found.larger);
+                let undecided = all.flat_map(|compared| &compared.undecided);
                 let undecided =
                     undecided.map(|Undecided { rule, reason }| with_reason(rule, reason));
                 list(&mut say, "Not decided:", undecided);
                 list(&mut say, "Not compared:", found.gaps().into_iter());
-                say(&larger(found));
+                let title = "Larger patterns with a proved rule:";
+                list(&mut say, title, found.larger_patterns().into_iter());
+                let unread = found.unread_by_reason().into_iter();
+                list(&mut say, "Instructions without a larger pattern:", unread);
             }
             None => say(
                 "\nThe saved result of the search is missing, damaged, changed or of another version. So \
                  this report cannot say what it found for the open entries, which candidates were \
-                 not decided or not compared, and which larger patterns there are.",
+                 not decided, not compared or not read, and which larger patterns there are.",
             ),
         }
         Ok(text)
     }
 }
 
-fn undecided(compared: &[Compared]) -> impl Iterator<Item = &Undecided> {
-    compared.iter().flat_map(|compared| &compared.undecided)
-}
-
-/// Larger patterns are only counted (Q270).
-fn larger(found: &Found) -> String {
-    let rules = found.rules().count() - found.rules_for_operations().count();
-    format!(
-        "\nLarger patterns, only looked for with one instruction: {rules} rules found for {} \
-         patterns, where those that differ in one number count once. The run has none of these \
-         rules. {} candidates were not decided, and {} instructions could not be read as a \
-         pattern.",
-        found.larger_patterns().len(),
-        undecided(&found.larger).count(),
-        found.unread.len()
-    )
-}
-
-/// An open entry, and what the search says about it.
-fn describe(entry: &Entry) -> String {
+/// An open entry, and what the search says about it. `found` is `None` if its result is
+/// missing.
+fn describe(entry: &Entry, found: Option<&Found>) -> String {
     let kind = match entry.is_required {
         true => "required",
         false => "optional",
@@ -176,6 +187,11 @@ fn describe(entry: &Entry) -> String {
         }
         SearchState::Undecided => ". The search did not decide about some candidates",
     };
+    let not_searched = found.map(|found| found.not_searched_for(&entry.served_by));
+    if let Some(forms) = not_searched.filter(|forms| !forms.is_empty()) {
+        let forms = forms.join(", ");
+        write!(text, "; the time was over for {forms}").expect("writing to a string");
+    }
     for (what, names) in [
         ("found", instructions),
         ("only for certain numbers", only_with_numbers),

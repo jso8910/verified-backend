@@ -28,10 +28,20 @@ pub struct Entry {
     pub hash: String,
     pub answer: Answer,
     /// Two answers about the rule contradict each other, now or earlier. It stays until the
-    /// rule or something in the first line changes, and `vb prove` fails until then. The
+    /// rule or something in the first line changes, and `vb prove` fails until then. For a rule
+    /// of a run, it stays until the rule changes, see [`Entry::stays_contradicted`]. The
     /// answer is then the one that refuses more, see [`Answer::can_be_contradicted`].
     pub contradicted: bool,
     pub origin: Origin,
+}
+
+impl Entry {
+    /// Whether the contradiction stays although something in the first line has changed (Q356).
+    /// The run has ended for good, so no new answer may make its rule usable again. The stored
+    /// answer stays for the same reason.
+    pub(crate) fn stays_contradicted(&self) -> bool {
+        self.contradicted && self.origin.run().is_some()
+    }
 }
 
 /// The answer of the prover. Only the first one lets a rule be used.
@@ -214,6 +224,21 @@ impl Answer {
         }
     }
 
+    /// This answer after `not-sp`, which stays.
+    pub(crate) fn with_not_sp(self) -> Self {
+        match self {
+            Self::Proved { method, .. } => Self::Proved {
+                method,
+                stack_pointer: Some(StackPointer::MustNot),
+            },
+            _ => {
+                let mut missing = MISSING.iter();
+                let missing = missing.find(|(missing, _)| *missing == self);
+                missing.map_or(self, |(_, not_sp)| *not_sp)
+            }
+        }
+    }
+
     /// Which answer the file keeps if a rule was asked again. `stored` was there before, if
     /// it was for exactly the same question.
     ///
@@ -226,15 +251,7 @@ impl Answer {
         let is_not_sp = stored.and_then(Self::stack_pointer) == not_sp;
         match new {
             _ if stored == Some(Self::Wrong) => Self::Wrong,
-            Self::Proved { method, .. } if is_not_sp => Self::Proved {
-                method,
-                stack_pointer: not_sp,
-            },
-            _ if is_not_sp => {
-                let mut missing = MISSING.iter();
-                let missing = missing.find(|(missing, _)| *missing == new);
-                missing.map_or(new, |(_, not_sp)| *not_sp)
-            }
+            _ if is_not_sp => new.with_not_sp(),
             _ => new,
         }
     }

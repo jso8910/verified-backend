@@ -405,7 +405,21 @@ fn registers_that_are_free() {
              SUB rd=r5 ra=r5 rb=$a\n ADD rd=$z -> $u ra=$b rb=$b\n SUB rd=r5 ra=r5 rb=$u",
         ] {
             let toy = toy(register, negated.clone(), taken.clone());
-            try_rule(toy, &format!("$b in {name}"), &rule.replace("r5", name));
+            let rule = rule.replace("r5", name);
+            // The last one changes the register twice, and reads the first value.
+            if name == "r15" && rule.contains("-> r15\n") {
+                let model = TargetModel::derive(&toy.0, &toy.1).unwrap();
+                let refusal = RuleSet::parse(&model, &format!("select wrong\n {rule}"));
+                let refusal = refusal
+                    .err()
+                    .expect("it uses the return address in between");
+                assert!(
+                    refusal.contains("`r15` has the return address"),
+                    "{refusal}"
+                );
+                continue;
+            }
+            try_rule(toy, &format!("$b in {name}"), &rule);
         }
     }
     // No instruction needs r5. If both were equal, the pattern would not be defined.
@@ -1310,7 +1324,12 @@ fn the_question_is_about_the_result() {
     };
     steps.push(steps[2].clone());
     let error = ask(&twice).expect_err("it is not a rule");
-    assert!(error.contains("`$dst` has a value already"), "{error}");
+    let what = "`$dst` has a value already";
+    assert!(error.contains(what), "{error}");
+    let mut set = RuleSet::parse(&model, number).unwrap();
+    set.rules[0] = twice;
+    let error = prover::mark_missing(&model, &mut set, LIMIT).unwrap_err();
+    assert!(error.contains(what), "{error}");
 }
 
 /// The compiler never puts a result in the stack pointer that gets there in unsafe

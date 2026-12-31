@@ -522,6 +522,28 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
     Found::complete(model, Duration::from_secs(3), compared.collect())
 }
 
+/// The search makes no `combine` rules, so one in its result comes from a mistake or a changed
+/// file. It would look like a sequence of no instructions.
+#[test]
+fn a_result_has_no_combine_rules() {
+    with_model("toymin", |model, _| {
+        let swapped = "combine swapped\n  (add $a $b)\n  (add $b $a)\n";
+        for found in [
+            result(model, &[swapped], &[]),
+            result(model, &[], &[swapped]),
+        ] {
+            let mut list = WorkList::new(model, &hand_written(model)).unwrap();
+            let error = found.add_to(model, &mut list).unwrap_err();
+            assert_eq!(
+                error,
+                "the compiler cannot apply `combine` rules yet: swapped"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_work_list_tells_four_cases_apart() {
     with_model("toymin", |model, _| {
@@ -1094,10 +1116,12 @@ fn a_run_with_only_the_search() {
             .contains("has not started")
     );
     let report = search(&["--seconds", "3"]).unwrap();
-    assert!(
-        report.contains("1 taken, 0 left out. 1 candidates were not decided"),
-        "{report}"
-    );
+    for part in [
+        "one operation: 1 found for 288 patterns. 1 candidates were not decided",
+        "1 were taken and 0 left out",
+    ] {
+        assert!(report.contains(part), "{part}\n{report}");
+    }
     assert!(report.contains("- time out\n    select sub"), "{report}");
     assert_eq!(fs::read_to_string(run.join("report.txt")).unwrap(), report);
     let rules = folder.join("rules/toymin/first/toymin.rules");

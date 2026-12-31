@@ -13,9 +13,9 @@ use std::{
 };
 
 use prover::{Method, Times};
-use rules::Rule;
-use search::{Found, Versions};
-use serde::{Deserialize, Serialize};
+use rules::{Rule, test::About};
+use search::{Compared, Found, Versions};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -43,11 +43,19 @@ pub enum Event {
         proof_seconds: f64,
         /// For each question to the solver about the work list.
         question_seconds: f64,
+        /// What gives all answers about rules until the next such line, because one program
+        /// writes all of them. Only the search says it again, for its saved result. `None`
+        /// in an old log.
+        #[serde(default)]
+        prover: Option<Versions>,
     },
     /// The program started again, and proved all rules again.
     Continued {
         proof_seconds: f64,
         question_seconds: f64,
+        /// As in [`Self::Started`], also for the answers in this line.
+        #[serde(default)]
+        prover: Option<Versions>,
         #[serde(flatten)]
         questions: Questions,
     },
@@ -90,12 +98,15 @@ pub enum Event {
     ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
-    /// The prover or the random tester has a mistake: they contradict each other, or a
-    /// proved rule turned out to be wrong. The run never continues after this.
-    Contradicted(Contradiction),
+    /// The prover or the random tester has a mistake: they contradict each other, or an
+    /// answer from before. The run never continues after this. All that is known at this
+    /// moment is in one line, so that a stop of the program cannot lose a part of it. An
+    /// old log can have several lines, each with only one.
+    Contradicted(#[serde(deserialize_with = "one_or_all")] Vec<Contradiction>),
     /// All rules are proved again, and these files are about to be written to the folder of
-    /// finished runs, but the run can go on. Then later files replace them. Only files
-    /// that such a line names are ever replaced, and no others.
+    /// finished runs: the rules with their proofs, and perhaps what is missing. Later files
+    /// can replace them if the run goes on, or if the program is killed before the run has
+    /// ended. Only files that such a line names are ever replaced, and no others.
     Writing {
         files: emit::Files,
     },
@@ -119,8 +130,67 @@ pub enum Event {
         /// If the call is over a limit that only its rules show, also of `check`.
         limit: Option<Limit>,
     },
+    /// Why `compile` did not work, although the agent did nothing wrong. No tool shows it,
+    /// because it can have paths of this computer. The agent only hears that it is so.
+    CompilerFailed {
+        /// The line of the call. None for what happens before the agents start or after
+        /// the end.
+        call: Option<u64>,
+        why: String,
+        /// The sample program that did something else than it should, if that is what
+        /// happened. The run stops then, and can continue later.
+        wrong_program: Option<String>,
+    },
+    /// `compile` worked, but somebody should look at this after the run. No tool shows it.
+    CompilerNoted {
+        /// The line of the call. None for what happens before the agents start.
+        call: Option<u64>,
+        note: CompilerNote,
+    },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+impl Event {
+    /// What the prover was asked, if this line has it.
+    pub fn questions(&self) -> Option<&Questions> {
+        match self {
+            Self::Continued { questions, .. }
+            | Self::ProvedAgain(questions)
+            | Self::SearchChecked(SearchChecked { questions, .. })
+            | Self::Answered { questions, .. } => Some(questions),
+            _ => None,
+        }
+    }
+}
+
+/// Also reads the line of an old log, which has one contradiction and no list.
+fn one_or_all<'d, D: Deserializer<'d>>(from: D) -> Result<Vec<Contradiction>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        One(Box<Contradiction>),
+        All(Vec<Contradiction>),
+    }
+    Ok(match Read::deserialize(from)? {
+        Read::One(one) => vec![*one],
+        Read::All(all) => all,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompilerNote {
+    /// This sample program reached the limit of instructions, so nobody compared its output.
+    /// With its options.
+    Stopped(String),
+    /// The compiler of the run has a register class that the final one does not have with
+    /// these rules, so the number of instructions may differ. Once for each set of rules.
+    UnneededClasses {
+        /// Which rules: how often they have changed.
+        version: u64,
+        warning: String,
+    },
 }
 
 /// The numbers of a search. The saved file has the rest.
@@ -133,34 +203,77 @@ pub struct Searched {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
-    /// Those with one operation, also in the next two numbers. The saved result has the
-    /// larger ones, which a run does not use.
-    pub patterns: usize,
-    pub proved: usize,
-    pub undecided: usize,
+    /// For the solver and all proofs of one pattern together. `None` in an old log: at that
+    /// time, there was no such limit.
+    #[serde(default)]
+    pub pattern_limit_seconds: Option<u64>,
+    /// Of the patterns with one operation.
+    #[serde(flatten)]
+    pub operations: Counts,
+    /// Of the patterns with several operations. `None` in an old log: at that time, a run
+    /// did not take their rules.
+    #[serde(default)]
+    pub larger: Option<Counts>,
     /// `None` if the program was killed right after it had saved the result. Then nobody
     /// knows the time any more.
     pub milliseconds: Option<u64>,
 }
 
+/// What a search has found for some patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub patterns: usize,
+    pub proved: usize,
+    pub undecided: usize,
+}
+
+impl Counts {
+    fn new(all: &[Compared]) -> Self {
+        Self {
+            patterns: all.len(),
+            proved: all.iter().map(|compared| compared.proved.len()).sum(),
+            undecided: all.iter().map(|compared| compared.undecided.len()).sum(),
+        }
+    }
+}
+
 impl Searched {
     pub fn new(found: &Found, file: &str, milliseconds: Option<u64>) -> Self {
-        let compared = found.compared.iter();
         Self {
             file: Some(file.into()),
             versions: found.versions.clone(),
             limit_seconds: found.limit_seconds,
-            patterns: found.compared.len(),
-            proved: found.rules_for_operations().count(),
-            undecided: compared.map(|compared| compared.undecided.len()).sum(),
+            pattern_limit_seconds: Some(found.pattern_limit_seconds),
+            operations: Counts::new(&found.compared),
+            larger: Some(Counts::new(&found.larger)),
             milliseconds,
         }
     }
+
+    /// Of all patterns whose rules the run could take.
+    pub fn all(&self) -> Counts {
+        let Self {
+            operations, larger, ..
+        } = self;
+        larger.iter().fold(*operations, |sum, more| Counts {
+            patterns: sum.patterns + more.patterns,
+            proved: sum.proved + more.proved,
+            undecided: sum.undecided + more.undecided,
+        })
+    }
+}
+
+fn is_zero(number: &usize) -> bool {
+    *number == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SearchChecked {
     pub left_out: Vec<LeftOut>,
+    /// How many rules for larger patterns were not even tried, because whoever started or
+    /// continued the run chose that ([`crate::LargerRules::LeaveOut`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub larger_left_out: usize,
     #[serde(flatten)]
     pub questions: Questions,
     /// The limit for each proof.
@@ -189,6 +302,70 @@ pub struct Contradiction {
     pub reason: String,
     /// The text of the rule.
     pub rule: String,
+    /// Whether only the question about the stack pointer has two answers. An old log does not
+    /// say it. The rule then counts as wrong, which refuses more.
+    #[serde(default)]
+    pub only_stack_pointer: bool,
+    /// If the first of the two answers is one in this log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
+    /// What gave the last answer. It can be another version than in the line before, because
+    /// a run that continues writes this line first. `None` in an old log.
+    #[serde(default)]
+    pub prover: Option<Versions>,
+}
+
+/// An answer in the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// The number of the line.
+    pub line: u64,
+    /// `None` if the log was too old to say it.
+    pub prover: Option<Versions>,
+}
+
+impl Contradiction {
+    pub fn new(about: About, rule: &str, reason: String) -> Self {
+        Self {
+            reason,
+            rule: rule.into(),
+            only_stack_pointer: about == About::StackPointer,
+            earlier: None,
+            prover: Some(Versions::current()),
+        }
+    }
+
+    /// Which question has two answers.
+    pub fn about(&self) -> About {
+        match self.only_stack_pointer {
+            true => About::StackPointer,
+            false => About::Rule,
+        }
+    }
+
+    /// Says where the first answer is, and which version of the prover gave each one.
+    pub fn against(mut self, earlier: Earlier) -> Self {
+        let now = self.prover.clone().unwrap_or_else(Versions::current);
+        let versions = match &earlier.prover {
+            Some(before) if *before == now => {
+                format!("The same version of the prover gave both answers: {now}")
+            }
+            Some(before) => format!(
+                "Two versions of the prover gave them. The earlier answer: {before}. The answer \
+                 now: {now}"
+            ),
+            None => format!(
+                "The log does not say which version of the prover gave the earlier answer. The \
+                 answer now: {now}"
+            ),
+        };
+        self.reason += &format!(
+            ". The earlier answer is in line {} of the log. {versions}",
+            earlier.line + 1
+        );
+        self.earlier = Some(earlier);
+        self
+    }
 }
 
 /// What the program that starts the agents has done. It continues from these lines.
@@ -213,7 +390,27 @@ pub enum RunnerEvent {
     Round {
         round: usize,
         groups: Vec<Vec<String>>,
+        /// The optional entries that agents get because of what the search says about them,
+        /// although the compiler works without them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        optional: BTreeSet<String>,
     },
+    /// A place for agents that was added while the round went on. The groups of such a round
+    /// are empty, and the numbers of its places count from 0 like those of groups.
+    Place {
+        round: usize,
+        group: usize,
+        /// The weighted tokens of all its agents together.
+        limit: f64,
+        /// What the agents of this place should do, in the words of whoever added it.
+        text: String,
+        /// It does not count in the number of agents that work at once.
+        is_outside: bool,
+        /// Its agent writes the final report, and may use the reserve of the budget.
+        is_report: bool,
+    },
+    /// This round gets no more places.
+    RoundClosed { round: usize },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {
         agent: String,
@@ -273,8 +470,28 @@ pub enum RunnerEvent {
     Unpaused,
     /// The longest silence of this agent through the end of this process.
     Silence { agent: String, milliseconds: u64 },
-    /// The budget stopped the run, which can go on with a larger one.
+    /// The agents of this place have used this share of its limit. The next process for it
+    /// gets the text, and no later one.
+    LimitNear {
+        round: usize,
+        group: usize,
+        share: f64,
+        text: String,
+    },
+    /// Agents start in a run that keeps a part of its budget back.
+    BudgetDivided {
+        /// In weighted tokens, with the reserve.
+        budget: f64,
+        /// Only for the final report.
+        reserve: f64,
+        /// A round starts only if so much is left without the reserve.
+        for_a_round: f64,
+    },
+    /// The budget stopped the run, which can go on with a larger one. If there is a reserve,
+    /// this is the budget without it.
     BudgetStopped,
+    /// The same for the whole budget, while an agent wrote the final report.
+    ReserveUsed,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
     /// No agent starts any more. What remains is to end the run.
@@ -440,6 +657,12 @@ pub struct Notes {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Proof {
     pub rule: String,
+    /// The text of the rule, as in [`StackPointer::text`]. `None` in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `None` if there was no sure answer, and in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Verdict>,
     /// With the random inputs.
     pub milliseconds: u64,
     /// Older logs do not have it.
@@ -459,12 +682,38 @@ pub struct Proof {
 
 impl Proof {
     /// For an attempt that began at `start`, without the solver.
-    pub fn since(start: Instant, rule: &Rule, tested: String) -> Self {
+    pub fn since(start: Instant, rule: &Rule, text: &str, tested: String) -> Self {
         Self {
             rule: rule.name.clone(),
+            text: Some(text.into()),
             milliseconds: milliseconds(start.elapsed()),
             tested,
             ..Self::default()
+        }
+    }
+}
+
+/// Whether a rule is right, if this is sure. One of each kind about the same rule is a
+/// contradiction (Q355).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Proved,
+    /// There is an example, from the solver or the random inputs.
+    Wrong,
+}
+
+impl Verdict {
+    pub fn of<T>(result: &Result<T, NotProved>) -> Option<Self> {
+        match result {
+            Ok(_) => Some(Self::Proved),
+            Err(NotProved::Wrong(_)) => Some(Self::Wrong),
+            Err(
+                NotProved::Unknown(_)
+                | NotProved::Unsupported(_)
+                | NotProved::Error(_)
+                | NotProved::Contradicted(_),
+            ) => None,
         }
     }
 }
@@ -473,8 +722,31 @@ impl Proof {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackPointer {
     pub rule: String,
+    /// The text of the rule, so that a later answer about the same rule can be compared,
+    /// also in another call. `None` in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub answer: MovesSp,
+    /// The answer is `No` only because the prover does not support the rule with its result
+    /// there, and not because it found an example. An old log does not say it, so a `No`
+    /// there counts as one with an example, to be safe.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unsupported: bool,
     pub solver: Solver,
+}
+
+impl StackPointer {
+    /// Whether both cannot be right. No answer in time contradicts nothing, and neither does
+    /// a rule that is not supported (Q319): another version of the prover can support more.
+    /// This is the only place that decides it.
+    pub fn contradicts(&self, other: &Self) -> bool {
+        !self.is_unsupported
+            && !other.is_unsupported
+            && matches!(
+                (self.answer, other.answer),
+                (MovesSp::Yes, MovesSp::No) | (MovesSp::No, MovesSp::Yes)
+            )
+    }
 }
 
 /// The rule counts as one that may not move it for both `No` and `TimedOut`, but only
@@ -566,6 +838,11 @@ impl Log {
     /// The last line can be incomplete if the program was killed. Nobody got an answer
     /// that depends on it, so it is removed.
     pub fn open(folder: &Path) -> Result<(Self, Vec<Line>), String> {
+        Self::lock(folder)?.read(folder)
+    }
+
+    /// Opens the file, without reading it.
+    fn lock(folder: &Path) -> Result<Self, String> {
         let path = folder.join(FILE);
         let explain = |error| format!("{}: {error}", path.display());
         fs::create_dir_all(folder).map_err(explain)?;
@@ -574,27 +851,36 @@ impl Log {
             .append(true)
             .create(true)
             .open(&path);
-        let mut file = options.map_err(explain)?;
+        let file = options.map_err(explain)?;
         file.try_lock().map_err(|error| {
             format!("{}: another program uses this run: {error}", path.display())
         })?;
+        // From here on, dropping it unlocks the file, also after an error.
+        Ok(Self {
+            file,
+            next: 0,
+            is_broken: false,
+        })
+    }
+
+    /// Reads the lines of a log that was just opened.
+    fn read(mut self, folder: &Path) -> Result<(Self, Vec<Line>), String> {
+        let path = folder.join(FILE);
+        let explain = |error| format!("{}: {error}", path.display());
         let mut bytes = vec![];
-        file.read_to_end(&mut bytes).map_err(explain)?;
+        self.file.read_to_end(&mut bytes).map_err(explain)?;
         let complete = complete(&bytes);
         if complete.len() < bytes.len() {
-            file.set_len(complete.len() as u64).map_err(explain)?;
+            let end = complete.len() as u64;
+            self.file.set_len(end).map_err(explain)?;
         }
         let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())
             .map_err(explain)?;
-        let log = Self {
-            file,
-            next: lines.len() as u64,
-            is_broken: false,
-        };
-        Ok((log, lines))
+        self.next = lines.len() as u64;
+        Ok((self, lines))
     }
 
     /// A log that cannot be written any more.
@@ -633,10 +919,41 @@ impl Log {
     }
 }
 
+/// Closing the file is not enough. If another thread starts a process at that moment, the
+/// process has all open files of this one until its program starts, and with them the lock.
+impl Drop for Log {
+    fn drop(&mut self) {
+        // If this fails, the lock ends as soon as nobody has the file open any more.
+        let _ = self.file.unlock();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::folder;
+
+    /// A second handle has the same lock, as in a process that another thread starts.
+    #[test]
+    fn a_closed_log_is_free_although_a_new_process_has_it_open() {
+        let folder = folder("closed");
+        let (log, _) = Log::open(&folder).unwrap();
+        let of_a_process = log.file.try_clone().unwrap();
+        let error = Log::open(&folder).err().unwrap();
+        assert!(error.contains("another program uses this run"), "{error}");
+        drop(log);
+        drop(Log::open(&folder).unwrap());
+        drop(of_a_process);
+        // The same if the log cannot be read.
+        fs::write(folder.join(FILE), "damaged\n").unwrap();
+        let log = Log::lock(&folder).unwrap();
+        let of_a_process = log.file.try_clone().unwrap();
+        for result in [log.read(&folder), Log::open(&folder)] {
+            let error = result.err().unwrap();
+            assert!(error.contains("line 1: "), "{error}");
+        }
+        drop(of_a_process);
+    }
 
     /// The other lines stay as they are, and more can follow.
     #[test]

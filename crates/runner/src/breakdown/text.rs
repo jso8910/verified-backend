@@ -130,6 +130,12 @@ impl<'a> Text<'a> {
         let name = self.options.name;
         let isa = super::isa(self.lines).expect("it was read already");
         self.say(&format!("# The run {name} for {isa}\n"));
+        if super::is_contradicted(self.lines) {
+            self.say(
+                "**The result of this run does not count,** because two answers about a rule \
+                 contradict each other. The numbers are only here to find the mistake.\n",
+            );
+        }
         self.say(&format!(
             "Written by `vb breakdown {name}` from `$VB_RUNS/{name}/log.jsonl`. The numbers are \
              from this log. The entries of the work list, their kinds, and which of them a rule \
@@ -240,12 +246,20 @@ impl<'a> Text<'a> {
         let end = match run.end {
             End::Finished => match run.progress.finishing {
                 Some(true) => "The run ended because its budget was used up.".into(),
+                Some(false) if run.progress.rounds.is_empty() => {
+                    "The run ended. No entry was left for agents.".into()
+                }
                 Some(false) => "The run ended. Agents worked on all entries.".into(),
                 None => "The run ended.".into(),
             },
             End::Contradicted(line, why) => format!(
                 "**The run stopped for good because of a mistake in the tool:** {}",
                 self.quote(line, why)
+            ),
+            End::WrongProgram(line, program) => format!(
+                "**A compiled program gave a wrong result, so the run stopped: {}.** All of its \
+                 rules are proved, so the tool has a mistake. The reason is in the log.",
+                self.quote(line, program)
             ),
             _ if run.progress.budget_stopped => {
                 "The run stopped because its budget was used up. It can go on with a larger one."
@@ -305,16 +319,31 @@ impl<'a> Text<'a> {
     fn search(&mut self) {
         let search = &self.run.search;
         let Some((line, searched)) = search.searched.last() else {
+            let began = self.run.progress.began.as_ref();
+            if began.is_some_and(|began| !began.search) {
+                self.title("The search without an LLM");
+                self.say("This run is without the search. So agents started without any rules.");
+            }
             return;
         };
         let has_states = search.checked.last();
         let has_states = has_states.is_some_and(|(_, checked)| checked.states.is_some());
         self.title("The search without an LLM");
+        let one = searched.operations;
         self.say(&format!(
             "- It found {} rules for {} patterns with one operation. Candidates without an answer: \
              {}",
-            searched.proved, searched.patterns, searched.undecided
+            one.proved, one.patterns, one.undecided
         ));
+        self.say(&match searched.larger {
+            Some(larger) => format!(
+                "- It found {} rules for {} larger patterns. Candidates without an answer: {}",
+                larger.proved, larger.patterns, larger.undecided
+            ),
+            None => "- The log is too old to say how many rules for larger patterns it found. The \
+                     run did not take them"
+                .into(),
+        });
         self.say(&format!(
             "- It added {} rules to the run, and {} are left at the end. No other number of \
              accepted rules has them",
@@ -336,9 +365,13 @@ impl<'a> Text<'a> {
             self.quote(*line, &versions.z3)
         ));
         let time = searched.milliseconds.map_or("not known".into(), seconds);
+        let for_a_pattern = searched.pattern_limit_seconds;
+        let for_a_pattern =
+            for_a_pattern.map(|limit| format!(", and {limit} for all proofs of one pattern"));
         self.say(&format!(
-            "- Time: {time}, with a limit of {} seconds for each candidate",
-            searched.limit_seconds
+            "- Time: {time}, with a limit of {} seconds for each candidate{}",
+            searched.limit_seconds,
+            for_a_pattern.unwrap_or_default()
         ));
         let Some((line, checked)) = search.checked.last() else {
             return self.say("- Its rules were not checked before the log ended");
@@ -357,6 +390,17 @@ impl<'a> Text<'a> {
             let rule = self.quote(*line, &left_out.rule);
             let reason = self.quote(*line, &left_out.reason);
             self.say(&format!("  - {rule}: {reason}"));
+        }
+        if !search.is_taken {
+            self.say(
+                "- The log ends before the run took its rules. So whoever continues it can still \
+                 choose what happens with those for larger patterns",
+            );
+        } else if checked.larger_left_out > 0 {
+            self.say(&format!(
+                "- Rules for larger patterns that whoever ran it chose to leave out: {}",
+                checked.larger_left_out
+            ));
         }
     }
 
@@ -790,6 +834,22 @@ impl<'a> Text<'a> {
              answer: {open}",
             self.run.not_read.len()
         ));
+        let failures = &self.run.compiler_failures;
+        if let Some((line, why)) = failures.first() {
+            let why = self.quote(*line, why);
+            self.say(&format!(
+                "- `compile` failed {} times without a mistake of an agent. The first time: {why}",
+                failures.len()
+            ));
+        }
+        for (program, line) in &self.run.stopped_programs {
+            let program = self.quote(*line, program);
+            self.say(&format!(
+                "- **`compile` stopped a program at its limit of instructions: {program}.** So \
+                 nobody compared its output. It may be slow, or never end because of a mistake \
+                 in the tool"
+            ));
+        }
     }
 }
 

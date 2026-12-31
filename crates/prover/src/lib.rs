@@ -302,7 +302,7 @@ pub fn solve(
 /// long that took.
 ///
 /// Without a chosen method, the solver gets bits. If they need more than `limit` for a
-/// `rewrite` rule, whole numbers get up to `limit` again for what is still open. A
+/// `rewrite` or `combine` rule, whole numbers get up to `limit` again for what is still open. A
 /// chosen method is the only one.
 ///
 /// An error means that there is no answer: the rule can never apply, it is not a
@@ -329,7 +329,8 @@ pub struct InSteps {
 }
 
 /// Like [`solve_with`] without a chosen method, with the steps of an agent: first proves
-/// each helper fact for all values, and then the rule, for which the solver may use them.
+/// each helper fact for all values, and then the rule, for which the solver may use them,
+/// also in cases and with unknown values.
 /// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
 ///
 /// `has_built_in_fact` is `false` to leave out the built-in fact about division.
@@ -353,7 +354,8 @@ pub fn solve_in_steps(
             let help = Help {
                 leaves_out_division: !has_built_in_fact,
                 proved,
-                uses: &proof.uses,
+                steps: &proof.steps,
+                cases: &proof.cases,
             };
             solve_with_help(model, rule, about, None, &help, limit)?
         }
@@ -377,7 +379,7 @@ fn solve_with_help(
         // The designer decided this: an agent can choose whole numbers, but the tool
         // does not try them by itself.
         Action::Select(_) => method.or(Some(Method::Bits)),
-        Action::Rewrite(_) => method,
+        Action::Rewrite(_) | Action::Combine(_) => method,
     };
     let budget = Budget::new(method, limit);
     let answer = solve_within(model, rule, about, help, &budget)?;
@@ -394,7 +396,11 @@ fn solve_within(
     check(model, rule)?;
     let answer = match &rule.action {
         Action::Select(steps) => select::prove(model, rule, steps, about, help, budget),
-        Action::Rewrite(replacement) => rewrite::prove(model, rule, replacement, help, budget),
+        // The same claim. Both see each operand as one number, and the compiler must
+        // guarantee that for both.
+        Action::Rewrite(replacement) | Action::Combine(replacement) => {
+            rewrite::prove(model, rule, replacement, help, budget)
+        }
     };
     match answer {
         Ok(()) => Ok(Answer::Proved),
@@ -422,7 +428,7 @@ pub fn find_inputs(
 ) -> Result<Vec<(String, Search)>, String> {
     let found = match &rule.action {
         Action::Select(steps) => select::find(model, rule, steps, about, count, limit),
-        Action::Rewrite(_) => rewrite::find(model, rule, count, limit),
+        Action::Rewrite(_) | Action::Combine(_) => rewrite::find(model, rule, count, limit),
     };
     found.map_err(Failure::text)
 }

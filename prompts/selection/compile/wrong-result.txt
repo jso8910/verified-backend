@@ -1,0 +1,1 @@
+the run has stopped, because the sample program `{program}` gives a wrong result at {option}, although all of its rules are proved. So the tool has a mistake. The run can be continued later

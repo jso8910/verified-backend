@@ -9,8 +9,8 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet, Step, number::Constants, operation::Operation,
-    registers::Registers,
+    Action, Node, Operand, Rule, RuleSet, Step, cost::RuleCost, number::Constants,
+    operation::Operation, refuse_combines, registers::Registers,
 };
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
@@ -121,45 +121,41 @@ pub fn holds_numbers(
 
 impl Rule {
     /// The compiler tries the rule with the least value first, and of equal ones
-    /// the first in the file. docs/instruction-selection.md explains the order.
-    /// Many rules share the `decoder`, because making it takes long.
-    pub fn priority(
-        &self,
-        model: &TargetModel,
-        decoder: &DecodeIndex,
-    ) -> Result<impl Ord + use<>, String> {
-        // How many operations of the program it replaces, with constants and symbols
-        // that are operands.
-        let mut replaced = self.pattern.size();
-        // How many of its operands and results are fixed.
-        let mut special = usize::from(self.into.is_some());
+    /// the first in the file. Many rules share the `decoder`, because making it takes
+    /// long.
+    pub fn priority(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<RuleCost, String> {
+        let mut covered = self.pattern.size();
+        let mut fixed = usize::from(self.into.is_some());
         let mut registers = HashSet::new();
         // The only operand of `value` is what the operation is about.
         if let Node::Operation(Operation::Value, _) = self.pattern {
-            replaced -= 1;
+            covered -= 1;
         }
         self.pattern.visit(&mut |node| match node {
             Node::Number(_) => {
-                replaced += 1;
-                special += 1;
+                covered += 1;
+                fixed += 1;
             }
-            Node::Constant(_) | Node::Symbol(_) => replaced += 1,
-            Node::Fixed(_) => special += 1,
+            Node::Constant(_) | Node::Symbol(_) => covered += 1,
+            Node::Fixed(_) => fixed += 1,
             // The same register again.
-            Node::Register(name) => special += usize::from(!registers.insert(name.clone())),
+            Node::Register(name) => fixed += usize::from(!registers.insert(name.clone())),
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
-        Ok((
-            Reverse(replaced),
-            Reverse(special),
-            // The cost of a rewrite is not known.
-            matches!(self.action, Action::Rewrite(_)),
-            self.cost_with(model, decoder)?,
-            Registers::new(model, self)?.additional(model, self)?,
-            self.bytes(model),
-            flags.count(),
-        ))
+        let is_rewrite = match self.action {
+            Action::Select(_) => false,
+            Action::Rewrite(_) | Action::Combine(_) => true,
+        };
+        Ok(RuleCost {
+            covered: Reverse(covered),
+            fixed: Reverse(fixed),
+            is_rewrite,
+            cycles: self.cost_with(model, decoder)?,
+            registers: Registers::new(model, self)?.additional(model, self)?,
+            bytes: self.bytes_with_words(model),
+            flags: flags.count(),
+        })
     }
 
     /// Whether the condition holds and the instructions can hold the numbers.
@@ -201,16 +197,24 @@ impl Rule {
 }
 
 impl RuleSet {
-    /// The rules in the order in which the compiler tries them.
+    /// The rules in the order in which the compiler tries them. An error for `combine`
+    /// rules, which it cannot apply yet. So every analysis of the compiler refuses them.
     pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
+        let rules = self.with_costs(model)?.into_iter();
+        Ok(rules.map(|(_, rule)| rule).collect())
+    }
+
+    /// The same, with the numbers of each rule.
+    pub fn with_costs(&self, model: &TargetModel) -> Result<Vec<(RuleCost, &Rule)>, String> {
+        refuse_combines(&self.rules)?;
         let decoder = model.machine.isa.decode_index();
         let rules = self.rules.iter().map(|rule| {
-            let priority = rule.priority(model, &decoder);
-            let priority = priority.map_err(|error| format!("rule `{}`: {error}", rule.name))?;
-            Ok((priority, rule))
+            let cost = rule.priority(model, &decoder);
+            let cost = cost.map_err(|error| format!("rule `{}`: {error}", rule.name))?;
+            Ok((cost, rule))
         });
         let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
-        rules.sort_by(|(a, _), (b, _)| a.cmp(b));
-        Ok(rules.into_iter().map(|(_, rule)| rule).collect())
+        rules.sort_by_key(|(cost, _)| *cost);
+        Ok(rules)
     }
 }

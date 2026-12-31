@@ -1,7 +1,7 @@
 //! What a run did, for a person.
 use std::fmt::{self, Display, Formatter};
 
-use harness::log::Tokens;
+use harness::{SearchSummary, log::Tokens};
 
 use crate::{Outcome, SecondAttempts};
 
@@ -9,7 +9,34 @@ impl Display for Outcome {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self.is_budget_used {
             true => writeln!(f, "The budget is used up, so the run stopped.")?,
+            false if self.given_out == 0 => writeln!(f, "No entry was left for agents.")?,
             false => writeln!(f, "Agents worked on all entries.")?,
+        }
+        writeln!(f, "Entries that agents got: {}.", self.given_out)?;
+        match &self.search {
+            None => writeln!(
+                f,
+                "Setting: without the search. Nothing looked for rules before the agents started."
+            )?,
+            Some(SearchSummary {
+                found,
+                left_out,
+                undecided,
+                covered,
+            }) => writeln!(
+                f,
+                "The search without an LLM found {found} rules, and {left_out} of them were left \
+                 out. {undecided} candidates were not decided. Before the agents started, its rules \
+                 covered {} entries.",
+                covered.len()
+            )?,
+        }
+        if !self.named_but_covered.is_empty() {
+            list(
+                f,
+                "Named with --entries, but given to nobody, because the search covered them:",
+                &self.named_but_covered,
+            )?;
         }
         if self.only_required {
             writeln!(
@@ -104,6 +131,14 @@ mod tests {
     fn a_report_says_what_is_missing_and_what_everything_cost() {
         let mut outcome = Outcome {
             only_required: true,
+            search: Some(SearchSummary {
+                found: 21,
+                left_out: 22,
+                undecided: 23,
+                covered: ["a", "b"].map(str::to_owned).into(),
+            }),
+            named_but_covered: vec!["`or`".into()],
+            given_out: 24,
             is_budget_used: true,
             budget_raises: vec![],
             missing: vec!["no rule covers `add`".into()],
@@ -129,6 +164,10 @@ mod tests {
         for part in [
             "budget is used up",
             "Setting: only required entries.",
+            "Entries that agents got: 24.",
+            "found 21 rules, and 22 of them were left out. 23 candidates were not decided. Before \
+             the agents started, its rules covered 2 entries.",
+            "given to nobody, because the search covered them:\n- `or`\n",
             "- no rule covers `add`",
             "- `sub`: too hard",
             "Weighted tokens: 1000. Input 11, output 12, read from the cache 13, written to it \
@@ -143,13 +182,28 @@ mod tests {
         }
         outcome.is_budget_used = false;
         outcome.only_required = false;
+        outcome.search = None;
+        outcome.named_but_covered.clear();
         outcome.spent_with_one_hour = 1000.0;
         outcome.missing.clear();
         outcome.wrong_ends = 0;
         let text = outcome.to_string();
         assert!(text.contains("Nothing is missing"));
-        for part in ["budget is", "only required", "cheaper", "impossible"] {
+        assert!(text.contains("Agents worked on all entries."));
+        assert!(text.contains("Setting: without the search."));
+        for part in [
+            "budget is",
+            "only required",
+            "cheaper",
+            "impossible",
+            "--entries",
+            "The search",
+        ] {
             assert!(!text.contains(part), "{part} is in {text}");
         }
+        outcome.given_out = 0;
+        let text = outcome.to_string();
+        assert!(text.contains("No entry was left for agents."));
+        assert!(!text.contains("Agents worked"));
     }
 }

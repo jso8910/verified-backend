@@ -22,6 +22,17 @@ let exit = program.run_with_interrupts(max_steps)?;
 - **Undefined cases.** Both stop with an error at an instruction that the ISA's manual does not define for these values, such as a division by 0 on OpenRISC. The specification calculates something there, but the hardware may do something else.
 - **`Program::call`** puts the arguments in the ABI's argument registers, and an unmapped address as the return address in its register or stack slot. It runs until the program counter has that address. Then it checks that the callee-saved registers, the stack pointer and the memory above the first stack pointer are unchanged. The result lists the address and size of every load and store, in order, so that tests can check `volatile` accesses.
 
+### Two versions
+
+`isa-spec`'s evaluator runs any instruction, but needs about 3,000 instructions of the computer for each. So the simulator has a second, fast version, which needs about 400 to 600. It gives exactly the same results, cycles and errors.
+
+- **Translation** (`translate.rs`): the first time that an instruction runs, it becomes a flat list of steps with 64-bit numbers. What the address and the encoding decide is calculated then.
+- **The loop** (`fast.rs`) runs these steps. Stores, registers and the program counter only change after all steps have worked.
+- **All unusual cases go to `isa-spec`** (`engine.rs`), from an unchanged state: errors, cases that the manual does not define, stores to a device, and instructions that need more than 64 bits. In a delay slot, `isa-spec` also gets the jump that waits for it. So every error message comes from there.
+- **Code that the program can change** also goes to `isa-spec`, which reads it again at every step.
+
+`Program::run_both` runs both versions side by side, and compares registers, loads, stores, output and cycles after every instruction. If they differ, `isa-spec` counts. The error has the instruction and the registers before it.
+
 ### The stack pointer
 
 After every instruction, the stack pointer must be aligned to the number of the ABI (`stack_alignment`). Anything else is an error, in all three ways to run a program. This also finds a step in between, for example if a large frame is made in two parts.
@@ -60,8 +71,17 @@ Registers and stack memory start with random bytes, which are the same in every 
 
 ## What is trusted
 
-The simulator, the evaluator of `isa-spec` and the ISA specification. The generator uses the same specification, so the simulator finds mistakes in the generator, but not in the specification. QEMU can find both, for the ISAs that it has. For Lanai, [programs from Google's backend](testing.md#lanai-programs-from-another-backend) can find some in the specification.
+The simulator, the evaluator of `isa-spec` and the ISA specification. The fast version is only tested against the evaluator, not proved, so a mistake in the translation is possible. The generator uses the same specification, so the simulator finds mistakes in the generator, but not in the specification. QEMU can find both, for the ISAs that it has. For Lanai, [programs from Google's backend](testing.md#lanai-programs-from-another-backend) can find some in the specification.
 
 ## How to test
 
-`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, unaligned stack pointers, and calls that break the ABI. `scripts/sim-fixture.sh` builds the RISC-V program again.
+`cargo test -p sim` runs a linked RISC-V program and compares its output with that of the same program on the host. It also runs toy programs, and checks faults, wrong files, unaligned stack pointers, and calls that break the ABI. These tests compare the two versions, and take a few seconds:
+
+- each operation, with all numbers of up to 4 bits and special ones of 32 and 64 bits
+- random instructions of every form of all eight ISAs, in random states
+- random jumps with random instructions in their delay slots, also with errors, undefined cases and the limit there
+- one loop on each ISA, another with a device and interrupts in delay slots, and the RISC-V program
+
+`scripts/e2e.sh ISA mc` compares them for all of our own C programs too. With `VB_COMPARE_VERSIONS=1`, it does so for all programs, which takes about ten times as long. If a large program reaches its limit of time that way, the test says how far it was compared, and runs it again as usual.
+
+`scripts/sim-fixture.sh` builds the RISC-V program again.

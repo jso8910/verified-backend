@@ -1,7 +1,11 @@
 //! Writes the targets of ISAs, with the rules of a folder.
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
+use emit::{Files, trial};
 use harness::missing;
 use model::TargetModel;
 use rules::{
@@ -9,9 +13,13 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
-use crate::{rule_files::RuleSource, unseen::Scope, with_model_within};
+use crate::{
+    rule_files::RuleSource,
+    unseen::{Scope, is_protected},
+    with_model_within,
+};
 
-/// Writes the targets of ISAs.
+/// Writes the targets of ISAs. Those of an unseen ISA must be in the folder for it.
 pub fn generate(
     scope: &Scope<'_>,
     directory: &str,
@@ -20,7 +28,7 @@ pub fn generate(
     question_limit: Duration,
 ) -> Result<()> {
     for isa in isas {
-        with_model_within(isa, question_limit, |model, machine_number| {
+        scope.with_model(isa, question_limit, |model, machine_number| {
             let rules = rules.as_ref();
             let rules = rules.map(|source| read_rules(scope, model, source, isa));
             let rules = rules.transpose()?;
@@ -30,12 +38,88 @@ pub fn generate(
             };
             let files = emit::emit(model, machine_number, rules, note);
             let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
-            let directory = Path::new(directory).join(&model.names.id);
-            emit::write(&directory, &files)
-                .with_context(|| format!("cannot write {}", directory.display()))
+            write(scope, &Path::new(directory).join(&model.names.id), files)
         })?;
     }
     Ok(())
+}
+
+/// The folder of an ISA's target for trials. An older target there is read, and an error
+/// could quote it, so this refuses a protected folder or file first, also behind a link.
+fn trial_folder(scope: &Scope<'_>, directory: &str, model: &TargetModel) -> Result<PathBuf> {
+    let directory = Path::new(directory).join(&model.names.id);
+    scope.prepare_folder(&directory)?;
+    refuse_protected(scope, &trial::described_file(&directory))?;
+    Ok(directory)
+}
+
+/// For a file that `emit` reads, which knows nothing about protected ones. It explains
+/// other errors itself, such as a missing file.
+fn refuse_protected(scope: &Scope<'_>, file: &Path) -> Result<()> {
+    match scope.read(file) {
+        Err(error) if is_protected(&error) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Writes the targets of compilers for trials, which load their rules. If such a target is
+/// there already, it still knows the pseudo-instructions that it had.
+pub fn generate_for_trials(
+    scope: &Scope<'_>,
+    directory: &str,
+    rules: &RuleSource,
+    isas: &[&str],
+    question_limit: Duration,
+) -> Result<()> {
+    for isa in isas {
+        with_model_within(isa, question_limit, |model, machine_number| {
+            let directory = trial_folder(scope, directory, model)?;
+            let (rules, note) = read_rules(scope, model, rules, isa)?;
+            let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
+            let target = target.map_err(|error| anyhow!("{isa}: {error}"))?;
+            write(scope, &directory, target.files)
+        })?;
+    }
+    Ok(())
+}
+
+/// Compiles the rules of an ISA as a library for the compiler for trials in LLVM's build
+/// directory `build`, which was built from the targets in `directory`. Prints what the
+/// library says about its rules, and a warning if the final compiler has fewer register
+/// classes.
+pub fn trial_rules(
+    scope: &Scope<'_>,
+    [directory, build, library]: [&str; 3],
+    rules: &RuleSource,
+    isa: &str,
+    question_limit: Duration,
+) -> Result<trial::Outcome> {
+    with_model_within(isa, question_limit, |model, machine_number| {
+        let directory = trial_folder(scope, directory, model)?;
+        refuse_protected(scope, &trial::commands_file(Path::new(build)))?;
+        let (rules, note) = read_rules(scope, model, rules, isa)?;
+        let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
+        let target = target.map_err(Error::msg)?;
+        let outcome = trial::build(&target, &directory, Path::new(build), Path::new(library));
+        let outcome = outcome.map_err(Error::msg)?;
+        if let trial::Outcome::Library(_) = outcome {
+            eprint!("{note}");
+            if let Some(warning) = target.warning() {
+                eprintln!("{isa}: warning: {warning}");
+            }
+        }
+        Ok(outcome)
+    })
+}
+
+/// Makes the folder of a target contain exactly these files. Those about an unseen ISA get
+/// the warning.
+pub fn write(scope: &Scope<'_>, directory: &Path, mut files: Files) -> Result<()> {
+    for (path, text) in &mut files {
+        scope.add_warning(path, text)?;
+    }
+    scope.prepare_folder(directory)?;
+    emit::write(directory, &files).with_context(|| format!("cannot write {}", directory.display()))
 }
 
 /// Reads an ISA's rules, which must cover every required entry of its work list. Also

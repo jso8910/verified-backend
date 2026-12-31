@@ -2,7 +2,8 @@
 //! keeps the budget, and stops and continues them. It contains no text for an LLM.
 //!
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
-//! - `swarm` decides what each agent does next.
+//! - [`Swarm`] decides what each agent does next, and [`Round`] gets new places while agents
+//!   work.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
 //! - `usage` knows the answer of Claude Code about the limits of the account.
 //! - [`tokens`] counts, and `progress` is everything that the log says about the agents.
@@ -21,13 +22,14 @@ use std::{
 };
 
 use harness::{
-    Run,
+    Compiler, Run, SearchSummary,
     log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
+use proofs::Versions;
 use rules::work_list::{State, WorkList};
 use serde_json::json;
-use server::serve;
+use server::{Server, serve};
 
 pub mod breakdown;
 pub mod models;
@@ -42,8 +44,9 @@ pub mod tokens;
 
 pub use process::Effort;
 use process::{CacheTime, Files};
+pub use progress::Place;
 use progress::{Began, Progress};
-use swarm::{Stop, Swarm};
+pub use swarm::{BeforeLimit, Kind, Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
 use tokens::Weights;
 
 /// [`Settings::new`] has the values that are decided.
@@ -82,10 +85,12 @@ pub struct Settings {
     pub stop_time: Duration,
     /// What the program was built from, for the log. `None` if nobody knows it.
     pub commit: Option<Commit>,
-    /// Agents do not get the optional entries that the search can solve. The runner does not
-    /// use the search yet, so it changes nothing until then. An optional entry that is an
-    /// error is given out all the same, because the compiler would fail.
+    /// Agents do not get the optional entries that they would get because of the search. An
+    /// optional entry that is an error is given out all the same, because the compiler would
+    /// fail.
     pub only_required: bool,
+    /// Whether the run searches for rules without an LLM before any agent starts.
+    pub search: bool,
     pub open: Open,
 }
 
@@ -102,6 +107,35 @@ pub struct Commit {
 pub struct Open {
     /// The highest number of entries in a group.
     pub group_size: usize,
+}
+
+/// How the tokens of a run are divided, in weighted tokens. These are settings of the run, and
+/// none has a default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    /// For all agents together, with the reserve.
+    pub whole: f64,
+    /// Only the agent that writes the final report may use this part.
+    pub reserve: f64,
+    /// A new round starts only if so much is left without the reserve.
+    pub for_a_round: f64,
+}
+
+impl Budget {
+    fn is_divided(&self) -> bool {
+        self.reserve != 0.0 || self.for_a_round != 0.0
+    }
+}
+
+/// A run without a final report, such as one of the selection harness, keeps nothing back.
+impl From<f64> for Budget {
+    fn from(whole: f64) -> Self {
+        Self {
+            whole,
+            reserve: 0.0,
+            for_a_round: 0.0,
+        }
+    }
 }
 
 impl Settings {
@@ -136,8 +170,17 @@ impl Settings {
             stop_time: Duration::from_secs(60),
             commit: None,
             only_required: false,
+            search: true,
             open,
         })
+    }
+
+    /// The optional entries that agents get because of the search.
+    fn optional(&self, run: &Run) -> Result<BTreeSet<String>, String> {
+        match self.only_required {
+            true => Ok(BTreeSet::new()),
+            false => run.optional_for_agents(),
+        }
     }
 
     fn snapshot(
@@ -172,6 +215,7 @@ impl Settings {
                     "attempts": self.attempts,
                     "stop_time": self.stop_time,
                     "only_required": self.only_required,
+                    "search": self.search,
                     "harness": harness,
                     "entries": entries,
                     // The hash of the tool covers what the search depends on, and not the
@@ -195,10 +239,35 @@ pub struct Conversation {
 
 /// What a shell reports for a program that SIGINT ended.
 const INTERRUPTED: i32 = 130;
+const INTERRUPTED_RUN: &str = "stopped by Ctrl-C. Use --continue to resume the run";
+
+/// Lets agents work on a run. All of them have ended when `act` returns, but their calls can
+/// still run until the server ends. `folder` is the one of the run.
+pub fn with_agents<R: Record, T>(
+    run: &R,
+    server: &Server,
+    settings: &Settings,
+    budget: impl Into<Budget>,
+    interrupts: &Interrupts,
+    folder: &Path,
+    act: impl FnOnce(&Swarm<R>) -> T,
+) -> Result<T, String> {
+    // Agents run in another folder, so relative paths would be wrong for them.
+    let folder = folder.canonicalize();
+    let folder = folder.map_err(|error| format!("the folder of the run: {error}"))?;
+    let files = Files::new(&folder)?;
+    let swarm = Swarm::new(run, server, settings, budget, interrupts, &files)?;
+    swarm.divide_budget()?;
+    interrupts.agents_work.store(true, Ordering::SeqCst);
+    let _done = SetAtEnd(&interrupts.agents_work, false);
+    let result = act(&swarm);
+    files.remove();
+    Ok(result)
+}
 
 /// A nonblocking pipe counts each SIGINT the system delivers, including two between polls.
 #[derive(Default)]
-struct Interrupts {
+pub struct Interrupts {
     received: Option<Mutex<(PipeReader, usize)>>,
     handler: Option<signal_hook::SigId>,
     /// Then the log does not have all of their tokens yet.
@@ -206,7 +275,7 @@ struct Interrupts {
 }
 
 impl Interrupts {
-    fn listen() -> Result<Self, String> {
+    pub fn listen() -> Result<Self, String> {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
         let error = |why| format!("cannot catch Ctrl-C: {why}");
@@ -287,17 +356,26 @@ pub struct Job<'a> {
     pub name: &'a str,
     /// The folder with the rules of all finished runs.
     pub rules: &'a Path,
+    /// What the proofs of the rules depend on.
+    pub versions: Versions,
     pub harness: harness::Settings,
     pub settings: Settings,
-    /// Which entries agents work on. Without them, all for which the compiler would fail.
-    /// Another optional entry needs an instruction that the search found, and the runner
-    /// does not use the search yet.
+    /// Which entries agents work on, unless rules cover them already. Without them, all for
+    /// which the compiler would fail, and some optional ones because of the search.
     pub entries: Option<Vec<String>>,
+    /// Without it, `compile` only says that there is none.
+    pub compiler: Option<Compiler>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub only_required: bool,
+    /// `None` in a run without the search.
+    pub search: Option<SearchSummary>,
+    /// The named entries that no agent got, because the search had covered them.
+    pub named_but_covered: Vec<String>,
+    /// How many entries agents got in the first round.
+    pub given_out: usize,
     /// Otherwise, agents worked on all groups.
     pub is_budget_used: bool,
     pub budget_raises: Vec<(f64, f64)>,
@@ -340,9 +418,11 @@ impl<'a> Job<'a> {
             self.check_client()?;
             self.check_usage(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
+            let run = self.with_compiler(run);
             let budget = self.settings.budget;
             // Before everything else, because only this says that it is a run with agents.
             self.record_start(&run, budget, None)?;
+            self.search(&run, &interrupts)?;
             let entries = self.entries(&run)?;
             self.finish(run, budget, &entries, &interrupts)
         })
@@ -371,10 +451,25 @@ impl<'a> Job<'a> {
             })?;
             self.check_compatibility(began)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
+            self.search(&run, &interrupts)?;
             let entries = self.entries(&run)?;
             self.record_start(&run, budget, previous)?;
             self.finish(run, budget, &entries, &interrupts)
         })
+    }
+
+    /// Adds the rules that the search finds, unless the run has them already. No agent works
+    /// and no server runs yet, so nobody waits for it.
+    fn search(&self, run: &Run, interrupts: &Interrupts) -> Result<(), String> {
+        if !self.settings.search || run.search_summary()?.is_some() {
+            return Ok(());
+        }
+        run.search(self.harness.proof_limit)?;
+        if interrupts.count() > 0 {
+            return Err(INTERRUPTED_RUN.into());
+        }
+        // The search can take long, so the first answer may be wrong now.
+        self.check_usage(interrupts)
     }
 
     fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
@@ -385,7 +480,21 @@ impl<'a> Job<'a> {
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
-        Run::resume(self.model, self.logs, self.name, self.harness.clone())
+        let run = Run::resume(
+            self.model,
+            self.logs,
+            self.name,
+            self.rules,
+            self.harness.clone(),
+        )?;
+        Ok(self.with_compiler(run))
+    }
+
+    fn with_compiler(&self, run: Run<'a>) -> Run<'a> {
+        match &self.compiler {
+            Some(compiler) => run.with_compiler(compiler.clone()),
+            None => run,
+        }
     }
 
     fn check_client(&self) -> Result<(), String> {
@@ -415,6 +524,7 @@ impl<'a> Job<'a> {
             cache,
             effort,
             only_required,
+            search,
             ..
         } = &self.settings;
         let now = Began {
@@ -423,6 +533,7 @@ impl<'a> Job<'a> {
             cache: cache.name().into(),
             effort: Some(effort.name().into()),
             only_required: *only_required,
+            search: *search,
         };
         // The report says which value the run had, so it must be the same for all of it.
         match before == &now {
@@ -458,6 +569,7 @@ impl<'a> Job<'a> {
                 self.check_usage(interrupts)?;
                 self.record_start(run, budget, None)?;
             }
+            run.prepare_compiler()?;
             self.work(run, budget, entries, interrupts)
         })
     }
@@ -474,25 +586,27 @@ impl<'a> Job<'a> {
             let progress = Progress::new(&run.runner_events()?);
             let before = weights.of(progress.tokens(|_| true));
             if let Some(is_budget_used) = progress.finishing {
-                break (is_budget_used, run.finish(self.rules)?);
+                break (is_budget_used, run.finish(self.rules, &self.versions)?);
             }
             if progress.budget_stopped {
-                break (true, run.write_unfinished(self.rules)?);
+                break (true, run.write_unfinished(self.rules, &self.versions)?);
             }
             match work(&run, is_retry)? {
                 Ok(()) => {
                     run.record_runner(RunnerEvent::Finishing {
                         is_budget_used: false,
                     })?;
-                    break (false, run.finish(self.rules)?);
+                    break (false, run.finish(self.rules, &self.versions)?);
                 }
                 Err(Stop::BudgetUsed) => {
-                    break (true, run.write_unfinished(self.rules)?);
+                    break (true, run.write_unfinished(self.rules, &self.versions)?);
                 }
                 Err(Stop::Interrupted) => {
-                    return Err("stopped by Ctrl-C. Use --continue to resume the run".into());
+                    return Err(INTERRUPTED_RUN.into());
                 }
-                Err(Stop::Everyone(reason)) => return Err(reason),
+                Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
+                // Somebody must look at it first.
+                Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     // A tool crashed, for example. The log stays right and has all
                     // tokens. It must be closed before it is opened again.
@@ -512,8 +626,15 @@ impl<'a> Job<'a> {
         let mut given_up = run.given_up()?;
         given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
+        let search = run.search_summary()?;
+        let by_search = search.iter().flat_map(|search| &search.covered);
+        let named = by_search.filter(|name| progress.named.contains(*name));
+        let first = progress.rounds.first().into_iter().flatten();
         Ok(Outcome {
             only_required: self.settings.only_required,
+            named_but_covered: named.cloned().collect(),
+            given_out: first.map(Vec::len).sum(),
+            search,
             is_budget_used,
             budget_raises: progress.budget_raises.clone(),
             missing,
@@ -527,6 +648,7 @@ impl<'a> Job<'a> {
         })
     }
 
+    /// The entries for the first round. A covered one goes to nobody.
     fn entries(&self, run: &Run) -> Result<Vec<String>, String> {
         let list = run.work_list()?;
         match &self.entries {
@@ -536,9 +658,16 @@ impl<'a> Job<'a> {
                 if let Some(name) = entries.iter().find(|name| !is_known(name)) {
                     return Err(format!("the work list has no entry named {name}"));
                 }
-                Ok(entries.clone())
+                let covered = covered(&list);
+                let open = entries.iter().filter(|name| !covered.contains(&***name));
+                Ok(open.cloned().collect())
             }
-            None => Ok(list.errors().map(|entry| entry.name.clone()).collect()),
+            None => {
+                let optional = self.settings.optional(run)?;
+                let entries = list.entries.iter();
+                let entries = entries.filter(|e| e.is_error() || optional.contains(&e.name));
+                Ok(entries.map(|entry| entry.name.clone()).collect())
+            }
         }
     }
 
@@ -550,17 +679,17 @@ impl<'a> Job<'a> {
         entries: &[String],
         interrupts: &Interrupts,
     ) -> Result<Result<(), Stop>, String> {
-        // Agents run in another folder, so relative paths would be wrong for them.
-        let folder = self.logs.join(self.name).canonicalize();
-        let folder = folder.map_err(|error| format!("{}: {error}", self.logs.display()))?;
-        let files = Files::new(&folder)?;
+        let folder = self.logs.join(self.name);
         serve(run, |server| {
-            let swarm = Swarm::new(run, server, &self.settings, budget, interrupts, &files)?;
-            interrupts.agents_work.store(true, Ordering::SeqCst);
-            let _done = SetAtEnd(&interrupts.agents_work, false);
-            let result = swarm.work(entries);
-            files.remove();
-            Ok(result)
+            with_agents(
+                run,
+                server,
+                &self.settings,
+                budget,
+                interrupts,
+                &folder,
+                |swarm| swarm.work(entries),
+            )
         })?
     }
 }
@@ -574,6 +703,10 @@ mod client;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+#[cfg(test)]
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 
 #[cfg(test)]
 mod tests {
@@ -584,21 +717,23 @@ mod tests {
         thread,
     };
 
+    use harness::log::Event;
     use harness::{log::Count, tools::Description};
     use serde_json::{Value, json};
     use server::serve_tools;
 
     use super::{
         client::Client,
-        common::{folder, model},
+        common::{folder, model, versions},
+        compiler::{PROGRAM, StandIn, rv32im},
         *,
     };
 
     const LONG: Duration = Duration::from_secs(60);
 
-    /// Tests that start a process or continue a run take turns. A new process has the open
-    /// files of this one until its program starts, so the log of another test could look
-    /// as if somebody still used it.
+    /// Tests that start a process take turns. A new process has the open files of this one
+    /// until its program starts. If one of them is a program that another test writes, that
+    /// test cannot start it at that moment ("Text file busy").
     pub fn take_turns() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         TURN.lock().unwrap_or_else(PoisonError::into_inner)
@@ -614,6 +749,7 @@ mod tests {
             logs: &logs,
             name: "run",
             rules: &logs.join("rules"),
+            versions: versions(model("toymin")),
             harness: harness::Settings::new(LONG),
             settings: Settings {
                 program: "/missing/claude".into(),
@@ -640,9 +776,11 @@ mod tests {
                 stop_time: LONG,
                 commit: None,
                 only_required: false,
+                search: false,
                 open: Open { group_size: 1 },
             },
             entries: None,
+            compiler: None,
         })
     }
 
@@ -730,6 +868,74 @@ mod tests {
             assert_eq!(times.get(), 1);
             assert!(!job.rules.exists());
             assert_eq!(job.resume_run().err().unwrap(), "both answers");
+        });
+    }
+
+    /// The tool has a mistake, so a person must look at it before the run goes on.
+    #[test]
+    fn a_run_with_a_wrong_program_does_not_continue_by_itself() {
+        with_job("wrong-program", |job| {
+            let model = rv32im();
+            let stand_in = StandIn::new(model, &job.logs.join("stand-in"));
+            stand_in.write("output", "another output");
+            let job = Job {
+                model,
+                harness: job.harness.clone(),
+                settings: job.settings.clone(),
+                versions: job.versions.clone(),
+                entries: None,
+                compiler: Some(stand_in.compiler),
+                ..*job
+            };
+            let times = Cell::new(0);
+            let run = job.with_compiler(new_run(&job));
+            let outcome = job.finish_with(run, |run, _| {
+                times.set(times.get() + 1);
+                // Otherwise, nothing would have changed, and no run continues then.
+                use_tokens(run, times.get());
+                let files = Files::new(&job.logs.join(job.name)).unwrap();
+                let interrupts = Interrupts::default();
+                let (settings, budget) = (&job.settings, job.settings.budget);
+                let error = serve(run, |server| {
+                    let swarm = Swarm::new(run, server, settings, budget, &interrupts, &files);
+                    let swarm = swarm.unwrap();
+                    assert!(swarm.check().is_ok());
+                    let arguments = json!({ "program": PROGRAM, "wait": true });
+                    let error = run.call_json("a", "compile", &arguments).unwrap_err();
+                    assert_eq!(run.work_list().unwrap_err(), error);
+                    // Every agent asks this again and again, and stops then.
+                    let is_stopped = |result| matches!(result, Err(Stop::Run(why)) if why == error);
+                    assert!(is_stopped(swarm.check()));
+                    // The log gets the last tokens and the reason.
+                    use_tokens(run, times.get() + 1);
+                    assert!(is_stopped(swarm.work(&[])));
+                    error
+                })
+                .unwrap();
+                Ok(Err(Stop::Run(error)))
+            });
+            let error = outcome.unwrap_err();
+            assert!(error.contains(PROGRAM), "{error}");
+            assert_eq!(times.get(), 1);
+            assert!(!job.rules.exists());
+
+            let log = fs::read(job.logs.join(job.name).join("log.jsonl")).unwrap();
+            let options = breakdown::Options {
+                name: job.name,
+                hand_written: None,
+                may_show: &|_| true,
+            };
+            let lines = harness::log::parse(&log).unwrap();
+            let Event::Runner(RunnerEvent::Stopped { reason }) = &lines.last().unwrap().event
+            else {
+                panic!("the log does not say that the run stopped")
+            };
+            assert_eq!(reason, &error);
+            let text = breakdown::breakdown(model, &lines, false, &options).unwrap();
+            assert!(text.contains("so the run stopped: crc32 at -O2"), "{text}");
+            assert!(text.contains("- `compile` failed 1 times"), "{text}");
+            // A person can continue it.
+            assert!(job.resume_run().unwrap().work_list().is_ok());
         });
     }
 
@@ -841,6 +1047,7 @@ mod tests {
 
     #[test]
     fn two_ctrl_c_signals_are_counted_before_a_worker_polls() {
+        let _turn = take_turns();
         const CHILD: &str = "VB_TEST_SIGNALS";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())

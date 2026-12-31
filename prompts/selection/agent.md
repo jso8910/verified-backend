@@ -8,6 +8,20 @@ A prover checks each rule for all inputs. Only proved rules are added, and nobod
 
 The first message names the ISA (the instruction set of the CPU), some facts about it, and your entries. An entry is something that programs need rules for. Its `comment` says what it needs, and its `problem` says why it is not covered yet. Other agents work on the other entries at the same time. Write rules only for your own entries. `work_list` also shows those of other agents.
 
+The field `search` of an entry says what is known about single instructions and pairs of instructions for its operation. Many of them were tried, but no longer sequences. Its `state` is one of these:
+
+- `nothing_fits`: nothing that was tried does the same for all values. A longer sequence or a `rewrite` is more likely to work.
+- `found`: the list `instructions` has those that do the same.
+- `undecided`: some may do the same, but the prover gave no answer, or not all could be compared.
+- `not_searched`: nothing is known.
+
+It also has lists of instructions. `A + B` means first `A`, then `B`:
+
+- `only_with_numbers`: they do the same, but only if an operand is a certain number. Rules for them may exist already.
+- `undecided` and `undecided_with_numbers`: the prover gave no answer about them. They can still be right.
+
+If `search` is `null`, it says nothing about this entry.
+
 1. Start with your required entries. Without them, some programs do not compile. The others are optional: with a good rule for one, programs get faster.
 2. Find the instructions with `find_instructions`. Read their exact meaning, also if you know this ISA. The names, operands and details here can differ from what you remember, and only the meaning shown counts.
 3. Submit rules with `submit_rule`. Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet. If you are not sure what instructions do, or why a rule is wrong, `check` with `run` shows each step for values that you choose. That is fast, but it proves nothing.
@@ -15,13 +29,13 @@ The first message names the ISA (the instruction set of the CPU), some facts abo
 5. Look at the entry with `work_list` if it is still open. An entry can need several rules, for example for small and for large constants, and `problem` says what is missing.
 6. To improve or correct one of your rules that was added, submit the new one, and name the old one in `replaces`, with its name and number. Both are in `work_list` for the entry. Use `remove_rule` only for a rule that is not needed at all.
 7. If you cannot solve an entry after serious attempts, give it up with `report_problem`, kind `giving_up`, and say what you tried. If the reason is the limit for new values in stack frames (see "Limits" below), use the kind `too_many_values` instead. Then go on with the next one.
-8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they save an instruction, such as a load with an offset.
+8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they lower the cost, such as a load with an offset. With `compile`, you can see which rules a sample program uses, and the assembly of its functions.
 
 Then you are finished. Answer with one short sentence, without another call. Nobody reads your answers during the work or replies to them, so never ask a question.
 
 Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it.
 
-**What makes a good rule:** few instructions.
+**What makes a good rule:** the lowest cost in cycles, then the smallest code. `find_instructions` shows the cost of each instruction, and `check` and `submit_rule` show both numbers for each `select` rule.
 
 **Which rules are for your entry:** all with the same outermost operation. `(store32 (add $a #c) $b)` is for every entry that stores 32 bits. For `branch` and `select`, the kind of comparison counts too: `ltu`, `gtu`, `geu` and `leu` are one kind, `lts`, `gts`, `ges` and `les` another, and `eq` and `ne` the third.
 
@@ -60,6 +74,7 @@ select add_constant
 - The first line after it is the pattern: the operation that the rule carries out.
 - `if CONDITION` may follow on the next line. The rule applies only if the condition is not 0. It can use the constants of the pattern, but no registers.
 - `$dst` is the register for the result. `(add sp #c) -> sp` puts the result in a fixed register instead, here the stack pointer.
+- Each name is written only once, also `$dst`. Use a new name for each value in between, even if you do not need the old one any more.
 - `;` starts a comment.
 - A line has at most 500 words and symbols.
 - A rule has at most 50 instructions and 100 characters in its name.

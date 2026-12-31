@@ -333,7 +333,13 @@ impl Operation {
         }
     }
 
-    /// Whether the operands can change places.
+    /// Whether the operands can change places if the operation becomes [`Self::swapped`]:
+    /// it commutes, or is a comparison.
+    pub fn can_swap(self) -> bool {
+        self.commutes() || matches!(self, Self::Compare(_))
+    }
+
+    /// Whether the operands can change places in the same operation.
     pub fn commutes(self) -> bool {
         match self {
             Self::Binary(b) => matches!(

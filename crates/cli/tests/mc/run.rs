@@ -4,6 +4,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    slice,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -19,8 +20,8 @@ use isa_spec::{
 };
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, PROGRAMS, c_files, entries, host_output, in_parallel, options_of, programs,
-    run_limited, stem,
+    FAR_CALLS, ONLY_USED, Output, PROGRAMS, c_files, entries, host_output, in_parallel, options_of,
+    programs, run_limited, stem,
 };
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
@@ -36,7 +37,7 @@ use crate::{
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
-/// LLVM writes it as assembly text first.
+/// LLVM writes it as assembly text first. Reaching the limit of combining steps is an error.
 pub fn compile<'a>(
     tools: &Tools<'a>,
     name: &str,
@@ -48,8 +49,11 @@ pub fn compile<'a>(
     let llc = |kind: &str, extension: &str| {
         let output = tools.path(&format!("{name}.{extension}"));
         let filetype = format!("-filetype={kind}");
+        let limit = tools.fails_at_limit(arguments);
         let own = [&*filetype, "-o", output.to_str().unwrap()];
-        tools.llc(&[&own, arguments].concat(), &input).succeeded();
+        let own = own.into_iter().chain(limit.as_deref());
+        let arguments: Vec<_> = own.chain(arguments.iter().copied()).collect();
+        tools.llc(&arguments, &input).succeeded();
         output
     };
     let object = llc("obj", "o");
@@ -80,6 +84,50 @@ pub fn link_functions<'a>(
 
 fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
     programs::load(simulator, program).unwrap()
+}
+
+/// The linker leaves out functions that nobody calls, if it is asked to, and nothing else.
+pub fn check_unused(tools: &Tools) {
+    let source = "\
+        #include \"runtime.h\"
+        /* Nobody calls the first one, and only the first one calls the second. */
+        void unused(void) { void only_from_unused(void); only_from_unused(); }
+        void only_from_unused(void) { vb_puts(\"unused\\n\"); }
+        void called(void) { vb_puts(\"called\\n\"); }
+        /* Only a table has their addresses. */
+        void first(void) { vb_puts(\"first\\n\"); }
+        void second(void) { vb_puts(\"second\\n\"); }
+        void (*const table[])(void) = {first, second};
+        int main(void) {
+            called();
+            for (unsigned i = 0; i < 2; i++) table[vb_u32(i)]();
+            return 0;
+        }";
+    let file = tools.write("unused.c", source);
+    // Without inlining, so that every function that is called stays one.
+    let options = ["-O1", "-fno-inline", &format!("-I{PROGRAMS}")];
+    let object = compile_file(tools, "", &file, &options).unwrap();
+    let library = library(tools);
+    let link = |name: &str, options: &[&str]| {
+        let program = programs::link(tools, name, slice::from_ref(&object), &library, options);
+        let program = program.unwrap();
+        let exit = load(&tools.simulator, &program).run(1_000_000).unwrap();
+        assert_eq!(exit.status, 0, "{name}");
+        assert_eq!(exit.output, b"called\nfirst\nsecond\n", "{name}");
+        ElfFile::read(&program).unwrap()
+    };
+    let all = link("unused-all", &[]);
+    let used = link("unused-only-used", &[ONLY_USED]);
+    let has = |elf: &ElfFile, name: &str| elf.symbols.iter().any(|symbol| symbol == name);
+    // The start, and what only the linker script defines.
+    let start = ["_start", "main", "vb_stack_top", "vb_output", "vb_exit"];
+    for name in ["called", "first", "second", "table"].iter().chain(&start) {
+        assert!(has(&all, name) && has(&used, name), "{name}");
+    }
+    for name in ["unused", "only_from_unused"] {
+        assert!(has(&all, name) && !has(&used, name), "{name}");
+    }
+    assert!(used.text.len() < all.text.len());
 }
 
 /// Calls a function and returns the contents of the result registers.
@@ -125,19 +173,24 @@ pub fn compile_c(
 
 /// Compiles a C file with Clang. The machine code of our own compiler must have no undefined
 /// values, because rules rely on that, and mark exactly the registers that nobody
-/// reads. An installed Clang has none of our rules.
+/// reads. Reaching the limit of combining steps is an error. An installed Clang has none of
+/// our rules.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
-    let compile = |options: &[&str]| programs::compile_file(tools, prefix, file, options);
+    let compile =
+        |options: &[&str]| programs::compile_file(tools, prefix, file, Output::Object, options);
     if tools.installed_clang.is_some() {
         let (object, _) = compile(options)?;
         set_machine_number(&object, tools.abi.elf.machine);
         return Ok(object);
     }
+    let limit = tools.fails_at_limit(options);
+    let limit = limit.iter().flat_map(|option| ["-mllvm", option]);
+    let options = &options.iter().copied().chain(limit).collect::<Vec<_>>()[..];
     let print = tools.print_stages();
     let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
     let (object, printed) = match compile(&[options, &print].concat()) {
@@ -166,11 +219,7 @@ pub fn compile_file(
 /// Where source code from others is: in the directory that `variable` names, or
 /// else in the one that the scripts use.
 fn source(variable: &str, usual: &str) -> PathBuf {
-    let named = std::env::var_os(variable).map(PathBuf::from);
-    named.unwrap_or_else(|| {
-        let home = std::env::home_dir().expect("there is a home directory");
-        home.join("Research/compiler").join(usual)
-    })
+    programs::outside(variable, usual).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// The functions that compiled code can call, for the simulator.
@@ -234,7 +283,11 @@ fn shared_files_are_made_once() {
 
 /// Runs programs of the target.
 enum Machine {
-    Simulator,
+    Simulator {
+        /// Whether it compares its two versions after every instruction, which takes
+        /// about 10 times as long.
+        compares_versions: bool,
+    },
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
@@ -308,14 +361,33 @@ impl Machine {
         interrupts: bool,
     ) -> Result<Exit, String> {
         match self {
-            Self::Simulator => {
+            Self::Simulator { compares_versions } => {
                 let mut options = match is_large {
                     true => LARGE,
                     false => Options::steps(USUAL_STEPS),
                 };
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
-                let run = |simulator| load(simulator, program).run_with(options);
+                let run = |simulator| {
+                    let loaded = load(simulator, program);
+                    if !compares_versions {
+                        return loaded.run_with(options);
+                    }
+                    let both = loaded.run_both(options);
+                    match &both {
+                        // It says nothing about the program, which runs again as usual.
+                        Err(failure) if failure.reason == Reason::TimeLimit => {
+                            println!(
+                                "{} was not compared to its end: no difference between the \
+                                 simulator's versions in the first {} instructions",
+                                stem(program),
+                                failure.steps
+                            );
+                            loaded.run_with(options)
+                        }
+                        _ => both,
+                    }
+                };
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
                         if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
@@ -532,21 +604,27 @@ type Forms = BTreeSet<usize>;
 /// and the seconds that the simulator needs, to a file for
 /// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator, if
 /// the installed Clang compiled them.
+///
+/// The simulator compares its versions for our own C programs, and with the variable
+/// `VB_COMPARE_VERSIONS` for all.
 pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
-    let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
+    let simulator = Machine::Simulator {
+        compares_versions: kind == "C" || std::env::var_os("VB_COMPARE_VERSIONS").is_some(),
+    };
+    let machines = [Some(simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
     let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         // Left-out programs may have undefined behavior, so they can work in one
         // machine by accident. Only the simulator decides.
         let tests: Vec<_> = match &machine {
-            Machine::Simulator => tests.iter().collect(),
+            Machine::Simulator { .. } => tests.iter().collect(),
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
         let library = machine.library(isa, tools);
         // The simulator's programs stay, so that others can run them again.
         let (place, prefix) = match &machine {
-            Machine::Simulator => ("the simulator", kind.to_owned()),
+            Machine::Simulator { .. } => ("the simulator", kind.to_owned()),
             Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(&tests, |test| {
@@ -572,11 +650,11 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let interrupts = tools.installed_clang.is_none();
             run(interrupts).map_err(|error| Failure {
                 error,
-                without_interrupts: (interrupts && matches!(machine, Machine::Simulator))
+                without_interrupts: (interrupts && matches!(machine, Machine::Simulator { .. }))
                     .then(|| run(false).map(|_| ())),
             })
         });
-        if let Machine::Simulator = machine {
+        if let Machine::Simulator { .. } = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
                 let (steps, size, cycles, seconds) = result.as_ref().ok()?;
                 let name = &test.name;
@@ -705,6 +783,23 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
                     "volatile_structs-Os",
                 ],
             ),
+            // In our `memmove`, at every level: the C library is always compiled in the same way.
+            mistake(
+                "an `and.f` under a condition (`and.f.eq`) replaces the comparison of the value in its \
+                 result register with 0. If the condition is false, that value is another one, and \
+                 the flags do not describe it. LanaiInstrInfo::optimizeCompareInstr does not look \
+                 at the condition. In our specification, the instruction sets the flags anyway, so \
+                 memmove copies whole words from and to addresses that are not aligned if the \
+                 number of bytes is a multiple of 4. If it left them alone, only a copy of 0 bytes \
+                 would go wrong. The manual does not say which is right",
+                &[": misaligned"],
+                &[
+                    "memory_functions-O0",
+                    "memory_functions-O1",
+                    "memory_functions-O2",
+                    "memory_functions-Os",
+                ],
+            ),
         ],
     });
     let mut used = check_programs(isa, model, &tools);
@@ -824,7 +919,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
                 name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
-                options: &[],
+                options: &[ONLY_USED],
                 is_large: false,
                 note: String::new(),
             });

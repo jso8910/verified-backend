@@ -21,6 +21,210 @@ pub const OPPOSITE: &str = "branch_ne_constant";
 pub const CONDITIONAL: &str = "test_branch_ne_zero";
 /// Needs a register for the address, where the usual rule needs none.
 pub const THROUGH_REGISTER: &str = "test_store_through_register";
+/// A store that loads its offset from a word near the code. A better rule always comes
+/// first, so LLVM uses it only if a test asks for it.
+pub const FROM_WORD: &str = "test_store_from_word";
+
+/// Branches after a sum with 80 or 81, which no hand-written rule needs. The first two
+/// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
+/// last two are also opposites, but need an additional register only once, so they have
+/// different pseudo-instructions.
+const BRANCHES: &str = "
+select test_branch_short_eq
+  (branch (eq (add $a 80) #c) @l)
+  ADDI rd=$a -> $sum imm=80
+  CMPI rs=$sum imm=c
+  BEQ target=@l
+
+select test_branch_long_ne
+  (branch (ne (add $a 80) #c) @l)
+  ADDI rd=$a -> $sum imm=80
+  CMPI rs=$sum imm=1
+  CMPI rs=$sum imm=2
+  CMPI rs=$sum imm=3
+  CMPI rs=$sum imm=c
+  BNE target=@l
+
+select test_branch_plain_eq
+  (branch (eq (add $a 81) #c) @l)
+  ADDI rd=$a -> $sum imm=81
+  CMPI rs=$sum imm=c
+  BEQ target=@l
+
+select test_branch_register_ne
+  (branch (ne (add $a 81) #c) @l)
+  ADDI rd=$a -> $sum imm=81
+  MOVI rd=$other imm=c
+  CMP rs=$sum rb=$other
+  BNE target=@l
+";
+
+/// `combine` rules that are right.
+pub const RIGHT_COMBINES: &str = "
+combine select_to_mask
+  (select (ne $c 0) $a $b)
+  (xor $b (and (xor $a $b) (sub 0 (ne $c 0))))
+
+; Right, because the result of a shift by 32 or more is undefined. There it gives another
+; number than the instructions of the rule `shl`.
+combine other_shift
+  (xor (shl $a $b) (and $c $d))
+  (xor (xor (shl $a (xor $b (shru $b 5))) -1) (xor (and $c $d) -1))
+
+; These two lead back to each other.
+combine circle_forth
+  (xor $a $b)
+  (sub (or $a $b) (and $a $b))
+
+combine circle_back
+  (sub (or $a $b) (and $a $b))
+  (xor $a $b)
+
+combine growing
+  (and $a $b)
+  (and (and $a $b) $b)
+
+; LLVM's own rule makes an addition of it again.
+combine against_llvm
+  (add $a #c)
+  if c < 0 && c != -0x80000000
+  (sub $a #(0 - c))
+
+combine difference_for_branch
+  (branch (ne (xor $a $b) 0) @l)
+  (branch (ne $a $b) @l)
+
+; Right, because toyshort only loads words from addresses that are divisible by 4.
+combine aligned_load
+  (load32 $a)
+  (load32 (shl (shru $a 2) 2))
+
+combine stored_byte
+  (store8 $a (and $b 255))
+  (store8 $a $b)
+
+combine sign_after_load
+  (load16s $a)
+  (sext16 (load16u $a))
+
+combine saturating_by_0
+  (shlsatu $a 0)
+  $a
+
+; Applies to its own result without end, because any value counts as the value plus 0.
+combine join_offsets
+  (add (add $a #c) #d)
+  (add $a #(c + d))
+";
+
+/// `combine` rules that are wrong, so that the result shows where they apply, and with which
+/// values.
+const WRONG_COMBINES: &str = "
+combine wrong_order
+  (sub (xor $a $b) $c)
+  (add (xor $a $c) $b)
+
+combine wrong_twice
+  (add (xor $a $b) $a)
+  (sub $a $b)
+
+combine wrong_offset
+  (add $a 8)
+  (add $a 12)
+
+combine wrong_branch
+  (branch (eq $a $b) @l)
+  (branch (ltu $a $b) @l)
+
+combine wrong_load
+  (load32 (add $a 4))
+  (load32 $a)
+
+combine wrong_load8u
+  (load8u $a)
+  (load8s $a)
+
+combine wrong_load8s
+  (load8s $a)
+  (load8u $a)
+
+combine wrong_load16u
+  (load16u $a)
+  (load16s $a)
+
+combine wrong_load16s
+  (load16s $a)
+  (load16u $a)
+
+combine wrong_store32
+  (store32 $a (add $b 8))
+  (store32 $a $b)
+
+combine wrong_store16
+  (store16 $a (add $b 8))
+  (store16 $a $b)
+
+combine wrong_store8
+  (store8 $a (add $b 8))
+  (store8 $a $b)
+
+combine wrong_base
+  (xor (add $a 8) $b)
+  (xor $a $b)
+
+combine wrong_select
+  (sub (xor $a $b) $c)
+  (select (ltu $b $c) $a $b)
+
+combine wrong_sext8
+  (sub (xor $a $b) $c)
+  (sext8 $a)
+
+combine wrong_mask
+  (sub (add $a $b) $c)
+  (and (sub $a $c) 255)
+";
+
+/// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the
+/// result of a program is the number that the compiler calculates.
+const NUMBERS: [(&str, &str); 6] = [
+    ("c > 5 && c <= 0x7fffffff", "c + 1"),
+    ("c < 0", "c + 0x100000000"),
+    // This number needs more than 32 bits.
+    ("c + 1 > 0x7fffffff", "c * c"),
+    ("(1 << c) != 0", "c - 1"),
+    ("(c >> 1) * 2 == c", "~c >> 3"),
+    ("zext(c, 8) == 255", "sext(c, 4) * 0x123456789"),
+];
+
+/// The names of the rules for [`NUMBERS`] begin with this.
+pub const NUMBER: &str = "number_";
+
+/// Rules with conditions on constants inside an operand: pattern, condition and sum. LLVM
+/// adds such constants itself, so no program uses these. Each has a last instruction of
+/// its own, [`nested_mark`], so that a test sees which one the compiler took.
+pub const NESTED: [(&str, &str, &str); 6] = [
+    ("(add (add $a #c) #d)", "c == 45", "c + d"),
+    ("(add (add $a #c) #d)", "d == 46", "c + d"),
+    (
+        "(add (add $a #c) #d)",
+        "c == 47 && d >= 50 && d <= 60",
+        "c + d",
+    ),
+    // Without this, the names could decide which constant is which.
+    ("(add (add $a #d) #c)", "d == 48", "c + d"),
+    ("(add #d (add $a #c))", "c == 49", "c + d"),
+    (
+        "(add (add (add $a #c) #d) #e)",
+        "c == 21 && d >= 22 && e == 23",
+        "c + d + e",
+    ),
+];
+
+/// What the last instruction of a rule of [`NESTED`] adds.
+pub const fn nested_mark(index: usize) -> i64 {
+    index as i64 + 1
+}
 
 /// The constants of every calculation.
 const NAMES: [&str; 2] = ["c", "d"];
@@ -218,7 +422,28 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
     .unwrap()
 }
 
-/// All rules of this compiler, and queries for the calculations.
+/// The `combine` rules of this compiler, which has them only for tests of the pass. It
+/// applies those that the option `-vbtoyshort-test-combines` names.
+pub fn combines(model: &TargetModel) -> Vec<Rule> {
+    let numbers = NUMBERS
+        .iter()
+        .enumerate()
+        .map(|(index, (condition, number))| {
+            format!("combine {NUMBER}{index}\n  (xor $a #c)\n  if {condition}\n  #({number})\n\n")
+        });
+    let text = format!(
+        "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
+        numbers.collect::<String>()
+    );
+    let mut set = RuleSet::parse(model, &text).unwrap();
+    for rule in &set.rules {
+        rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
+    }
+    prover::mark_all(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    set.rules
+}
+
+/// All other rules of this compiler, and queries for the calculations.
 pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     let mut set = base_rules(model);
     let index = set
@@ -233,14 +458,26 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     set.rules.insert(index, restricted);
     let text = format!(
         "select {THROUGH_REGISTER}\n  (store32 (add sp #c) $v)\n  MOVSP rd=$t\n  \
-         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n"
+         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n\
+         select {FROM_WORD}\n  (store32 (add $a #c) $v)\n  if c == 64\n  \
+         LDPC rd=$t target=pool(c)\n  ADD rd=$t -> $u rs=$a\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules
-        .extend(RuleSet::parse(model, &text).unwrap().rules);
+        .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);
+    for (index, (pattern, condition, sum)) in NESTED.into_iter().enumerate() {
+        let mark = nested_mark(index);
+        let text = format!(
+            "select test_nested_{index}\n  {pattern}\n  if {condition}\n  \
+             ADDI rd=$a -> $t imm={sum} - {mark}\n  ADDI rd=$t -> $dst imm={mark}\n"
+        );
+        set.rules
+            .extend(RuleSet::parse(model, &text).unwrap().rules);
+    }
     let ordered = set.by_priority(model).unwrap();
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));
     assert!(position("store32_sp_offset") < position(THROUGH_REGISTER));
+    assert!(position("store32_offset") < position(FROM_WORD));
     for (c, applies) in [(0, true), (1, false)] {
         let constants = Constants::from([("c".into(), c)]);
         for (name, expected) in [(FORWARD, true), (OPPOSITE, true), (CONDITIONAL, applies)] {

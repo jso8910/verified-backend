@@ -2,15 +2,20 @@
 //! limit. The assembler reports those that cannot reach their target.
 use std::fmt::Write;
 
-use model::{Destination, TargetModel};
+use model::{Destination, TargetModel, pool_address};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
+    codegen::{default_operands, format_mir, mir_reg_of, return_mir},
     rules::{self, RuleNumbers},
     run,
     test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
     tools::Tools,
 };
+
+/// Which rules of [`test_rules`] share a pseudo-instruction, and which do not.
+const SHARING: [&str; 2] = ["test_branch_short_eq", "test_branch_long_ne"];
+const NOT_SHARING: [&str; 2] = ["test_branch_plain_eq", "test_branch_register_ne"];
 
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
@@ -238,7 +243,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
     let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
-        let name = format!("copies{level}.ll");
+        let name = format!("branch-copies{level}.ll");
         let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let memory = program.symbol("memory").unwrap();
         let mut caller = program.caller();
@@ -251,7 +256,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
             }
         }
     }
-    let input = tools.path("copies-O2.ll");
+    let input = tools.path("branch-copies-O2.ll");
     let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
     run.succeeded();
     let rules = numbers.all_in(&run.output);
@@ -260,6 +265,93 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
         "{}",
         run.output
     );
+}
+
+/// The kinds of functions in [`check_sharing`]: a branch forward, one backward, and one
+/// forward over other branches.
+const KINDS: [&str; 3] = ["forward", "backward", "over_branches"];
+
+/// Branches at their limits whose rules share a pseudo-instruction, but have different
+/// sizes, and some whose opposite has another pseudo-instruction. Each store is one short
+/// instruction, so every distance occurs.
+fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
+    let [short, long] = SHARING.map(|rule| numbers.of(rule).0);
+    assert_eq!(short, long);
+    let [plain, other] = NOT_SHARING.map(|rule| numbers.of(rule).0);
+    assert_ne!(plain, other);
+
+    let mut ir = "@memory = global i32 0\n".to_owned();
+    let mut cases = vec![];
+    let store = "  store volatile i32 %x, ptr %p\n";
+    // LLVM can turn these around too, and all are between the first one and its target.
+    let others = (0..8).map(|i| {
+        format!(
+            "  %c{i} = icmp ne i32 %sum, {}\n  br i1 %c{i}, label %next{i}, label %store{i}\n\
+             store{i}:\n{store}  br label %next{i}\nnext{i}:\n",
+            20 + i
+        )
+    });
+    let others: String = others.collect();
+    for number in [80, 81] {
+        for comparison in ["eq", "ne"] {
+            for count in 80..150 {
+                let condition = format!(
+                    "  %sum = add i32 %x, {number}\n  %c = icmp {comparison} i32 %sum, 5\n"
+                );
+                for kind in KINDS {
+                    let name = format!("{kind}_{number}_{comparison}_{count}");
+                    let start = format!("define i32 @{name}(i32 %x, ptr %p) {{\n");
+                    let (between, count) = match kind {
+                        "over_branches" => (&*others, count - 60),
+                        _ => ("", count),
+                    };
+                    let stores = store.repeat(count);
+                    ir += &match kind {
+                        "backward" => format!(
+                            "{start}  br label %loop\nloop:\n{stores}{condition}  \
+                             br i1 %c, label %loop, label %end\nend:\n  ret i32 2\n}}\n"
+                        ),
+                        _ => format!(
+                            "{start}{condition}  br i1 %c, label %far, label %near\n\
+                             near:\n{between}{stores}  ret i32 2\nfar:\n  ret i32 1\n}}\n"
+                        ),
+                    };
+                    cases.push((name, kind, number, comparison));
+                }
+            }
+        }
+    }
+    for level in ["-O0", "-O2"] {
+        let file = format!("sharing{level}.ll");
+        let arguments = [level, "-verify-machineinstrs"];
+        let program = run::compile(tools, &file, &ir, &arguments, &[]);
+        let memory = program.symbol("memory").unwrap();
+        let mut caller = program.caller();
+        for (name, kind, number, comparison) in &cases {
+            // The sum is 5, then something else, and then a number that the longer rule
+            // compares with before the right one.
+            for sum in [5, 87, 1] {
+                let branches = (sum == 5) == (*comparison == "eq");
+                // This loop would never end.
+                if branches && *kind == "backward" {
+                    continue;
+                }
+                let x = (sum - number) as u32;
+                let found = run::call(&program, &mut caller, name, &[x, memory]);
+                let expected = if branches { 1 } else { 2 };
+                assert_eq!(found[0], expected, "{level}: {name}, sum {sum}");
+            }
+        }
+        let run = tools.llc(
+            &[level, "-stop-after=branch-relaxation", "-o", "-"],
+            &tools.path(&file),
+        );
+        run.succeeded();
+        let used = numbers.all_in(&run.output);
+        for rule in SHARING.iter().chain(&NOT_SHARING) {
+            assert!(used.contains(rule), "{level}: {rule} is not used");
+        }
+    }
 }
 
 /// Words whose loads are before the common target of many long jumps. The code
@@ -319,10 +411,213 @@ pub fn check_words_after_jumps(model: &TargetModel, tools: &Tools) {
     }
 }
 
+/// Functions in LLVM's machine code text, after registers are allocated.
+struct Mir<'a> {
+    model: &'a TargetModel<'a>,
+    /// An instruction that does nothing.
+    filler: String,
+    live_ins: String,
+    text: String,
+}
+
+impl<'a> Mir<'a> {
+    fn new(model: &'a TargetModel) -> Self {
+        let nop = model.idioms.nop.form;
+        let operands = default_operands(model, nop).expect("it has operands");
+        let registers = model.abi.registers.roles.iter().map(|role| role.register);
+        let registers = registers.filter(|register| model.is_allocatable(*register));
+        let registers = registers.map(|register| mir_reg_of(model, register));
+        // The filler may read them.
+        let read: Vec<_> = registers.filter(|name| operands.contains(name)).collect();
+        let live_ins = match &read[..] {
+            [] => String::new(),
+            _ => format!("    liveins: {}\n", read.join(", ")),
+        };
+        Self {
+            model,
+            filler: format!("    {}\n", format_mir(model, nop, &operands)),
+            live_ins,
+            text: String::new(),
+        }
+    }
+
+    fn filler_size(&self) -> i64 {
+        self.model.instructions[self.model.idioms.nop.form]
+            .size
+            .into()
+    }
+
+    /// Each block has an alignment, the block that it jumps to, and its other
+    /// instructions. Without a target, it returns.
+    fn function(&mut self, name: &str, blocks: &[(u32, Option<usize>, String)]) {
+        write!(
+            self.text,
+            "---\nname: {name}\nalignment: 128\ntracksRegLiveness: true\nbody: |\n"
+        )
+        .unwrap();
+        for (index, (alignment, target, code)) in blocks.iter().enumerate() {
+            let (successors, end) = match target {
+                Some(target) => (
+                    format!("    successors: %bb.{target}\n"),
+                    format!("JUMP %bb.{target}"),
+                ),
+                None => (String::new(), return_mir(self.model)),
+            };
+            let live_ins = &self.live_ins;
+            write!(
+                self.text,
+                "  bb.{index} (align {alignment}):\n{successors}{live_ins}\n\
+                 {code}    {end}\n\n"
+            )
+            .unwrap();
+        }
+        self.text += "...\n";
+    }
+}
+
+/// Loads the same word again near the limit of the distance backwards.
+pub fn check_words_backwards(model: &TargetModel, tools: &Tools) {
+    let forms = model.syntax.forms.iter().enumerate();
+    let mut words = forms.flat_map(|(form, facts)| {
+        let operands = 0..facts.operands.len();
+        operands.filter_map(move |operand| {
+            pool_address(model, form, operand).map(|constant| (form, operand, constant))
+        })
+    });
+    let Some((form, operand, constant)) = words.next() else {
+        println!("no instruction loads a word near the code");
+        return;
+    };
+    let mut operands = default_operands(model, form).expect("it has operands");
+    operands[operand] = "305419896".into();
+    let load = format!("    {}\n", format_mir(model, form, &operands));
+    let sizes = || model.instructions.iter().map(|facts| i64::from(facts.size));
+    let step = sizes().min().unwrap();
+    // `WordPlacement.cpp` stays this far from the limit.
+    let margin = 4 * sizes().max().unwrap();
+    let base = constant + i64::from(model.machine.pc_read_offset);
+    let reach = |direction: i64| {
+        let mut distances = (0..).map(|count| 4 + step * count);
+        let is_far = |distance: &i64| {
+            let value = direction * distance - base;
+            model.syntax.forms[form].operands[operand]
+                .encode(value)
+                .is_err()
+        };
+        distances.find(is_far).unwrap() - margin
+    };
+    let (forward, backward) = (reach(1), reach(-1));
+    if backward <= 0 {
+        println!("no instruction loads a word before it");
+        return;
+    }
+    let mut mir = Mir::new(model);
+    let size = mir.filler_size();
+    let filler = mir.filler.clone();
+    let fill = |bytes: i64| filler.repeat((bytes / size) as usize);
+    let pass = format!("{}-word-placement", model.names.triple);
+    let start = format!("-start-before={pass}");
+    let compile = |mir: &mut Mir, name: &str| {
+        let input = tools.write(name, &std::mem::take(&mut mir.text));
+        let arguments = [&*start, "-verify-machineinstrs"];
+        let object = tools.path(&format!("{name}.o"));
+        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        tools
+            .llc(&[&arguments[..], &output].concat(), &input)
+            .succeeded();
+        input
+    };
+
+    // The word is right behind the first block, and nothing else is before the second.
+    let last = backward / size * size;
+    let distances: Vec<_> = (-8..=8).map(|count| last + count * size).collect();
+    for distance in &distances {
+        let code = format!("{}{load}{}", fill(distance - 4), fill(64));
+        mir.function(
+            &format!("f{distance}"),
+            &[(1, None, load.clone()), (1, None, code)],
+        );
+    }
+    let input = compile(&mut mir, "backwards.mir");
+    let stop = format!("-stop-after={pass}");
+    let run = tools.llc(&[&start, &stop, "-o", "-"], &input);
+    run.succeeded();
+    let functions: Vec<_> = run.output.split("\nname: ").skip(1).collect();
+    assert_eq!(functions.len(), distances.len());
+    for (distance, function) in distances.iter().zip(functions) {
+        let words = function
+            .lines()
+            .filter(|line| line.trim().starts_with("WORD "));
+        let expected = if *distance <= backward { 1 } else { 2 };
+        assert_eq!(
+            words.count(),
+            expected,
+            "{distance} of {backward} bytes: {function}"
+        );
+    }
+
+    // The words come before an aligned block, because it is the last place for them. The
+    // free bytes before the block count for the distance from it.
+    let mut count = 0;
+    for alignment in [32, 64, 128] {
+        let to_block = forward - alignment - 40..forward - alignment + 8;
+        for before in to_block.step_by(size as usize) {
+            let to_load = backward + margin - alignment..=backward + margin;
+            for after in to_load.step_by(8) {
+                let blocks = [
+                    (1, Some(1), format!("{load}{}", fill(before))),
+                    (alignment as u32, None, format!("{}{load}", fill(after))),
+                ];
+                mir.function(&format!("f{alignment}_{before}_{after}"), &blocks);
+                count += 1;
+            }
+        }
+    }
+    compile(&mut mir, "aligned.mir");
+    println!("{count} functions with words before an aligned block, {backward} bytes backwards");
+}
+
+/// LLVM's branch folding can add a second jump behind a jump, in blocks that it moves.
+/// If their target is out of reach, LLVM's branch relaxation crashes on two equal jumps.
+pub fn check_equal_jumps(model: &TargetModel, tools: &Tools) {
+    // All functions of four blocks that jump to any but the first, and one that returns.
+    // Four of the 256 got a second jump on toyflags, before the backend deleted it.
+    const JUMPS: u32 = 4;
+    let mut mir = Mir::new(model);
+    let filler = mir.filler.clone();
+    let count = JUMPS.pow(JUMPS);
+    for function in 0..count {
+        let blocks: Vec<_> = (0..=JUMPS)
+            .map(|block| {
+                let target = 1 + function / JUMPS.pow(block) % JUMPS;
+                let target = (block < JUMPS).then_some(target as usize);
+                (512, target, filler.repeat(block as usize % 3 + 1))
+            })
+            .collect();
+        mir.function(&format!("f{function}"), &blocks);
+    }
+    let input = tools.write("equal-jumps.mir", &mir.text);
+    // Fewer bytes than the alignment of the blocks.
+    let reach = format!("-{}-test-reach=256", model.names.triple);
+    for passes in ["branch-folder", "branch-folder,branch-relaxation"] {
+        let run = format!("-run-pass={passes}");
+        let run = tools.llc(&["-verify-machineinstrs", &reach, &run, "-o", "-"], &input);
+        run.succeeded();
+        assert_eq!(run.output.matches("\nname: ").count(), count as usize);
+        let lines: Vec<_> = run.output.lines().map(str::trim).collect();
+        let is_second = |pair: &&[&str]| pair.iter().all(|line| line.starts_with("JUMP "));
+        let second = lines.windows(2).filter(is_second);
+        assert_eq!(second.count(), 0, "{passes}: {}", run.output);
+    }
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_words(tools);
     if isa == "toyshort" {
         check_copies(RuleNumbers::get(isa, model), tools);
+    }
+    if rules::has_test_rules(isa) {
+        check_sharing(RuleNumbers::get(isa, model), tools);
     }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();

@@ -16,6 +16,7 @@ mod files;
 mod found;
 mod instructions;
 pub mod judge;
+mod limits;
 mod numbers;
 pub mod pairs;
 mod parallel;
@@ -28,9 +29,10 @@ use model::TargetModel;
 use rules::Rule;
 
 pub use found::{
-    Compared, Found, LIMIT, SHAPE_LIMIT, TRIED, Undecided, Unread, Versions, Work, Works, find,
+    Compared, Found, SHAPE_LIMIT, TRIED, Undecided, Unread, Versions, Work, Works, find,
     find_and_measure, find_in_parts, find_larger,
 };
+pub use limits::{LIMIT, Limits, PATTERN_LIMIT};
 pub use parallel::{in_parallel, try_in_parallel};
 pub use progress::{Looked, Progress};
 

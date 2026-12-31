@@ -36,22 +36,25 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | No | 2, 4 |
 | Which rules are missing | Deterministic, with Z3 | Yes | 3 |
 | [Which operations an ISA can do](search.md) in one instruction | Deterministic, with Z3 | Yes | 3 |
-| Search for simple rules | Deterministic | No | 4 |
+| Search for simple rules, and for larger patterns that one instruction does, before any LLM starts | Deterministic, with Z3 | Yes, for the selection harness | 4 |
 | Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |
 | Which agent works on which missing rule | Deterministic, from a fixed table | Yes, for the selection harness | 4 |
+| Which optional rules an LLM tries | Deterministic, from the [result of the search](harnesses.md#the-runner), or named by whoever starts the run | Yes, for the selection harness | 4 |
 | When a group of missing rules is given out, and whether it still needs an agent | Deterministic, from the work list | Yes, for the selection harness | 4 |
+| The costs of instructions and rules that agents see | Deterministic, from the tables of the ISA specification. The agent decides what to do with them. | Yes, for the selection harness | 4 |
 | Whether an agent has covered all of its entries | Deterministic, from the work list. The answers of `submit_rule`, `remove_rule` and `work_list` say it. | Yes, for the selection harness | 4 |
 | Whether a submitted rule is added | Deterministic. It must be proved. | Yes, for the selection harness | 4 |
 | What the first message says about the registers, byte order and alignment of an ISA | Deterministic, from the specification and the ABI | Yes, for the selection harness | 4 |
 | Which agent makes a call, and who may call at all | Deterministic, from the connection. Nothing that an LLM writes counts. | Yes, for the selection harness | 4 |
 | How long a submission or a report can be, and how many calls an agent can make at once | Deterministic, settings of a run | Yes, for the selection harness | 4 |
 | How many instructions a rule can have, and how long its name can be | Deterministic, [fixed](rules.md) | Yes | 4 |
+| [What the compiler makes of a sample program](harnesses.md#compiling-a-program) with the rules of the run | Deterministic, with LLVM and the simulator. An agent chooses the program. | Yes, for the selection harness | 4 |
 | Budget, rate limits, restarts and logs | Deterministic. [The runner](harnesses.md#the-runner) counts tokens and starts, stops and replaces agents. | Yes, for the selection harness | 4 |
 | [The breakdown of a run](harnesses.md#the-breakdown-of-a-run) | Deterministic, from the log | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
-| `combine` rules for one ISA | **LLM** | No | 6 |
+| `combine` rules for one ISA | **LLM** | No. The tool can test and prove them, but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them. | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
-| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | No | 6 |
+| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | [The deterministic part](harnesses.md#areas), but no run uses it yet | 6 |
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | The tool that takes them, for the selection harness. Not the summary. | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |

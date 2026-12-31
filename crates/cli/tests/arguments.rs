@@ -120,7 +120,7 @@ fn finds_operations_without_a_given_limit() {
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success());
     assert!(
-        text.contains("0 candidates were not decided, with 60 seconds for each."),
+        text.contains("0 candidates were not decided, with 60 seconds for each, and 600 for all"),
         "{text}"
     );
     assert!(text.contains("\n  (add $a $b)\n  ADD "), "{text}");
@@ -230,7 +230,7 @@ fn names_rules_that_passed_only_near_their_numbers() {
     assert!(text.contains(&named), "{text}");
 
     fs::write(file, narrow).unwrap();
-    let proved = vb(&["prove", "toymin", file, "--seconds", "60"]);
+    let proved = vb(&["prove", "toymin", file, "--seconds", "60", "--again"]);
     let text = String::from_utf8(proved.stdout).unwrap();
     assert!(proved.status.success(), "{text}");
     let named = format!("\n  random inputs, no error: {notice}\n");
@@ -275,8 +275,13 @@ fn answers_a_client_until_the_input_ends() {
     let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
     let _ = fs::remove_dir_all(&runs);
     let mut command = command(&["mcp", "selection", "toymin", "test", "--seconds", "10"]);
+    // Without LLVM's source, so its build only fails. It is deleted in any case.
+    let root = runs.join("llvm");
+    let build = root.join("build/run-test");
+    fs::create_dir_all(&build).unwrap();
     command
         .env("VB_RUNS", &runs)
+        .env("VB_ROOT", &root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut server = command.spawn().unwrap();
@@ -292,6 +297,7 @@ fn answers_a_client_until_the_input_ends() {
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
     assert!(!file.exists() && runs.join("test/log.jsonl").exists());
+    assert!(!build.exists() && runs.join("test/compiler/targets").exists());
 }
 
 /// With the program that pretends to be Claude Code. The tests of the runner cover the rest.
@@ -311,8 +317,10 @@ fn starts_and_continues_a_run() {
     };
     let options = |options: &str| {
         let start = ["run", "selection", "toymin", "test", "--claude", claude];
+        // A search would cover `add`, and then no agent starts.
+        let start = start.into_iter().chain(["--without-search"]);
         let options = options.split_whitespace();
-        let mut command = command(&start.into_iter().chain(options).collect::<Vec<_>>());
+        let mut command = command(&start.chain(options).collect::<Vec<_>>());
         command.env("VB_RUNS", &folder).current_dir(&folder);
         command.output().unwrap()
     };

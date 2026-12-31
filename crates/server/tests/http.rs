@@ -1,9 +1,11 @@
 //! A scripted client calls the tools of a run over HTTP. No LLM.
 use std::{
+    collections::BTreeMap,
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     sync::{
+        Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -13,15 +15,19 @@ use std::{
 
 use harness::{Run, Settings, tools::Description};
 use serde_json::{Value, json};
-use server::{Server, prompt, serve, serve_tools};
+use server::{Role, Server, prompt, serve, serve_roles, serve_tools};
 
 mod attacks;
 mod common;
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code, reason = "the tests of `harness` need more of it")]
 mod runs;
 use common::{Client, next_message, request, result};
-use runs::{LIMIT, folder, model, path};
+use compiler::{PROGRAM, StandIn, rv32im};
+use runs::{LIMIT, folder, model, path, versions};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
 const WRONG: &str = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b\n";
@@ -39,6 +45,33 @@ fn with_run<T>(name: &str, action: impl FnOnce(&Run, &Path) -> T) -> T {
 fn client(server: &Server, agent: &str) -> Client {
     server.register(agent).unwrap();
     Client::new(&server.configuration(agent))
+}
+
+/// Without LLVM. It answers with JSON like the other tools, and a build is no error.
+#[test]
+fn an_agent_compiles_a_program() {
+    let folder = folder("compile");
+    let stand_in = StandIn::new(rv32im(), &folder.join("stand-in"));
+    let run = Run::start(rv32im(), &folder, "run", Settings::new(LIMIT)).unwrap();
+    let run = run.with_compiler(stand_in.compiler.clone());
+    serve(&run, |server| {
+        let a = client(server, "a");
+        let compile = |arguments| a.call("compile", arguments);
+        stand_in.write("hold", "");
+        let building = compile(json!({ "program": PROGRAM })).unwrap();
+        assert_eq!(building["is_ready"], false);
+        stand_in.remove("hold");
+        let compiled = compile(json!({ "program": PROGRAM, "wait": true })).unwrap();
+        assert_eq!(compiled["functions"], json!(["main", "helper"]));
+        let small = json!({ "program": PROGRAM, "level": "-Os", "function": "helper" });
+        assert_eq!(
+            compile(small).unwrap()["assembly"],
+            "helper: # @helper\n\t-Os"
+        );
+        assert!(compile(json!({ "program": "nothing" })).is_err());
+        assert!(compile(json!({ "program": PROGRAM, "path": "/" })).is_err());
+    })
+    .unwrap();
 }
 
 /// The events of this kind in the log.
@@ -179,7 +212,8 @@ fn a_refusal_says_why() {
             assert_eq!(both["is_done"], true, "{both}");
             assert_eq!(both["refused"], json!([]));
 
-            run.finish(&path("refusals").join("rules")).unwrap();
+            let rules = path("refusals").join("rules");
+            run.finish(&rules, &versions(run.model())).unwrap();
             let late = submit(ADD).unwrap();
             let reason = late["refused"][0].as_str().unwrap();
             assert!(reason.starts_with("the run has ended"), "{reason}");
@@ -246,6 +280,138 @@ fn nobody_else_gets_an_answer() {
             assert_eq!(events(log, "called").len(), 1);
         })
         .unwrap();
+    });
+}
+
+/// The names of the tools that a client sees.
+fn names(client: &Client) -> Vec<String> {
+    let reply = client.request("tools/list", json!({}));
+    let tools = reply.messages[0]["result"]["tools"].as_array().unwrap();
+    let names = tools.iter().map(|tool| tool["name"].as_str().unwrap());
+    names.map(str::to_owned).collect()
+}
+
+/// Two roles that both have the tool `read`, each with one more.
+fn with_two_roles(
+    call: impl Fn(&str, &str, &Value) -> Result<String, String> + Sync,
+    action: impl FnOnce(&Server),
+) {
+    let tools = |names: [&'static str; 2]| {
+        let tools = names.map(|name| Description {
+            name,
+            ..wait_tool().swap_remove(0)
+        });
+        tools.to_vec()
+    };
+    let roles = [
+        (Role::Agent, tools(["read", "submit"])),
+        (Role::Orchestrator, tools(["read", "start_agent"])),
+    ];
+    serve_roles(BTreeMap::from(roles), call, action).unwrap();
+}
+
+#[test]
+fn each_role_has_only_its_own_tools() {
+    let calls = Mutex::new(vec![]);
+    let call = |agent: &str, tool: &str, _: &Value| {
+        calls.lock().unwrap().push(format!("{agent}: {tool}"));
+        Ok(format!("{tool} for {agent}"))
+    };
+    with_two_roles(call, |server| {
+        for (agent, role) in [("w", Role::Agent), ("o", Role::Orchestrator)] {
+            server.register_as(agent, role).unwrap();
+        }
+        let [writer, orchestrator] = ["w", "o"].map(|a| Client::new(&server.configuration(a)));
+        assert_eq!(names(&writer), ["read", "submit"]);
+        assert_eq!(names(&orchestrator), ["read", "start_agent"]);
+
+        let missing = writer.call("nothing", json!({})).unwrap_err();
+        // Other headers change nothing, and only the first name of an agent counts.
+        let with_role = writer.with("X-VB-Role", Some("Orchestrator"));
+        let mut twice = writer.clone();
+        twice.headers.push(("X-VB-Agent".into(), "o".into()));
+        for client in [&writer, &with_role, &twice] {
+            for name in [
+                "start_agent",
+                "Start_agent",
+                " start_agent",
+                "start_agent ",
+                "start_agent\u{0}",
+                "mcp__vb__start_agent",
+                "",
+            ] {
+                assert_eq!(client.call(name, json!({})), Err(missing.clone()), "{name}");
+            }
+            assert_eq!(names(client), ["read", "submit"]);
+        }
+        assert_eq!(orchestrator.call("submit", json!({})), Err(missing.clone()));
+        assert!(server.activity("w").last_answer.is_none());
+        assert_eq!(*calls.lock().unwrap(), [""; 0]);
+
+        assert_eq!(writer.call("submit", json!({})).unwrap(), "submit for w");
+        let started = orchestrator.call("start_agent", json!({}));
+        assert_eq!(started.unwrap(), "start_agent for o");
+        for (client, agent) in [(&writer, "w"), (&orchestrator, "o")] {
+            let read = client.call("read", json!({})).unwrap();
+            assert_eq!(read, format!("read for {agent}"));
+        }
+        let expected = ["w: submit", "o: start_agent", "w: read", "o: read"];
+        assert_eq!(*calls.lock().unwrap(), expected);
+
+        // An agent that has ended sees and calls nothing, whatever its role was.
+        for (client, agent) in [(&writer, "w"), (&orchestrator, "o")] {
+            server.remove(agent);
+            for method in ["tools/list", "tools/call"] {
+                let reply = client.request(method, json!({ "name": "read", "arguments": {} }));
+                assert_eq!(reply.status, 401);
+            }
+        }
+        assert_eq!(calls.lock().unwrap().len(), 4);
+    });
+}
+
+#[test]
+fn an_agent_keeps_its_role() {
+    with_two_roles(wait, |server| {
+        // Otherwise, it could get the tools of the wrong role.
+        assert!(server.register("a").is_err());
+        assert!(server.register_as("a", Role::Reporter).is_err());
+        let a = Client::new(&server.configuration("a"));
+        assert_eq!(a.request("tools/list", json!({})).status, 401);
+        server.register_as("a", Role::Agent).unwrap();
+        assert!(server.register_as("a", Role::Orchestrator).is_err());
+        server.remove("a");
+        // It starts again, for example after a rate limit.
+        assert!(server.register_as("a", Role::Orchestrator).is_err());
+        assert_eq!(a.request("tools/list", json!({})).status, 401);
+        server.register_as("a", Role::Agent).unwrap();
+        assert_eq!(names(&a), ["read", "submit"]);
+    });
+}
+
+#[test]
+fn agents_with_different_roles_call_at_once() {
+    let answer = |agent: &str, tool: &str, _: &Value| Ok(format!("{tool} for {agent}"));
+    with_two_roles(answer, |server| {
+        let agents: Vec<_> = (0..20).map(|number| format!("agent-{number}")).collect();
+        thread::scope(|scope| {
+            for (number, agent) in agents.iter().enumerate() {
+                let (role, own, foreign) = match number % 2 {
+                    0 => (Role::Agent, "submit", "start_agent"),
+                    _ => (Role::Orchestrator, "start_agent", "submit"),
+                };
+                scope.spawn(move || {
+                    server.register_as(agent, role).unwrap();
+                    let client = Client::new(&server.configuration(agent));
+                    for _ in 0..5 {
+                        assert_eq!(names(&client), ["read", own]);
+                        let answer = client.call(own, json!({})).unwrap();
+                        assert_eq!(answer, format!("{own} for {agent}"));
+                        client.call(foreign, json!({})).unwrap_err();
+                    }
+                });
+            }
+        });
     });
 }
 

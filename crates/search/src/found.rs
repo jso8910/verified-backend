@@ -11,7 +11,7 @@ use std::{
 use model::TargetModel;
 use prover::solver_version;
 use rules::{
-    Action, Node, Rule, RuleSet,
+    Action, Node, Rule, RuleSet, refuse_combines,
     work_list::{Search, SearchState, WorkList},
 };
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ use crate::{
     candidates,
     constant::single_constants,
     judge::{Group, Judged, Judging, judge, judge_and_say},
+    limits::Limits,
     pairs::{Again, Last, Pairs, Search as PairSearch},
     parallel::try_in_parallel,
     pattern::{Pattern, by_shape, patterns},
@@ -30,10 +31,6 @@ use crate::{
 /// How many candidates with two instructions are kept for each pattern. If these do not
 /// decide it, its shape is searched again for those behind them.
 pub const MOST: usize = 4096;
-
-/// How long the solver may take for one candidate, if nobody says otherwise. With it,
-/// everything was decided on all eight ISAs, also on a very busy computer.
-pub const LIMIT: Duration = Duration::from_secs(60);
 
 /// How long the search may look for sequences for all patterns of one shape. If the time
 /// is over, the result names these patterns as not searched.
@@ -50,6 +47,8 @@ pub struct Found {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
+    /// For the solver and all proofs of one pattern together.
+    pub pattern_limit_seconds: u64,
     pub compared: Vec<Compared>,
     /// Instructions that no sequence was tried with, because they cannot run here,
     /// with the reason.
@@ -83,6 +82,21 @@ pub struct Versions {
     pub tool: String,
     /// Another version can decide other candidates in time.
     pub z3: String,
+}
+
+/// For a message. Whoever needs the whole hash finds it in the log or in the saved result.
+impl fmt::Display for Versions {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self {
+            specification,
+            tool,
+            z3,
+        } = self;
+        let short = |hash: &str| hash.chars().take(12).collect::<String>();
+        let specification = specification.as_deref().map(short);
+        let specification = specification.unwrap_or("of an unknown version".into());
+        write!(f, "tool {}, isa-spec {specification}, {z3}", short(tool))
+    }
 }
 
 /// The result for one pattern.
@@ -148,44 +162,65 @@ pub struct Works {
 }
 
 /// Compares every instruction and every sequence of two with every operation of the
-/// catalogue, and proves the matches. `limit` is for the solver and one candidate.
+/// catalogue, and proves the matches.
 /// Uses all processors.
 ///
 /// An error means that a question about the target has no answer, or that the prover or
 /// the random tester has a mistake.
-pub fn find(model: &TargetModel, limit: Duration, progress: &Progress) -> Result<Found, String> {
-    let (mut found, _) = find_and_measure(model, &patterns(), 2, limit, progress)?;
+pub fn find(
+    model: &TargetModel,
+    limits: impl Into<Limits>,
+    progress: &Progress,
+) -> Result<Found, String> {
+    let limits = limits.into();
+    let (mut found, _) = find_and_measure(model, &patterns(), 2, limits, progress)?;
     progress.say("larger patterns: begin");
-    (found.larger, found.unread) = find_larger(model, limit)?;
+    (found.larger, found.unread) = find_larger(model, limits)?;
     progress.say("larger patterns: end");
     Ok(found)
 }
 
 /// Reads what each instruction does as a pattern with several operations, and proves
 /// the rules. Also gives the instructions for which this does not work, with the reason.
-/// `limit` is for the solver and one candidate.
 pub fn find_larger(
     model: &TargetModel,
-    limit: Duration,
+    limits: impl Into<Limits>,
+) -> Result<(Vec<Compared>, Vec<Unread>), String> {
+    prove_larger(model, read(model, &patterns())?, limits.into())
+}
+
+fn prove_larger(
+    model: &TargetModel,
+    read: Read,
+    limits: Limits,
 ) -> Result<(Vec<Compared>, Vec<Unread>), String> {
     let Read {
         patterns,
         with_cases,
         mut unread,
-    } = read(model, &patterns())?;
+    } = read;
     let mut texts = Texts::new(model);
     let mut larger = vec![];
     let mut wrong = vec![];
     // Instructions with their operands, for patterns with a proved rule.
     let mut used: Vec<Action> = vec![];
+    // One instruction can have a pattern in the first round, and another one the same
+    // pattern in the second. All of its proofs together have one limit.
+    let mut times = HashMap::new();
+    let key = |rule: &Rule| (rule.into, rule.pattern.text(model));
     for mut patterns in [patterns, with_cases] {
         for rules in &mut patterns {
             rules.retain(|rule| !used.contains(&rule.action));
         }
         patterns.retain(|rules| !rules.is_empty());
-        let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
-        let judged = judge(model, &groups, limit, threads())?;
+        let groups = patterns.into_iter().map(|rules| Group {
+            used: times.get(&key(&rules[0])).copied().unwrap_or_default(),
+            ..Group::new(rules)
+        });
+        let groups: Vec<_> = groups.collect();
+        let judged = judge(model, &groups, limits, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
+            times.insert(key(&group.candidates[0]), judged.used);
             // If one instruction is proved for a pattern, the complete patterns of the
             // others are only tried if they were wrong for this one. So a rule can be
             // missing: an instruction that was not tried or not decided can be wrong
@@ -209,7 +244,7 @@ pub fn find_larger(
     let is_read = |form: usize| {
         let mut steps = used.iter().flat_map(|action| match action {
             Action::Select(steps) => &steps[..],
-            Action::Rewrite(_) => &[],
+            Action::Rewrite(_) | Action::Combine(_) => &[],
         });
         steps.any(|step| step.form == form)
     };
@@ -277,10 +312,10 @@ pub fn find_and_measure(
     model: &TargetModel,
     patterns: &[Pattern],
     instructions: usize,
-    limit: Duration,
+    limits: impl Into<Limits>,
     progress: &Progress,
 ) -> Result<(Found, Works), String> {
-    find_in_parts(model, patterns, instructions, limit, MOST, progress)
+    find_in_parts(model, patterns, instructions, limits, MOST, progress)
 }
 
 /// Like [`find_and_measure`], with `most` instead of [`MOST`]. It changes the time and
@@ -289,10 +324,11 @@ pub fn find_in_parts(
     model: &TargetModel,
     patterns: &[Pattern],
     instructions: usize,
-    limit: Duration,
+    limits: impl Into<Limits>,
     most: usize,
     progress: &Progress,
 ) -> Result<(Found, Works), String> {
+    let limits = limits.into();
     let threads = threads();
     let mut works = Works {
         patterns: vec![Work::default(); patterns.len()],
@@ -301,7 +337,7 @@ pub fn find_in_parts(
     let start = Instant::now();
     progress.say("candidates with one instruction: begin");
     let (mut candidates, _) = candidates(model, patterns)?;
-    let constants = single_constants(model, patterns, limit)?;
+    let constants = single_constants(model, patterns, limits.candidate)?;
     for (all, more) in candidates.iter_mut().zip(constants.candidates) {
         all.extend(more);
     }
@@ -321,11 +357,11 @@ pub fn find_in_parts(
             Looked::default(),
         );
     };
-    let single = judge_and_say(model, &groups, limit, threads, &end)?;
+    let single = judge_and_say(model, &groups, limits, threads, &end)?;
 
     // Sequences that cost more than rules which cover everything are never better. With
     // the same cost, they can need fewer registers or bytes.
-    let limits = single.iter().map(|judged| {
+    let cost_limits = single.iter().map(|judged| {
         let costs = judged.proved.iter().map(|rule| rule.cost(model));
         let costs = costs.collect::<Result<Vec<_>, _>>()?;
         Ok(match costs.into_iter().max() {
@@ -334,18 +370,21 @@ pub fn find_in_parts(
             _ => u32::MAX,
         })
     });
-    let limits = limits.collect::<Result<Vec<_>, String>>()?;
+    let cost_limits = cost_limits.collect::<Result<Vec<_>, String>>()?;
     works.pairs = Pairs::new(patterns.len());
     let mut all_judging = BTreeMap::new();
     // Each shape is decided before the next one, so that its candidates are freed.
     let search = PairSearch {
-        limits: &limits,
+        limits: &cost_limits,
         time: SHAPE_LIMIT,
         most,
     };
     let decisions = Decisions::new(progress, 2, model, patterns);
     for (shape, same) in by_shape(patterns) {
-        let known = |index: &usize| (*index, Judging::new(single[*index].proved.clone()));
+        let known = |index: &usize| {
+            let Judged { proved, used, .. } = &single[*index];
+            (*index, Judging::new(proved.clone(), *used))
+        };
         let mut judging: BTreeMap<_, _> = same.iter().map(|(index, _)| known(index)).collect();
         // The patterns that are not decided, with the last candidate of those that are
         // searched again.
@@ -383,7 +422,7 @@ pub fn find_in_parts(
                     false => judging[&index].clone(),
                 };
                 let has_more = pairs.last.contains_key(&index);
-                judging.go_on(model, &pairs.candidates[index], has_more, limit)?;
+                judging.go_on(model, &pairs.candidates[index], has_more, limits)?;
                 if is_done(index, &judging) {
                     let looked = pairs.looked.get(&shape).copied().unwrap_or_default();
                     decisions.end(index, pairs.agreed[index], &judging.judged, looked);
@@ -432,7 +471,8 @@ pub fn find_in_parts(
     let found = Found {
         isa: model.machine.name.clone(),
         versions: Versions::current(),
-        limit_seconds: limit.as_secs(),
+        limit_seconds: limits.candidate.as_secs(),
+        pattern_limit_seconds: limits.pattern.as_secs(),
         compared: compared.collect(),
         cannot_run: works.pairs.left_out.iter().cloned().collect(),
         left_out: left_out.into_iter().collect(),
@@ -450,11 +490,17 @@ pub fn find_in_parts(
 impl Found {
     /// As if everything else had been compared, and no instruction did more than one
     /// operation. For tests.
-    pub fn complete(model: &TargetModel, limit: Duration, compared: Vec<Compared>) -> Self {
+    pub fn complete(
+        model: &TargetModel,
+        limits: impl Into<Limits>,
+        compared: Vec<Compared>,
+    ) -> Self {
+        let limits = limits.into();
         Self {
             isa: model.machine.name.clone(),
             versions: Versions::current(),
-            limit_seconds: limit.as_secs(),
+            limit_seconds: limits.candidate.as_secs(),
+            pattern_limit_seconds: limits.pattern.as_secs(),
             compared,
             cannot_run: vec![],
             left_out: vec![],
@@ -490,14 +536,32 @@ impl Found {
         Ok(Some(found))
     }
 
-    /// Every proved rule.
+    /// Every proved rule, which is what a run takes. Those for larger patterns come last.
+    /// The compiler prefers them anyway, see [`Rule::priority`].
     pub fn rules(&self) -> impl Iterator<Item = &str> {
         self.rules_for_operations().chain(proved(&self.larger))
     }
 
-    /// The proved rules for one operation, which a run takes.
+    /// The proved rules for one operation.
     pub fn rules_for_operations(&self) -> impl Iterator<Item = &str> {
         proved(&self.compared)
+    }
+
+    /// The instructions that could not be read as a pattern, a line for each reason.
+    pub fn unread_by_reason(&self) -> Vec<String> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for Unread {
+            instruction,
+            reason,
+        } in &self.unread
+        {
+            all.entry(reason).or_default().push(&**instruction);
+        }
+        let lines = all.into_iter().map(|(reason, instructions)| {
+            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
+            format!("Not read as a pattern, because {reason}: {all}")
+        });
+        lines.collect()
     }
 
     /// What was not compared with the operations of the catalogue, a line for each reason.
@@ -585,13 +649,24 @@ impl Found {
         lines
     }
 
+    /// The forms of a work list entry that were only compared with single instructions,
+    /// because the time was over. `served_by` is that of the entry.
+    pub fn not_searched_for(&self, served_by: &[String]) -> Vec<&str> {
+        let is_form = |p: &&String| served_by.contains(p) || is_other_form(served_by, p);
+        let forms = self.not_searched.iter().filter(is_form);
+        forms.map(String::as_str).collect()
+    }
+
     /// Says at each entry of a work list what one or two instructions can do for it. A
     /// sequence has the names of both with a `+`.
     pub fn add_to(&self, model: &TargetModel, list: &mut WorkList) -> Result<(), String> {
         let instructions = |rules: &mut dyn Iterator<Item = &str>| {
             let mut names: Vec<String> = vec![];
             for text in rules {
-                for rule in RuleSet::parse(model, text)?.rules {
+                let set = RuleSet::parse(model, text)?;
+                // The search makes none, and one has no instructions to name.
+                refuse_combines(&set.rules)?;
+                for rule in set.rules {
                     let steps = rule.steps().iter();
                     let steps = steps.map(|step| &*model.syntax.forms[step.form].form.name);
                     let name = steps.collect::<Vec<_>>().join(" + ");
@@ -617,14 +692,8 @@ impl Found {
             let undecided = general.iter().flat_map(|c| &c.undecided);
             let undecided = instructions(&mut undecided.map(|u| u.rule.as_str()))?;
 
-            // Patterns of the same operation, with other operands.
-            let heads: Vec<_> = entry.served_by.iter().map(|p| head(p)).collect();
-            let special = self.compared.iter().filter(|compared| {
-                let head = head(&compared.pattern);
-                head.is_some()
-                    && heads.contains(&head)
-                    && !entry.served_by.contains(&compared.pattern)
-            });
+            let special = self.compared.iter();
+            let special = special.filter(|c| is_other_form(&entry.served_by, &c.pattern));
             let special: Vec<_> = special.collect();
             let with_numbers = special.iter().flat_map(|c| &c.proved);
             let mut with_numbers = instructions(&mut with_numbers.map(String::as_str))?;
@@ -632,8 +701,8 @@ impl Found {
             let special = special.iter().flat_map(|c| &c.undecided);
             let special = instructions(&mut special.map(|u| u.rule.as_str()))?;
 
-            let mut names = general.iter().map(|c| &c.pattern);
-            let is_searched = !names.any(|pattern| self.not_searched.contains(pattern));
+            // Time that is over never means that nothing fits, whichever form it was for.
+            let is_searched = self.not_searched_for(&entry.served_by).is_empty();
             let mut names = general.iter().map(|c| &c.pattern);
             let is_compared = self.cannot_run.is_empty()
                 && !names.any(|pattern| self.not_compared.contains(pattern));
@@ -660,6 +729,14 @@ fn proved(compared: &[Compared]) -> impl Iterator<Item = &str> {
     all.flat_map(|compared| compared.proved.iter().map(String::as_str))
 }
 
+/// Whether the pattern has the same operation as these, with other operands.
+fn is_other_form(served_by: &[String], pattern: &String) -> bool {
+    let operation = head(pattern);
+    operation.is_some()
+        && served_by.iter().any(|known| head(known) == operation)
+        && !served_by.contains(pattern)
+}
+
 /// The operations of a pattern with registers, without their operands. A pattern
 /// without a register has no version for any registers.
 fn head(pattern: &str) -> Option<&str> {
@@ -675,11 +752,12 @@ impl fmt::Display for Found {
         writeln!(
             f,
             "; What one or two instructions of {} can do. {} rules are proved. {} candidates were \
-             not decided, with {} seconds for each.",
+             not decided, with {} seconds for each, and {} for all proofs of one pattern.",
             self.isa,
             self.rules().count(),
             undecided().count(),
-            self.limit_seconds
+            self.limit_seconds,
+            self.pattern_limit_seconds
         )?;
         for gap in self.gaps() {
             writeln!(f, "; {gap}")?;
@@ -691,17 +769,8 @@ impl fmt::Display for Found {
         for pattern in larger {
             writeln!(f, ";   {pattern}")?;
         }
-        let mut unread: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for Unread {
-            instruction,
-            reason,
-        } in &self.unread
-        {
-            unread.entry(reason).or_default().push(&**instruction);
-        }
-        for (reason, instructions) in unread {
-            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
-            writeln!(f, "; Not read as a pattern, because {reason}: {all}")?;
+        for line in self.unread_by_reason() {
+            writeln!(f, "; {line}")?;
         }
         for rule in self.rules() {
             write!(f, "\n{rule}")?;
@@ -719,6 +788,9 @@ impl fmt::Display for Found {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+
+    use rules::RuleSet;
+    use toy_isas::toymin;
 
     use super::*;
 
@@ -789,5 +861,37 @@ mod tests {
                 assert_eq!(some.1, all.1, "{isa}, {most}");
             }
         }
+    }
+
+    /// Q311: a pattern that is in both rounds gets the time only once.
+    #[test]
+    fn both_rounds_of_larger_patterns_share_a_limit() {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = |operation: &str, number: u32| {
+            let text = format!(
+                "select it\n ({operation} $a #c)\n if c == {number}\n {}I rd=$dst ra=$a imm={number}",
+                operation.to_uppercase()
+            );
+            RuleSet::parse(&model, &text).unwrap().rules.remove(0)
+        };
+        let counts = |pattern: Duration| {
+            let read = Read {
+                patterns: vec![vec![rule("add", 16)]],
+                // The same pattern with another number, and another pattern.
+                with_cases: vec![vec![rule("add", 17)], vec![rule("xor", 17)]],
+                unread: vec![],
+            };
+            let limits = Limits {
+                pattern,
+                ..crate::LIMIT.into()
+            };
+            let (larger, _) = prove_larger(&model, read, limits).unwrap();
+            let counts = larger.iter().map(|c| (c.proved.len(), c.undecided.len()));
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(counts(crate::PATTERN_LIMIT), [(1, 0), (1, 0), (1, 0)]);
+        // The first proof of each pattern uses all of its time.
+        assert_eq!(counts(Duration::from_nanos(1)), [(1, 0), (0, 1), (1, 0)]);
     }
 }
