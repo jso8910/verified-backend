@@ -69,4 +69,12 @@ One more question comes after a measurement: how many steps the pass may make in
 - **(a, recommended)** It is an error, with a clear message. The compiler stops, and in the work list the entry stays undecided. So no program is compiled in another way than the tool predicted. The limit is 1,000,000 steps in the tool at first. The number for the compiler comes when that part is built and measured.
 - **(b)** The compiler takes the best way that it has found so far. Then every program compiles, but near the limit the tool can predict something else than the compiler does.
 
-The next one is Q368.
+## The breakdown of a run with a contradiction: Q368
+
+**Waits:** nothing. [#107](https://github.com/jso8910/verified-backend/pull/107) leaves the breakdown as it is until then.
+
+**Q368: Does `vb breakdown` still print something for a run that ended because the prover contradicted itself?** [Q356](decisions.md#stored-proofs) says that the evaluation of a run refuses such a log. The scripts that compare results of runs do not exist yet, and will refuse it. But `vb breakdown` exists. Today it prints everything, and says that the run stopped for good because of a mistake in the tool (read in the code).
+- **(a, recommended)** It still prints everything, with "The result of this run does not count" at the top, and ends with an error code. The numbers help to find the mistake, and show what the run cost.
+- **(b)** It prints only an error with the line of the contradiction in the log.
+
+The next one is Q369.
