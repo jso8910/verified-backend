@@ -34,7 +34,8 @@ in the model. The child reads the same standard input, so rules can come from a
 pipe. `--show-unseen-details` prints the warning and explains it on both streams
 before the command runs.
 
-- **Core dumps** are off for a marked command, with and without details. The limit
+- **Core dumps** are off for a marked command, with and without details, and in
+  `scripts/heavy.sh` and the machine-code tests for all ISAs. The limit
   is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
   command line.
 - **After Ctrl-C** or another signal that ends the command, Linux ends the child
@@ -61,15 +62,33 @@ it. `README.md` at its top has the warning, and so does the first line of each
 generated file. A kind of file whose comments `add_warning` does not know is an
 error. If the command also names public ISAs, their files get the warning too.
 
-The public end-to-end script builds `vb` and then refuses marked targets before it
-compares models, builds LLVM, or runs tests. Errors of this build and mistyped names
-of public ISAs stay visible. If the build's output names a folder `unseen-isa`, the
-script leaves it out, and prints only `not passed` if the build failed. **Known gap:**
-once an unseen specification has a crate of its own, a compiler error can still quote
-it when somebody calls `cargo` directly. Direct machine-code tests also refuse marked
-targets before constructing a model.
+**`scripts/e2e.sh ISA mc`, `mc-all` and `required`** have a protected form for a marked
+target. The script asks `vb unseen-folder`, which succeeds only for one. Then all output
+of CMake, Ninja and the tests goes to `target/unseen-isa/logs/STAGE.log`, and the terminal
+shows only `passed` or `not passed`. With `--show-unseen-details` at the end, the output
+goes to the terminal, after the warning.
 
-Building LLVM with a marked target and running its programs is not built.
+| Files | Where, for a marked target |
+|---|---|
+| Generated targets | `target/unseen-isa/llvm-targets` |
+| Files of the machine-code tests | `target/unseen-isa/tests`. `unseen::write` puts the warning into each text file. |
+| Temporary files of compilers | `target/unseen-isa/tmp` |
+| The LLVM build | `build/unseen-isa/NAME` in `VB_ROOT`, with the warning in `README.md` above it |
+
+Text files that CMake, Ninja and LLVM write have no warning, and are only in these
+folders. The compiler cache is shared, so such a build only reads it.
+
+**A real run is not possible yet.** The tests need rules, and where those of a marked
+target are is an open question. So the script prints `not passed` when it generates the
+target. Only stubs of Cargo, CMake and Ninja have tested the rest. The stage `model`
+refuses a marked target.
+
+The script builds `vb` first. Errors of this build and mistyped names of public ISAs stay
+visible. If the build's output names a folder `unseen-isa`, the script leaves it out, and
+prints only `not passed` if the build failed. **Known gap:** once an unseen specification
+has a crate of its own, a compiler error can still quote it when somebody calls `cargo`
+directly. Direct machine-code tests also refuse marked targets before constructing a
+model.
 
 Keep private material in `unseen-isa/` directories. Start every file with the
 warning, using a comment prefix where the file format requires one. The names that
@@ -268,8 +287,9 @@ The tests of the tests are:
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
   links and copies of protected files, generated files and their warnings, the
   search in an empty folder, and the public end-to-end script's early refusal and
-  hidden errors with a stub instead of a build. With `git check-attr`, it checks that
-  every file below a folder `unseen-isa` has the attribute `binary`. The test
+  hidden errors. Stubs of Cargo, CMake and Ninja print names of the ISA, fail or crash at
+  each step, and nothing may be on the terminal or outside of the protected folders.
+  With `git check-attr`, it checks that every file below a folder `unseen-isa` has the attribute `binary`. The test
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.

@@ -45,6 +45,8 @@ impl std::error::Error for Protected {}
 
 /// Searches leave out every folder with this name.
 const FOLDER: &str = "unseen-isa";
+/// The file with the warning at the top of a folder with generated files.
+const TOP_FILE: &str = "README.md";
 
 pub struct Target {
     pub name: &'static str,
@@ -131,7 +133,7 @@ impl Scope<'_> {
         let top = top.last().expect("the folder is in the path");
         fs::create_dir_all(top)?;
         let lines = self.warnings().map(|warning| format!("> {warning}\n"));
-        fs::write(top.join("README.md"), lines.collect::<String>())?;
+        fs::write(top.join(TOP_FILE), lines.collect::<String>())?;
         Ok(())
     }
 
@@ -141,11 +143,7 @@ impl Scope<'_> {
         if self.is_public() {
             return Ok(());
         }
-        let comment = match Path::new(path).extension().and_then(OsStr::to_str) {
-            Some("cpp" | "h" | "inc" | "def" | "td") => "//",
-            Some("txt" | "cmake") => "#",
-            _ => bail!("{path}: no warning is possible in this kind of file"),
-        };
+        let comment = comment(Path::new(path))?;
         let lines = self.warnings().map(|line| format!("{comment} {line}\n"));
         text.insert_str(0, &lines.collect::<String>());
         Ok(())
@@ -171,6 +169,59 @@ pub fn require_public(isa: &str) -> Result<()> {
         bail!(Protected);
     }
     Ok(())
+}
+
+/// How a comment starts in this kind of file. LLVM's assembler accepts `#` at the start of a
+/// line for every target.
+fn comment(path: &Path) -> Result<&'static str> {
+    match path.extension().and_then(OsStr::to_str) {
+        Some("c" | "cpp" | "h" | "inc" | "def" | "td") => Ok("//"),
+        Some("txt" | "cmake" | "mir" | "yaml" | "s" | "problems" | "quality") => Ok("#"),
+        Some("ll") => Ok(";"),
+        _ => bail!(
+            "{}: no warning is possible in this kind of file",
+            path.display()
+        ),
+    }
+}
+
+/// Where the tests of a generated compiler write their files. For a public ISA this is
+/// `temporary`, Cargo's folder `target/tmp`. `scripts/e2e.sh` has made the folder for an
+/// unseen one.
+pub fn folder_for_tests(isa: &str, temporary: &Path) -> PathBuf {
+    match registry().iter().any(|target| target.name == isa) {
+        true => temporary.with_file_name(FOLDER).join("tests"),
+        false => temporary.to_owned(),
+    }
+}
+
+/// Writes a text file of a test. In a folder for an unseen ISA, it starts with the warning
+/// from the file at the top of that folder.
+pub fn write(path: &Path, text: &str) -> Result<()> {
+    let folders = path.ancestors().filter(|folder| folder.ends_with(FOLDER));
+    let Some(top) = folders.last() else {
+        return Ok(fs::write(path, text)?);
+    };
+    let warning = fs::read_to_string(top.join(TOP_FILE))?;
+    let warning = warning
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("> "));
+    let warning = warning.filter(|line| line.contains(MARK));
+    let warning = warning.context("the folder has no warning")?;
+    let line = format!("{} {warning}\n", comment(path)?);
+    // So that messages of the compiler have the same line numbers as without the warning.
+    let number = if is_c(path) { "#line 1\n" } else { "" };
+    Ok(fs::write(path, line + number + text)?)
+}
+
+/// By how much `write` makes the line numbers in messages about a file larger.
+pub fn added_lines(path: &Path) -> usize {
+    usize::from(is_in_protected_folder(path) && !is_c(path))
+}
+
+fn is_c(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "c")
 }
 
 fn is_in_protected_folder(path: &Path) -> bool {
@@ -302,7 +353,7 @@ fn status(passed: bool) -> ExitCode {
 /// also stops programs that collect core dumps, such as systemd-coredump. With 0,
 /// Linux still starts them, and they log the crash with its command line. If the
 /// limit is 0 already, it cannot be raised to 1.
-fn prevent_core_dumps() -> bool {
+pub fn prevent_core_dumps() -> bool {
     ["1", "0"].iter().any(|limit| {
         Command::new("prlimit")
             .arg(format!("--pid={}", std::process::id()))

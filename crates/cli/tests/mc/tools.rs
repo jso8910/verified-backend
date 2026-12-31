@@ -6,9 +6,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::{Arc, Mutex, atomic::AtomicUsize},
+    sync::{Arc, LazyLock, Mutex, atomic::AtomicUsize},
 };
 
+use cli::unseen;
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
@@ -79,15 +80,18 @@ impl Run {
     }
 
     /// Line numbers of the errors or warnings about the input `file`, with
-    /// their messages.
+    /// their messages. The first line that a test wrote has number 1.
     pub fn complaints(&self, file: &Path) -> Vec<(usize, &str)> {
         let prefix = format!("{}:", file.display());
         let lines = self.errors.lines();
         lines
             .filter_map(|line| {
                 let mut parts = line.strip_prefix(&prefix)?.splitn(3, ':');
-                let number = parts.next()?.parse().ok()?;
-                Some((number, parts.nth(1)?.trim()))
+                let number: usize = parts.next()?.parse().ok()?;
+                Some((
+                    number.checked_sub(unseen::added_lines(file))?,
+                    parts.nth(1)?.trim(),
+                ))
             })
             .collect()
     }
@@ -110,15 +114,15 @@ pub fn run_limited<A: AsRef<OsStr>>(
     arguments: impl IntoIterator<Item = A>,
     seconds: u32,
 ) -> Result<Output, String> {
+    // A limit for this process also holds for all that it starts.
+    static NO_CORE_DUMPS: LazyLock<bool> = LazyLock::new(unseen::prevent_core_dumps);
+    if !*NO_CORE_DUMPS {
+        return Err("cannot switch off core dumps".into());
+    }
     let mut command = Command::new("timeout");
     // Finding the names for LLVM's stack traces takes longer than all the rest.
     command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
-    command.args([
-        "--kill-after=5",
-        &seconds.to_string(),
-        "prlimit",
-        "--core=0",
-    ]);
+    command.args(["--kill-after=5", &seconds.to_string(), "prlimit"]);
     command.arg(format!("--data={MEMORY}")).arg(program);
     command.args(arguments);
     let output = command.output().map_err(|error| error.to_string())?;
@@ -150,7 +154,9 @@ impl<'a> Tools<'a> {
         let mut abi = model.abi.clone();
         abi.elf.machine = machine_number;
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
-        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
+        let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let folder = unseen::folder_for_tests(&model.machine.name, temporary);
+        let directory = folder.join(&model.names.id);
         fs::create_dir_all(&directory).unwrap();
         Self {
             installed_clang: None,
@@ -207,7 +213,7 @@ impl<'a> Tools<'a> {
 
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
         let path = self.path(name);
-        fs::write(&path, contents).unwrap();
+        unseen::write(&path, contents).unwrap();
         path
     }
 

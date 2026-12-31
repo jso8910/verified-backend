@@ -71,7 +71,7 @@ returns the matching exit status. This also applies to `work-list --json`.
 `--show-unseen-details` is the option for authorized readers. It
 prints the warning before any details. `generate` writes an unseen target only to
 `target/unseen-isa`, and refuses it with `--rules`. The public end-to-end script
-refuses unseen targets. Building LLVM with them is decided, but not built.
+hides everything about them, but cannot build a compiler for them yet.
 See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested

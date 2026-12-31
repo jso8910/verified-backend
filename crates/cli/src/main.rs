@@ -141,6 +141,10 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 }
             })
         }
+        // For scripts/e2e.sh: whether the target is unseen, and makes the folder for it.
+        ["unseen-folder", folder, _isa] if !scope.is_public() => {
+            scope.prepare_folder(Path::new(folder))
+        }
         // With rules, it refuses: where those of an unseen ISA and their proofs are is open.
         ["generate", directory, ref isas @ ..] if are_names(isas) => {
             generate(scope, directory, None, isas, question_limit)

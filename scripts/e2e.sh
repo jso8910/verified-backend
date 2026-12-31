@@ -12,6 +12,12 @@
 # build-llvm.sh explain the build. They wait for their turn, and have a memory
 # limit: see heavy.sh.
 #
+# For an unseen ISA, the terminal shows only "passed" or "not passed". Only the stages that
+# build LLVM work, and all of their files go into folders with the name unseen-isa:
+# generated targets, logs and tests into target/unseen-isa, LLVM into build/unseen-isa of
+# VB_ROOT. With --show-unseen-details at the end, the output goes to the terminal, after
+# the warning.
+#
 # VB_BUILD  the name of the LLVM build, by default that of this directory
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -39,8 +45,37 @@ elif [[ $errors ]]; then
 fi
 ((code == 0)) || exit "$code"
 vb=${CARGO_TARGET_DIR:-target}/debug/vb
-# For an unseen ISA, vb prints only "not passed".
-"$vb" public-target "$@"
+# `vb` accepts this only for an unseen ISA, and makes the folder. It shows nothing.
+unseen=
+if [[ ($# -eq 2 || ($# -eq 3 && $3 == --show-unseen-details)) && $2 =~ ^(mc|mc-all|required)$ ]] &&
+    "$vb" unseen-folder target/unseen-isa/logs "$1" >/dev/null 2>&1; then
+    unseen=target/unseen-isa
+    mkdir -p "$unseen"/{logs,tests,tmp}
+    # The same as in heavy.sh, which starts later.
+    prlimit --pid "$$" --core=1 2>/dev/null || ulimit -c 0
+    # Programs put files of their own there. The compiler cache is outside of the folder,
+    # so nothing about this ISA may be stored in it.
+    TMPDIR=$PWD/$unseen/tmp
+    export TMPDIR CCACHE_READONLY=1
+    log=$unseen/logs/$2.log
+    if [[ ${3-} ]]; then
+        "$vb" --show-unseen-details unseen-folder "$unseen/logs" "$1"
+        set -- "$1" "$2"
+        show=--show-unseen-details
+    elif [[ ! (/dev/stdout -ef $log && /dev/stderr -ef $log) ]]; then
+        head -n 1 "$unseen/README.md" >"$log"
+        # It comes here again, and then its output is the log.
+        if scripts/e2e.sh "$@" >>"$log" 2>&1; then
+            echo "passed"
+            exit
+        fi
+        echo "not passed"
+        exit 1
+    fi
+else
+    # For an unseen ISA, vb prints only "not passed".
+    "$vb" public-target "$@"
+fi
 [[ $# -eq 2 || ($# -eq 3 && $2 == model && $3 == --update) ]] || usage
 isa=$1 stage=$2 update=${3-}
 
@@ -68,10 +103,16 @@ mc | mc-all | required)
     if [[ $stage == mc-all ]]; then
         export VB_BACKGROUND=1 VB_COMPLETE=1
     fi
-    [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@"
+    [[ ${VB_HEAVY-} ]] || exec scripts/heavy.sh scripts/e2e.sh "$@" ${show-}
     known=$("$vb" list)
     targets=target/llvm-targets
     build=${VB_BUILD:-$(basename "$PWD")}
+    root=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}
+    if [[ $unseen ]]; then
+        known=$isa targets=$unseen/llvm-targets build=unseen-isa/$build
+        mkdir -p "$root/build/unseen-isa"
+        cp "$unseen/README.md" "$root/build/unseen-isa/"
+    fi
     only=()
     if [[ $stage == required ]]; then
         targets+=-required
@@ -86,9 +127,9 @@ mc | mc-all | required)
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-programs.sh
     # LLVM's verifier reports errors by aborting, which some tests expect.
-    ulimit -c 0
+    prlimit --pid "$$" --core=1 2>/dev/null || ulimit -c 0
     VB_ISA=$isa \
-        VB_BIN=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}/build/$build/bin \
+        VB_BIN=$root/build/$build/bin \
         cargo test --quiet --package cli --test mc -- --ignored --nocapture
     echo "$isa $stage: ok"
     ;;
