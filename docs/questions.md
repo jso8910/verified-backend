@@ -581,7 +581,7 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
    - **(a, recommended)** 3,000 seconds. The search then takes about 75 minutes, which is calculated and not measured. It should find the 27 rules.
    - **(b)** 600 seconds. Then all four runs have the same limit.
 
-## Tools of the orchestrator: Q459 to Q463, Q467, Q468 and Q471 to Q473
+## Tools of the orchestrator: Q459 to Q463, Q467, Q468, Q471 to Q473 and Q485
 
 **Waits:** merging the orchestrator's tools (C8, third part), which comes after Q405. They are being built with (a) of each, each in one place. The agent that builds them asked on 31 December. The coordinator checked the decisions and drafts named here. What the code does is from the agent's report.
 
@@ -644,6 +644,11 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** No. The tool refuses and names the number, as for the others.
 - **(b)** Yes. The log and the report show the change.
 
+**Q485: Does a lost session of the orchestrator count as its one replacement?** [Decided](decisions.md#details-of-the-optimization-harness) is that one new orchestrator takes over after a crash or after a conversation that got too long (Q389). A third case is not in there: Claude Code can answer "No conversation found" when the runner continues a session. Then the runner starts a new orchestrator too. The strict reviewer read the code on 31 December: this can't repeat quickly, because a new session has to exist first, and the token limit ends it at last, but no fixed number limits it. **Waits:** nothing. The branch `orchestrator` has (a).
+
+- **(a, recommended)** No. Neither the agent nor our tool made a mistake, and the token limit still holds.
+- **(b)** Yes, like a crash. Then at most two orchestrators work in a run, whatever happens, but one lost session and one crash end the run early.
+
 ## Names of programs in results: Q464
 
 **Waits:** nothing yet. It matters before the first optimization run (C9).
@@ -668,4 +673,4 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q485.
+The next one is Q486.
