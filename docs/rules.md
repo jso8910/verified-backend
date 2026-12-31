@@ -37,6 +37,7 @@ rewrite sext8
 
 - `select NAME` gives instructions, one on each line. `rewrite NAME` gives one replacement made of other operations, which need rules of their own.
 - The first line of a rule is its pattern. A line may continue while a parenthesis is open, and has at most 500 words and symbols. `;` starts a comment.
+- A rule has at most 50 instructions, and its name at most 100 characters. [This is checked](decisions.md#attacks-on-the-harness) when the file is read, before any expensive work.
 - `if EXPRESSION` may follow the pattern. The rule applies only if the expression, made of the pattern's constants, is not 0.
 - `(add sp #c) -> sp` puts the result in a fixed register instead of `$dst`.
 
@@ -215,6 +216,8 @@ A rule that was hardly tested must not look like one that passed. So there are t
 
 - **It applied to none of the inputs:** 5000 were skipped, and none passed.
 - **Nearly all inputs were skipped:** more than 1000 per requested pass, or more than 1000 per actual pass if the time runs out ([decision](decisions.md#random-inputs-and-the-prover)). The limit is one constant, `NEARLY_ALL` in `test.rs`.
+
+If the first test passed for all requested inputs near the rule's numbers, the second one stops earlier: after 5000 skipped inputs if fewer than 5 passed. That is the same ratio, 1000 to 1. For a narrow condition, more inputs would show next to nothing. If the first test did not pass, the second one goes on as before.
 
 **A rule can also pass only near its own numbers.** Then the first test passed, and the second one ended with one of the two answers above. A mistake elsewhere would stay hidden: `if c & 0xffff == 0x1234` holds for 65,536 constants, but the only one near a number of the rule is `0x1234` itself. So `vb check-rules` and `vb prove` print a notice, which is no error. A rule such as `if c == 0x1235` gets it too, although no other constant exists. The proof decides.
 
