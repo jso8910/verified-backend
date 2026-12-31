@@ -38,8 +38,9 @@ pub struct Area {
 pub struct State {
     is_on: bool,
     areas: Vec<Area>,
-    /// What the orchestrator said, for each idea and [`question`].
-    decided: BTreeMap<String, BTreeMap<String, Answers>>,
+    /// What the orchestrator said, for each area, idea and [`question`]. An answer holds only
+    /// for the area that it was about (Q531).
+    decided: BTreeMap<String, BTreeMap<String, BTreeMap<String, Answers>>>,
     /// The agent that wrote a rule of this round, by its name, if it fitted no list.
     authors: BTreeMap<String, String>,
     /// The ideas with an appeal.
@@ -407,7 +408,8 @@ impl Areas {
                 false => Decision::Refused(Refused::OtherArea(area.name.clone())),
             };
         }
-        let decided = self.state.decided.get(submission.idea);
+        let decided = self.state.decided.get(submission.area);
+        let decided = decided.and_then(|ideas| ideas.get(submission.idea));
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
         let decided = decided.and_then(|answers| answers.about(submission.note, (edit, part)));
         match (self.is_by_author(submission.agent, edit, part), decided) {
@@ -517,8 +519,8 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a part of a [`Decision::Ask`] in this edit. For a
-    /// new rule, it holds for all versions with the same outermost operation until the end of
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] in this edit. It holds only
+    /// in this area (Q531). For a new rule, it holds for all versions with the same outermost operation until the end of
     /// the round. For an old one, only for that version of it, until it changes. A yes only
     /// holds for this text of the note, and one to replacing an old rule does not allow
     /// removing it. A no holds for every text, and ends an earlier yes. One to removing an old
@@ -526,7 +528,7 @@ impl Areas {
     pub fn decide(
         &mut self,
         model: &TargetModel,
-        (idea, note): (&str, &str),
+        (area, idea, note): (&str, &str, &str),
         (edit, part): (Edit, Part),
         is_allowed: bool,
     ) -> bool {
@@ -534,7 +536,8 @@ impl Areas {
         let Some(question) = question else {
             return false;
         };
-        let decided = self.state.decided.entry(idea.into()).or_default();
+        let decided = self.state.decided.entry(area.into()).or_default();
+        let decided = decided.entry(idea.into()).or_default();
         let answers = decided.entry(question).or_default();
         if answers.about(note, (edit, part)).is_some() {
             return false;
@@ -609,7 +612,8 @@ impl Areas {
             self.state.authors.remove(&old.name);
             // The new version can have the same name, and is another rule.
             if let Some(question) = question(model, Part::Old, old) {
-                for decided in self.state.decided.values_mut() {
+                let areas = self.state.decided.values_mut();
+                for decided in areas.flat_map(BTreeMap::values_mut) {
                     decided.remove(&question);
                 }
             }

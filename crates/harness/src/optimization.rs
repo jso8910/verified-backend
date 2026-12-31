@@ -4045,7 +4045,8 @@ impl<'m> Work<'m> {
                 let submission = &self.submissions[&call];
                 submission.judged(|submission| {
                     let edit = submission.edits[edit];
-                    let idea = (submission.idea, submission.note);
+                    // Also in a log from before Q531: the submission has the area of this line.
+                    let idea = (submission.area, submission.idea, submission.note);
                     self.areas.decide(model, idea, (edit, part), is_allowed);
                 });
                 for (submission, rules) in rules {

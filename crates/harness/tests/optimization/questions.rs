@@ -8,8 +8,11 @@ use harness::{
 use serde_json::{Value, json};
 
 use super::{
-    NAME, OR_SAME, RUN, XOR_XOR, area, areas, base, base::try_resume_with, call, lines, log, model,
-    news, note, options, resume, settings, show, submit, with_agents, work,
+    NAME, OR_SAME, RUN, XOR_XOR, area, areas, base,
+    base::try_resume_with,
+    call,
+    leading::{LEADING, begin, end, place, two_agents, wanted},
+    lines, log, model, news, note, options, resume, settings, show, submit, with_agents, work,
 };
 
 /// Right rules for `xor`, which is in no area.
@@ -181,6 +184,79 @@ fn rules_join_only_until_the_question_is_too_long() {
     assert!(news.chars().count() <= 500, "{news}");
 }
 
+/// Q531: an idea can go to two agents in the next round. An answer holds only for the area that
+/// the question names, and each agent hears only about its own rules.
+#[test]
+fn an_answer_holds_for_one_area() {
+    let model = model("toymin");
+    let (run, folder) = begin(model, "question-of-two");
+    two_agents(&run);
+    note(&run, "a", "idea", "text");
+    let xor_or = "select xor_or\n  (xor (or $a $a) $b)\n  XOR rd=$dst ra=$a rb=$b";
+    for rule in [XOR_XOR, xor_or] {
+        submit(&run, "a", rule, json!([])).unwrap();
+    }
+    assert_eq!(open(&run), [question(1, &["xor_xor", "xor_or"])]);
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    for (group, name, list, agent) in [
+        (
+            2,
+            "p",
+            vec!["(xor (xor _ _) _)", "(xor (xor _ _) (or _ _))"],
+            "c",
+        ),
+        (3, "q", vec!["(xor (or _ _) _)"], "d"),
+    ] {
+        call(&run, "o", "start_agent", wanted(name, &list)).unwrap();
+        place(&run, group, name, agent);
+    }
+    let change = json!({ "areas": [
+        { "name": "p", "list": ["(shl _ _)"] }, { "name": "q", "list": ["(shru _ _)"] },
+    ] });
+    call(&run, "o", "change_areas", change).unwrap();
+    work(&run);
+    let about = |run: &Optimization| {
+        let all = json!(run.questions().unwrap());
+        let all = all.as_array().unwrap().iter();
+        let all = all.map(|one| ["agent", "area"].map(|key| one[key].as_str().unwrap().to_owned()));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(about(&run), [["c", "p"], ["d", "q"]]);
+    let both = open(&run);
+    assert_eq!([&both[0].1[..], &both[1].1], [["xor_xor"], ["xor_or"]]);
+    for agent in ["c", "d"] {
+        run.news(agent, Duration::ZERO).unwrap();
+    }
+
+    run.decide(both[0].0, true, "").unwrap();
+    assert_eq!(news(&run, "c"), ["submission 1, in scope: `xor_xor`"]);
+    assert_eq!(news(&run, "d"), [""; 0]);
+    let check = |run: &Optimization, agent: &str| {
+        work(run);
+        assert_eq!(show(run, agent, 1)["state"], "proved");
+        assert_eq!(show(run, "d", 1)["state"], "waits_for_orchestrator");
+        assert_eq!(open(run), both[1..]);
+    };
+    check(&run, "c");
+    drop(run);
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    check(&run, "c");
+    // Whoever works on the same area next keeps the answer.
+    run.take_over("c", "e").unwrap();
+    check(&run, "e");
+    run.decide(both[1].0, false, "").unwrap();
+    assert_eq!(
+        news(&run, "d"),
+        ["submission 1, outside of your area: `xor_or`"]
+    );
+    work(&run);
+    assert_eq!(show(&run, "d", 1)["state"], "refused");
+    assert_eq!(show(&run, "e", 1)["state"], "proved");
+}
+
 /// The next process and the next orchestrator get an open question once more, as one.
 #[test]
 fn a_question_stays_one_after_a_restart() {
@@ -203,6 +279,12 @@ fn a_question_stays_one_after_a_restart() {
     for submission in [1, 2] {
         assert_eq!(show(&run, "a", submission)["state"], "proved");
     }
+    // The answer holds for whoever works on this area next (Q531).
+    run.take_over("a", "c").unwrap();
+    submit(&run, "c", &xors(&["x4"]), json!([])).unwrap();
+    assert!(run.questions().unwrap().is_empty());
+    work(&run);
+    assert_eq!(show(&run, "c", 3)["state"], "proved");
 }
 
 /// Before Q523, the orchestrator saw each rule as a question of its own. So it could answer the
