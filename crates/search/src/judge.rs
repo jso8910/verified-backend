@@ -323,3 +323,53 @@ mod tests {
         assert_eq!(places, [0, 1, 2]);
     }
 }
+
+/// Only for a measurement: what the order costs, and how many of some are right.
+pub fn measure(model: &TargetModel, all: &[Vec<Rule>], limit: Duration) {
+    let decoder = model.machine.isa.decode_index();
+    let rules: Vec<&Rule> = all.iter().flatten().collect();
+    let start = Instant::now();
+    let mut orders = BTreeSet::new();
+    for rule in &rules {
+        orders.insert(quality(model, &decoder, rule).unwrap());
+    }
+    let time = start.elapsed();
+    eprintln!("MEASURE order of {} rules: {time:?} on one thread, {} different", rules.len(), orders.len());
+    let start = Instant::now();
+    let copies: Vec<Rule> = rules.iter().map(|rule| (*rule).clone()).collect();
+    eprintln!("MEASURE copies: {:?}, {} bytes without their lists", start.elapsed(), copies.len() * size_of::<Rule>());
+    for (pattern, all) in all.iter().enumerate() {
+        let step = (all.len() / 24).max(1);
+        let some: Vec<&Rule> = all.iter().step_by(step).collect();
+        if some.is_empty() {
+            continue;
+        }
+        let next = AtomicUsize::new(0);
+        let counts = [const { AtomicUsize::new(0) }; 5];
+        let times = Mutex::new(Duration::ZERO);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while let Some(rule) = some.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let start = Instant::now();
+                        let kind = match decide(model, rule, None, limit) {
+                            Err(_) => 0,
+                            Ok(decision) => match decision.answer {
+                                Answer::Proved => 1,
+                                Answer::Wrong(_) if matches!(decision.tested, Err(Failure::Example(_))) => 2,
+                                Answer::Wrong(_) => 3,
+                                _ => 4,
+                            },
+                        };
+                        *times.lock().unwrap() += start.elapsed();
+                        counts[kind].fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        eprintln!(
+            "MEASURE pattern {pattern}, {} asked: [never, proved, wrong by tester, wrong by solver, open] {counts:?}, {:?}",
+            some.len(), times.into_inner().unwrap()
+        );
+    }
+}

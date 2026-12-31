@@ -312,6 +312,7 @@ pub fn find_and_measure(
     let start = Instant::now();
     works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT, progress)?;
     works.looking[1] = start.elapsed();
+    crate::judge::measure(model, &works.pairs.candidates, limit);
     let never_applied = works
         .pairs
         .effort
