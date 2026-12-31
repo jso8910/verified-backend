@@ -172,12 +172,12 @@ fn builds_llvm_only_if_a_rule_needs_it() {
     replace(&run, "a", &[&id("sub", &added)], &[&other]);
     // Several agents at once.
     thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| assert!(is_building(&run)));
-        }
+        let asking = [(); 3].map(|()| scope.spawn(|| assert!(is_building(&run))));
         scope.spawn(|| assert_eq!(compiled(&run).rules, ["add", "branch_eq", "sub_again"]));
         wait_for(|| stand_in.builds().len() == 2);
         thread::sleep(Duration::from_millis(100));
+        // A busy computer can start a thread late, so the build waits until all have asked.
+        wait_for(|| asking.iter().all(|thread| thread.is_finished()));
         stand_in.remove("hold");
     });
     assert_eq!(stand_in.builds().len(), 2);
