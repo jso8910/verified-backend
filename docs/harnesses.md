@@ -925,7 +925,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
   - The steps are read from the line of the call each time that an optimization continues. If they cannot be read then, it does not continue, and names the line. No proof goes on without them.
   - The steps, the facts and what the answers say about them belong to the author of the submission: the agent that submitted it, or whoever took over its area in the round. An agent of a later round sees those of an idea that was handed to it, and nothing else of the old agent. The orchestrator and the agent of the final report only see that there were steps. `shows_steps_to` in `crates/harness/src/optimization.rs` decides it for all answers.
   - The facts of the selection run are in no list.
-  - The prompt does not offer steps yet, as [decided](decisions.md#details-of-the-optimization-harness) for the practice run (Q396): `steps` in `BUILT` leaves out the text, `proofs` of `submit_change` and `facts` of `work_list`.
+  - The prompt offers them, but [the practice run](decisions.md#details-of-the-optimization-harness) did not have them (Q396). `steps` in `BUILT` can leave out the text, `proofs` of `submit_change` and `facts` of `work_list`.
 - **One text is not filtered,** in both harnesses: if the prover proves a fact that is false for the evaluator, it has a mistake, and the run ends for good. Every later call gets the reason, which shows the statement of the fact.
 - **For a `select` rule, whole numbers only help in facts.** With `DIV`, `MUL` and `SUB` on RISC-V, no steps for `rems` were found that work within 60 seconds. The `rewrite` rule for `rems` takes less than a second.
 
