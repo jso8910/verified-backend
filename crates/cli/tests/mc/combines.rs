@@ -1,8 +1,8 @@
 //! The passes that apply combining rules: how many steps they make in each function,
 //! and when that ends.
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
-use ::rules::{Action, Node, number::Constants};
+use ::rules::{Action, Node, RuleSet, number::Constants};
 use model::TargetModel;
 use programs::{programs, stem};
 
@@ -388,6 +388,36 @@ const FUNCTIONS: &[(&str, Function)] = &[
             result: |a, b, _| if b == 0 { 7 } else { a },
         },
     ),
+    (
+        "branch",
+        Function {
+            body: "%t = icmp eq i32 %a, %b\n br i1 %t, label %yes, label %no\n\
+               no:\n ret i32 1\nyes:\n ret i32 %c",
+            rules: &["wrong_branch"],
+            result: |a, b, c| if a < b { c } else { 1 },
+        },
+    ),
+    // Neither block follows, so there is a jump behind the branch.
+    (
+        "branch_and_jump",
+        Function {
+            body: "%t = icmp eq i32 %a, %b\n br i1 %t, label %yes, label %no\n\
+               end:\n %r = phi i32 [%x, %yes], [%y, %no]\n ret i32 %r\n\
+               yes:\n %x = add i32 %c, %a\n br label %end\n\
+               no:\n %y = xor i32 %c, %b\n br label %end",
+            rules: &["wrong_branch"],
+            result: |a, b, c| if a < b { c.wrapping_add(a) } else { c ^ b },
+        },
+    ),
+    (
+        "difference_for_branch",
+        Function {
+            body: "%x = xor i32 %a, %b\n %t = icmp ne i32 %x, 0\n br i1 %t, label %yes, label %no\n\
+               no:\n ret i32 1\nyes:\n ret i32 %c",
+            rules: &["difference_for_branch"],
+            result: |a, b, c| if a != b { c } else { 1 },
+        },
+    ),
     // These never end without a limit.
     (
         "circle",
@@ -415,6 +445,145 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ),
 ];
 
+/// Memory for [`ACCESSES`], and two pointers into it. No other file uses it, but LLVM reads
+/// each function alone, so it does not know the values.
+const MEMORY: &str = "@words = global [8 x i32] zeroinitializer
+@fifth = alias i32, getelementptr (i8, ptr @words, i32 16)
+@pointers = global [4 x ptr] [ptr @words, ptr @fifth, ptr @words, ptr @fifth]
+";
+
+/// Like [`FUNCTIONS`]. `%p` is an address in [`MEMORY`] that LLVM does not know.
+const ACCESSES: &[(&str, Function)] = &[
+    // A pattern matches the store after the load, but the load stays before it.
+    (
+        "load_store",
+        Function {
+            body: "store i32 %a, ptr %p\n %x = load i8, ptr %p\n %y = sext i8 %x to i32\n \
+               store i32 %b, ptr %p\n ret i32 %y",
+            rules: &["wrong_load8s"],
+            result: |a, _, _| a & 0xff,
+        },
+    ),
+    (
+        "load8u",
+        Function {
+            body: "store i32 %a, ptr %p\n %x = load i8, ptr %p\n %y = zext i8 %x to i32\n ret i32 %y",
+            rules: &["wrong_load8u"],
+            result: |a, _, _| a as i8 as u32,
+        },
+    ),
+    (
+        "load16u",
+        Function {
+            body: "store i32 %a, ptr %p\n %x = load i16, ptr %p\n %y = zext i16 %x to i32\n ret i32 %y",
+            rules: &["wrong_load16u"],
+            result: |a, _, _| a as i16 as u32,
+        },
+    ),
+    (
+        "load16s",
+        Function {
+            body: "store i32 %a, ptr %p\n %x = load i16, ptr %p\n %y = sext i16 %x to i32\n ret i32 %y",
+            rules: &["wrong_load16s"],
+            result: |a, _, _| a & 0xffff,
+        },
+    ),
+    (
+        "sign_after_load",
+        Function {
+            body: "store i32 %a, ptr %p\n %x = load i16, ptr %p\n %y = sext i16 %x to i32\n ret i32 %y",
+            rules: &["sign_after_load"],
+            result: |a, _, _| a as i16 as u32,
+        },
+    ),
+    (
+        "load32",
+        Function {
+            body: "%q = getelementptr i8, ptr %p, i32 4\n store i32 %a, ptr %p\n store i32 %b, ptr %q\n \
+               %r = load i32, ptr %q\n ret i32 %r",
+            rules: &["wrong_load"],
+            result: |a, _, _| a,
+        },
+    ),
+    (
+        "loaded_pointer",
+        Function {
+            body: "store i32 %a, ptr @words\n %w = getelementptr i8, ptr @words, i32 16\n \
+               store i32 %b, ptr %w\n %i = ptrtoint ptr %p to i32\n \
+               %j = ptrtoint ptr @words to i32\n %o = sub i32 %i, %j\n \
+               %t = getelementptr i8, ptr @pointers, i32 %o\n \
+               %u = getelementptr i8, ptr %t, i32 4\n %q = load ptr, ptr %u\n \
+               %r = load i32, ptr %q\n ret i32 %r",
+            rules: &["wrong_load"],
+            result: |a, _, _| a,
+        },
+    ),
+    (
+        "aligned_load",
+        Function {
+            body: "store i32 %a, ptr %p\n %r = load i32, ptr %p\n ret i32 %r",
+            rules: &["aligned_load"],
+            result: |a, _, _| a,
+        },
+    ),
+    // The legalizer makes other loads of this one, which the rule must not change. With
+    // the address of the rule, the result would be %a.
+    (
+        "unaligned_load",
+        Function {
+            body: "%q = getelementptr i8, ptr %p, i32 4\n store i32 %a, ptr %p\n store i32 %a, ptr %q\n \
+               %u = getelementptr i8, ptr %p, i32 2\n %r = load i32, ptr %u, align 1\n ret i32 %r",
+            rules: &["aligned_load"],
+            result: |a, _, _| a.rotate_left(16),
+        },
+    ),
+    (
+        "store8",
+        Function {
+            body: "store i32 0, ptr %p\n %x = add i32 %a, 8\n %y = trunc i32 %x to i8\n \
+               store i8 %y, ptr %p\n %z = load i8, ptr %p\n %r = zext i8 %z to i32\n ret i32 %r",
+            rules: &["wrong_store8"],
+            result: |a, _, _| a & 0xff,
+        },
+    ),
+    (
+        "store16",
+        Function {
+            body: "store i32 0, ptr %p\n %x = add i32 %a, 8\n %y = trunc i32 %x to i16\n \
+               store i16 %y, ptr %p\n %z = load i16, ptr %p\n %r = zext i16 %z to i32\n ret i32 %r",
+            rules: &["wrong_store16"],
+            result: |a, _, _| a & 0xffff,
+        },
+    ),
+    (
+        "store32",
+        Function {
+            body: "%x = add i32 %a, 8\n store i32 %x, ptr %p\n %r = load i32, ptr %p\n ret i32 %r",
+            rules: &["wrong_store32"],
+            result: |a, _, _| a,
+        },
+    ),
+    // LLVM knows that this value is a pointer.
+    (
+        "stored_pointer",
+        Function {
+            body: "%q = getelementptr i8, ptr %p, i32 8\n store ptr %q, ptr %p\n \
+               %r = load i32, ptr %p\n %i = ptrtoint ptr %p to i32\n %d = sub i32 %r, %i\n ret i32 %d",
+            rules: &["wrong_store32"],
+            result: |_, _, _| 0,
+        },
+    ),
+    (
+        "stored_byte",
+        Function {
+            body: "store i32 0, ptr %p\n %x = and i32 %a, 255\n %y = trunc i32 %x to i8\n \
+               store i8 %y, ptr %p\n %z = load i8, ptr %p\n %r = zext i8 %z to i32\n ret i32 %r",
+            rules: &["stored_byte"],
+            result: |a, _, _| a & 0xff,
+        },
+    ),
+];
+
 /// Applies the `combine` rules of [`test_rules`], most of which are wrong, and compares the
 /// results of functions with what these rules make of them.
 pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
@@ -424,9 +593,16 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     }
     let library = run::library(tools);
     let mut failures = vec![];
-    for (name, function) in FUNCTIONS {
+    let accesses = ACCESSES.iter().map(|access| (MEMORY, access));
+    let functions = FUNCTIONS.iter().map(|function| ("", function));
+    for (memory, (name, function)) in functions.chain(accesses) {
+        // The first or the third word.
+        let pointer = match memory {
+            "" => "",
+            _ => "%n = and i32 %c, 1\n %p = getelementptr [2 x i32], ptr @words, i32 %n\n",
+        };
         let source = format!(
-            "define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {}\n}}\n",
+            "{memory}define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {pointer}{}\n}}\n",
             function.body
         );
         let rules = apply(model, function.rules, MANY_STEPS);
@@ -457,6 +633,8 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_freezes(model, tools);
     check_ends(model, tools);
     check_saturating(model, tools);
+    check_volatile(model, tools);
+    check_alignment(model, tools);
     check_without_effect(model, tools);
 }
 
@@ -569,6 +747,70 @@ fn check_saturating(model: &TargetModel, tools: &Tools) {
     }
 }
 
+/// The accesses to `volatile` memory stay the same ones, in the same order, also if the
+/// result is used twice or never.
+fn check_volatile(model: &TargetModel, tools: &Tools) {
+    let source = "define i32 @volatile(ptr %p, i32 %b) {
+ %q = getelementptr i8, ptr %p, i32 4
+ %x = load volatile i32, ptr %q
+ %y = xor i32 %x, %b
+ %z = or i32 %y, %x
+ %n = load volatile i32, ptr %q
+ %s = add i32 %z, 8
+ store volatile i32 %s, ptr %p
+ %l = load volatile i8, ptr %p
+ %e = zext i8 %l to i32
+ store volatile i32 %e, ptr %q
+ store volatile i32 %e, ptr %q
+ ret i32 %e
+}
+";
+    let input = tools.write("volatile.ll", source);
+    let run = |rules: &[&str]| {
+        let options = apply(model, rules, MANY_STEPS);
+        let output = after_pass(model, tools, &input, &options);
+        let accesses = output.lines().filter_map(|line| line.split_once(" :: "));
+        let (operations, memory): (Vec<_>, Vec<_>) = accesses
+            .map(|(operation, memory)| (operation.to_owned(), memory.to_owned()))
+            .unzip();
+        (operations, memory)
+    };
+    let (operations, memory) = run(&[]);
+    assert_eq!(memory.len(), 6, "{memory:?}");
+    let (changed, same) = run(&["wrong_load", "wrong_load8u", "wrong_store32"]);
+    assert_eq!(memory, same);
+    let count =
+        |operations: &[String], name| operations.iter().filter(|line| line.contains(name)).count();
+    assert_eq!(count(&operations, "G_ZEXTLOAD"), 1, "{operations:?}");
+    assert_eq!(count(&changed, "G_SEXTLOAD"), 1, "{changed:?}");
+    assert_eq!(count(&changed, "G_LOAD"), 2, "{changed:?}");
+    assert_eq!(count(&changed, "G_STORE"), 3, "{changed:?}");
+}
+
+/// No rule changes an access with less alignment than the ISA requires. The legalizer leaves
+/// none, so this begins right after it.
+fn check_alignment(model: &TargetModel, tools: &Tools) {
+    assert!(model.machine.strict_alignment);
+    let pass = format!("-run-pass={}-PostLegalizer-combiner", model.names.triple);
+    let rules = apply(model, &["wrong_load"], MANY_STEPS);
+    for (alignment, is_changed) in [(1, false), (2, false), (4, true)] {
+        let source = format!(
+            "---\nname: alignment\nlegalized: true\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    \
+             %p:_(p0) = IMPLICIT_DEF\n    %four:_(s32) = G_CONSTANT i32 4\n    \
+             %q:_(p0) = G_PTR_ADD %p, %four\n    \
+             %x:_(s32) = G_LOAD %q(p0) :: (load (s32), align {alignment})\n    \
+             G_STORE %x(s32), %p(p0) :: (store (s32))\n...\n"
+        );
+        let input = tools.write(&format!("alignment-{alignment}.mir"), &source);
+        let options = [&*pass, "-o", "-"].into_iter();
+        let options: Vec<_> = options.chain(rules.iter().map(String::as_str)).collect();
+        let run = tools.llc(&options, &input);
+        run.succeeded();
+        let is_same = run.output.contains("G_LOAD %q(p0)");
+        assert_eq!(is_same, !is_changed, "{alignment}: {}", run.output);
+    }
+}
+
 /// Nothing changes without optimization, and information for a debugger changes no code.
 fn check_without_effect(model: &TargetModel, tools: &Tools) {
     let source = "unsigned f(unsigned a, unsigned b, unsigned c) {\n  \
@@ -592,6 +834,24 @@ fn check_without_effect(model: &TargetModel, tools: &Tools) {
     let optimized = code("O2-rules", &with(&["-O2"]));
     assert!(code("O2", &["-O2"]) != optimized);
     assert!(code("O2-g-rules", &with(&["-O2", "-g"])) == optimized);
+}
+
+/// The other tests rely on which of the rules are right.
+pub fn check_answers(isa: &str, model: &TargetModel) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has `combine` rules", test_rules::ISA);
+        return;
+    }
+    let right = RuleSet::parse(model, test_rules::RIGHT_COMBINES).unwrap();
+    let right: Vec<_> = right.rules.iter().map(|rule| &rule.name).collect();
+    for rule in test_rules::combines(model) {
+        let answer = prover::prove(model, &rule, Duration::from_secs(60)).unwrap();
+        let is_expected = match right.contains(&&rule.name) {
+            true => matches!(answer, prover::Answer::Proved),
+            false => matches!(answer, prover::Answer::Wrong(_)),
+        };
+        assert!(is_expected, "{}: {answer:?}", rule.name);
+    }
 }
 
 /// The compiler calculates the numbers of `combine` rules, and their conditions, like

@@ -137,7 +137,6 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 - choosing by cost. A rule applies wherever it fits, in the order of the file.
 - a check that the legalizer allows the new operations.
-- branches, loads and stores.
 
 What differs from selection:
 
@@ -145,6 +144,9 @@ What differs from selection:
 - **A whole stack address is one value.** Its offset must stay in it, so that the instruction that uses the address can contain it.
 - **New operations have no flags** such as `nuw`, because a proof says nothing about them.
 - **A value with another use stays,** and is calculated in addition to the replacement.
+- **A branch keeps its target,** and gets another condition.
+- **A load or store stays the same access:** its size, its place among the others, and what LLVM knows about it, such as `volatile`. Only its address, its value and the extension of a load change, also for `volatile` ([decision](decisions.md#details-of-the-pass-for-combine-rules)).
+- **An access with less alignment than the ISA requires stays as it is.** The legalizer splits such accesses, so none should be left.
 
 ### Indexes of vectors
 
@@ -166,7 +168,8 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, a missing flag fails the first loop already: the division's own flags are marked as dead, so LLVM moves it before the check. |
-| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. Also: the number of `G_FREEZE`, rules that lead back to each other or to LLVM's, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
+| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, rules that lead back to each other or to LLVM's, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
+| `answers_about_combines` | That the prover proves the right ones of these rules, and finds an example against each wrong one. Only toyshort has such rules. |
 | `numbers_of_combines` | That the compiler calculates the conditions and constants of `combine` rules like `crates/rules`, at the borders of 32 bits and with larger numbers. Only toyshort has such rules. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |
 | `codegen_scaffolding` | Among other things, that MachineCSE and MachineLICM move every calculation with two operands before a check, except those with undefined cases. If it writes another register, such as flags, only MachineLICM moves it, and only if that register is marked as dead. |

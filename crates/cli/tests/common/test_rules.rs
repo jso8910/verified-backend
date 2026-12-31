@@ -90,6 +90,23 @@ combine against_llvm
   if c < 0 && c != -0x80000000
   (sub $a #(0 - c))
 
+combine difference_for_branch
+  (branch (ne (xor $a $b) 0) @l)
+  (branch (ne $a $b) @l)
+
+; Right, because toyshort only loads words from addresses that are divisible by 4.
+combine aligned_load
+  (load32 $a)
+  (load32 (shl (shru $a 2) 2))
+
+combine stored_byte
+  (store8 $a (and $b 255))
+  (store8 $a $b)
+
+combine sign_after_load
+  (load16s $a)
+  (sext16 (load16u $a))
+
 combine saturating_by_0
   (shlsatu $a 0)
   $a
@@ -109,6 +126,42 @@ combine wrong_twice
 combine wrong_offset
   (add $a 8)
   (add $a 12)
+
+combine wrong_branch
+  (branch (eq $a $b) @l)
+  (branch (ltu $a $b) @l)
+
+combine wrong_load
+  (load32 (add $a 4))
+  (load32 $a)
+
+combine wrong_load8u
+  (load8u $a)
+  (load8s $a)
+
+combine wrong_load8s
+  (load8s $a)
+  (load8u $a)
+
+combine wrong_load16u
+  (load16u $a)
+  (load16s $a)
+
+combine wrong_load16s
+  (load16s $a)
+  (load16u $a)
+
+combine wrong_store32
+  (store32 $a (add $b 8))
+  (store32 $a $b)
+
+combine wrong_store16
+  (store16 $a (add $b 8))
+  (store16 $a $b)
+
+combine wrong_store8
+  (store8 $a (add $b 8))
+  (store8 $a $b)
 
 combine wrong_base
   (xor (add $a 8) $b)
