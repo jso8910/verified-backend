@@ -72,8 +72,10 @@ select test_branch_register_ne
 /// the pattern of the first one has two operations, so LLVM's legalizer does not count it.
 ///
 /// The compiler reads only a few operations inside each other. In the pattern of the third
-/// rule, it reads `$c` but not the operands of `$p` and `$q`. So the same constant can be a
-/// number at one place, and only a register at the other.
+/// rule, it reads `$c` and `$e` but not the operands of `$p` and `$q`. So the same value can be
+/// an operation at one place, and only a register at the other. `$c` and `$e` can be the same
+/// value too. With one name for both, it would be calculated first, and only a register at
+/// both places.
 const AVERAGES: &str = "
 select test_average
   (avgflooru (and $a $b) $c)
@@ -93,8 +95,8 @@ select test_average_twice
   ADD rd=$x -> $dst rs=$half
 
 rewrite test_average_shift
-  (and (sub (shl (avgflooru $p $c) 3) (shl (avgflooru $q $c) 3)) $d)
-  (and (shl (sub (avgflooru $p $c) (avgflooru $q $c)) 3) $d)
+  (and (sub (shl (avgflooru $p $c) 3) (shl (avgflooru $q $e) 3)) $d)
+  (and (shl (sub (avgflooru $p $c) (avgflooru $q $e)) 3) $d)
 ";
 
 /// The only rule for `abds` with two registers. LLVM never makes `abds`, and the rule is

@@ -997,6 +997,53 @@ fn two_equal_constants_are_in_different_registers() {
     }
 }
 
+/// After `spread`, there are two averages with the same difference `b - c`. It is read with `b`
+/// and `c` as operations that are already calculated. The other operand of the average comes from
+/// far inside, and is only a register: that of `c` in the first average, which `twice` needs, and
+/// that of `b` in the second one.
+///
+/// A mark says which calculated operation is in this register. It once counted only operations
+/// with a register, but the `and` that `spread` makes has none yet, and $p has one. So `c` in one
+/// average and `b` in the other one had the same mark. The compiler took the answer for one
+/// average for the other one, and stopped because `twice` did not fit any more. Constants cannot
+/// show this, because the compiler always reads them.
+#[test]
+fn two_operations_are_in_different_registers() {
+    let both = "select both\n(and $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+    let twice = "select twice\n(avgflooru (xor $a (sub $b $c)) $c)\nOR rd=$dst ra=$a rb=$b\n\n";
+    let [first, second] = [
+        "(avgflooru (xor (and $x $y) (sub $d $e)) $u)",
+        "(avgflooru (xor $p (sub $b $c)) $v)",
+    ];
+    let and = |a, b| node(AND, &[&Rc::new(register(a)), &Rc::new(register(b))]);
+    let shared = [and(0, 2), and(1, 3)];
+    let difference = || node(SUB, &[&shared[0], &shared[1]]);
+    let near = node(
+        SUB,
+        &[&node(SUB, &[&and(1, 2), &difference()]), &difference()],
+    );
+    let tree = node(XOR, &[&near, &far_inside(&difference())]);
+    for (a, b, way) in [
+        (
+            first,
+            second,
+            "16 0 32 0 both twice both sub xor average xor",
+        ),
+        (
+            second,
+            first,
+            "16 0 32 0 both sub xor average both twice xor",
+        ),
+    ] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $p (sub $d $e)) (sub $b $c)) \
+             (sub (sub (sub (sub $v $u) $x) $y) $z))\n(xor {a} {b})\n\n"
+        );
+        let rules = [SUBTRACTION, EXCLUSIVE, AVERAGE, both, twice, &spread].concat();
+        ask_compiler(&[("SUB", 9)], &rules, &tree, &shared, way);
+    }
+}
+
 /// The compiler reads the same `and` at three places, and at the last one, $v, with registers as
 /// operands. So after `spread`, `inner` fits the second operand of one average and only the first
 /// one of the other. The compiler took both averages for the same operation once, and stopped

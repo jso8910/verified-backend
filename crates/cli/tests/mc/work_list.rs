@@ -813,10 +813,10 @@ pub fn check_remembered(isa: &str, model: &TargetModel, tools: &Tools) {
         ))
     };
     let number = |number| Rc::new(Tree::constant(Number::Literal(number)).unwrap());
-    let [a, b] = [0, 1].map(|index| Rc::new(Tree::Value(Register::Virtual(index))));
-    let c = number(5);
-    // The compiler reads `c` as a constant at one place, and only its register inside `c & b`,
-    // which is before or after it.
+    let [a, b, d, e] = [0, 1, 2, 3].map(|index| Rc::new(Tree::Value(Register::Virtual(index))));
+    // The compiler reads `c` as an operation at one place, and only its register inside `c & b`,
+    // which is before or after it. A constant would be read at both places.
+    let c = binary(Binary::Xor, &d, &e);
     let mut trees = vec![];
     for is_first in [false, true] {
         let term = |first| {
