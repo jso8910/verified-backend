@@ -271,4 +271,35 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended, also by the author)** Without `--entries`, the command refuses and names the entries in the log. Other settings work the same way, and it is easy to loosen later.
 - **(b)** It takes the names from the log, and refuses only other names. This is more convenient, and the same before and after the first round.
 
-The next one is Q428.
+## Where the time goes: Q428 to Q432
+
+**Waits:** the overview of where the time goes and the tool for patterns ([decided](decisions.md#harnesses-for-the-llm) as Q283), part C5 of phase C. The first optimization run does not need them, so this is not urgent. The planner read the code, and nothing was tried. With every option, only visible programs are measured.
+
+**Q428: What is "the time of a pattern"?** For example, for `(add _ (shl _ #_))`, the `add` and the `shl` may come from two rules today, or from one.
+
+- **(a, recommended)** The cycles that are spent now at places where the pattern fits: those of the instructions that calculate its operations. This is the most that a new rule could save. If the `shl` is also needed elsewhere, the answer names that part separately. It needs about two more pieces of work, because the compiler must write down each place.
+- **(b)** The cycles of the rules whose own pattern fits. This is nearly free after the overview, but it finds nothing if the operations come from two rules, and that is where a new rule could help.
+- **(c)** How often such a place is executed, without cycles. This is nearly as much work as (a), and does not show whether the place is cheap already.
+
+**Q429: What does an agent see if a rule occurs in only one or two groups of programs?** The share and the number of groups are decided. But "one group" with a share often says something about one program.
+
+- **(a, recommended)** Both, as decided. The small number of groups is a warning that the rule may fit only one program. Results of a change show single programs without their names anyway.
+- **(b)** Below three groups only "fewer than 3 groups", without a share.
+
+**Q430: How are the shares of several programs put together?**
+
+- **(a, recommended)** As in the mean that decides about a change: first in each program, then the average of each group, then of all groups, at `-O2`.
+- **(b)** All cycles together. This is easier to explain, but the longest programs decide nearly everything.
+
+**Q431: Which rule gets the cycles?** I recommend all three:
+
+1. The rule that wrote the instruction, so that all shares add up to 100%. A rewrite gets a second number beside it: the cycles of what came from it. Otherwise, rewrites would seem to be never used.
+2. One line says which part of all cycles is for copies, spills and the stack pointer. They use the same rules as the program's own operations.
+3. One line is for what belongs to no rule, such as jumps, calls and returns.
+
+**Q432: Does an agent see the shares of other agents' rules?** Two decisions do not fit together: agents get the share "for each rule", but of other agents' accepted rules they see only the rule and its cost.
+
+- **(a, recommended)** Yes, for all accepted rules. The shares describe the current compiler, and not what somebody tried. An agent for larger patterns must know which single operations take time.
+- **(b)** Only for rules in its own area, with one number for all others together.
+
+The next one is Q433.
