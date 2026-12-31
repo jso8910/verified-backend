@@ -421,9 +421,12 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
     let output = select(model, tools, "nested-conditions.mir", trees.iter());
     let functions: Vec<_> = output.split("\nname:").skip(1).collect();
     assert_eq!(functions.len(), cases.len());
+    let mut forms = model.syntax.forms.iter().map(|form| form.form);
+    let addition = forms.find(|form| form.name == "ADDI").unwrap();
+    let addition = format!(" {} ", names::opcode(addition));
     let mut used = [0; test_rules::NESTED.len()];
     for ((constants, expected), function) in cases.iter().zip(functions) {
-        let is_addition = |line: &&str| line.contains(" ADDI ");
+        let is_addition = |line: &&str| line.contains(&addition);
         // The last number of the instruction. Flags can follow.
         let number = |line: &str| {
             let words = line.split(", ").filter_map(|word| word.trim().parse().ok());
