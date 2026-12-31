@@ -61,19 +61,27 @@ fn test(name: &str) -> Test {
     test
 }
 
-fn open(test: &Test) -> Optimization<'static> {
+fn open(test: &Test, options: harness::Options) -> Optimization<'static> {
     let runs = test.folder.parent().unwrap();
     let names = (RUN, RUN);
     match test.log().is_empty() {
-        true => base::try_start(model("toymin"), runs, names, base::options()).unwrap(),
-        false => base::try_resume(model("toymin"), runs, names, base::options()).unwrap(),
+        true => base::try_start(model("toymin"), runs, names, options).unwrap(),
+        false => base::try_resume(model("toymin"), runs, names, options).unwrap(),
     }
 }
 
 /// Starts it, or continues it.
 fn work(test: &Test, options: &Optimizing) -> Result<Result<(), Stop>, String> {
+    work_with(test, options, base::options())
+}
+
+fn work_with(
+    test: &Test,
+    options: &Optimizing,
+    harness: harness::Options,
+) -> Result<Result<(), Stop>, String> {
     let interrupts = Interrupts::listen().unwrap();
-    optimize(&open(test), &test.settings, options, &interrupts)
+    optimize(&open(test, harness), &test.settings, options, &interrupts)
 }
 
 fn start_agent(name: &str, list: &[&str]) -> String {
@@ -577,7 +585,10 @@ fn an_orchestrator_does_not_stop_by_accident() {
             assert!(told.contains("The run has not ended yet"), "{told}");
         }
         assert_eq!(test.ends(), [DONE; 2]);
-        assert_eq!(open(&test).last_note().unwrap().as_deref(), note);
+        assert_eq!(
+            open(&test, base::options()).last_note().unwrap().as_deref(),
+            note
+        );
         assert_eq!(reports(&test), ["the report"]);
     }
 }
@@ -666,8 +677,35 @@ fn has_read(test: &Test, text: &str) -> bool {
     false
 }
 
-/// As if the runner had been killed after each line of the log that changes something. The
-/// first orchestrator always crashes when it gets its first news, and the agent asks
+/// As if the runner had been killed after each of these lines of the log: checks that the run
+/// goes on from there. Every check gets what it is about.
+fn check_after(test: &Test, is_cut: impl Fn(&Event) -> bool, check: impl Fn(&str)) {
+    let log = test.log();
+    let lines: Vec<_> = log.split_inclusive('\n').collect();
+    let path = test.folder.join(RUN).join("log.jsonl");
+    for (index, line) in test.lines().into_iter().enumerate() {
+        if is_cut(&line.event) {
+            fs::write(&path, lines[..=index].concat()).unwrap();
+            check(&format!("{index}: {line:?}"));
+        }
+    }
+}
+
+/// Answers all questions, until nobody works.
+const ANSWER_ALL: &str = r#"
+while :; do
+    call wait_for_news '{}'
+    for number in $(grep -o '"question":[0-9]*' "$seen/wait_for_news" | grep -o '[0-9]*$'); do
+        call decide '{"question": '"$number"', "answer": "outside_of_area", "reason": "r"}'
+    done
+    ! grep -qF '"working":[]' "$seen/wait_for_news" || break
+done
+"#;
+
+/// As if the runner had been killed after each call and answer, each line of the optimization,
+/// and each line of the runner that says who works. The run has one round and measures nothing;
+/// [`a_longer_run_continues_wherever_it_was_killed`] has the other kinds of lines. The first
+/// orchestrator always crashes when it gets its first news, and the agent asks
 /// something. The agents do the same again. Then everything is there once, each question has
 /// an answer, no news is lost, and no call waits for ever.
 #[test]
@@ -678,15 +716,6 @@ fn it_continues_wherever_it_was_killed() {
         &start_agent("sums", &["(add _ _)", "(sub _ _)"]),
         "call wait_for_news '{}'\nexit 1\n",
     ];
-    let answer_all = r#"
-while :; do
-    call wait_for_news '{}'
-    for number in $(grep -o '"question":[0-9]*' "$seen/wait_for_news" | grep -o '[0-9]*$'); do
-        call decide '{"question": '"$number"', "answer": "outside_of_area", "reason": "r"}'
-    done
-    ! grep -qF '"working":[]' "$seen/wait_for_news" || break
-done
-"#;
     let asks = [
         ask_about_xor(),
         // Without it, there was no question at all.
@@ -700,7 +729,7 @@ done
         "case $agent in\n*-group1-agent1)\n{}\n;;\n*-group1-*)\n{}\n;;\n*-group3-*)\n{}\n;;\n\
          *)\n{}\n;;\nesac\n",
         first.concat(),
-        [answer_all, &*end_run()].concat(),
+        [ANSWER_ALL, &*end_run()].concat(),
         write_report(),
         asks.concat(),
     );
@@ -737,29 +766,174 @@ done
         assert!(asking.is_empty(), "{what}: {asking:?}");
     };
     check("the whole run");
-    let log = whole.log();
-    let lines: Vec<_> = log.split_inclusive('\n').collect();
-    let path = whole.folder.join(RUN).join("log.jsonl");
-    for (index, line) in whole.lines().into_iter().enumerate() {
-        let changes = match &line.event {
-            Event::Optimization(_) | Event::Called { .. } | Event::Answered { .. } => true,
-            Event::Runner(event) => matches!(
-                event,
-                RunnerEvent::Began { .. }
-                    | RunnerEvent::Round { .. }
-                    | RunnerEvent::Place { .. }
-                    | RunnerEvent::Agent { .. }
-                    | RunnerEvent::Session { .. }
-                    | RunnerEvent::Failed { .. }
-                    | RunnerEvent::GroupEnded { .. }
-                    | RunnerEvent::RoundClosed { .. }
-            ),
-            _ => false,
-        };
-        if !changes {
-            continue;
+    let is_cut = |event: &Event| match event {
+        Event::Optimization(_) | Event::Called { .. } | Event::Answered { .. } => true,
+        Event::Runner(event) => matches!(
+            event,
+            RunnerEvent::Began { .. }
+                | RunnerEvent::Round { .. }
+                | RunnerEvent::Place { .. }
+                | RunnerEvent::Agent { .. }
+                | RunnerEvent::Session { .. }
+                | RunnerEvent::Failed { .. }
+                | RunnerEvent::GroupEnded { .. }
+                | RunnerEvent::RoundClosed { .. }
+        ),
+        _ => false,
+    };
+    check_after(&whole, is_cut, check);
+}
+
+/// The kinds of lines that [`it_continues_wherever_it_was_killed`] does not have.
+fn kind_of_longer(event: &Event) -> Option<&'static str> {
+    Some(match event {
+        Event::Optimization(event) => match event {
+            OptimizationEvent::Measured { .. } => "measured",
+            OptimizationEvent::Renewed { .. } => "renewed",
+            OptimizationEvent::Shown { .. } => "shown",
+            OptimizationEvent::NotAccepted { .. } => "not_accepted",
+            OptimizationEvent::Asked { .. } => "asked",
+            OptimizationEvent::AreasSet { .. } => "areas_set",
+            OptimizationEvent::RoundEnded { .. } => "round_ended",
+            _ => return None,
+        },
+        Event::Changed(_) => "changed",
+        Event::Runner(event) => match event {
+            RunnerEvent::TooLong { .. } => "too_long",
+            RunnerEvent::Replaced { .. } => "replaced",
+            RunnerEvent::Reminded { .. } => "reminded",
+            RunnerEvent::Lost { .. } => "lost",
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// As if the runner had been killed after each line of [`kind_of_longer`]. There are two
+/// rounds. The first orchestrator has a long conversation, the second one stops too early and
+/// its session is lost, and the third one ends the run. An agent asks something and accepts two
+/// changes. The second one is worse together with the first, so it is measured again, and
+/// refused once.
+#[test]
+fn a_longer_run_continues_wherever_it_was_killed() {
+    let mut whole = test("optimizing_killed_longer");
+    whole.settings.conversation = Some(Conversation {
+        note_at: 800,
+        end_at: 900,
+    });
+    let (stand_in, measuring) = measured::measuring(model("toymin"), &whole.folder);
+    let together = measured::program(measured::RUNS - 5, measured::OTHERS, 0);
+    stand_in.write("with/double+add_sub", together);
+    let harness = harness::Options {
+        measuring: Some(measuring),
+        ..base::options()
+    };
+    fs::write(whole.steps().join("ask"), optimization::ask_for_note()).unwrap();
+    let sums = start_agent(
+        "sums",
+        &["(add _ _)", "(sub _ _)", "(shl _ _)", "(shl _ #_)"],
+    );
+    // Whatever is done already is refused, or is not there any more.
+    let leads = [
+        &*sums,
+        ANSWER_ALL,
+        "call overview '{}'\nif grep -qF '\"rounds_left\":1' \"$seen/overview\"; then\n\
+         call end_round '{}'\nfi\n",
+        &start_agent("more", &["(xor _ _)"]),
+    ]
+    .concat();
+    let submit = |number: usize, rules: &str| {
+        let change = json!({ "rules": rules, "replaces": [], "note": "idea" });
+        format!(
+            "grep -qF '\"submission\":{number}' \"$seen/work_list\" || \
+             call submit_change '{change}'\n"
+        )
+    };
+    let accept = |number: usize| {
+        format!(
+            "until grep -qE '\"is_accepted\":true|already' \"$seen/accept\" 2>/dev/null; do\n    \
+             call accept '{{\"submission\": {number}}}'\n    sleep 0.05\ndone\n\
+             rm \"$seen/accept\"\n"
+        )
+    };
+    let note = json!({ "name": "idea", "text": "a note" });
+    let asks = json!({ "about": "area_too_large", "text": "why" });
+    let improves = [
+        &*format!("call write_notes '{note}'\ncall ask_orchestrator '{asks}'\n"),
+        "call work_list '{}'\n",
+        &submit(1, "select double\n  (shl $a 1)\n  ADD rd=$dst ra=$a rb=$a"),
+        &submit(
+            2,
+            "select add_sub\n  (add (sub $a $b) $b)\n  MOV rd=$dst ra=$a",
+        ),
+        // It has to see both results first.
+        "while :; do\n    call work_list '{}'\n    \
+         [ \"$(grep -oE '\"state\":\"(measured|accepted)\"' \"$seen/work_list\" | wc -l)\" -lt 2 ] \
+         || break\n    sleep 0.05\ndone\n",
+        &accept(1),
+        &accept(2),
+        &finished("done"),
+    ]
+    .concat();
+    let script = format!(
+        "case $agent in\n\
+         *-group1-agent1)\n\
+         if grep -qF \"$(head -n 1 \"$steps/ask\")\" \"$seen/arguments\"; then\n{}exit\nfi\n\
+         {sums}call wait_for_news '{{}}'\n{}\n;;\n\
+         *-group1-agent2)\n\
+         if grep -qxF -e --resume \"$seen/arguments\"; then\n\
+         echo 'No conversation found' >&2\nexit 1\nfi\n{leads}{}\n;;\n\
+         *-group1-*)\n{leads}{ANSWER_ALL}{}\n;;\n\
+         *-group2-*)\n{improves}\n;;\n\
+         *-group3-*)\n{}\n;;\n\
+         *)\n{}\n;;\nesac\n",
+        finished("the note"),
+        long(850),
+        finished("stops"),
+        end_run(),
+        finished("done"),
+        write_report(),
+    );
+    whole.default_step(&script);
+    let options = Optimizing {
+        rounds: 2,
+        ..OPTIONS
+    };
+    let check = |what: &str| {
+        let end = within(3 * LONG, what, || {
+            work_with(&whole, &options, harness.clone())
+        });
+        assert_eq!(end, Ok(Ok(())), "{what}");
+        assert_eq!(places(&whole), ["sums", "more"], "{what}");
+        assert_eq!(reports(&whole), ["the report"], "{what}");
+        assert_eq!(whole.ends().len(), 4, "{what}");
+        assert_eq!(whole.failures(), [""; 0], "{what}");
+        for area in ["sums", "more"] {
+            let news = format!("`{area}` has ended");
+            assert!(has_read(&whole, &news), "{what}: {area}");
         }
-        fs::write(&path, lines[..=index].concat()).unwrap();
-        check(&format!("{index}: {line:?}"));
-    }
+        let mut count = BTreeMap::new();
+        for line in whole.lines() {
+            if let Some(kind) = kind_of_longer(&line.event) {
+                *count.entry(kind).or_insert(0) += 1;
+            }
+        }
+        // Each change is accepted once, the round ends once, and one conversation was too long.
+        for (kind, expected) in [
+            ("changed", 2),
+            ("round_ended", 1),
+            ("too_long", 1),
+            ("replaced", 1),
+            ("lost", 1),
+        ] {
+            assert_eq!(count.get(kind), Some(&expected), "{what}: {kind}");
+        }
+        count
+    };
+    let count = check("the whole run");
+    assert_eq!(count.len(), 12, "{count:?}");
+    let is_cut = |event: &Event| kind_of_longer(event).is_some();
+    check_after(&whole, is_cut, |what| {
+        check(what);
+    });
 }
