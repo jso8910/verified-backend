@@ -3023,6 +3023,7 @@ fn nobody_sees_the_steps_of_the_proof_helper() {
     let run = resume(model, &folder);
     let mut calls = vec![
         ("work_list", json!({})),
+        ("work_list", json!({ "facts": true })),
         ("find_instructions", json!({})),
         ("check", json!({ "rules": ADD })),
         ("submit_rule", json!({ "rules": ADD })),
@@ -3057,6 +3058,7 @@ fn no_agent_sees_a_time_or_a_method() {
         seen.insert(match &answer {
             Ok(Answer::WorkList(_)) => "work list",
             Ok(Answer::Entry(_)) => "entry",
+            Ok(Answer::Facts(_)) => "facts",
             Ok(Answer::Instructions(_)) => "instructions",
             Ok(Answer::Check(_)) => "check",
             Ok(Answer::Ran(_)) => "ran",
@@ -3084,6 +3086,7 @@ fn no_agent_sees_a_time_or_a_method() {
     }
     let answer = ask(&run, "work_list", json!({ "entry": "`add`" }));
     assert!(answer.contains("the time was not enough"), "{answer}");
+    ask(&run, "work_list", json!({ "facts": true }));
     // The log still has the limit.
     let Event::Answered { questions, .. } = &lines(&folder.join("proof"))[3].event else {
         panic!("the answer to `check`");
@@ -3165,6 +3168,7 @@ fn no_agent_sees_a_time_or_a_method() {
         "compiled",
         "entry",
         "error",
+        "facts",
         "function",
         "instructions",
         "ran",

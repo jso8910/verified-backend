@@ -23,14 +23,14 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    log::{Event, Notes, Reason},
+    log::{self, Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
     shared::{AllSteps, Harness, Shared, State, Step},
     tools::{
-        Answer, Attempt, Call, Changed, CheckArguments, CurrentRule, EntryDetails, ForOthers,
-        Overview, ProblemKind, ReportProblemArguments, Reported, RuleId, RuleWarning,
-        WorkListArguments,
+        Answer, Attempt, BuiltInFact, Call, Changed, CheckArguments, CurrentRule, EntryDetails,
+        FactList, ForOthers, Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported,
+        RuleId, RuleWarning, WorkListArguments,
     },
 };
 
@@ -71,6 +71,8 @@ struct Submission {
     proofs: Option<String>,
     /// The rules that have steps. Empty if nobody can read them.
     in_steps: BTreeSet<String>,
+    /// The facts in them that were proved, whatever happened to the rules.
+    facts: Vec<ProvedFact>,
     replaces: Vec<RuleId>,
     /// The entries that the submitted rules are for. Empty if nobody can read them.
     entries: BTreeSet<String>,
@@ -218,6 +220,9 @@ impl<'m> Run<'m> {
 
     fn show(&self, agent: &str, arguments: WorkListArguments) -> Result<Answer, String> {
         let state = self.state()?;
+        if arguments.facts {
+            return Ok(Answer::Facts(self.facts(agent, &state.own)));
+        }
         let entries = state.own.list.entries.iter();
         if let Some(name) = arguments.entry {
             let entry = state.own.entry(&name)?;
@@ -249,6 +254,30 @@ impl<'m> Run<'m> {
             missing: missing.into_iter().cloned().collect(),
             warnings: warnings_of(&state.own.list, |name| state.rules.number_of(name)),
         }))
+    }
+
+    /// The built-in facts, and those that this agent may see, without the same text twice.
+    fn facts(&self, agent: &str, own: &Entries) -> FactList {
+        let submissions = own.submissions.values().rev();
+        let seen = submissions.filter(|one| {
+            let mut entries = one.entries.iter();
+            one.agent == agent || entries.any(|entry| own.sees_steps(agent, entry, one))
+        });
+        let mut texts = BTreeSet::new();
+        let all = seen.flat_map(|one| &one.facts);
+        let all: Vec<_> = all.filter(|fact| texts.insert(&fact.text)).collect();
+        let count = all.len();
+        let proved = fitting(all.into_iter().cloned(), self.settings.shown_characters);
+        let built_in = steps::BUILT_IN.map(|fact| BuiltInFact {
+            name: fact.name,
+            purpose: fact.purpose,
+            text: fact.block(),
+        });
+        FactList {
+            built_in: built_in.into(),
+            left_out: count - proved.len(),
+            proved,
+        }
     }
 
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
@@ -754,6 +783,7 @@ impl Entries {
                         rules: arguments.rules.clone(),
                         proofs: arguments.proofs.clone(),
                         in_steps: proofs.into_iter().map(|proof| proof.rule).collect(),
+                        facts: vec![],
                         replaces: arguments.replaces.clone(),
                         entries: entries.map(|entry| entry.name.clone()).collect(),
                         answer: None,
@@ -775,10 +805,16 @@ impl Entries {
             },
             Event::Searched(_) => _ = self.searched.insert(number),
             // What only the log says about proofs is not remembered, so that no tool can
-            // show it by accident.
-            Event::Answered { call, answer, .. } => {
+            // show it by accident. Only which facts are proved is.
+            Event::Answered {
+                call,
+                answer,
+                questions,
+                ..
+            } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
                     submission.answer = Some(answer.clone());
+                    submission.facts = submission.proved_facts(model, &questions.proofs);
                 }
                 if answer.is_err() {
                     self.given_up.remove(call);
@@ -833,6 +869,24 @@ impl Submission {
             answer,
             error,
         }
+    }
+
+    /// Those facts that these proofs of its rules have shown.
+    fn proved_facts(&self, model: &TargetModel, proofs: &[log::Proof]) -> Vec<ProvedFact> {
+        let steps = self.proofs.as_deref().unwrap_or_default();
+        let steps = steps::proofs(model, steps).unwrap_or_default();
+        let mut proved = vec![];
+        for steps in steps {
+            let proofs = proofs.iter().filter(|proof| proof.rule == steps.rule);
+            let names: BTreeSet<_> = proofs.flat_map(log::Proof::proved_facts).collect();
+            let facts = steps.facts.iter();
+            let facts = facts.filter(|fact| names.contains(&*fact.name));
+            proved.extend(facts.map(|fact| ProvedFact {
+                rule: steps.rule.clone(),
+                text: fact.text(model),
+            }));
+        }
+        proved
     }
 
     /// Takes everything out of an answer that can name a step. What stays about a rule with

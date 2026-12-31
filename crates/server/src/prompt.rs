@@ -5,6 +5,7 @@ use harness::{Run, tools::descriptions};
 use model::TargetModel;
 use rules::{
     frame_values::MAX_FRAME_VALUES,
+    steps::BUILT_IN,
     work_list::{Entry, WorkList},
 };
 
@@ -15,6 +16,9 @@ use crate::facts::facts;
 pub const EXAMPLES: &str = "toyflags";
 
 const RULES: &str = include_str!("../../../docs/rules.md");
+
+/// For the agents of both harnesses.
+const PROOFS: &str = include_str!("../../../prompts/proofs.md");
 
 /// In `docs/rules.md`, for an operation that no agent needs.
 const NEVER: &str = "LLVM never makes this operation.";
@@ -104,8 +108,15 @@ fn system() -> Result<String, String> {
             ("operations", &operations()?),
             ("frame values", &MAX_FRAME_VALUES.to_string()),
             ("instructions", section(RULES, "Instructions")?),
+            ("proofs", proofs()?.trim_end()),
         ],
     )
+}
+
+/// How to give the prover steps, with its own facts.
+fn proofs() -> Result<String, String> {
+    let facts = BUILT_IN.map(|fact| format!("{}\n\n```\n{}\n```", fact.purpose, fact.block()));
+    fill(PROOFS, &[("built-in facts", &facts.join("\n\n"))])
 }
 
 /// What a text says below this heading, up to the next one.
@@ -177,8 +188,8 @@ mod tests {
     use std::time::Duration;
 
     use model::TargetModel;
-    use prover::Answer;
-    use rules::RuleSet;
+    use prover::{Answer, decide_in_steps};
+    use rules::{RuleSet, steps::proofs as read_steps};
 
     use super::*;
 
@@ -241,6 +252,56 @@ mod tests {
                 let answer = prover::prove(&model, &rule, Duration::from_secs(60));
                 assert_eq!(answer, Ok(Answer::Proved), "{}", rule.name);
             }
+        }
+    }
+
+    /// Each block of the tips has one rule and its steps, and together they show every step.
+    #[test]
+    fn the_examples_of_steps_are_proved() {
+        let mut all = toy_isas::all().into_iter();
+        let (machine, abi) = all.find(|(m, _)| m.name == EXAMPLES).unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let blocks: Vec<_> = PROOFS.split("\n```\n").skip(1).step_by(2).collect();
+        assert_eq!(blocks.len(), 4);
+        for block in &blocks {
+            let (rule, proof) = block.split_once("\n\n").unwrap();
+            let rules = RuleSet::parse(&model, rule).unwrap().rules;
+            let steps = read_steps(&model, proof).unwrap();
+            let ([rule], [steps]) = (&rules[..], &steps[..]) else {
+                panic!("one rule and its steps: {block}");
+            };
+            let start = std::time::Instant::now();
+            let limit = Duration::from_secs(60);
+            let (decision, _) = decide_in_steps(&model, rule, steps, true, limit).unwrap();
+            println!("{}: {:?}", rule.name, start.elapsed());
+            assert_eq!(decision.answer, Answer::Proved, "{}", rule.name);
+        }
+        for word in [
+            "fact",
+            "if",
+            "use",
+            "unknown",
+            "then",
+            "case",
+            "case else",
+            "with",
+        ] {
+            assert!(
+                blocks
+                    .iter()
+                    .any(|block| block.contains(&format!("  {word}"))),
+                "{word}"
+            );
+        }
+        for method in rules::steps::Method::WORDS {
+            assert!(PROOFS.contains(&format!("`with {}`", method.1)));
+        }
+        for fact in BUILT_IN {
+            assert!(
+                system()
+                    .unwrap()
+                    .contains(&format!("fact {} $x $y", fact.name))
+            );
         }
     }
 }

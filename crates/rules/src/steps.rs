@@ -119,6 +119,11 @@ pub struct BuiltIn {
 }
 
 impl BuiltIn {
+    /// As a `fact` in a block.
+    pub fn block(self) -> String {
+        format!("fact {} {}", self.name, self.text)
+    }
+
     /// How many variables each of them has.
     const VARIABLES: usize = 2;
 }

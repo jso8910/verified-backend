@@ -21,6 +21,11 @@ const EVERYTHING: &str = "proof r
   unknown $q (divu $a #(c + 1))
   use one $q
   use none
+  then (add $q 1)
+  then (add 1 $q)
+    with bits
+  then $q
+    with whole-numbers
   case (lts $q 0)
     unknown $r (sub r1 $q)
     use two $r #c

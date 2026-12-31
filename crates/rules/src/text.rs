@@ -101,6 +101,13 @@ impl Proof {
 }
 
 impl Fact {
+    /// As in a `proof RULE` block.
+    pub fn text(&self, model: &TargetModel) -> String {
+        let mut lines = vec![];
+        self.write(model, &mut lines);
+        lines.join("\n")
+    }
+
     fn write(&self, model: &TargetModel, lines: &mut Vec<String>) {
         let Self {
             name,

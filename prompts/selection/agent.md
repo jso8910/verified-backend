@@ -47,7 +47,6 @@ Ideas are welcome, even if nothing is broken. Also report anything that would ma
 
 **Some helpers are not built yet:**
 
-- `proof steps`: you give the prover facts or steps in between, for a right rule that it cannot prove in time.
 - `compare`: you compare two sequences of instructions with each other.
 - `search`: a tool that looks for sequences of instructions, for example of three, or for the constants in one.
 
@@ -173,3 +172,7 @@ select branch_lts
   CMP ra=$a rb=$b
   BLT target=@l
 ```
+
+# Steps for the prover
+
+{{proofs}}

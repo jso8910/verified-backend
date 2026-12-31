@@ -478,16 +478,41 @@ fn nobody_sees_the_steps_of_others() {
     is_hidden(&details(&run, "a"));
     let list = overview(&run, "a", json!({}));
     is_hidden(&serde_json::to_string(&list).unwrap());
+    // The author can list what was proved, and nobody else.
+    let facts = |run: &Run, agent: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "facts": true }));
+        serde_json::to_value(answer.unwrap()).unwrap()
+    };
+    let mine = facts(&run, "author");
+    assert_eq!(mine["built_in"].as_array().unwrap().len(), BUILT_IN.len());
+    let proved = mine["proved"].as_array().unwrap();
+    let [proved] = &proved[..] else {
+        panic!("only one was proved: {proved:?}");
+    };
+    assert_eq!(proved["rule"], "mine");
+    // In the canonical notation, so with another number.
+    assert_eq!(
+        proved["text"],
+        "  fact secret $hidden $y\n    (eq (add $hidden 48879) (add 48879 $hidden))"
+    );
+    is_hidden(&facts(&run, "a").to_string());
+    assert_eq!(facts(&run, "a")["proved"], json!([]));
     // A fact with the name of a hidden one works as if it were new.
-    let mine = "proof sub\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
-    let changed = submit_with(&run, "a", SUB, mine).unwrap();
+    let same_name = "proof sub\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
+    let changed = submit_with(&run, "a", SUB, same_name).unwrap();
     assert!(changed.is_done, "{changed:?}");
     // The name of the rule is taken, but not because of its steps.
     let taken = SUB.replace("select sub", "select mine");
-    let answer = submit_with(&run, "a", &taken, &mine.replace("proof sub", "proof mine"));
+    let answer = submit_with(
+        &run,
+        "a",
+        &taken,
+        &same_name.replace("proof sub", "proof mine"),
+    );
     let answer = format!("{answer:?}").replace("secret", "");
     is_hidden(&answer);
 
+    assert_eq!(facts(&run, "later")["proved"], json!([]));
     // Whoever gets the entry later sees what was there before, also after a restart.
     run.assign("later", &["`add`".to_owned()]).unwrap();
     let later = details(&run, "later");
@@ -495,6 +520,7 @@ fn nobody_sees_the_steps_of_others() {
         later.contains("secret") && later.contains("0xbeef"),
         "{later}"
     );
+    assert_eq!(facts(&run, "later")["proved"], mine["proved"]);
     let all = ["a", "later", "author"].map(|agent| details(&run, agent));
     drop(run);
     let run = Run::resume(model, &folder, RUN, &folder.join("rules"), alone(LIMIT)).unwrap();
@@ -502,5 +528,6 @@ fn nobody_sees_the_steps_of_others() {
         ["a", "later", "author"].map(|agent| details(&run, agent)),
         all
     );
+    assert_eq!(facts(&run, "author"), mine);
     lines(&folder);
 }
