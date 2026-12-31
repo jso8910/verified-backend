@@ -182,7 +182,8 @@ fn an_optimization_starts_with_the_steps_of_its_run() {
         |limit| Optimization::resume(model, &folder, names, &rules, alone(limit), options());
     drop(resume(LIMIT).unwrap());
 
-    // Without them, the same prover has no answer.
+    // It uses the steps of its own log, so it has no answer with others. Without any, the prover
+    // could use its own fact about division, which `alone` leaves out only of steps.
     let log = folder.join(RUN).join("faster/log.jsonl");
     let text = fs::read_to_string(&log).unwrap();
     let mut first: Line = serde_json::from_str(text.lines().next().unwrap()).unwrap();
@@ -190,7 +191,10 @@ fn an_optimization_starts_with_the_steps_of_its_run() {
         panic!("{first:?}");
     };
     assert_eq!(start.steps.keys().collect::<Vec<_>>(), ["rems"]);
-    start.steps.clear();
+    let steps = start.steps.get_mut("rems").unwrap();
+    let last = "use division (sub 0 $a) (sub 0 $b)";
+    assert!(steps.contains(last), "{steps}");
+    *steps = steps.replace(last, "use division $b $a");
     fs::write(&log, serde_json::to_string(&first).unwrap() + "\n").unwrap();
     let error = resume(Duration::from_secs(2)).err().unwrap();
     assert!(error.contains("rems"), "{error}");
