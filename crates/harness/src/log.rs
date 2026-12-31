@@ -192,6 +192,9 @@ pub struct Optimizes {
     /// passed with these rules. `None` if this optimization measures nothing.
     #[serde(default)]
     pub programs: Option<Vec<String>>,
+    /// What each of them needs with these rules, at `-O2` and `-Os`.
+    #[serde(default)]
+    pub numbers: Vec<[ProgramResult; 2]>,
     /// What nobody has checked before the start, although it is needed.
     pub not_checked: Vec<String>,
     #[serde(flatten)]
@@ -229,7 +232,9 @@ pub enum OptimizationEvent {
         old: String,
         new: String,
     },
-    RoundEnded,
+    RoundEnded {
+        by: RoundEndedBy,
+    },
     /// The orchestrator wants an agent for a new area. The runner adds a place for it, also if
     /// it stopped in between.
     AgentWanted {
@@ -305,8 +310,13 @@ pub enum OptimizationEvent {
         text: String,
     },
     /// The orchestrator answers a question.
+    ///
+    /// Other questions need no answer any more, and no line says so. A question about a rule
+    /// ends with the next [`Self::Moved`] of its submission, and every question ends with the
+    /// round.
     Decided {
         question: u64,
+        about: DecidedAbout,
         is_allowed: bool,
         /// Only for people.
         reason: String,
@@ -324,6 +334,28 @@ pub struct Version {
     pub name: String,
     pub number: u64,
     pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundEndedBy {
+    Orchestrator,
+    /// The program that runs the agents.
+    Runner,
+}
+
+/// Which question of the log an answer is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecidedAbout {
+    /// A part of an edit, from [`Progress::Asking`].
+    Rule {
+        submission: u64,
+        edit: usize,
+        part: Part,
+    },
+    /// What an agent asked in this line, which is an [`OptimizationEvent::Asked`].
+    Asked { line: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +382,10 @@ pub enum Progress {
     Checked {
         /// Whether both sides of each rule were compared.
         are_costs_compared: bool,
+        /// Why the areas let each of its edits through. For an accepted submission, the last
+        /// such line counts.
+        #[serde(default)]
+        areas: Vec<Decision>,
     },
     Proving,
     /// This says nothing after the program has started again: then it is proved again.

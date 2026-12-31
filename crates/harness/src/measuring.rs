@@ -94,14 +94,15 @@ impl<'m> Measurer<'m> {
         })
     }
 
-    /// Before an optimization starts: builds LLVM, and measures these rules. An error if not
-    /// every program passes.
+    /// Before an optimization starts: builds LLVM, and measures these rules, for each program
+    /// at `-O2` and `-Os`, in the order of [`Measuring::names`]. An error if not every program
+    /// passes.
     pub fn start(
         &self,
         trials: &Trials,
         rules: &Rules,
         notes: &mut Vec<CompilerNote>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<[ProgramResult; 2]>, String> {
         let set = set_of(&rules.marked());
         let side = loop {
             match trials.accepted((&set, rules.version()), notes) {
@@ -117,12 +118,19 @@ impl<'m> Measurer<'m> {
             }
         };
         let (failures, reason) = match self.accepted(&side) {
-            Ok((measured, _)) => (failures(&measured, &side, false), None),
+            Ok((measured, _)) => {
+                let failures = failures(&measured, &side, false);
+                if failures.is_empty() {
+                    let levels = measured
+                        .outcomes()
+                        .iter()
+                        .map(|[speed, size]| Ok([result(speed, &side)?, result(size, &side)?]));
+                    return levels.collect();
+                }
+                (failures, None)
+            }
             Err(none) => (none.failures, Some(none.why)),
         };
-        if failures.is_empty() && reason.is_none() {
-            return Ok(());
-        }
         let failures: Vec<_> = failures.iter().map(|failure| &*failure.why).collect();
         let functions = side.failed().iter().map(missing_function);
         Err(format!(

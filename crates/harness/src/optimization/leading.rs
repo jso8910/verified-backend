@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{Item, Optimization, Work, quoted};
 use crate::{
     areas::{Area, Areas},
-    log::{OptimizationEvent as Happened, RunnerEvent},
+    log::{OptimizationEvent as Happened, RoundEndedBy, RunnerEvent},
     measuring,
     shared::fitting,
     texts::{answer as text, fill},
@@ -378,7 +378,8 @@ impl<'m> Optimization<'m> {
         // The new round has areas of its own. If the program is killed after this line, the
         // round has not ended, and the same call ends it.
         self.log(&mut state, Happened::AreasSet { areas: vec![] })?;
-        self.log(&mut state, Happened::RoundEnded)?;
+        let by = RoundEndedBy::Orchestrator;
+        self.log(&mut state, Happened::RoundEnded { by })?;
         let left = leading.rounds.saturating_sub(state.own.lead.rounds);
         let is_enough = self.harness.outside().has_enough_for_a_round;
         Ok(Answer::RoundEnded(EndedRound {
@@ -525,7 +526,7 @@ impl Work<'_> {
                 round: lead.rounds,
                 has_ended: None,
             }),
-            Happened::RoundEnded => lead.rounds += 1,
+            Happened::RoundEnded { .. } => lead.rounds += 1,
             Happened::RunEnded { note } => lead.ended = Some(note.clone()),
             Happened::ReportWritten { text, .. } => lead.report = Some(text.clone()),
             _ => {}

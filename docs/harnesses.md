@@ -574,16 +574,16 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 | Event | When |
 |---|---|
-| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. |
-| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. |
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. |
+| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
 | `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
 | `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
-| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
+| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. `decided` names the rule of the submission, or the line of `asked`. A question about a rule also ends when its submission moves on, and every question ends with its round. No line says that. The reason of the orchestrator is only for people, and no agent sees it. |
 | `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
 | `run_ended` | The orchestrator has ended the run, with its last note. |
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |

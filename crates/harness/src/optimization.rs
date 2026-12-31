@@ -28,9 +28,9 @@ use crate::{
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
     log::{
-        Asked, BrokenFunction, ComparedRules, Event, Limit, Line, Log, Measurement, Notes,
-        OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
-        Questions, Reason, StartRule, Version,
+        Asked, BrokenFunction, ComparedRules, DecidedAbout, Event, Limit, Line, Log, Measurement,
+        Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
+        Questions, Reason, RoundEndedBy, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
@@ -499,6 +499,7 @@ fn start_from<'m>(
             })
             .collect(),
         programs: options.measuring.as_ref().map(Measuring::names),
+        numbers: vec![],
         not_checked: match options.measuring {
             Some(_) => vec![],
             None => vec!["whether all programs are right with these rules".into()],
@@ -658,10 +659,14 @@ impl<'m> Optimization<'m> {
         let mut measuring = None;
         let mut notes = vec![];
         let begin = || {
-            let (first, rules) = start_from(model, &selection, run, finished, &settings, &options)?;
+            let (mut first, rules) =
+                start_from(model, &selection, run, finished, &settings, &options)?;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
-                measurer.start(trials, &rules, &mut notes)?;
+                let numbers = measurer.start(trials, &rules, &mut notes)?;
+                if let Event::Optimizes(first) = &mut first {
+                    first.numbers = numbers;
+                }
             }
             Ok((first, rules))
         };
@@ -809,7 +814,8 @@ impl<'m> Optimization<'m> {
     /// refused.
     pub fn end_round(&self) -> Result<(), String> {
         let mut state = self.going_on()?;
-        self.log(&mut state, Happened::RoundEnded)?;
+        let by = RoundEndedBy::Runner;
+        self.log(&mut state, Happened::RoundEnded { by })?;
         Ok(())
     }
 
@@ -851,8 +857,24 @@ impl<'m> Optimization<'m> {
                 return Err(fill("change areas first", &[("rules", &rules)]));
             }
         }
+        let about = match found {
+            (line, Question::Asked { .. }) => DecidedAbout::Asked { line: *line },
+            (
+                _,
+                Question::Rule {
+                    submission,
+                    edit,
+                    part,
+                },
+            ) => DecidedAbout::Rule {
+                submission: *submission,
+                edit: *edit,
+                part: *part,
+            },
+        };
         let happened = Happened::Decided {
             question,
+            about,
             is_allowed,
             reason: reason.into(),
         };
@@ -1890,6 +1912,7 @@ impl<'m> Optimization<'m> {
             false => Progress::Asking { parts },
             true => Progress::Checked {
                 are_costs_compared: false,
+                areas: decisions.to_vec(),
             },
         })
     }
@@ -2599,7 +2622,7 @@ impl<'m> Work<'m> {
                 }
             }
             Happened::TookOver { old, new } => self.take_over(model, old, new),
-            Happened::RoundEnded => {
+            Happened::RoundEnded { .. } => {
                 let agents = self.agents.values_mut();
                 let agents = agents.filter(|agent| agent.area.is_some() && agent.gone.is_none());
                 agents.for_each(|agent| agent.gone = Some(text("round ended")));
@@ -3138,6 +3161,7 @@ mod tests {
             has_areas: true,
             rules: vec![],
             programs: None,
+            numbers: vec![],
             not_checked: vec![],
             questions: Questions::default(),
         }));
