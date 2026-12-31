@@ -54,7 +54,7 @@ impl<R: Record> Swarm<'_, R> {
     /// already.
     fn begin_report(&self, state: &mut State, text: &str) -> Result<Option<(Place, f64)>, Stop> {
         let refused = |why: &str| Err(Stop::Everyone(why.into()));
-        // Whether it may use all that is left of the budget is open (Q408).
+        // Never more, also if more of the budget is left (Q408).
         let limit = self.budget.reserve;
         if limit == 0.0 {
             return refused("the run has no reserve for a final report");

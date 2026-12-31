@@ -110,7 +110,7 @@ pub enum Told {
     /// The next process gets the message.
     Next,
     /// It is in a session, like every message with which a process has started. An agent that
-    /// takes over afterwards does not get it. Whether it should is open (Q411).
+    /// takes over afterwards gets the text about the limit with its first message (Q411).
     Yes,
 }
 

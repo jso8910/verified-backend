@@ -175,8 +175,7 @@ fn own_options(options: &Optimizing) -> Value {
     })
 }
 
-/// A run goes on with the numbers that it started with. Q473 is open: which ones may change
-/// goes here.
+/// A run goes on with the numbers that it started with. None of them may change (Q473).
 fn check_options(events: &[RunnerEvent], options: &Optimizing) -> Result<(), String> {
     let before = events.iter().find_map(|event| match event {
         RunnerEvent::Began { settings, .. } => settings.as_ref(),
@@ -419,7 +418,7 @@ impl Work for Team<'_, '_, '_> {
         })
     }
 
-    /// Q472 is open: what happens if the orchestrator stops without `end_run`.
+    /// An orchestrator that stops without `end_run` hears it once (Q472).
     fn not_done(&self, place: Place) -> Option<&str> {
         let is_orchestrator = self.swarm.kind(place) == Some(Kind::Outside);
         is_orchestrator.then(optimization::not_ended)

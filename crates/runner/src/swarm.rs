@@ -175,9 +175,9 @@ pub enum Left<T> {
 pub enum Stop {
     /// The run can continue with a larger budget.
     BudgetUsed,
-    /// A round did not start, because too little of the budget is left for it. Whether the
-    /// budget can be raised then is open (Q407). Until it is decided, it cannot, because
-    /// [`RunnerEvent::BudgetStopped`] is not in the log.
+    /// A round did not start, because too little of the budget is left for it. The
+    /// budget cannot be raised then, although it should (Q407), because
+    /// [`RunnerEvent::BudgetStopped`] is not in the log. How is open (Q497).
     TooLittleLeft(String),
     Interrupted,
     /// It would hit every agent, so no agent can go on. The run can be continued.
@@ -466,8 +466,8 @@ impl<'a, R: Record> Swarm<'a, R> {
         Ok(Some(agent))
     }
 
-    /// The text for a new agent, if the ones before it have used so much of the limit and none
-    /// has got it yet. The log has it afterwards.
+    /// The text for a new agent, if the ones before it have used so much of the limit. It gets
+    /// the text also if one of them has heard it (Q411). The log has it only once.
     fn tell_before_limit<'w>(
         &self,
         work: &'w impl Work,
@@ -482,8 +482,8 @@ impl<'a, R: Record> Swarm<'a, R> {
             Told::No if self.spent(place) >= message.share * limit => {
                 self.record_limit_near(place, message)?;
             }
-            Told::Next => {}
-            Told::No | Told::Yes => return Ok(None),
+            Told::Next | Told::Yes => {}
+            Told::No => return Ok(None),
         }
         Ok(Some(message.text))
     }
