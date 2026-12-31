@@ -16,7 +16,7 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 
 use super::{
     ADD, Action, Compiler, Constants, Cost, Followed, Free, MAX_REWRITES, Match, Operation,
-    Outcome, Register, Selector, State, Tree, equal, is_same_register, is_same_tree,
+    Outcome, Prepared, Register, Selector, State, Tree, equal, is_same_register, is_same_tree,
 };
 use crate::{
     cost::WayCost,
@@ -31,6 +31,9 @@ pub(super) struct Search {
     open: Vec<Open>,
     /// Values that something else uses too. Each is this very node, not an equal one.
     shared: Vec<Rc<Tree>>,
+    /// All rules, by [`Prepared::least`]. The order changes no result, but with a good way
+    /// early, more rules can be skipped.
+    cheap_first: Rc<[usize]>,
     looked: Looked,
     remembered: HashMap<Question, Remembered>,
 }
@@ -126,6 +129,13 @@ impl Way {
     }
 }
 
+impl Prepared<'_> {
+    /// [`Way::order`] of a way that starts with this rule, if its values cost nothing.
+    fn least(&self) -> (WayCost, usize) {
+        (self.cost.with(Cost::default()), self.position)
+    }
+}
+
 impl Compiler<'_> {
     /// What the cheapest instructions for an expression cost, by cases of its unknown
     /// constants. Together, the cases have exactly the constants of `path`, each one once.
@@ -147,7 +157,10 @@ impl Compiler<'_> {
         };
         let mut selector = self.selector(is_used, tree, &free);
         let shared = shared.iter().filter(|part| !Rc::ptr_eq(part, tree));
+        let mut cheap_first: Vec<_> = (0..self.rules.len()).collect();
+        cheap_first.sort_by_key(|index| self.rules[*index].least());
         selector.search = Some(Search {
+            cheap_first: cheap_first.into(),
             shared: shared.cloned().collect(),
             ..Search::default()
         });
@@ -505,7 +518,9 @@ impl Selector<'_> {
         let open = self.open(root, result, &before);
         self.search().open.push(open);
         let mut cases: Vec<(Path, Option<Way>)> = vec![(before.path.clone(), None)];
-        for (index, prepared) in compiler.rules.iter().enumerate() {
+        let cheap_first = self.search().cheap_first.clone();
+        for &index in &*cheap_first {
+            let prepared = &compiler.rules[index];
             if !self.can_write(index, root, result)? {
                 continue;
             }
@@ -518,8 +533,10 @@ impl Selector<'_> {
                 let mut next = vec![];
                 for (path, best) in cases {
                     // The values can only add to the cost of the rule.
-                    let least = (prepared.cost.with(Cost::default()), prepared.position);
-                    if best.as_ref().is_some_and(|best| best.order() <= least) {
+                    if best
+                        .as_ref()
+                        .is_some_and(|best| best.order() <= prepared.least())
+                    {
                         next.push((path, best));
                         continue;
                     }
