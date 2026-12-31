@@ -46,7 +46,7 @@ pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
 use progress::{Began, Progress};
-pub use swarm::{Left, NotAdded, Record, Round, Stop, Swarm, Work};
+pub use swarm::{Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
 use tokens::Weights;
 
 /// [`Settings::new`] has the values that are decided.

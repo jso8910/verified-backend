@@ -2,10 +2,13 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use harness::Run;
-use runner::{Interrupts, Left, NotAdded, Place, Round, Stop, Swarm, Work, with_agents};
+use runner::{Interrupts, Left, Limits, NotAdded, Place, Round, Stop, Swarm, Work, with_agents};
 use server::{Prompt, serve};
 
 use super::*;
+
+mod at_once;
+pub use at_once::{KILLED, TWICE, three_that_wait};
 
 /// The highest limit of a place.
 const MOST: f64 = 1000.0;
@@ -63,6 +66,17 @@ fn work_in_round(
     most: f64,
     add: impl FnOnce(&Places) -> Result<(), Stop>,
 ) -> Result<(), Stop> {
+    let limits = Limits {
+        inside: most,
+        outside: most,
+    };
+    work_with(test, |swarm| {
+        Round::new(swarm, &Client(swarm), number, limits)?.work(add)
+    })
+}
+
+/// Starts or continues the run.
+fn work_with<T>(test: &Test, act: impl FnOnce(&Swarm<Run>) -> T) -> T {
     let model = model("toymin");
     let settings = test.harness.clone();
     let run = match test.log().is_empty() {
@@ -86,7 +100,7 @@ fn work_in_round(
             test.settings.budget,
             &interrupts,
             &folder,
-            |swarm| Round::new(swarm, &Client(swarm), number, most)?.work(add),
+            act,
         )
     });
     result.unwrap().unwrap()
@@ -473,6 +487,120 @@ fn ctrl_c_wakes_everybody_who_waits_for_work() {
     interrupt(&runner);
     assert_eq!(status_of_stopped(&mut runner).code(), Some(7));
     // More can come when the run continues.
+    assert_eq!(work(&test, |round| add_all(round, &[MOST; 2])), Ok(()));
+    assert_eq!(test.agents(), [FIRST, SECOND]);
+}
+
+/// An area and the orchestrator have different limits.
+#[test]
+fn each_kind_of_place_has_its_own_highest_limit() {
+    let test = test("places_kinds", 1);
+    let limits = Limits {
+        inside: 400.0,
+        outside: 800.0,
+    };
+    let result = work_with(&test, |swarm| {
+        Round::new(swarm, &Client(swarm), 0, limits)?.work(|round| {
+            for (limit, is_outside, most) in [(401.0, false, 400.0), (801.0, true, 800.0)] {
+                let refused = round.add(limit, "much", is_outside);
+                assert_eq!(refused, Err(NotAdded::LimitTooLarge { most }));
+            }
+            assert_eq!(round.add(800.0, "orchestrator", true), Ok((0, 0)));
+            assert_eq!(round.add(400.0, "area", false), Ok((0, 1)));
+            Ok(())
+        })
+    });
+    assert_eq!(result, Ok(()));
+    for (inside, outside) in [(0.0, 1.0), (1.0, f64::NAN)] {
+        let wrong = Limits { inside, outside };
+        let result = work_with(&test, |swarm| {
+            Round::new(swarm, &Client(swarm), 1, wrong).err()
+        });
+        assert!(matches!(result, Some(Stop::Everyone(_))), "{result:?}");
+    }
+}
+
+#[test]
+fn places_without_an_agent_can_be_dropped() {
+    let test = test("places_dropped", 1);
+    // It crashes after the others are dropped, and its place still gets a new agent.
+    let crash = working(100, 10).replace("hang\n", "wait_for dropped\nexit 3\n");
+    test.step(FIRST, 0, &crash);
+    let result = work(&test, |round| {
+        add_all(round, &[MOST; 3])?;
+        round.wait_until(|| has_started(&test, FIRST))?;
+        round.drop_waiting("nobody needs it")?;
+        assert_eq!(
+            [0, 1, 2].map(|n| round.has_ended((0, n))),
+            [false, true, true]
+        );
+        fs::write(test.steps().join("dropped"), "").unwrap();
+        Ok(())
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(test.ends(), ["nobody needs it", "nobody needs it", DONE]);
+    assert_eq!(test.agents(), [FIRST, "round1-group1-agent2"]);
+    // They are gone, also when the run continues.
+    assert_eq!(work(&test, |_| panic!("the round is closed")), Ok(()));
+    assert_eq!(test.agents().len(), 2);
+}
+
+/// A worker has taken this place already, but waits for the rate limit.
+#[test]
+fn a_place_can_be_dropped_while_its_worker_waits() {
+    let test = test("places_dropped_paused", 2);
+    test.step(FIRST, 0, &refused_for(2));
+    let is_paused = |event: &RunnerEvent| matches!(event, RunnerEvent::Paused { .. });
+    let result = work(&test, |round| {
+        add(round, MOST, "first")?;
+        round.wait_until(|| test.place(is_paused).is_some())?;
+        add(round, MOST, "second")?;
+        thread::sleep(Duration::from_millis(300));
+        round.drop_waiting("nobody needs it")
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(test.agents(), [FIRST]);
+    assert_eq!(test.ends(), ["nobody needs it", DONE]);
+}
+
+#[test]
+fn a_round_waits_for_all_places_of_the_one_before() {
+    let mut test = test("places_closed_and_open", 1);
+    test.settings.budget = 150.0;
+    test.step(
+        FIRST,
+        0,
+        &["wait_for closed\n", &*working(100, 10)].concat(),
+    );
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let is_closed = |event: &RunnerEvent| matches!(event, RunnerEvent::RoundClosed { .. });
+            wait_until(|| test.place(is_closed).is_some());
+            fs::write(test.steps().join("closed"), "").unwrap();
+        });
+        let stopped = work(&test, |round| add_all(round, &[MOST; 2]));
+        assert_eq!(stopped, Err(Stop::BudgetUsed));
+    });
+    test.settings.budget = 1e9;
+    let early = work_in_round(&test, 1, MOST, |_| panic!("the round begins"));
+    assert!(matches!(early, Err(Stop::Everyone(_))), "{early:?}");
+    assert_eq!(work(&test, |_| panic!("it is closed")), Ok(()));
+    assert_eq!(work_in_round(&test, 1, MOST, |_| Ok(())), Ok(()));
+}
+
+/// Whoever adds places forgets the stop. More can still come when the run continues.
+#[test]
+fn a_stopped_round_is_not_closed() {
+    let mut test = test("places_forgotten_stop", 1);
+    test.settings.budget = 150.0;
+    test.step(FIRST, 0, &working(100, 10));
+    let stopped = work(&test, |round| {
+        add_all(round, &[MOST])?;
+        assert_eq!(round.wait_until(|| false), Err(Stop::BudgetUsed));
+        Ok(())
+    });
+    assert_eq!(stopped, Err(Stop::BudgetUsed));
+    test.settings.budget = 1e9;
     assert_eq!(work(&test, |round| add_all(round, &[MOST; 2])), Ok(()));
     assert_eq!(test.agents(), [FIRST, SECOND]);
 }

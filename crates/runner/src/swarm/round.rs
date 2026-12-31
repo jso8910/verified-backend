@@ -13,14 +13,23 @@ pub struct Round<'s, 'a, R: Record, W: Work> {
     swarm: &'s Swarm<'a, R>,
     work: &'s W,
     number: usize,
-    /// The highest limit of a place, in weighted tokens.
-    most: f64,
+    most: Limits,
+}
+
+/// The highest limit of each kind of place, in weighted tokens. These are settings of the run,
+/// so whoever uses this writes them into the log. They have no default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// For places that count in [`crate::Settings::agents`].
+    pub inside: f64,
+    /// For the place beside them.
+    pub outside: f64,
 }
 
 /// Why there is no new place. Nothing is in the log then.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotAdded {
-    /// It is never reduced silently.
+    /// `most` is the highest one of this kind. The limit is never reduced silently.
     LimitTooLarge {
         most: f64,
     },
@@ -40,7 +49,7 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         swarm: &'s Swarm<'a, R>,
         work: &'s W,
         number: usize,
-        most: f64,
+        most: Limits,
     ) -> Result<Self, Stop> {
         // The log says why, if it cannot begin.
         swarm.end(Self::begin(swarm, number, most))?;
@@ -52,14 +61,16 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         })
     }
 
-    fn begin(swarm: &Swarm<'a, R>, number: usize, most: f64) -> Result<(), Stop> {
+    fn begin(swarm: &Swarm<'a, R>, number: usize, most: Limits) -> Result<(), Stop> {
         swarm.check()?;
         let refused = |why: String| Err(Stop::Everyone(why));
         if swarm.settings.agents == 0 {
             return refused("no agent may work, so the round would never end".into());
         }
-        if !(most.is_finite() && most > 0.0) {
-            return refused(format!("{most} is no limit for a place"));
+        for most in [most.inside, most.outside] {
+            if !(most.is_finite() && most > 0.0) {
+                return refused(format!("{most} is no limit for a place"));
+            }
         }
         let mut state = swarm.state();
         let progress = &state.progress;
@@ -122,8 +133,12 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         if limit.is_nan() || limit <= 0.0 {
             return Err(NotAdded::NoLimit);
         }
-        if limit > self.most {
-            return Err(NotAdded::LimitTooLarge { most: self.most });
+        let most = match is_outside {
+            true => self.most.outside,
+            false => self.most.inside,
+        };
+        if limit > most {
+            return Err(NotAdded::LimitTooLarge { most });
         }
         self.swarm.check().map_err(NotAdded::Stopped)?;
         let mut state = self.swarm.state();
@@ -166,6 +181,28 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         added
             .map(|(place, added)| (place, added.text.clone()))
             .collect()
+    }
+
+    /// Ends all places that have had no agent, for this reason. Those with an agent go on, and
+    /// more places can still come. If the runner is killed in between, some can be left.
+    pub fn drop_waiting(&self, reason: &str) -> Result<(), Stop> {
+        let mut state = self.swarm.state();
+        let open = state
+            .progress
+            .open_added(self.number)
+            .map(|(place, _)| place);
+        let waiting = open.filter(|place| state.progress.group(*place).agents == 0);
+        for (round, group) in waiting.collect::<Vec<_>>() {
+            let ended = RunnerEvent::GroupEnded {
+                round,
+                group,
+                reason: reason.into(),
+            };
+            self.swarm.record_in(&mut state, ended)?;
+        }
+        drop(state);
+        self.swarm.changed.notify_all();
+        Ok(())
     }
 
     /// Whether no agent works on this place any more.

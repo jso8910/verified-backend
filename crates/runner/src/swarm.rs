@@ -28,7 +28,7 @@ use crate::{
 mod entries;
 mod round;
 
-pub use round::{NotAdded, Round};
+pub use round::{Limits, NotAdded, Round};
 
 /// How often a waiting thread looks whether something else changed.
 pub const TICK: Duration = Duration::from_millis(50);
@@ -38,6 +38,10 @@ pub const TICK: Duration = Duration::from_millis(50);
 const LOG_ESTIMATES: Duration = Duration::from_secs(1);
 
 /// What the agents need of a run.
+///
+/// The swarm calls `record_runner` and `wrong_program` while it holds its own lock. So nobody
+/// may call a function of [`Swarm`] or [`Round`] while holding a lock that these two need:
+/// both would wait for ever.
 pub trait Record: Sync {
     /// The event is in the log afterwards.
     fn record_runner(&self, event: RunnerEvent) -> Result<u64, String>;
@@ -249,6 +253,10 @@ impl<'a, R: Record> Swarm<'a, R> {
         let mut purpose = Purpose::Work;
         let reason = loop {
             self.wait_for_pause(place)?;
+            if self.state().progress.group(place).is_ended {
+                // It was dropped before it had an agent.
+                return Ok(());
+            }
             let left = match work.left(place)? {
                 Left::Something(left) => left,
                 Left::Nothing(reason) => break reason,
@@ -264,7 +272,10 @@ impl<'a, R: Record> Swarm<'a, R> {
                 Some(agent) => agent,
                 None => {
                     purpose = Purpose::Work;
-                    self.start_agent(work, place, &left, &group)?
+                    match self.start_agent(work, place, &left, &group)? {
+                        Some(agent) => agent,
+                        None => return Ok(()),
+                    }
                 }
             };
             let replaced = |note: Option<String>| {
@@ -294,26 +305,32 @@ impl<'a, R: Record> Swarm<'a, R> {
         })
     }
 
+    /// Nothing if somebody dropped the place in the meantime.
     fn start_agent<W: Work>(
         &self,
         work: &W,
         place: Place,
         left: &W::Left,
         before: &Group,
-    ) -> Result<String, Stop> {
+    ) -> Result<Option<String>, Stop> {
         let (round, group) = place;
         let number = before.agents + 1;
         let agent = format!("round{}-group{}-agent{number}", round + 1, group + 1);
         let prompt = work.assign(&agent, place, left, before.note.as_deref())?;
-        self.record(RunnerEvent::Agent {
+        let event = RunnerEvent::Agent {
             agent: agent.clone(),
             round,
             group,
             system: prompt.system,
             first_message: prompt.first_message,
             tools: prompt.tools,
-        })?;
-        Ok(agent)
+        };
+        let mut state = self.state();
+        if state.progress.group(place).is_ended {
+            return Ok(None);
+        }
+        self.record_in(&mut state, event)?;
+        Ok(Some(agent))
     }
 
     /// Runs one process of an agent, until it ends or has to stop.
