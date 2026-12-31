@@ -371,7 +371,8 @@ fn prove_with(
         let failed = |error| format!("{}: {error}", rule.name);
         let answer = Answer::in_one_way(&decision).map_err(failed)?;
         let ways = Answer::check_ways(&decision).map_err(failed);
-        let current = known.filter(|_| is_current);
+        // Otherwise, a rule of a run that ended for good could be used again.
+        let current = known.filter(|known| is_current || known.stays_contradicted());
         let stored = current.map(|known| known.answer);
         let contradicts = stored.filter(|stored| stored.contradicts(answer));
         let is_contradiction = contradicts.is_some() || contradiction_in(&decision).is_some();
@@ -562,6 +563,48 @@ select last
         decision.stack_pointer = Some(Ok((Said::Proved, times(Method::WholeNumbers))));
         Ok(decision)
     };
+
+    /// Q356. A new version of the prover forgets it only for a rule that is from no run.
+    #[test]
+    fn a_contradiction_stays_in_the_files_of_a_run() {
+        let (machine, abi) = (toymixed::machine(), toymixed::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let proved = proved_file();
+        for origin in [
+            Origin::Search("run-1".into()),
+            Origin::Llm("run-1".into()),
+            Origin::HandWritten,
+        ] {
+            let of_run = origin != Origin::HandWritten;
+            for (rule, stored) in [("sum", Answer::Wrong), ("may", NOT_SP)] {
+                let mut honest = proved.clone();
+                for entry in &mut honest.entries {
+                    entry.origin = origin.clone();
+                }
+                let old = contradicted(&honest, rule, stored);
+                let mut new = repeat(&old, true, &[]).result.unwrap();
+                assert_ne!(new.versions, old.versions);
+                let versions = std::mem::replace(&mut new.versions, old.versions.clone());
+                assert_eq!(new, if of_run { old } else { honest.clone() }, "{rule}");
+                // It stays each time, and `vb generate` then refuses a wrong rule.
+                new.versions = versions.clone();
+                assert_eq!(repeat(&new, true, &[]).result.unwrap().entries, new.entries);
+                let mut set = RuleSet::parse(&model, RULES).unwrap();
+                let allowed = Allowed {
+                    hand_written: true,
+                    ..Allowed::default()
+                };
+                let result = new.allow(&model, &versions, &mut set, allowed);
+                assert_eq!(result.is_err(), of_run && rule == "sum", "{result:?}");
+            }
+            // An answer without a contradiction is only from the old version.
+            let mut wrong = with(&proved, "sum", Answer::Wrong);
+            wrong.entries[0].origin = origin.clone();
+            let new = repeat(&wrong, true, &[]).result.unwrap();
+            assert_eq!(new.entries[0].answer, proved.entries[0].answer);
+            assert!(!new.entries[0].contradicted);
+        }
+    }
 
     #[test]
     fn a_contradiction_is_saved_at_once() {

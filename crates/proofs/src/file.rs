@@ -28,10 +28,20 @@ pub struct Entry {
     pub hash: String,
     pub answer: Answer,
     /// Two answers about the rule contradict each other, now or earlier. It stays until the
-    /// rule or something in the first line changes, and `vb prove` fails until then. The
+    /// rule or something in the first line changes, and `vb prove` fails until then. For a rule
+    /// of a run, it stays until the rule changes, see [`Entry::stays_contradicted`]. The
     /// answer is then the one that refuses more, see [`Answer::can_be_contradicted`].
     pub contradicted: bool,
     pub origin: Origin,
+}
+
+impl Entry {
+    /// Whether the contradiction stays although something in the first line has changed (Q356).
+    /// The run has ended for good, so no new answer may make its rule usable again. The stored
+    /// answer stays for the same reason.
+    pub(crate) fn stays_contradicted(&self) -> bool {
+        self.contradicted && self.origin.run().is_some()
+    }
 }
 
 /// The answer of the prover. Only the first one lets a rule be used.
