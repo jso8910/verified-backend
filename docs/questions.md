@@ -22,4 +22,15 @@ One thing holds for every option: the list of all programs is public, so whoever
 
 Until the answer, the coordinator and all agents do as in a, and look at no numbers of single benchmark programs at all.
 
-The next one is Q404.
+## Names of three tools: Q404
+
+**Q404: What are these tools of the optimization harness called?** **Waits:** the final prompts (C10), and the parts of C6 and C8 that build these tools, from the morning of 31 December. Until the answer, drafts use the recommended names, which are easy to replace. Q401 decided the orchestrator's tools, but three jobs that are decided have no tool with a name yet. The names reach the prompts, so this is no small detail that the coordinator may settle.
+
+1. **Showing the result of a submission,** and waiting for it up to two minutes ([Q395](decisions.md#details-of-the-optimization-harness)).
+2. **Showing the lists of all areas,** and whether a pattern is in the agent's own area, in another one or in none.
+3. **What the orchestrator and the writer of the final report read** besides notes and rules: submissions with their results, reports of agents, and the share of the budget that is used.
+
+- **(a, recommended)** For 1, `work_list` with the number of a submission: it already shows the agent's area and results. For 2, a new tool `list_areas`, with an optional pattern. For 3, one new tool `overview`. This adds only two tools, and each description stays short.
+- **(b)** For 1, a new tool `show_submission`. For 2, a part of `work_list`. For 3, one tool for each kind. Each tool then does only one thing, but every agent pays for more descriptions in each call.
+
+The next one is Q405.
