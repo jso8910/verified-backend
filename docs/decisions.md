@@ -1526,13 +1526,13 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
 - **Each name is written only once in a rule,** also `$dst` (30 December 2026, Q347, passed on by vb-advisor). The prompt says so, because four of six refusals in [the small runs](harnesses.md#the-three-small-runs) had this reason.
 - **The limit in dollars that Claude Code gets stays as it is** (30 December 2026, Q349, passed on by vb-advisor). Its text changed after stage 4 (Q415.1).
-- **Seven changes after the runs on three real ISAs** (Q415, 31 December 2026, passed on by vb-advisor). Each of these texts misled an agent or cost calls. The designer approved the exact wording of 2 to 7 on 31 December, passed on by vb-advisor. Built, except number 6. It is built after the choice by cost, which changes this warning too.
+- **Seven changes after the runs on three real ISAs** (Q415, 31 December 2026, passed on by vb-advisor). Each of these texts misled an agent or cost calls. The designer approved the exact wording of 2 to 7 on 31 December, passed on by vb-advisor. Built.
   1. The new text about the limit in dollars: "Claude Code may tell you a limit in dollars, such as $0.50. It is a safety net for the whole run, and one agent uses only a small part of it. So it is never a reason to skip a step, to give up an entry, or to accept a rule that could be better."
   2. If a constant such as `#32` or `0` in a replacement is refused with "the pattern has no constant", the answer also says how to write a plain number.
   3. The rules of the search get a mark in their names, so that they never collide with an agent's.
   4. Two sentences about the tool's own code in the description of rules are left out of the prompts: the one about `Rule::text`, and the link about numbers inside names.
   5. `find_instructions` understands the names of operations in rules, such as `mulhs` or `shl`.
-  6. The warning "it is never used" names the rule that always comes first.
+  6. The warning "it is never used" names the rule that is always better, or the rules if only several together are.
   7. Instead of "from -0x8000 to 0x7fff, but not all of them", the text says which numbers an operand allows.
 - **The questions are repeated after changes to the prompt,** and `vb prove` checks the rules in the answers. Three Haiku 5.5 are enough after smaller changes. Opus joins only after large ones, because it is almost the whole cost: 0.17 of 0.19 dollars.
 - **The prompt stays complete, and there is no tool for looking up documentation.** After the first small test, not before, it is decided whether the entries for stack frames and for addresses need a short example beside them, from another ISA.
