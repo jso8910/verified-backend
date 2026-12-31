@@ -9,9 +9,9 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
-use crate::{rule_files::RuleSource, unseen::Scope, with_model_within};
+use crate::{rule_files::RuleSource, unseen::Scope};
 
-/// Writes the targets of ISAs.
+/// Writes the targets of ISAs. Those of an unseen ISA must be in the folder for it.
 pub fn generate(
     scope: &Scope<'_>,
     directory: &str,
@@ -19,8 +19,9 @@ pub fn generate(
     isas: &[&str],
     question_limit: Duration,
 ) -> Result<()> {
+    scope.prepare_folder(Path::new(directory))?;
     for isa in isas {
-        with_model_within(isa, question_limit, |model, machine_number| {
+        scope.with_model(isa, question_limit, |model, machine_number| {
             let rules = rules.as_ref();
             let rules = rules.map(|source| read_rules(scope, model, source, isa));
             let rules = rules.transpose()?;
@@ -29,7 +30,10 @@ pub fn generate(
                 None => (None, ""),
             };
             let files = emit::emit(model, machine_number, rules, note);
-            let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
+            let mut files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
+            for (path, text) in &mut files {
+                scope.add_warning(path, text)?;
+            }
             let directory = Path::new(directory).join(&model.names.id);
             emit::write(&directory, &files)
                 .with_context(|| format!("cannot write {}", directory.display()))

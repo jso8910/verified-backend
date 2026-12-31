@@ -25,7 +25,19 @@ usage() {
 [[ $# -gt 0 && $1 != -* ]] || usage
 # This build does not wait for a turn, but each of its processes has the same
 # memory limit as in heavy.sh.
-(ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli)
+code=0
+errors=$(ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli 2>&1) || code=$?
+# The compiler quotes the code that it complains about. If that is from a folder for an
+# unseen ISA, say nothing else.
+if [[ $errors == *unseen-isa* ]]; then
+    ((code == 0)) || {
+        echo "not passed"
+        exit 1
+    }
+elif [[ $errors ]]; then
+    printf '%s\n' "$errors" >&2
+fi
+((code == 0)) || exit "$code"
 vb=${CARGO_TARGET_DIR:-target}/debug/vb
 # For an unseen ISA, vb prints only "not passed".
 "$vb" public-target "$@"

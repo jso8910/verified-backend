@@ -47,29 +47,39 @@ before the command runs.
   if its name contains the name of an unseen ISA. A copy without the warning and
   with another name is not found.
 
-Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
-can open a marked target. New commands start in the public dispatcher.
-`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
-`generate` refuses a request that includes a marked target before it writes
-any files. The public end-to-end script builds `vb` and then refuses marked
-targets before it compares models, builds LLVM, or runs tests. Errors of this
-build and mistyped names of public ISAs stay visible. **Known gap:** once an unseen
-specification has a crate of its own, a compiler error could quote it here. That
-must be hidden before such a crate exists. Direct machine-code tests
-also refuse marked targets before constructing a model.
+Only `model`, `check-rules`, `work-list`, `prove`, `find-operations`, and
+`generate` without rules can open a marked target. All but `generate` write no
+files: a test runs the two that search for instructions in an empty folder, which
+stays empty. New commands start in the public dispatcher. `prompt`, `mcp`, `run`,
+and `generate --rules` refuse a marked target before they write any file, so no
+agent gets anything about it. Where the rules, proofs and logs of a run about an
+unseen ISA go is an open question.
 
-Generating and running a marked target is not built. Its files will go to
-`target/unseen-isa`, as [decided](decisions.md#the-warning).
+`generate` writes a marked target only into `target/unseen-isa`,
+[as decided](decisions.md#the-warning), and never through a link that leads out of
+it. `README.md` at its top has the warning, and so does the first line of each
+generated file. A kind of file whose comments `add_warning` does not know is an
+error. If the command also names public ISAs, their files get the warning too.
+
+The public end-to-end script builds `vb` and then refuses marked targets before it
+compares models, builds LLVM, or runs tests. Errors of this build and mistyped names
+of public ISAs stay visible. If the build's output names a folder `unseen-isa`, the
+script leaves it out, and prints only `not passed` if the build failed. **Known gap:**
+once an unseen specification has a crate of its own, a compiler error can still quote
+it when somebody calls `cargo` directly. Direct machine-code tests also refuse marked
+targets before constructing a model.
+
+Building LLVM with a marked target and running its programs is not built.
 
 Keep private material in `unseen-isa/` directories. Start every file with the
-warning, using a comment prefix where the file format requires one. The header
-check reads the first line and reports only filenames for missing warnings. The
-names that a warning may have are in `WARNING_NAMES`, so files can come before the
-specification. It
-checks the fixture directory, and every file that Git has in `docs/unseen-isa`. A
-missing file is a failure. Only if a sparse checkout leaves out the whole folder, as
-on the server, the test prints that these files are not checked. Leaving out some of
-them is a failure.
+warning, using a comment prefix where the file format requires one. The names that
+a warning may have are in `WARNING_NAMES`, so files can come before the
+specification. The header check reads only the first line of each file, in every
+folder `unseen-isa` that has files in Git, and also of files there that Git does not
+know yet. A missing file is a failure. **It only prints how many files are wrong,**
+never a name or a line. Only if a sparse checkout leaves out a whole folder, as on the
+server, the test prints how many files are not checked. Leaving out some files of a
+folder is a failure.
 
 `.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
 marks their files as binary, so Git prints no content, but still the names of files
@@ -256,8 +266,9 @@ The tests of the tests are:
 
 - `cargo test -p cli --test unseen` checks the fixed output and exit status, the
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
-  links and copies of protected files, and the public end-to-end script's early
-  refusal with a stub instead of a build. With `git check-attr`, it checks that
+  links and copies of protected files, generated files and their warnings, the
+  search in an empty folder, and the public end-to-end script's early refusal and
+  hidden errors with a stub instead of a build. With `git check-attr`, it checks that
   every file below a folder `unseen-isa` has the attribute `binary`. The test
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are

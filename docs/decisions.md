@@ -860,7 +860,7 @@ It comes before the content, never beside or after it:
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
 - **Git treats these files as binary files** (Q195, 30 December 2026). The line `**/unseen-isa/** binary` is in `.gitattributes` of both repositories, so `git grep`, `git diff`, `git show` and `git log -p` do not print their content. The rule for searches stays, because names of files and matches are still visible. The author and the reviewer use `--text`.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
-- **Folders of their own** (not built). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
+- **Folders of their own** ([built](testing.md#unseen-isas) here, but `isa-spec` has no `.ignore` file and no such test yet). Normal searches and test runs leave them out, and a test checks that every file there starts with the warning.
 - **No details** in titles and descriptions of pull requests, commit messages, [the progress log](progress.md) and messages between agents. They link to the file with the warning.
 
 The parts for the tool and the folders are built before anybody writes the specification.

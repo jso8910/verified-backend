@@ -25,7 +25,7 @@ use fixture::{ADD, NAME, REGISTER, TARGETS};
 
 const DETAILS: &str = "--show-unseen-details";
 const WORKER: &str = "VB_UNSEEN_WORKER";
-/// Makes the stub of cargo fail.
+/// Makes the stub of cargo fail with this error.
 const BROKEN_BUILD: &str = "VB_UNSEEN_BROKEN_BUILD";
 const FILES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/unseen-isa");
 const CORRECT: &str = concat!(
@@ -44,8 +44,8 @@ fn main() -> ExitCode {
     let called_as = Path::new(&called_as).file_name().unwrap_or_default();
     // The end-to-end script starts these two through links to this program.
     if called_as == "cargo" {
-        if std::env::var_os(BROKEN_BUILD).is_some() {
-            eprintln!("error: the build is broken");
+        if let Some(error) = std::env::var_os(BROKEN_BUILD) {
+            eprintln!("{}", error.to_string_lossy());
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
@@ -66,6 +66,7 @@ fn main() -> ExitCode {
             crashes();
             core_dumps_and_signals();
             generated_files();
+            searches();
             commands_without_protected_output();
             e2e();
             tracked_files();
@@ -146,6 +147,7 @@ fn contains_no_details(bytes: &[u8], check: &str) {
         "unseenreg",
         "unseen_wrong_rule",
         FILES,
+        "unseen-isa",
         "wrong.rules",
         "malformed.rules",
     ] {
@@ -773,14 +775,118 @@ fn generated_files() {
         status(run(&args), false, "generation");
     }
     assert!(!directory.exists(), "generation wrote files");
-    fs::remove_dir(&scratch).unwrap();
+
+    // The only folder where such files may be. A link must not lead out of it.
+    let folder = scratch.join("target/unseen-isa");
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    for name in ["../out", "a/../../out"] {
+        status(run(&["generate", &path(name), NAME]), false, "a way out");
+    }
+    fs::create_dir_all(&folder).unwrap();
+    symlink(&scratch, folder.join("link")).unwrap();
+    let link = ["generate", &path("link/out"), NAME];
+    status(run(&link), false, "a link out of the folder");
+    fs::remove_file(folder.join("link")).unwrap();
+    // Without `target` before it, Git does not ignore the folder.
+    let elsewhere = scratch.join("unseen-isa/out");
+    let elsewhere = ["generate", elsewhere.to_str().unwrap(), NAME];
+    status(run(&elsewhere), false, "another folder");
+    assert!(files_in(&scratch).is_empty(), "a refusal wrote files");
+
+    status(run(&["generate", &path("quiet"), NAME]), true, "generation");
+    detail(&["generate", &path("details"), "toymin", NAME], true, &[]);
+    let names = [TARGETS[0].warning_name];
+    let bad = unseen::files_without_warning(&folder, &names).len();
+    assert!(bad == 0, "{bad} generated files have no warning");
+    let written = files_in(&scratch);
+    let is_inside = written.iter().all(|file| file.starts_with(&folder));
+    assert!(is_inside, "generated files in another folder");
+    assert!(folder.join("README.md").is_file(), "the file at the top");
+    // Three targets, so this has not checked empty folders.
+    assert!(written.len() > 30, "only {} files", written.len());
+    let public = ["generate", &path("quiet"), "toymin"];
+    status(run(&public), false, "a public ISA in the protected folder");
+    assert!(files_in(&scratch) == written, "a public ISA changed files");
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
-/// The commands for agents and the search refuse a marked target, also with details:
-/// they print no facts, start no program and write no files.
+/// All files and links below a folder, sorted.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let mut files = vec![];
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        match entry.file_type().unwrap().is_dir() {
+            true => files.extend(files_in(&entry.path())),
+            false => files.push(entry.path()),
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Runs a command in a folder that is also its home, its folder for temporary files and
+/// the one for the logs of runs. So every file that it writes shows up there.
+fn run_in(folder: &Path, arguments: &[&str]) -> Output {
+    let mut command = test_command(arguments);
+    command.current_dir(folder);
+    for name in ["HOME", "TMPDIR", "VB_RUNS"] {
+        command.env(name, folder);
+    }
+    for name in ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+        command.env_remove(name);
+    }
+    command.stdin(Stdio::null()).output().unwrap()
+}
+
+/// The search for single instructions prints only the status, and stores nothing.
+fn searches() {
+    let scratch = scratch("search");
+    let search = ["find-operations", NAME, "--seconds", "60"];
+    let list = ["work-list", NAME, CORRECT, "--seconds", "60", "--json"];
+    // The list names the operations without a rule.
+    for (arguments, expected) in [
+        (&search[..2], ADD),
+        (&search, ADD),
+        (&list[..5], "mulhu"),
+        (&list, "mulhu"),
+    ] {
+        let check = arguments[0];
+        status(run_in(&scratch, arguments), true, check);
+        let output = run_in(&scratch, &[&[DETAILS], arguments].concat());
+        let warning = unseen::warning(TARGETS[0].warning_name);
+        assert!(
+            output.status.success()
+                && output.stdout.starts_with(warning.as_bytes())
+                && contains(&output.stdout, expected),
+            "{check}: the details"
+        );
+        let entries = fs::read_dir(&scratch).unwrap().count();
+        assert!(entries == 0, "{check}: it wrote files");
+    }
+    for (arguments, check) in [
+        (
+            &["find-operations", NAME, "--seconds", "bad"][..],
+            "a bad limit",
+        ),
+        (&["find-operations", NAME, "--unknown"], "a bad option"),
+        (
+            &["work-list", NAME, MALFORMED, "--seconds", "60"],
+            "bad rules for the search",
+        ),
+        (
+            &["work-list", "toymin", MALFORMED, "--seconds", "60"],
+            "protected rules with a public ISA",
+        ),
+    ] {
+        status(run_in(&scratch, arguments), false, check);
+    }
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// These commands refuse a marked target before they write any file, also with details:
+/// they print no facts and start no program.
 fn commands_without_protected_output() {
     let scratch = scratch("agents");
-    let logs = scratch.join("logs");
     let (program, started) = (scratch.join("claude"), scratch.join("started"));
     let text = format!("#!/bin/sh\ntouch '{}'\n", started.display());
     fs::write(&program, text).unwrap();
@@ -790,27 +896,23 @@ fn commands_without_protected_output() {
     let mut run = vec!["run", "selection", NAME, "unseen-test"];
     run.extend(["--claude", program.to_str().unwrap()]);
     run.extend(options.split_whitespace());
+    let continued = [&run[..], &["--continue"]].concat();
     let mcp = ["mcp", "selection", NAME, "unseen-test", "--seconds", "1"];
+    // This folder is allowed without rules.
+    let folder = scratch.join("target/unseen-isa/out");
+    let mut generate = vec!["generate", folder.to_str().unwrap(), "--rules", FILES];
+    generate.extend(["--allow-hand-written", "--allow-unproved", NAME]);
     let refusal = "this command has no protected output workflow";
     let warning = unseen::warning(TARGETS[0].warning_name);
-    let search = ["find-operations", NAME, "--seconds", "1"];
-    let list = ["work-list", NAME, CORRECT, "--seconds", "1", "--json"];
     for arguments in [
         &["prompt", NAME, "add"][..],
         &mcp,
         &run,
-        &search[..2],
-        &search,
-        &list[..5],
-        &list,
+        &continued,
+        &generate,
     ] {
-        let command = |options: &[&str]| {
-            let mut command = test_command(&[options, arguments].concat());
-            command.current_dir(&scratch).env("VB_RUNS", &logs);
-            command.stdin(Stdio::null()).output().unwrap()
-        };
-        status(command(&[]), false, arguments[0]);
-        let output = command(&[DETAILS]);
+        status(run_in(&scratch, arguments), false, arguments[0]);
+        let output = run_in(&scratch, &[&[DETAILS], arguments].concat());
         assert!(
             output.status.code() == Some(1)
                 && output.stdout.starts_with(warning.as_bytes())
@@ -822,8 +924,8 @@ fn commands_without_protected_output() {
         contains_no_details(&output.stdout, arguments[0]);
         contains_no_details(&output.stderr, arguments[0]);
         assert!(!started.exists(), "{}: a program started", arguments[0]);
-        let files = fs::read_dir(&scratch).unwrap().count();
-        assert!(files == 1, "{}: it wrote files", arguments[0]);
+        let entries = fs::read_dir(&scratch).unwrap().count();
+        assert!(entries == 1, "{}: it wrote files", arguments[0]);
     }
     fs::remove_dir_all(&scratch).unwrap();
 }
@@ -872,13 +974,23 @@ fn e2e() {
     // Mistakes that have nothing to do with an unseen ISA stay visible.
     let output = script(&["toymn", "model"]).output().unwrap();
     mistyped(output, "public script with a mistyped name");
-    let mut broken = script(&["toymin", "model"]);
-    let output = broken.env(BROKEN_BUILD, "1").output().unwrap();
+    let broken = |error: &str| {
+        let mut command = script(&["toymin", "model"]);
+        command.env(BROKEN_BUILD, error).output().unwrap()
+    };
+    let output = broken("error: the build is broken");
     assert!(
         !output.status.success()
             && output.stdout.is_empty()
             && output.stderr == b"error: the build is broken\n",
         "the script must show why a build fails"
+    );
+    // The compiler quotes the line with the mistake.
+    let error = format!("error: expected `;`\n --> x/unseen-isa/lib.rs:1:2\n1 | {ADD} {REGISTER}");
+    status(
+        broken(&error),
+        false,
+        "a mistake in an unseen specification",
     );
     fs::remove_dir_all(&directory).unwrap();
 }

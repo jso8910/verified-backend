@@ -3,7 +3,7 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, Metadata},
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::{self, Component, Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::OnceLock,
     time::Duration,
@@ -42,6 +42,9 @@ impl std::fmt::Display for Protected {
 }
 
 impl std::error::Error for Protected {}
+
+/// Searches leave out every folder with this name.
+const FOLDER: &str = "unseen-isa";
 
 pub struct Target {
     pub name: &'static str,
@@ -101,6 +104,58 @@ impl Scope<'_> {
         Ok(text)
     }
 
+    /// Call this before a command writes files into a folder. Those about an unseen ISA must
+    /// be in `target/unseen-isa`, which gets a file with the warning. Does nothing for a
+    /// public one: `run` has refused the folders that only an unseen ISA may use.
+    pub fn prepare_folder(&self, folder: &Path) -> Result<()> {
+        if self.is_public() {
+            return Ok(());
+        }
+        let folder = path::absolute(folder)?;
+        // The link `target` can lead to a folder with another name, but `unseen-isa` must
+        // stay in the path, because searches leave out this name.
+        let parts: Vec<_> = folder.components().collect();
+        let is_inside = parts
+            .windows(2)
+            .any(|pair| pair[0].as_os_str() == "target" && pair[1].as_os_str() == FOLDER);
+        // Create nothing before this: a link could lead out of the folder.
+        let existing = folder.ancestors().find(|path| path.exists());
+        let existing = existing.context("there is no such folder")?;
+        let rest = folder.strip_prefix(existing).expect("an ancestor");
+        let resolved = existing.canonicalize()?.join(rest);
+        let goes_up = parts.contains(&Component::ParentDir);
+        if !is_inside || goes_up || !is_in_protected_folder(&resolved) {
+            bail!("files about an unseen ISA must be in target/{FOLDER}");
+        }
+        let top = resolved.ancestors().filter(|path| path.ends_with(FOLDER));
+        let top = top.last().expect("the folder is in the path");
+        fs::create_dir_all(top)?;
+        let lines = self.warnings().map(|warning| format!("> {warning}\n"));
+        fs::write(top.join("README.md"), lines.collect::<String>())?;
+        Ok(())
+    }
+
+    /// Puts the warning before the text of a generated file about an unseen ISA. A kind of
+    /// file whose comments are not known here is an error, so none is without a warning.
+    pub fn add_warning(&self, path: &str, text: &mut String) -> Result<()> {
+        if self.is_public() {
+            return Ok(());
+        }
+        let comment = match Path::new(path).extension().and_then(OsStr::to_str) {
+            Some("cpp" | "h" | "inc" | "def" | "td") => "//",
+            Some("txt" | "cmake") => "#",
+            _ => bail!("{path}: no warning is possible in this kind of file"),
+        };
+        let lines = self.warnings().map(|line| format!("{comment} {line}\n"));
+        text.insert_str(0, &lines.collect::<String>());
+        Ok(())
+    }
+
+    fn warnings(&self) -> impl Iterator<Item = String> {
+        let targets = self.marked.iter();
+        targets.map(|target| warning(target.warning_name))
+    }
+
     pub fn require_public_arguments(&self) -> Result<()> {
         if !self.is_public() {
             bail!(Protected);
@@ -119,8 +174,7 @@ pub fn require_public(isa: &str) -> Result<()> {
 }
 
 fn is_in_protected_folder(path: &Path) -> bool {
-    path.components()
-        .any(|part| part.as_os_str() == "unseen-isa")
+    path.components().any(|part| part.as_os_str() == FOLDER)
 }
 
 /// Whether a path leads into a protected folder, also through links or from
