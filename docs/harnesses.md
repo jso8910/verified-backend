@@ -277,7 +277,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and no compiler applies them.
 
 #### Structure of the optimization harness
 
