@@ -1,6 +1,7 @@
 //! Proofs in steps, and what must never happen with them.
 #[path = "../common/mod.rs"]
 mod common;
+mod decide;
 mod facts;
 mod text;
 mod unknown;

@@ -430,8 +430,25 @@ fn only_a_proof_is_stored_as_one() {
             assert_eq!(about_sp(bits, answer, Times::default()), expected);
         }
     }
-    // One word cannot say both, so nothing is stored.
+    // One word cannot say both, so nothing is stored. The word `steps` can.
+    let steps = with(&toymin(), |model, _| {
+        let rule = &RuleSet::parse(model, "rewrite r\n (sub $a $a)\n 0")
+            .unwrap()
+            .rules[0];
+        let proof = "proof r\n  fact same $x\n    (eq $x $x)\n    with bits\n  use same $a";
+        let proof = &rules::steps::proofs(model, proof).unwrap()[0];
+        proofs::Steps::new(model, rule, proof, &[]).unwrap()
+    });
     for (rule, sp) in [(bits, both), (both, bits), (bits, whole)] {
+        let decision = prover::Decision {
+            stack_pointer: Some(Ok((prover::Answer::Proved, sp))),
+            ..decision(prover::Answer::Proved, rule)
+        };
+        let expected = Answer::Proved {
+            way: Way::InSteps,
+            stack_pointer: Some(StackPointer::May),
+        };
+        assert_eq!(Answer::new(&Ok(decision), Some(&steps)), Ok(expected));
         let error = about_sp(rule, prover::Answer::Proved, sp).unwrap_err();
         assert!(error.contains("cannot say"), "{error}");
     }
