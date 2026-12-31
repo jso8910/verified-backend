@@ -717,6 +717,7 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 
 - **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
 - **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+  - **A value between two rules does not count as an additional register,** only one between two instructions of the same rule (Q520, option a, 31 December 2026, passed on by vb-advisor). So with equal cycles, separate rules win over one large rule with the same instructions. A large rule still wins when it needs fewer cycles. [The document](instruction-costs.md) says so when `costs-3` is merged.
 - **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Built.
 - **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
 - **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
@@ -1764,6 +1765,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
   | End | after one round, or at the budget |
   | Settings | areas, no message board, medium effort, two attempts, 60 seconds for each proof |
 
+- **Its complete final prompts are right** (Q519, option a, 31 December 2026, passed on by vb-advisor). Two internal comments are gone from the descriptions of the tools (chosen by Claude, 31 December 2026). The orchestrator also reads that no tool shows yet how many cycles each rule takes in the programs (suggested by vb-advisor, passed on with Q519).
 - **Before it,** three Haiku 5.5 answer questions about each of the two new prompts. **Afterwards,** the coordinator reads the whole log, and GCC's complete tests run once, without an LLM. The hidden half is not used.
 
 **Smaller details** (Q401):
@@ -1777,7 +1779,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 7. The new tools of the orchestrator are called `start_agent`, `wait_for_news`, `change_areas`, `decide`, `end_round`, `end_run` and `write_report`.
 8. An agent hears about a changed area, and about an answer of the orchestrator, with the answer to its next call.
 9. Every number without a decision is a required option of the command, as for `vb run selection`. An option `--from` starts from the rules of a stopped optimization.
-10. Texts that both harnesses need move to a shared folder. The prompt of the selection harness stays the same, byte for byte.
+10. Texts that both harnesses need move to a shared folder. The prompt of the selection harness stays the same, byte for byte. **One exception** (Q519, option a, 31 December 2026, passed on by vb-advisor): two links that agents cannot open and one sentence about our own code leave the rule format, in both harnesses.
 
 **`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count.
 
