@@ -365,6 +365,7 @@ impl<'a> OptimizationReport<'a> {
                 }
             }
             Happened::AreasSet { .. }
+            | Happened::ProcessStopped { .. }
             | Happened::AgentWanted { .. }
             | Happened::ReportBegan { .. }
             | Happened::NoteWritten { .. }
@@ -520,6 +521,10 @@ impl<'a> OptimizationReport<'a> {
         )?;
         if !self.start.not_checked.is_empty() {
             list(f, "Not checked before the start:", &self.start.not_checked)?;
+        }
+        if !self.start.left_out.is_empty() {
+            let title = "Programs that cannot be measured on this ISA";
+            some(f, title, self.start.left_out.clone())?;
         }
         Ok(())
     }

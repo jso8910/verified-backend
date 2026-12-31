@@ -317,7 +317,7 @@ When the budget is used up, the runner prints a report. It also proves the rules
 - **A reserve for the final report** (`Budget`), only in the optimization harness. It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
   - `Swarm::write_report` starts a new agent in a place of its own, when no round works. Only then the rest can be used. The agent and its replacements together get at most the reserve, and all agents of the run never more than the budget, except for [answers in progress](#budget-rate-limits-and-context). Whether the report may use more if more is left is open (Q408).
   - The last answers of the others can go above the budget without the reserve. Then the report has less. So the reserve must be larger than one answer of each agent that works at once.
-  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, and later another agent writes a new report. The reserve stays the same. While the report is written, no round works or gets places.
+  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, but the old report stays, because nothing writes a new one yet. The reserve stays the same. While the report is written, no round works or gets places.
   - The place of the report can end without a report, because its agents used up the reserve or failed too often. The harness must look whether there is one.
   - A new round starts only if a certain part of the budget is left without the reserve. A round that has started goes on with less. Whether the budget can be raised after this end is open (Q407), and until then it cannot.
   - None of these numbers has a default. The log has them at each start (`budget_divided`), and the reason for each stop. A run cannot continue with other numbers, except for a raise of the budget.
@@ -613,6 +613,7 @@ The client, its version and the usage of the account are checked first. Once age
 |---|---|
 | `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
@@ -699,6 +700,8 @@ Not built: `post` and `read_board`, which exist only with the message board.
 - **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.
 - **Ideas of a round that is over go to a later agent.** When an agent begins, it gets the submissions of earlier rounds that its area contains and that nobody else has: those with a result, and those that still waited for the orchestrator. It gets each with its note, and with numbers of its own. It can accept them itself, so nothing is accepted automatically. A submission stays for the report if a program had a wrong result, or if another version of the idea is accepted. Which ideas these are is [an open question](questions.md) (Q467), and the choice is in `ideas_for`.
 - **If no orchestrator works any more,** `submissions` tells an agent that nobody can answer its question, and waits for none. The question stays open for the report (Q468, also open).
+- **An orchestrator that stops without `end_run`** hears once that the run has not ended. If it stops again, it is as if it worked no more (Q472, open).
+- **`--continue` needs the same numbers** of rounds, of agents in a round, and the same limit of the orchestrator (Q473, open).
 - **No call waits for ever.** `wait_for_news` ends when there is news, when nobody works, and when the run stops, also by Ctrl-C. It also ends when the process of its agent has stopped or another orchestrator takes over.
 - **Submissions are checked, proved and measured** by as many threads as agents can work at once.
 
@@ -886,7 +889,7 @@ The instructions for the agents are text files in `prompts/`, so that people can
 | `prompts/optimization/agent.md`, `orchestrator.md`, `report.md` | A subagent, the orchestrator, and the agent that writes the final report. `lists.md` explains the list of an area to the first two, `read-rules.md` explains rules to the last two, and `later-messages.md` tells all of them that messages during the work count too. No real run has used them | 6 |
 | `prompts/optimization/parts.md` | Parts of `agent.md` that depend on what is built, such as `combine` rules, and those of `agent.md` and `orchestrator.md` that depend on whether the rules at the start come from the search. Drafts | 6 |
 | `prompts/optimization/*-start.md`, `*-handover.md`, `ideas.md`, `short-note.md` | The first messages, and what an agent gets from the one before it. Drafts | 6 |
-| `prompts/optimization/note.md`, `go-on.md`, `before-limit.md` | Asks for a short note, tells an agent to go on, and tells it before its limit to accept its best submission or to leave it. Drafts | 6 |
+| `prompts/optimization/note.md`, `go-on.md`, `not-ended.md`, `before-limit.md` | Asks for a short note, tells an agent to go on, tells an orchestrator that stopped too early to go on or to end the run, and tells it before its limit to accept its best submission or to leave it. Drafts | 6 |
 | `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
 
 No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it. `vb prompt optimization ISA` prints everything that all roles of the optimization harness can get, if the rules at the start of the run come from [the search](#the-search-runs-first). With `--without-search`, it prints the texts for a run whose rules do not. The area, the notes and the settings in it are only examples, from `prompts/optimization/example.json`.

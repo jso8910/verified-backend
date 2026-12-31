@@ -85,6 +85,14 @@ there is no open question {number}
 
 this is still outside of the agent's area: {rules}. First change the areas so that they include it
 
+### change list first
+
+the list of this area is still the same. First take entries out of it with `change_areas`, or answer `outside_of_area` if it stays as it is
+
+### area not ended
+
+the run stopped before this area was finished
+
 ### no costs
 
 The costs of the rules are not compared yet

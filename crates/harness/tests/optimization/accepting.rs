@@ -4,7 +4,7 @@ use std::sync::Barrier;
 use harness::rules_after;
 
 use super::{
-    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program},
+    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for},
     *,
 };
 
@@ -542,5 +542,60 @@ fn accepting_continues_wherever_it_was_killed() {
             }
         }
         assert!(open.is_empty(), "{count}: {open:?}");
+    }
+}
+
+/// Every process of `b` stops during its call, whose answer shows a worse result than the one
+/// that `b` saw. So nobody has seen it, also after a restart.
+#[test]
+fn an_answer_to_a_stopped_process_shows_nothing() {
+    for (name, looks) in [("ghost-accept", false), ("ghost-work-list", true)] {
+        let test = Test::new(name);
+        let run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        together(&test, "double+add_sub", RUNS - 5, OTHERS);
+        accept(&run, "a", 1).unwrap();
+        let has = |text: &str| {
+            fs::read_to_string(log(&test.folder))
+                .unwrap()
+                .contains(text)
+        };
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let accepts = scope.spawn(|| accept(&run, "b", 1).unwrap());
+            wait_for("the renewal", || has("\"renewed\""));
+            run.process_stopped("b").unwrap();
+            let look = || {
+                let arguments = json!({ "submission": 1, "wait": true });
+                call(&run, "b", "work_list", arguments).unwrap()
+            };
+            let shows = looks.then(|| {
+                let shows = scope.spawn(look);
+                wait_for("the call", || has("\"wait\":true"));
+                run.process_stopped("b").unwrap();
+                shows
+            });
+            scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+            let mut answers = vec![accepts.join().unwrap()];
+            answers.extend(shows.map(|shows| shows.join().unwrap()));
+            stop.store(true, Ordering::Relaxed);
+            for answer in answers {
+                assert!(answer["measured"]["totals"].is_array(), "{answer}");
+            }
+        });
+        let expected = ["submission 1 is measured. `work_list` shows the result"];
+        if !looks {
+            assert_eq!(news(&run, "b"), expected);
+        }
+        drop(run);
+        let run = test.resume();
+        while run.work().unwrap() {}
+        assert_eq!(news(&run, "b"), expected);
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        // This answer has shown it.
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], true, "{answer}");
     }
 }

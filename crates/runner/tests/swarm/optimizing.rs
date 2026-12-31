@@ -376,6 +376,64 @@ fn each_role_can_crash() {
     assert_eq!(reports(&test), ["the report"]);
 }
 
+/// It hears once that the run goes on. The second time, its place ends as it is.
+#[test]
+fn an_orchestrator_does_not_stop_by_accident() {
+    for (name, second, note) in [
+        ("optimizing_reminded", end_run(), Some("the last note")),
+        ("optimizing_stops_twice", finished("done"), None),
+    ] {
+        let test = test(name);
+        test.step(ORCHESTRATOR, 0, &finished("done"));
+        test.step(ORCHESTRATOR, 1, &second);
+        test.step("round1-group2-agent1", 0, &write_report());
+        assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+        let told = test.arguments(ORCHESTRATOR, 1).join("\n");
+        assert!(told.contains("The run has not ended yet"), "{told}");
+        assert_eq!(test.ends(), [DONE; 2]);
+        assert_eq!(open(&test).last_note().unwrap().as_deref(), note);
+        assert_eq!(reports(&test), ["the report"]);
+    }
+}
+
+#[test]
+fn it_continues_only_with_the_same_numbers() {
+    let test = test("optimizing_numbers");
+    test.step(ORCHESTRATOR, 0, &end_run());
+    test.step("round1-group2-agent1", 0, &write_report());
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    let lines = test.lines().len();
+    for (options, expected) in [
+        (
+            Optimizing {
+                rounds: 2,
+                ..OPTIONS
+            },
+            "rounds 1",
+        ),
+        (
+            Optimizing {
+                agents_in_a_round: 2,
+                ..OPTIONS
+            },
+            "agents_in_a_round 3",
+        ),
+        (
+            Optimizing {
+                orchestrator_limit: 20_000.0,
+                ..OPTIONS
+            },
+            "orchestrator_limit 10000.0",
+        ),
+    ] {
+        let error = work(&test, &options).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    let began =
+        |line: &harness::log::Line| matches!(&line.event, Event::Runner(RunnerEvent::Began { .. }));
+    assert!(!test.lines()[lines..].iter().any(began));
+}
+
 /// As if the runner had been killed after each line of the log that changes who works. The
 /// agents do the same again, and everything is there once.
 #[test]

@@ -115,6 +115,12 @@ pub trait Work: Sync {
         None
     }
 
+    /// The message for an agent of this place that has nothing more to do, although its work is
+    /// not done. It gets this once in each program. Without it, the place just ends.
+    fn not_done(&self, _: Place) -> Option<&str> {
+        None
+    }
+
     /// Which tools the agents of this place have. A server with only one list needs none.
     fn role(&self, _: Place) -> Option<Role> {
         None
@@ -202,6 +208,8 @@ enum Purpose {
     Work,
     /// Work after the message that the limit is near.
     BeforeLimit,
+    /// Work after [`Work::not_done`].
+    NotDone,
     Note,
 }
 
@@ -328,6 +336,7 @@ impl<'a, R: Record> Swarm<'a, R> {
             return Err(Stop::Everyone(error));
         }
         let mut purpose = Purpose::Work;
+        let mut was_reminded = false;
         let reason = loop {
             self.wait_for_pause(place)?;
             if self.state().progress.group(place).is_ended {
@@ -368,10 +377,24 @@ impl<'a, R: Record> Swarm<'a, R> {
                 purpose => purpose,
             };
             let end = self.process(work, &agent, place, limit, purpose_now)?;
+            if purpose == Purpose::NotDone {
+                purpose = Purpose::Work;
+            }
             match (end, purpose_now) {
                 (End::Finished(note), Purpose::Note) => replaced(Some(note))?,
+                (End::Finished(_), _)
+                    if !was_reminded
+                        && work.not_done(place).is_some()
+                        && matches!(work.left(place)?, Left::Something(_)) =>
+                {
+                    was_reminded = true;
+                    purpose = Purpose::NotDone;
+                }
                 (End::Finished(_), _) => break "the agent has nothing more to do".into(),
-                (End::TooLong { has_room: true }, Purpose::Work | Purpose::BeforeLimit) => {
+                (
+                    End::TooLong { has_room: true },
+                    Purpose::Work | Purpose::BeforeLimit | Purpose::NotDone,
+                ) => {
                     purpose = Purpose::Note;
                 }
                 (End::TooLong { .. }, _) => replaced(None)?,
@@ -504,6 +527,7 @@ impl<'a, R: Record> Swarm<'a, R> {
                 (None, _) => &agent.first_message,
                 (_, Purpose::Work) => work.go_on(),
                 (_, Purpose::BeforeLimit) => before_limit.map_or(work.go_on(), |last| last.text),
+                (_, Purpose::NotDone) => work.not_done(place).unwrap_or(work.go_on()),
                 (_, Purpose::Note) => work.ask_for_note(),
             },
             session: agent.session.as_deref(),
@@ -519,7 +543,7 @@ impl<'a, R: Record> Swarm<'a, R> {
             place,
             purpose,
             message_at: before_limit
-                .filter(|_| purpose == Purpose::Work)
+                .filter(|_| matches!(purpose, Purpose::Work | Purpose::NotDone))
                 .filter(|_| self.state().progress.group(place).told == Told::No)
                 .map(|before| before.share * limit),
             is_continued: agent.session.is_some(),
@@ -1171,7 +1195,7 @@ impl<R: Record> Watcher<'_, R> {
         let length = self.counter.conversation();
         let has_room = length < limit.end_at;
         let is_too_long = match self.purpose {
-            Purpose::Work | Purpose::BeforeLimit => length >= limit.note_at,
+            Purpose::Work | Purpose::BeforeLimit | Purpose::NotDone => length >= limit.note_at,
             Purpose::Note => !has_room,
         };
         is_too_long.then_some(End::TooLong { has_room })

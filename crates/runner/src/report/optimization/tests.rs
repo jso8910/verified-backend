@@ -30,7 +30,7 @@ fn start() -> Value {
     json!({ "optimizes": {
         "isa": "toymin", "run": "run", "proof_seconds": 60.0, "question_seconds": 60.0,
         "prover": search::Versions::current(), "versions": {}, "has_areas": true, "rules": [],
-        "not_checked": ["nobody looked"], "proofs": [], "stack_pointer": [],
+        "not_checked": ["nobody looked"], "left_out": ["big: needs more"], "proofs": [], "stack_pointer": [],
     } })
 }
 
@@ -175,6 +175,7 @@ fn accepted_changes_are_added_up() {
             "`accept` said: it is slower",
             "Waiting submissions: 1.",
             "Not checked before the start:\n- nobody looked",
+            "Programs that cannot be measured on this ISA (1):\n- big: needs more",
             "The log does not say that it has ended",
             "only because a rule in scope needed them: 2.",
         ],

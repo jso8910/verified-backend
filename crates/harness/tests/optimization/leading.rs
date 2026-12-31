@@ -124,6 +124,8 @@ fn starts_only_what_the_settings_and_the_areas_allow() {
     let error = started(wanted("sums", &["(add _ _)"])).unwrap_err();
     assert!(error.contains("already"), "{error}");
     run.budget_is(90, false);
+    let overview = call(&run, "o", "overview", json!({})).unwrap();
+    assert_eq!(overview["rounds_left"], 0);
     let error = started(wanted("again", &["(add _ _)"])).unwrap_err();
     assert!(error.contains("too little of the budget"), "{error}");
     run.budget_is(50, true);
@@ -164,7 +166,12 @@ fn the_orchestrator_hears_what_is_new() {
 
     let large = json!({ "about": "area_too_large", "text": "the other half" });
     call(&run, "b", "ask_orchestrator", large).unwrap();
-    assert_eq!(wait(&run)["news"][0]["about"], "area_too_large");
+    let too_large = wait(&run)["news"][0].clone();
+    assert_eq!(too_large["about"], "area_too_large");
+    let arguments =
+        json!({ "question": too_large["question"], "answer": "in_scope", "reason": "" });
+    let error = call(&run, "o", "decide", arguments).unwrap_err();
+    assert!(error.contains("still the same"), "{error}");
     let change = |name: &str| json!({ "areas": [{ "name": name, "list": ["(shl _ _)"] }] });
     call(&run, "o", "change_areas", change("unknown")).unwrap_err();
     call(&run, "o", "change_areas", change("shifts")).unwrap();
@@ -515,4 +522,10 @@ fn nobody_waits_for_an_orchestrator_that_is_gone() {
     let expected = "nobody can answer this question any more, so go on with other ideas";
     assert_eq!(shown["question"], expected);
     assert_eq!(run.questions().unwrap().len(), 1);
+
+    // The report does not take the areas for unfinished work of somebody.
+    run.begin_report("r").unwrap();
+    let all = call(&run, "r", "overview", json!({})).unwrap();
+    let ended = "the run stopped before this area was finished";
+    assert_eq!(all["areas"][1]["has_ended"], ended);
 }
