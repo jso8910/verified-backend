@@ -556,6 +556,23 @@ fn nobody_waits_for_an_orchestrator_that_is_gone() {
     assert_eq!(news(&run, "b"), [""; 0]);
     assert_eq!(run.questions().unwrap().len(), 3);
 
+    // At the limit for open questions, no text says that an answer will come (Q425).
+    for number in 3..=options().open_questions {
+        let rule = XOR_XOR.replace("xor_xor", &format!("xor_{number}"));
+        let answer = submit(&run, "a", &rule, json!([])).unwrap();
+        assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+    }
+    let answer = submit(&run, "a", XOR_XOR, json!([])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    assert_eq!(answer["refused"], json!([expected]));
+    let answer = submit(&run, "a", DOUBLE, json!([])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let about = json!({
+        "about": "refused_idea", "submission": answer["submission"], "text": "why",
+    });
+    let error = call(&run, "a", "ask_orchestrator", about).unwrap_err();
+    assert_eq!(error, expected);
+
     // The report does not take the areas for unfinished work of somebody.
     run.begin_report("r").unwrap();
     let all = call(&run, "r", "overview", json!({})).unwrap();

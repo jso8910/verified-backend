@@ -30,7 +30,7 @@ Only rules whose left side fits this, with `_` for any value and `#_` for any co
 
 ### list_rules.others
 
-Also show the accepted rules outside of your area.
+Also show the accepted rules outside of your area. Comments are only shown in rules that you have written yourself.
 
 ### list_rules.orchestrator
 
@@ -74,7 +74,7 @@ The name of an accepted rule.
 
 ### write_notes
 
-Writes a note, and replaces all of its text if you have one with this name already. Keep a note for each idea that you submit, and a running note about your work. Each submission keeps a copy of its note as it was then.
+Writes a note, and replaces all of its text if you have one with this name already. Keep a note for each idea that you submit, and a running note about your work. Each submission keeps a copy of its note as it was then. If the orchestrator has allowed the idea of a note, that only holds until you change its text, so write results into another note.
 
 ### write_notes.name
 
@@ -106,7 +106,7 @@ The text of the note with this name. Also give its agent.
 
 ### ask_orchestrator
 
-Asks the agent that divides the work. Use it only if a submission was refused as outside of your area although it belongs to your idea, once for each idea, or if your area is too large for one agent. If the orchestrator itself has refused a rule, there is no second question about it. The answer comes later, with the answer of another tool. Go on in the meantime.
+Asks the agent that divides the work. Use it only if a submission was refused as outside of your area although it belongs to your idea, once for each idea, or if your area is too large for one agent. If the orchestrator itself has refused a rule, there is no second question about it, and none about a submission with this rule. Then submit the other rules alone. The answer comes later, with the answer of another tool. Go on in the meantime.
 
 ### ask_orchestrator.about
 
@@ -134,7 +134,7 @@ What is wrong, and what would help.
 
 ### overview
 
-Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones.
+Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones. If there is too much for one answer, the fields with `left_out` say how many are missing. Then ask for one agent at a time.
 
 ### overview.agent
 
@@ -166,7 +166,7 @@ A smaller limit than the normal one, in weighted tokens.
 
 ### wait_for_news
 
-Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work.
+Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
 
 ### change_areas
 

@@ -53,6 +53,9 @@ pub trait Record: Sync {
 
     /// Why the run has stopped, if a compiled program gave a wrong result.
     fn wrong_program(&self) -> Option<String>;
+
+    /// See `Shared::contradiction` in the crate `harness`.
+    fn contradiction(&self) -> Option<String>;
 }
 
 impl Record for Run<'_> {
@@ -67,6 +70,10 @@ impl Record for Run<'_> {
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
     }
+
+    fn contradiction(&self) -> Option<String> {
+        self.contradiction()
+    }
 }
 
 impl Record for Optimization<'_> {
@@ -80,6 +87,10 @@ impl Record for Optimization<'_> {
 
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
+    }
+
+    fn contradiction(&self) -> Option<String> {
+        self.contradiction()
     }
 }
 
@@ -192,6 +203,15 @@ impl Stop {
     /// wrong.
     fn is_worse_than(&self, other: &Self) -> bool {
         *other == Self::BudgetUsed && *self != Self::BudgetUsed
+    }
+
+    /// What whoever started the run hears, if it cannot give a result.
+    pub fn reason(self) -> String {
+        match self {
+            Self::BudgetUsed => "the budget is used up".into(),
+            Self::Interrupted => crate::INTERRUPTED_RUN.into(),
+            Self::TooLittleLeft(reason) | Self::Everyone(reason) | Self::Run(reason) => reason,
+        }
     }
 }
 

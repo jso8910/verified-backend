@@ -8,12 +8,12 @@ use super::{
     *,
 };
 
-fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     call(run, agent, "accept", json!({ "submission": submission }))
 }
 
 /// Submits a change and works until it has a result.
-fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
+pub fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
     let answer = submit(run, agent, rules, replaces).unwrap();
     let number = answer["submission"].as_u64().unwrap();
     let shown = finish(run, agent, number);
@@ -50,7 +50,7 @@ pub fn together(test: &Test, rules: &str, runs: usize, others: usize) {
 }
 
 const DOUBLED: (usize, usize) = (RUNS - 1, OTHERS + 1);
-const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
+pub const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
 
 #[test]
 fn an_accepted_change_counts_for_the_next_ones() {
@@ -439,6 +439,99 @@ fn a_change_can_get_bad_because_of_others() {
     assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
 }
 
+/// Q433: every answer to others leaves the comments out, and the author and the rule file keep
+/// them.
+#[test]
+fn only_the_author_sees_the_comments_of_an_accepted_rule() {
+    let mut test = Test::new("comments");
+    test.options.has_areas = true;
+    let run = test.try_start().unwrap();
+    let area = |name: &str, entries: &[&str]| Area {
+        name: name.into(),
+        description: "".into(),
+        entries: entries.iter().map(|entry| entry.to_string()).collect(),
+    };
+    let shifts = ["(shl _ _)", "(shl _ #_)"];
+    let all = [&shifts[..], &["(add _ _)"]].concat();
+    run.change_areas(vec![area("all", &all)]).unwrap();
+    run.begin("o", None).unwrap();
+    for agent in ["a", "b"] {
+        run.begin(agent, Some("all")).unwrap();
+        note(&run, agent, "idea", "text");
+    }
+    let old = id(&run, "a", "shl_constant");
+    let rule = |run: &Optimization, agent: &str| {
+        let arguments = match agent {
+            "o" => json!({}),
+            _ => json!({ "others": true }),
+        };
+        let all = call(run, agent, "list_rules", arguments).unwrap();
+        let mut rules = all["rules"].as_array().unwrap().iter();
+        let found = rules.find(|rule| rule["id"]["name"] == "shl_constant");
+        found.unwrap()["text"].as_str().unwrap().to_owned()
+    };
+    let plain = rule(&run, "b");
+    let (first, rest) = plain.split_once('\n').unwrap();
+    let commented = format!("{first}\n  {COMMENT}\n{rest}");
+    // Faster because of what is added.
+    measured(
+        &run,
+        "a",
+        &format!("{commented}\n\n{ADD_SUB}"),
+        json!([old]),
+    );
+    let waiting = format!("{plain}\n\n{DOUBLE}");
+    measured(&run, "b", &waiting, json!([old]));
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+
+    let check = |run: &Optimization, author: &str| {
+        assert_eq!(rule(run, author), commented);
+        assert_eq!(rule(run, "b"), plain);
+        assert_eq!(rule(run, "o"), plain);
+        assert!(run.rules().unwrap().contains(&commented));
+    };
+    check(&run, "a");
+    // The two answers that show the new version of a rule.
+    for error in [
+        accept(&run, "b", 1).unwrap_err(),
+        submit(&run, "b", &waiting, json!([old])).unwrap_err(),
+    ] {
+        assert!(error.contains("number 1 now"), "{error}");
+        assert!(
+            error.contains(&plain) && !error.contains(COMMENT),
+            "{error}"
+        );
+    }
+    // The old rule in a submission.
+    let new = id(&run, "b", "shl_constant");
+    measured(&run, "b", &waiting, json!([new]));
+    let shown = show(&run, "b", 2);
+    assert_eq!(shown["replaces"][0]["text"], json!(plain), "{shown}");
+    // An appeal about it.
+    let areas = vec![area("all", &[]), area("shifts", &shifts)];
+    run.change_areas(areas).unwrap();
+    let answer = submit(&run, "b", &waiting, json!([new])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let about = json!({
+        "about": "refused_idea", "submission": answer["submission"], "text": "why",
+    });
+    call(&run, "b", "ask_orchestrator", about).unwrap();
+    let [appeal] = &run.questions().unwrap()[..] else {
+        panic!("one question");
+    };
+    let Subject::RefusedIdea { replaces, .. } = &appeal.subject else {
+        panic!("{appeal:?}");
+    };
+    assert_eq!(replaces, std::slice::from_ref(&plain));
+
+    drop(run);
+    let run = test.resume();
+    check(&run, "a");
+    run.take_over("a", "c").unwrap();
+    check(&run, "c");
+}
+
 /// Nobody can overwrite what another agent has just accepted.
 #[test]
 fn two_changes_of_the_same_rule() {
@@ -551,6 +644,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             area(second, &["(shl _ _)", "(shl _ #_)"]),
         ]
     };
+    let others_change = |run: &Optimization| {
+        note(run, "d", "idea", "text");
+        measured(run, "d", DOUBLE, json!([]));
+        assert_eq!(accept(run, "d", 1).unwrap()["is_accepted"], true);
+    };
     for is_later in [false, true] {
         for sees in [Sees::Nothing, Sees::Numbers, Sees::OldNumbers] {
             let case = format!("{is_later} {sees:?}");
@@ -580,9 +678,7 @@ fn a_submission_of_another_agent_needs_a_look() {
                 call(&run, "c", "list_areas", json!({})).unwrap();
             }
             if sees == Sees::OldNumbers {
-                note(&run, "d", "idea", "text");
-                measured(&run, "d", DOUBLE, json!([]));
-                assert_eq!(accept(&run, "d", 1).unwrap()["is_accepted"], true);
+                others_change(&run);
             }
             drop(run);
             let run = test.resume();
@@ -596,6 +692,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             assert!(answer["measured"]["totals"].is_array(), "{case}: {answer}");
             assert_eq!(reasons(&test.folder).0, [Reason::NotSeen], "{case}");
             call(&run, "c", "list_areas", json!({})).unwrap();
+            if sees == Sees::Nothing {
+                // It is measured again, but `accept` is refused only once. The new result is not
+                // worse than the one that the agent saw.
+                others_change(&run);
+            }
             drop(run);
             let run = test.resume();
             let answer = accept_and_work(&run, "c", 1).unwrap();

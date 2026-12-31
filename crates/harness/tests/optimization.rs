@@ -29,6 +29,8 @@ mod attacks;
 mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/from.rs"]
+mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "optimization/leading.rs"]
@@ -37,7 +39,9 @@ mod leading;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
+use base::{
+    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
 
@@ -506,20 +510,11 @@ fn the_orchestrator_decides_what_fits_no_list() {
     assert!(ask(2).unwrap_err().contains("not refused as outside"));
     // The orchestrator itself refused this one.
     assert!(ask(1).unwrap_err().contains("already decided"));
-    // Beside a rule that a list refuses, the agent can ask about both. This is what the tool
-    // does today. Its texts say that there is no second question about a rule that the
-    // orchestrator refused, and C6 part 4 looks at that.
+    // Also not beside a rule that a list refuses (Q449).
     let mixed = submit(&run, "a", &format!("{OR_SAME}\n\n{DOUBLE}"), json!([])).unwrap();
     assert_eq!(mixed["state"], "refused", "{mixed}");
-    ask(4).unwrap();
-    let [appeal] = &questions(&run)[..] else {
-        panic!("one question");
-    };
-    let Subject::RefusedIdea { outside, .. } = &appeal.subject else {
-        panic!("{appeal:?}");
-    };
-    assert_eq!(outside, &["or_or", "double"]);
-    run.decide(appeal.question, false, "").unwrap();
+    assert!(ask(4).unwrap_err().contains("`or_or`. There is no second"));
+    assert_eq!(questions(&run), []);
     news(&run, "a");
     note(&run, "a", "doubles", "text");
     let arguments = json!({ "rules": DOUBLE, "note": "doubles" });
@@ -592,7 +587,7 @@ fn the_orchestrator_decides_what_fits_no_list() {
             _ => {}
         }
     }
-    assert_eq!(decided.len(), 5);
+    assert_eq!(decided.len(), 4);
     assert_eq!(decided[..2], asks[..2]);
     assert!(matches!(
         asks[1],
@@ -1048,7 +1043,6 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
     assert_eq!(run.rules().unwrap(), file.unwrap());
 }
 
-/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 /// A rule with steps may have no proof without them.
 #[test]
 fn the_first_rules_are_proved_with_their_steps() {
@@ -1059,7 +1053,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     run.change_areas(areas()).unwrap();
     run.begin("a", Some("sums")).unwrap();
     let rules = call(&run, "a", "list_rules", json!({ "others": true })).unwrap();
-    assert!(rules.to_string().contains(COMMENT) && !rules.to_string().contains("same"));
+    assert!(!rules.to_string().contains(COMMENT) && !rules.to_string().contains("same"));
     drop(run);
     drop(resume(model, &folder, options()).unwrap());
     let text = fs::read_to_string(log(&folder)).unwrap();
@@ -1069,6 +1063,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     assert!(resume(model, &folder, options()).is_err());
 }
 
+/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 #[test]
 fn works_without_areas() {
     let model = model("toymin");

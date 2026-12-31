@@ -105,6 +105,11 @@ fn rejects_wrong_arguments() {
             &["work-list", "toymin", "file", "--json", "--seconds", "1"],
             "usage",
         ),
+        (&["run", "optimization", "toymin", "run"], "<run>/<name>"),
+        (
+            &["run", "optimization", "toymin", "run/name"],
+            "--claude is missing",
+        ),
         (&[], "usage"),
     ] {
         let output = vb(arguments);

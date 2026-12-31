@@ -56,14 +56,14 @@ Other agents work at the same time. Each has an area, so that they do not get in
 
 - **A rule that fits your list** is in your area. You may add, replace and remove such rules.
 - **A rule that fits the list of another area** is refused. The answer is "outside of your area". That does not mean that the rule is bad.
-- **For a rule that fits no list,** the orchestrator reads the rule and your note, and decides whether it is in scope. This is no decision about its quality. The answer comes later, so go on with something else. It holds for all versions of this idea with the same outermost operation. Replacing or removing a rule of somebody else that fits no list is a question of its own, and the tool asks it for you.
+- **For a rule that fits no list,** the orchestrator reads the rule and your note, and decides whether it is in scope. This is no decision about its quality. The answer comes later, so go on with something else. It holds for all versions of this idea with the same outermost operation, as long as the text of the note stays the same. If you change the note, the next rule that needs an answer asks again. So write results into another note, such as your running note. Replacing or removing a rule of somebody else that fits no list is a question of its own, and the tool asks it for you. A yes to replacing it does not allow removing it, and a new rule with another outermost operation counts as removing the old one. After a no, an earlier yes to the same question holds no longer. A no to removing it does not forbid replacing it, but a no to replacing it forbids both. Only a few of your questions can be open at the same time. A submission that needs more is refused. Then split it, or wait for answers.
 - **If your list is empty,** you look for larger patterns wherever they are, and the orchestrator decides about each idea.
 {{together}}
 Your area can change while you work. The next answer of a tool then tells you.
 
 Use `ask_orchestrator` in two cases, and go on while you wait:
 
-- A rule was refused because it fits another list, but it really belongs to your idea. You can ask once for each idea.
+- A rule was refused because it fits another list, but it really belongs to your idea. You can ask once for each idea, but not about a submission with a rule that the orchestrator itself has refused. Then submit the other rules alone.
 - Your area is too large for one agent. Then the orchestrator can give a part of it to another one.
 
 You can see the accepted rules of other agents and their costs, because the compiler uses them. You cannot see what others try.
