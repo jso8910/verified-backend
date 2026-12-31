@@ -1139,6 +1139,11 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
+- **Where the time goes** (Q283, 30 December 2026, in a version of the designer, passed on by vb-advisor). Not built. Agents of the optimization harness and the orchestrator get two answers about the visible benchmark, both without code and without names of programs:
+  - **An overview:** for each rule, its share of the cycles, and in how many groups of programs it occurs.
+  - **A tool for their own patterns:** an agent gives a pattern in the notation of our rules, such as `(add _ (shl _ #_))`, and gets its share of the time and the number of groups.
+  - The tool does not look for common patterns by itself. That agents get no program of the benchmark from `compile` stays as it is.
+  - Nobody has checked yet how to measure the time of a pattern. If it can mean several things, that is a new question.
 - **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. [Test programs](#test-programs) says how they are chosen.
 
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):

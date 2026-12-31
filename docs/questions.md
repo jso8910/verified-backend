@@ -8,20 +8,6 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 All of these are about phase C, [the optimization harness](next-steps.md#6-optimization-harness). They are from 30 December 2026. No work of phase B waits for them.
 
-## Best answered first
-
-### Q283. What do agents learn about the visible benchmark programs?
-
-Decided: they see executed instructions and size for each program, and how often the benchmark uses each rule. `compile` never offers a program of the benchmark, "also not later, unless the designer decides it" (Q266). So nothing shows an agent, or the orchestrator that divides the areas, where the time goes.
-
-- **a) (recommended)** The tool makes a table of the most executed patterns, with up to three operations: their share of the cycles, and in how many groups of programs they occur. No code and no names of programs. The number of groups helps against rules that fit only one program. Each instruction already has the number of its rule ([time of a trial](harnesses.md#time-of-a-trial)), so the simulator can count. The part that finds the operations around it is new, and not tried.
-- b) Also the assembly of the most executed functions. It helps most, but invites rules for single programs, and changes Q266.
-- c) Only the numbers for each program, as decided. Agents then guess from their own knowledge.
-
-The designer has an own wish here, and works it out with vb-advisor (30 December 2026).
-
-**What waits:** the table, and the first text of the prompts.
-
 ## Before the optimization harness is built
 
 ### Q286. How are subagents started?
