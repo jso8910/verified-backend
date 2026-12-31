@@ -6,59 +6,16 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The breakdown of a run with a contradiction: Q368
+## Two smaller questions: Q382 and Q383
 
-**Waits:** nothing. [#107](https://github.com/jso8910/verified-backend/pull/107) leaves the breakdown as it is until then.
+**Q382: What if a `vb prove` works on the files of a run while the run replaces them?** **Waits:** nothing tonight. It is needed before the runs whose results count in the end. Reviewing [#107](https://github.com/jso8910/verified-backend/pull/107) showed the gap, and a test confirms it: the run finds that two answers about a rule contradict each other, and marks the file with the proofs. Then `vb prove` saves its older proofs, and the mark is gone. The log of the run keeps the contradiction. This only happens if somebody proves the files of a run that is not finished.
+- **(a)** The run takes the lock of the file too. While a `vb prove` works, the run writes nothing and shows an error, and can try again.
+- **(b, recommended)** `vb prove` checks before each save that the rule file is still the one that it has locked. Otherwise it saves nothing and fails. So a run never fails because of somebody's `vb prove`. A very short time between the check and the save stays open.
+- **(c)** It stays, and the documentation names it as a known gap.
 
-**Q368: Does `vb breakdown` still print something for a run that ended because the prover contradicted itself?** [Q356](decisions.md#stored-proofs) says that the evaluation of a run refuses such a log. The scripts that compare results of runs do not exist yet, and will refuse it. But `vb breakdown` exists. Today it prints everything, and says that the run stopped for good because of a mistake in the tool (read in the code).
-- **(a, recommended)** It still prints everything, with "The result of this run does not count" at the top, and ends with an error code. The numbers help to find the mistake, and show what the run cost.
-- **(b)** It prints only an error with the line of the contradiction in the log.
+**Q383: Does somebody check what an agent could have seen in the test file for unseen ISAs?** **Waits:** nothing. This question needs the designer's own message to the coordinator. The writer of `compile` opened parts of `crates/cli/tests/unseen.rs` and edited it, and does not remember whether they said anything about the unseen test ISA itself (newest row in [the log of exceptions](decisions.md#log-of-exceptions)). The file is outside the protected folders. The writer knows of no change to the tool because of it.
+- **(a, recommended)** The designer looks at the file and tells the coordinator only whether it has details of the ISA, but not which ones.
+- **(b)** An agent that does nothing else reads the file and answers only yes or no.
+- **(c)** Nobody checks, and the log says "not known".
 
-## The tool `compile`: Q369, Q370 and Q373
-
-**Waits:** nothing yet. The merge of [#101](https://github.com/jso8910/verified-backend/pull/101) goes on with today's behaviour. Needed before the first full run with an LLM. The reviewer found both cases. What is decided is in [the details of the selection harness](decisions.md#details-of-the-selection-harness) (Q266, Q314).
-
-**Q369: A compiled program reaches the limit of 20 million instructions. What happens?** Then its output is not compared, so nobody knows whether the program is only slow, or never ends because of a mistake in the tool (read in the code). Today, the agent hears that the program was stopped, but the log does not mark it. Not checked: whether a program of `tests/c` can need that many with correct rules.
-- **(a, recommended)** The answer stays, and the log and the breakdown mark it, so that somebody looks at it after the run.
-- **(b)** The run stops, as for a wrong result.
-- **(c)** Nothing changes.
-
-**Q370: A build of LLVM failed, and somebody continues the run later with the same rules. Does the tool try this build again?** Q314 says that after a failure, it is only tried again with other rules. Today, the tool forgets the failure when the program ends, and tries again.
-- **(a, recommended)** Yes, once each time that somebody continues the run. The reason may be gone, such as a full disk. This is an exception to Q314. If the build fails again, it costs at most two hours of the computer's time, and the agents go on in the meantime.
-- **(b)** No. The tool remembers the failure on the disk. Then only another rule set starts a new build.
-
-**Q373: Does `compile` say that its number of instructions may differ from the final compiler?** If a rule was removed, the compiler of the run can keep a register class that the final one does not have. This can change which registers LLVM chooses. `vb trial-rules` [warns about it](decisions.md#harnesses-for-the-llm) (Q315), but Q315 does not name `compile`, and today neither the agent nor the log hears it (read in the code). Not checked: how often this happens, and how much the numbers change.
-- **(a, recommended)** Only the log says it, once for each such set of rules. The agent cannot do anything about it, and whoever reads the log sees which numbers are uncertain.
-- **(b)** The answer to the agent says it too.
-- **(c)** Nothing says it, as today. The final measurements use the final compiler anyway.
-
-## The limit of combining steps: Q371
-
-**Waits:** the last part of the piece that applies `combine` rules, from about 31 December, 5:00. It is decided that [the finished compiler has a limit, stops combining there, and the program stays correct](decisions.md#combining-).
-
-An agent measured both compiler passes that combine operations, with all 43 programs of `tests/c` at `-O1`, `-O2` and `-Os` on toyshort and OpenRISC. It counted only LLVM's rules, because ours do not apply yet. Not measured: the benchmark programs, GCC's tests and other ISAs.
-
-| | Most steps in one function | Most steps for each operation of the function |
-|---|---|---|
-| The pass where our rules will work | 1,742 | 0.70 |
-| The earlier pass | 1,104 | 0.36 |
-
-**Q371, part 1: How many steps may the pass make in one function?**
-- **(a, recommended)** 7 steps for each operation that the function has at the start, ten times the most that was needed. Users see no message, and our tests fail at the limit. When our own rules apply, it is measured again, and you hear if the number is too low.
-- **(b)** About 17,500 steps for every function. This is simpler, but in a function of 10 operations, two rules that undo each other stop only after 17,500 steps instead of 70.
-- **(c)** Like (a), but users see a warning.
-
-**Part 2: Which of the two passes gets the limit?** The earlier pass has only LLVM's own rules.
-- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
-- **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
-
-## The faster simulator and delay slots: Q372
-
-**Waits:** the end of part B of [the faster simulator](decisions.md#order-of-the-work-and-long-tests), from about 31 December, 2:00.
-
-**Q372: How does the slow version take over between a branch and its delay slot?** On some ISAs, the instruction after a branch still runs before the jump. If the fast version runs the branch, and the next instruction is an unusual case, the slow version must run it (Q182). But then the slow version in isa-spec does not know that a jump is waiting, because its field for that is private (read in the code). Q182 allows about 10 lines in isa-spec that make "effects, undefined cases and costs" readable, and this is something else.
-- **(a, recommended)** isa-spec gets about 10 more lines to read and set the waiting jump. Its behaviour does not change, and all errors and rules for delay slots still come from the slow version.
-- **(b)** Our simulator repeats these rules in about 25 lines. isa-spec stays as it is, but this is nearly a copy, and two errors no longer come from the slow version.
-- **(c)** The slow version runs the branch again from a copy of the registers. isa-spec stays as it is and nothing is copied, but this takes about 40 lines that are harder to understand.
-
-The next one is Q374.
+The next one is Q384.
