@@ -53,12 +53,15 @@ struct Said {
     uses: Vec<Expr>,
     /// The values that are unknown.
     unknown: Vec<Expr>,
+    /// The 32 bits of each step in between, with its text.
+    between: Vec<(Expr, String)>,
 }
 
 impl Said {
     fn extend(&mut self, other: &Self) {
         self.uses.extend_from_slice(&other.uses);
         self.unknown.extend_from_slice(&other.unknown);
+        self.between.extend_from_slice(&other.between);
     }
 
     fn help(&self) -> sequence::Help<'_> {
@@ -66,6 +69,27 @@ impl Said {
             uses: &self.uses,
             unknown: &self.unknown,
             ..Default::default()
+        }
+    }
+}
+
+/// The part of a claim that is about what the pattern calculates: a value, what it stores, or
+/// whether it branches.
+#[derive(Default)]
+pub struct Calculated {
+    /// This part of the claim itself.
+    whole: Vec<Expr>,
+    /// With steps in between. Together they say at least as much as `whole`. Each comes with
+    /// its name.
+    steps: Vec<(Expr, String)>,
+}
+
+impl Calculated {
+    /// The two sides do not do the same kind of thing.
+    pub fn never() -> Self {
+        Self {
+            whole: vec![bool_const(false)],
+            steps: vec![],
         }
     }
 }
@@ -229,7 +253,14 @@ impl<'q> Question<'q> {
                 }
             };
             let (steps, _) = self.steps(&case.steps, &mut names.clone(), &mut after)?;
-            let Said { uses, unknown } = steps;
+            let Said {
+                uses,
+                unknown,
+                between,
+            } = steps;
+            if !between.is_empty() {
+                return Err("a step in between is only for one case".to_owned().into());
+            }
             self.cases.push(StepCase {
                 condition,
                 uses,
@@ -267,6 +298,13 @@ impl<'q> Question<'q> {
                         ..Said::default()
                     }
                 }
+                Step::Then { value: node } => {
+                    let value = value(node, &known, sequence)?;
+                    Said {
+                        between: vec![(sequence.name(value), node.text(self.model))],
+                        ..Said::default()
+                    }
+                }
             };
             if is_before {
                 before.extend(&said);
@@ -274,6 +312,47 @@ impl<'q> Question<'q> {
             all.extend(&said);
         }
         Ok((all, before))
+    }
+
+    /// The part of the claim about what the pattern calculates, which is `value` wherever
+    /// `is_defined` is true. `same` makes this part from any value that stands for it.
+    ///
+    /// With the steps in between B1 to Bn, the solver shows `value = B1`, ..., and
+    /// `same(Bn)`, each wherever `is_defined` is true. There, `value` and Bn are the same
+    /// number in every state, so `same(value)` is true too. `same` must be true by itself
+    /// where `is_defined` is not. Nothing here depends on what the steps say.
+    pub fn calculated(
+        &self,
+        value: &Expr,
+        is_defined: &Expr,
+        is_condition: bool,
+        mut same: impl FnMut(Expr) -> Result<Expr, Failure>,
+    ) -> Result<Calculated, Failure> {
+        let mut steps = vec![];
+        let (mut last, mut last_text) = (value.clone(), "the pattern".to_owned());
+        for (between, text) in &self.steps.between {
+            let between = match is_condition {
+                true => negate(equal(between.clone(), constant(0, 32))),
+                false => between.clone(),
+            };
+            // The reader has refused this already.
+            if between.expr_width() != last.expr_width() {
+                let error = format!("`then {text}` has another width than what it stands for");
+                return Err(error.into());
+            }
+            let are_equal = equal(last, between.clone());
+            let name = format!("the step from {last_text} to `{text}`");
+            steps.push((implies(is_defined, are_equal), name));
+            (last, last_text) = (between, format!("`{text}`"));
+        }
+        if !steps.is_empty() {
+            let name = format!("the step from {last_text} to what replaces the pattern");
+            steps.push((same(last)?, name));
+        }
+        Ok(Calculated {
+            whole: vec![same(value.clone())?],
+            steps,
+        })
     }
 
     /// The sequence that has all names in an expression.
@@ -368,7 +447,7 @@ impl<'q> Question<'q> {
         })
     }
 
-    /// Shows that every requirement of `after` and all `parts` hold for all
+    /// Shows that every requirement of `after`, all `parts` and `calculated` hold for all
     /// inputs, and that they say something: that there are inputs for which the
     /// pattern has a result.
     ///
@@ -378,6 +457,7 @@ impl<'q> Question<'q> {
         &self,
         after: Option<Sequence>,
         mut parts: Vec<Expr>,
+        calculated: Calculated,
         has_result: &Expr,
         budget: &Budget,
         case: impl Fn(Calculate) -> Result<Case, String>,
@@ -409,9 +489,18 @@ impl<'q> Question<'q> {
             cases: cases.as_ref(),
             ..self.steps.help()
         };
-        let verdict = self.ask(&sequences, &all(parts), help, budget)?;
-        if let (Verdict::Proved | Verdict::Unknown { .. }, Some(gap)) = (&verdict, gap) {
-            return Err(gap);
+        let Calculated { whole, steps } = calculated;
+        let (verdict, open) = match gap {
+            None if !steps.is_empty() => {
+                self.show_steps(&sequences, all(parts), &whole, &steps, help, budget)?
+            }
+            gap => {
+                let claim = all(parts.into_iter().chain(whole));
+                (self.ask(&sequences, &claim, help, budget)?, gap)
+            }
+        };
+        if let (Verdict::Proved | Verdict::Unknown { .. }, Some(open)) = (&verdict, open) {
+            return Err(open);
         }
         match verdict {
             Verdict::Proved => {}
@@ -455,6 +544,63 @@ impl<'q> Question<'q> {
         }
     }
 
+    /// Shows `parts`, and each step in between in place of `whole`.
+    ///
+    /// If a step is not shown, there is no proof, and the failure names the step. An example
+    /// against it says nothing about the rule. So the verdict is then the one about `whole`,
+    /// which can only show that the rule is wrong.
+    fn show_steps(
+        &self,
+        sequences: &[&Sequence],
+        parts: Expr,
+        whole: &[Expr],
+        steps: &[(Expr, String)],
+        help: sequence::Help,
+        budget: &Budget,
+    ) -> Result<(Verdict, Option<Failure>), Failure> {
+        let claims = steps.iter().map(|(step, _)| step.clone());
+        let claims: Vec<_> = [parts].into_iter().chain(claims).collect();
+        let (verdict, shown) = self.ask_each(sequences, &claims, help, budget)?;
+        // The first claim is no step.
+        let step = shown.checked_sub(1).and_then(|index| steps.get(index));
+        let Some((_, name)) = step else {
+            return Ok((verdict, None));
+        };
+        let open = match verdict {
+            Verdict::Refuted(example) => {
+                let inputs = self.inputs(sequences, &example)?;
+                let example = match inputs.is_empty() {
+                    true => String::new(),
+                    false => format!(", for example for {inputs}"),
+                };
+                (&*format!("{name} is wrong{example}")).into()
+            }
+            Verdict::Unknown { reason, .. } => {
+                let Open { reason, for_agents } = open(reason, budget.limit, "");
+                Open {
+                    reason: format!("{name}: {reason}"),
+                    for_agents: format!("{name}: {for_agents}"),
+                }
+            }
+            verdict => return Ok((verdict, None)),
+        };
+        let claim = all(whole.iter().cloned());
+        let verdict = self.ask(sequences, &claim, help, budget)?;
+        Ok((verdict, Some(Failure::Unknown(open))))
+    }
+
+    /// The inputs of an example that have a name in the rule.
+    fn inputs(&self, sequences: &[&Sequence], example: &Example) -> Result<String, String> {
+        self.in_example(sequences, example, |calculate| {
+            let case = self.case(calculate)?;
+            let values = BTreeMap::from_iter(case.values).into_iter();
+            let values = values.map(|(name, value)| format!("${name} = {value:#x}"));
+            let constants = BTreeMap::from_iter(case.constants).into_iter();
+            let constants = constants.map(|(name, value)| format!("{name} = {value}"));
+            Ok(Vec::from_iter(values.chain(constants)).join(", "))
+        })
+    }
+
     /// Shows that the cases cover everything, in [half of the time](Budget::half). The
     /// inner error says why this is not so, or not known. `None` if there are no cases.
     fn cover(
@@ -490,14 +636,7 @@ impl<'q> Question<'q> {
             Ok(cases) => return Ok(Ok(Some(cases))),
             Err(Verdict::Contradiction) => return Err(Failure::Error(crate::NEVER.into())),
             Err(Verdict::Refuted(example)) => {
-                let inputs = self.in_example(sequences, &example, |calculate| {
-                    let case = self.case(calculate)?;
-                    let values = BTreeMap::from_iter(case.values).into_iter();
-                    let values = values.map(|(name, value)| format!("${name} = {value:#x}"));
-                    let constants = BTreeMap::from_iter(case.constants).into_iter();
-                    let constants = constants.map(|(name, value)| format!("{name} = {value}"));
-                    Ok(Vec::from_iter(values.chain(constants)).join(", "))
-                })?;
+                let inputs = self.inputs(sequences, &example)?;
                 let example = match inputs.is_empty() {
                     true => String::new(),
                     false => format!(", for example not {inputs}"),
@@ -520,7 +659,6 @@ impl<'q> Question<'q> {
         }))
     }
 
-    /// `help` does not need the built-in facts.
     fn ask(
         &self,
         sequences: &[&Sequence],
@@ -528,16 +666,30 @@ impl<'q> Question<'q> {
         help: sequence::Help,
         budget: &Budget,
     ) -> Result<Verdict, Failure> {
+        let conclusions = slice::from_ref(conclusion);
+        let (verdict, _) = self.ask_each(sequences, conclusions, help, budget)?;
+        Ok(verdict)
+    }
+
+    /// Up to the first conclusion that is not shown. Also says how many are shown. `help` does
+    /// not need the built-in facts.
+    fn ask_each(
+        &self,
+        sequences: &[&Sequence],
+        conclusions: &[Expr],
+        help: sequence::Help,
+        budget: &Budget,
+    ) -> Result<(Verdict, usize), Failure> {
         let help = sequence::Help {
             facts: &self.facts,
             ..help
         };
         let verdict = budget.bits(|left| {
-            self.semantics.prove_with(
+            self.semantics.prove_each(
                 sequences,
                 &self.assumptions,
                 help,
-                conclusion,
+                conclusions,
                 left,
                 &|claim, optional| budget.whole_numbers(claim, optional),
             )
@@ -1021,6 +1173,42 @@ mod tests {
         }
     }
 
+    /// The reader refuses it already, so only a mistake there can cause this.
+    #[test]
+    fn a_step_in_between_has_the_width_of_the_value() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let text = "rewrite right\n  (sub $a #c)\n  (add $a #(-c))";
+        let rule = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+        let (semantics, help) = (Semantics::new(&model), Help::default());
+        let mut question = Question::new(&model, &semantics, &rule, &help)
+            .ok()
+            .unwrap();
+        let between = question.unknown(32);
+        question.steps.between.push((between, "$a".into()));
+        for (width, is_condition, is_right) in [
+            (32, false, true),
+            (8, false, false),
+            (64, false, false),
+            (1, true, true),
+            (32, true, false),
+        ] {
+            let value = question.unknown(width);
+            let same = |value: Expr| Ok(equal(value.clone(), value));
+            let calculated = question.calculated(&value, &bool_const(true), is_condition, same);
+            match calculated {
+                Ok(calculated) => assert!(is_right && calculated.steps.len() == 2, "{width}"),
+                Err(failure) => {
+                    let text = failure.text();
+                    assert!(
+                        !is_right && text.contains("another width"),
+                        "{width}: {text}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The rule is right, and the claim about it is wrong on purpose. So the solver has an
     /// example that shows nothing, as after a mistake in the prover.
     #[test]
@@ -1050,6 +1238,7 @@ mod tests {
             let answer = question.show(
                 None,
                 vec![bool_const(false)],
+                Calculated::default(),
                 &bool_const(true),
                 &budget,
                 |calculate| question.case(calculate),

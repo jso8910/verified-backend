@@ -1,0 +1,244 @@
+//! Steps in between, which only say how a claim is shown.
+use std::time::Duration;
+
+use prover::Answer;
+use rules::steps::Step;
+
+use crate::{
+    common::{LIMIT, toymin},
+    is_unknown, is_wrong, prove, prove_changed, riscv,
+};
+
+/// Enough for each of these steps, and not for the rule without them.
+const SHORT: Duration = Duration::from_secs(6);
+
+/// The answer for a rule named `r` on `toymin`.
+#[track_caller]
+fn rewrite(rule: &str, steps: &str) -> Answer {
+    prove(
+        toymin(),
+        &format!("rewrite r\n {rule}"),
+        &format!("proof r\n{steps}"),
+    )
+}
+
+/// The same for instructions of RISC-V.
+#[track_caller]
+fn select(rule: &str, steps: &str) -> Answer {
+    prove(
+        riscv(),
+        &format!("select r\n {rule}"),
+        &format!("proof r\n{steps}"),
+    )
+}
+
+/// Whole numbers know the law about products, but not `xor`. Bits know `xor`, but do not find
+/// the law in time.
+const PRODUCT: &str = "(mul (add $a 1) $b)
+ (add (xor (mul $a $b) $b) (shl (and (mul $a $b) $b) 1))";
+
+#[test]
+fn a_rule_that_needs_a_step_in_between() {
+    let text = format!("rewrite r\n {PRODUCT}");
+    // The step says the same as the pattern, so it does not help.
+    let same = "proof r\n  then (mul (add $a 1) $b)";
+    let result = prove_changed(toymin(), &text, same, SHORT, |_| {}).unwrap();
+    is_unknown(&result.answer, "to what replaces the pattern");
+    let right = "  then (add (mul $a $b) $b)";
+    assert_eq!(rewrite(PRODUCT, right), Answer::Proved);
+    // A step in between never hides a wrong rule, whether it is right or not.
+    let wrong = PRODUCT.replace("$b) 1", "$b) 2");
+    for step in [
+        right,
+        "  then (mul (add $a 1) $b)",
+        "  then (add (xor (mul $a $b) $b) (shl (and (mul $a $b) $b) 2))",
+    ] {
+        is_wrong(&rewrite(&wrong, step), "");
+    }
+}
+
+/// The rule is right, and nothing else says so.
+#[test]
+fn a_wrong_step_is_named() {
+    let rule = "(add $a #c)\n (sub $a #(-c))";
+    assert_eq!(rewrite(rule, "  then (add #c $a)"), Answer::Proved);
+    let answer = rewrite(rule, "  then (add $a 1)");
+    is_unknown(
+        &answer,
+        "the step from the pattern to `(add $a 1)` is wrong, for example for $a = ",
+    );
+    // It is only wrong for one number.
+    let answer = rewrite(rule, "  then (add $a (add #c (eq $a 77)))");
+    is_unknown(&answer, "is wrong, for example for $a = 0x4d, c = ");
+    // It says nothing about the pattern, only about the other side.
+    let answer = rewrite("(and $a 0)\n 0", "  then $a");
+    is_unknown(&answer, "the step from the pattern to `$a` is wrong");
+}
+
+/// Both kinds of rules, and each kind of value that a pattern has.
+#[test]
+fn what_a_step_can_stand_for() {
+    let double = "SLLI rd=$t rs1=$a imm=1";
+    for (rule, right, wrong) in [
+        // A result
+        (
+            format!("(add $a $a)\n {double}\n ADDI rd=$dst rs1=$t imm=0"),
+            "(shl $a 1)",
+            "(shl $a 2)",
+        ),
+        (
+            format!("(add $a $a)\n {double}\n ADDI rd=$dst rs1=$t imm=0"),
+            "$t",
+            "$a",
+        ),
+        (
+            format!("(add $a $a)\n {double}\n ADDI rd=$dst rs1=$t imm=0"),
+            "$dst",
+            "(add $dst 1)",
+        ),
+        // A stored value
+        (
+            format!("(store32 $p (add $a $a))\n {double}\n SW rs2=$t rs1=$p offset=0"),
+            "(shl $a 1)",
+            "$p",
+        ),
+        // Whether it branches, for any value that is not 0
+        (
+            "(branch (ltu $a 1) @l)\n BEQ rs1=$a rs2=zero target=@l".into(),
+            "(mul (eq $a 0) 6)",
+            "$a",
+        ),
+    ] {
+        let proof = |value| format!("  then {value}");
+        assert_eq!(select(&rule, &proof(right)), Answer::Proved, "{right}");
+        let answer = select(&rule, &proof(wrong));
+        is_unknown(&answer, &format!("from the pattern to `{wrong}` is wrong"));
+        // The other parts of the claim are still there.
+        let other = rule.replace("imm=1", "imm=2").replace("BEQ", "BNE");
+        is_wrong(&select(&other, &proof(right)), "");
+    }
+    for (rule, right, wrong) in [
+        (
+            "(store32 $p (add $a $a))\n (store32 $p (shl $a 1))",
+            "(mul $a 2)",
+            "$a",
+        ),
+        (
+            "(branch (ltu $a 1) @l)\n (branch (eq $a 0) @l)",
+            "(mul (eq $a 0) 6)",
+            "$a",
+        ),
+    ] {
+        assert_eq!(rewrite(rule, &format!("  then {right}")), Answer::Proved);
+        let answer = rewrite(rule, &format!("  then {wrong}"));
+        is_unknown(&answer, &format!("from the pattern to `{wrong}` is wrong"));
+    }
+}
+
+/// A step only says something about the value. The rest stays whole, and is wrong here.
+#[test]
+fn other_parts_are_never_left_out() {
+    for rule in [
+        // It stores to another address, or twice.
+        "(store32 $p $a)\n SW rs2=$a rs1=$p offset=4",
+        "(store32 $p $a)\n SW rs2=$a rs1=$p offset=0\n SW rs2=$a rs1=$p offset=4",
+    ] {
+        is_wrong(&select(rule, "  then $a"), "");
+    }
+    for rule in [
+        "(store32 $p $a)\n (store32 (add $p 4) $a)",
+        // The replacement has no result for a large `$b`, and the pattern does.
+        "(add $a (and $b 0))\n (add $a (and (shl $a $b) 0))",
+    ] {
+        is_wrong(&rewrite(rule, "  then $a"), "");
+    }
+}
+
+/// Where the pattern has no result, a step may be wrong. It is no help if it is only true
+/// there.
+#[test]
+fn a_step_where_the_result_is_undefined() {
+    let rule = "(shl $a $b)\n (shl $a (and $b 31))";
+    let instruction = "(shl $a $b)\n SLL rd=$dst rs1=$a rs2=$b";
+    let right = "  then (shl $a (and $b 31))";
+    // For `$b` from 32 on, the evaluator calculates 0.
+    let wrong = "  then (mul (shl $a $b) (leu 32 $b))";
+    for (right_rule, prove) in [
+        (rule, &rewrite as &dyn Fn(&str, &str) -> Answer),
+        (instruction, &select),
+    ] {
+        assert_eq!(prove(right_rule, right), Answer::Proved);
+        is_unknown(&prove(right_rule, wrong), "is wrong, for example for $a");
+    }
+}
+
+/// These are errors, and no answers about the rule.
+#[test]
+fn steps_that_do_not_fit_are_refused() {
+    let refused = |rule: &str, value: &str, expected: &str| {
+        let rule = format!("rewrite r\n {rule}");
+        let proof = format!("proof r\n  then {value}");
+        let result = prove_changed(toymin(), &rule, &proof, LIMIT, |_| {});
+        let error = result.expect_err(value);
+        assert!(error.contains(expected), "{error}");
+    };
+    let add = "(add $a #c)\n (sub $a #(-c))";
+    refused(add, "(add $a $x)", "the rule has no value `$x`");
+    // There is none in a `rewrite`.
+    refused(add, "$dst", "the rule has no value `$dst`");
+    refused(add, "#d", "the pattern has no constant `d`");
+    for bits in [8, 16] {
+        let store = format!("(store{bits} $p $a)\n (store{bits} $p (add $a 0))");
+        refused(&store, "$a", &format!("but the rule stores {bits}"));
+    }
+}
+
+/// The names of other steps work here, and other steps help to show this one.
+#[test]
+fn with_facts_and_unknown_values() {
+    let rule = "(remu $a $b)\n (sub $a (mul (divu $a $b) $b))";
+    let fact = "  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  unknown $q (divu $a $b)
+  unknown $r (remu $a $b)
+  use division $a $b
+";
+    let proof = |value: &str| format!("{fact}  then {value}");
+    assert_eq!(
+        rewrite(rule, &proof("(sub $a (mul $q $b))")),
+        Answer::Proved
+    );
+    is_unknown(&rewrite(rule, &proof("(sub $a (mul $q $a))")), "is wrong");
+    let wrong = rule.replace("$b) $b", "$b) $a");
+    is_wrong(&rewrite(&wrong, &proof("(sub $a (mul $q $b))")), "");
+    // Instructions, for which bits have to be enough. The step is right too, but without the
+    // fact, nothing says so.
+    let rule = "(remu $a $b)\n DIVU rd=$t rs1=$a rs2=$b\n MUL rd=$p rs1=$t rs2=$b\n \
+                SUB rd=$dst rs1=$a rs2=$p";
+    let right = proof("(sub $a (mul $q $b))");
+    assert_eq!(select(rule, &right), Answer::Proved);
+    let text = format!("select r\n {rule}");
+    let without = right.replace("  use division $a $b\n", "");
+    let without = format!("proof r\n{without}");
+    let result = prove_changed(riscv(), &text, &without, SHORT, |_| {});
+    let answer = result.unwrap().answer;
+    is_unknown(&answer, "the step from the pattern to `(sub $a");
+}
+
+/// The reader refuses a step below a case, and so does the prover.
+#[test]
+fn a_step_below_a_case_is_refused() {
+    let rule = "rewrite r\n (add $a 1)\n (sub $a -1)";
+    let proof = "proof r\n  case $a\n  case else";
+    let result = prove_changed(toymin(), rule, proof, LIMIT, |proof| {
+        let value = proof.cases[0].condition.clone().unwrap();
+        proof.cases[0].steps.push(Step::Then { value });
+    });
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("`then` below a case is not built"),
+        "{error}"
+    );
+}

@@ -179,6 +179,25 @@ impl<'a> Semantics<'a> {
         limit: Duration,
         otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
     ) -> Result<Verdict, NoVerdict> {
+        let conclusions = slice::from_ref(conclusion);
+        self.prove_each(sequences, assumptions, help, conclusions, limit, otherwise)
+            .map(|(verdict, _)| verdict)
+    }
+
+    /// Like [`Self::prove_with`] for all of these conclusions together. They are shown one
+    /// after the other, up to the first that is not. Also says how many of them are shown.
+    pub fn prove_each(
+        &self,
+        sequences: &[&Sequence],
+        assumptions: &[Expr],
+        help: Help,
+        conclusions: &[Expr],
+        limit: Duration,
+        otherwise: &dyn Fn(&Claim, &[Optional]) -> Result<Option<Answer>, NoVerdict>,
+    ) -> Result<(Verdict, usize), NoVerdict> {
+        if conclusions.is_empty() {
+            return Err("a claim has no conclusion".into());
+        }
         let deadline = Instant::now().checked_add(limit);
         let mut sources = sequences.iter();
         if !sources.all(|s| ptr::eq(s.semantics.model, self.model)) {
@@ -199,16 +218,22 @@ impl<'a> Semantics<'a> {
         let steps_before = steps.before(is_before);
         let requirements = sequences.iter().enumerate().flat_map(|(index, sequence)| {
             let all = sequence.requirements.iter();
-            all.map(move |requirement| (Some((index, requirement)), &requirement.holds))
+            all.map(move |requirement| (Some((index, requirement)), &requirement.holds, 0))
         });
-        let mut conclusions = vec![];
-        conjuncts(conclusion, &mut conclusions);
-        if conclusions.is_empty() {
-            // It is always true, but the assumptions can still be a contradiction.
-            conclusions.push(conclusion.clone());
-        }
-        let conclusions = conclusions.iter().map(|part| (None, part));
-        let parts: Vec<_> = requirements.chain(conclusions).collect();
+        let each = conclusions.iter().map(|conclusion| {
+            let mut parts = vec![];
+            conjuncts(conclusion, &mut parts);
+            if parts.is_empty() {
+                // It is always true, but the assumptions can still be a contradiction.
+                parts.push(conclusion.clone());
+            }
+            parts
+        });
+        let each: Vec<_> = each.collect();
+        // Each part comes with the number of conclusions before it.
+        let each = each.iter().enumerate();
+        let each = each.flat_map(|(before, parts)| parts.iter().map(move |p| (None, p, before)));
+        let parts: Vec<_> = requirements.chain(each).collect();
         // These have values that instructions calculate. So they can only be
         // assumptions once the requirements hold. Each requirement already says
         // that it is about what was possible up to its instruction.
@@ -230,7 +255,7 @@ impl<'a> Semantics<'a> {
                 .ok_or("the claim uses a value of a sequence that is not in it")
         };
         // Before any answer, so that this mistake is always an error.
-        needed(&Vec::from_iter(parts.iter().map(|(_, part)| *part)))?;
+        needed(&Vec::from_iter(parts.iter().map(|(_, part, _)| *part)))?;
         // For each list of assumptions, what was asked about factors, and whether it is true.
         // The parts ask the same again and again. A name means the same in all of them, and
         // no two have the same new names for products.
@@ -243,7 +268,7 @@ impl<'a> Semantics<'a> {
                 deadline.saturating_duration_since(Instant::now())
             })
         };
-        for (requirement, part) in parts {
+        for (requirement, part, shown) in parts {
             let mut definitions = needed(&[part])?;
             // Without products, the facts say nothing about the claim.
             let has_products = products::are_in(slice::from_ref(part), &definitions);
@@ -617,7 +642,7 @@ impl<'a> Semantics<'a> {
                 answer => answer,
             };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
-            return Ok(match (answer, requirement) {
+            let verdict = match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
                 (Answer::Contradiction, _) => Verdict::Contradiction,
                 (Answer::Counterexample(example), None) => Verdict::Refuted(example),
@@ -635,9 +660,10 @@ impl<'a> Semantics<'a> {
                         reason,
                     }
                 }
-            });
+            };
+            return Ok((verdict, shown));
         }
-        Ok(Verdict::Proved)
+        Ok((Verdict::Proved, conclusions.len()))
     }
 
     /// Shows that at least one of these cases holds wherever all assumptions do, so that a

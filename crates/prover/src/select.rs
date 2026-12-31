@@ -53,7 +53,8 @@ use rules::{
 use crate::{
     method::Budget,
     question::{
-        Calculate, Failure, Guarded, Question, Search, chosen_register, implies, same_accesses,
+        Calculate, Calculated, Failure, Guarded, Question, Search, chosen_register, implies,
+        same_accesses,
     },
     rewrite::stores,
     steps::Help,
@@ -323,7 +324,15 @@ impl<'r> Run<'r> {
             .read_steps(Some((&mut after, &self.written)))?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
-            return self.show(after, vec![is_safe], &pattern.has_result, budget);
+            // This is not about what the pattern calculates, so steps in between say nothing.
+            let calculated = Calculated::default();
+            return self.show(
+                after,
+                vec![is_safe],
+                calculated,
+                &pattern.has_result,
+                budget,
+            );
         }
         let mut parts = self.writes(&mut after);
         if self.is_about_sp {
@@ -334,21 +343,28 @@ impl<'r> Run<'r> {
         }
         let stores = stores(&pattern);
         parts.extend(self.accesses(&mut after, &pattern.loads, &stores));
-        parts.push(match pattern.meaning {
+        let defined = &pattern.has_result;
+        let calculated = match pattern.meaning {
             Meaning::Value(value) => {
                 let result = self.result(&mut after)?;
-                implies(&pattern.has_result, equal(result, value))
+                let same = |value| Ok(implies(defined, equal(result.clone(), value)));
+                self.question.calculated(&value, defined, false, same)?
             }
             Meaning::Store { address, value } => {
                 // `accesses` shows that this is the only store.
                 let bytes = value.expr_width().expect("a store has a width") / 8;
                 let stored = after.memory(&address, bytes)?;
-                implies(&pattern.has_result, equal(stored, value))
+                let same = |value| Ok(implies(defined, equal(stored.clone(), value)));
+                self.question.calculated(&value, defined, false, same)?
             }
-            Meaning::Branch(condition) => self.jumps(&mut after, condition)?,
-        });
+            Meaning::Branch(condition) => {
+                let same = |condition| self.jumps(&mut after, condition);
+                self.question
+                    .calculated(&condition, &bool_const(true), true, same)?
+            }
+        };
         parts.push(self.keeps_memory(&mut after, &stores)?);
-        self.show(after, parts, &pattern.has_result, budget)
+        self.show(after, parts, calculated, defined, budget)
     }
 
     fn code(&self) -> Code<'_> {
@@ -366,13 +382,13 @@ impl<'r> Run<'r> {
         &self,
         after: Sequence,
         parts: Vec<Expr>,
+        calculated: Calculated,
         has_result: &Expr,
         budget: &Budget,
     ) -> Result<(), Failure> {
+        let case = |calculate: Calculate| self.code().case(&self.question, calculate);
         self.question
-            .show(Some(after), parts, has_result, budget, |calculate| {
-                self.code().case(&self.question, calculate)
-            })
+            .show(Some(after), parts, calculated, has_result, budget, case)
     }
 
     /// The unknown number of a register that can be each of the candidates.

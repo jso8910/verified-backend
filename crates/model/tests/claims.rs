@@ -15,7 +15,7 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::either,
+    conditions::{all, either},
     sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
 };
 use rand::{
@@ -678,6 +678,54 @@ fn values_that_nobody_compared_are_not_equal() {
             }
         }
     }
+}
+
+/// Several conclusions are shown one after the other, up to the first that is not.
+#[test]
+fn it_says_how_many_conclusions_are_shown() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut loads = semantics.sequence();
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is = |number| equal(a.clone(), constant(number, 32));
+    let (right, wrong) = (equal(a.clone(), a.clone()), is(1));
+    let ask = |sequence: &Sequence, assumptions: &[Expr], conclusions: &[Expr]| {
+        let (help, nothing_more) = (Help::default(), |_: &Claim, _: &[Optional]| Ok(None));
+        let sequences = [&empty, sequence];
+        semantics.prove_each(
+            &sequences,
+            assumptions,
+            help,
+            conclusions,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    for (conclusions, count) in [
+        (vec![right.clone(), wrong.clone(), right.clone()], 1),
+        (vec![wrong.clone(), right.clone()], 0),
+        (
+            vec![right.clone(), right.clone(), all([right.clone(), wrong])],
+            2,
+        ),
+    ] {
+        let (verdict, shown) = ask(&semantics.sequence(), &[], &conclusions).unwrap();
+        assert!(
+            is_refuted(&verdict) && shown == count,
+            "{verdict:?} {shown}"
+        );
+    }
+    let is_4 = [is(4)];
+    let all_shown = Ok((Verdict::Proved, 2));
+    assert_eq!(ask(&loads, &is_4, &[right.clone(), is(4)]), all_shown);
+    // The address of the load may not be aligned. This comes before any conclusion.
+    let (verdict, shown) = ask(&loads, &[], &[right.clone(), right]).unwrap();
+    let is_broken = matches!(verdict, Verdict::Broken { .. });
+    assert!(is_broken && shown == 0, "{verdict:?} {shown}");
+    assert!(ask(&loads, &is_4, &[]).is_err());
 }
 
 /// Cases only show the claim for which they are shown to cover everything.

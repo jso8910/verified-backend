@@ -1,5 +1,5 @@
 //! Proofs in steps, as an agent writes them: `proof RULE`, and below it helper facts and
-//! their uses, unknown values and cases. `docs/prover.md` describes the form.
+//! their uses, unknown values, cases and steps in between. `docs/prover.md` describes the form.
 //!
 //! This only reads them, and nothing here is proved. A mistake here can make a proof fail,
 //! but no rule is proved by what a step says: the prover shows every fact, and makes the
@@ -53,6 +53,11 @@ pub enum Step {
         name: String,
         value: Node,
     },
+    /// The solver shows that the pattern has this value, and that what replaces the pattern
+    /// has it too. For a branch, the value stands for whether it is not 0.
+    Then {
+        value: Node,
+    },
 }
 
 impl Step {
@@ -60,7 +65,7 @@ impl Step {
     pub fn values(&self) -> &[Node] {
         match self {
             Self::Use(used) => &used.values,
-            Self::Unknown { value, .. } => slice::from_ref(value),
+            Self::Unknown { value, .. } | Self::Then { value } => slice::from_ref(value),
         }
     }
 }
@@ -96,9 +101,6 @@ pub struct Use {
     /// One for each variable of the fact.
     pub values: Vec<Node>,
 }
-
-/// These are decided, but not built.
-const LATER: [&str; 1] = ["then"];
 
 /// A number without constants of the rule must be one of these, with or without a sign.
 const NUMBERS: RangeInclusive<i64> = i32::MIN as i64..=u32::MAX as i64;
@@ -207,6 +209,9 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
                 proof.facts.push(fact);
             }
             Some("case") => {
+                if proof.steps.iter().any(|s| matches!(s, Step::Then { .. })) {
+                    return Err(format!("line {number}: `then` and cases are not built yet"));
+                }
                 let case = case(model, rule, &proof, line, below)?;
                 if let Some(Case {
                     condition: None, ..
@@ -224,6 +229,10 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
                 if let Some((below, _)) = below.first() {
                     return Err(format!("line {below}: nothing can be below this step"));
                 }
+                let is_then = |step: &Step| matches!(step, Step::Then { .. });
+                if is_then(&step) && proof.steps.iter().any(is_then) {
+                    return Err(format!("line {number}: a second `then` is not built yet"));
+                }
                 proof.steps.push(step);
             }
         }
@@ -236,6 +245,8 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
         _ => Ok(proof),
     }
 }
+
+const THEN_IN_CASE: &str = "`then` below a case is not built yet, only above the first one";
 
 /// A case, with its own steps below it.
 fn case(
@@ -258,7 +269,10 @@ fn case(
         let above = proof.steps.iter().chain(&steps).flat_map(Step::values);
         let above: Vec<_> = above.chain(&condition).collect();
         let step = read(model, rule, line, |parser| {
-            step(parser, &proof.facts, &above, rule)
+            match step(parser, &proof.facts, &above, rule)? {
+                Step::Then { .. } => Err(THEN_IN_CASE.into()),
+                step => Ok(step),
+            }
         })?;
         steps.push(step);
     }
@@ -280,10 +294,11 @@ fn step(parser: &mut Parser, facts: &[Fact], above: &[&Node], rule: &str) -> Res
             }
             Ok(Step::Unknown { name, value })
         }
+        "then" => expression(parser).map(|value| Step::Then { value }),
         word @ ("if" | "with") => Err(format!("`{word}` belongs to a fact, below it")),
         "fact" => Err("a fact is for all cases, so it must be above the first one".into()),
         "case" => Err("a case inside a case is not built yet".into()),
-        word => Err(unknown_word(word)),
+        word => Err(no_step(word)),
     }
 }
 
@@ -352,10 +367,10 @@ fn fact(
                     return Err(format!("`{word}` comes before the statement of the fact"));
                 }
                 (None, Some(_)) => return Err("a fact has only one statement".into()),
-                (Some(word @ ("unknown" | "case")), _) => {
+                (Some(word @ ("unknown" | "case" | "then")), _) => {
                     return Err(format!("`{word}` is no step of a fact"));
                 }
-                (Some(word), _) => return Err(unknown_word(word)),
+                (Some(word), _) => return Err(no_step(word)),
             }
             Ok(())
         })?;
@@ -371,11 +386,8 @@ fn fact(
     })
 }
 
-fn unknown_word(word: &str) -> String {
-    match LATER.contains(&word) {
-        true => format!("steps with `{word}` are not built yet"),
-        false => format!("`{word}` is no step"),
-    }
+fn no_step(word: &str) -> String {
+    format!("`{word}` is no step")
 }
 
 fn word(parser: &mut Parser) -> Result<String, String> {
@@ -485,6 +497,9 @@ impl Proof {
                 check_step_value(model, rule, &names, condition)?;
             }
             check_steps(model, rule, &case.steps, &mut names)?;
+            if case.steps.iter().any(|s| matches!(s, Step::Then { .. })) {
+                return Err(THEN_IN_CASE.into());
+            }
         }
         Ok(())
     }
@@ -501,12 +516,22 @@ fn check_steps(
         for value in step.values() {
             check_step_value(model, rule, names, value)?;
         }
-        if let Step::Unknown { name, .. } = step {
-            // A name has one meaning, also between two unknown values.
-            if check_step_value(model, rule, names, &Node::Register(name.clone())).is_ok() {
-                return Err(format!("`${name}` has a value already"));
+        match step {
+            Step::Use(_) => {}
+            Step::Unknown { name, .. } => {
+                // A name has one meaning, also between two unknown values.
+                if check_step_value(model, rule, names, &Node::Register(name.clone())).is_ok() {
+                    return Err(format!("`${name}` has a value already"));
+                }
+                names.push(name.clone());
             }
-            names.push(name.clone());
+            Step::Then { .. } => {
+                if let Node::Operation(Operation::Store(bits @ ..32), _) = &rule.pattern {
+                    return Err(format!(
+                        "`then` has a value with 32 bits, but the rule stores {bits}"
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -587,6 +612,7 @@ mod tests {
                 let name = match step {
                     Step::Use(used) => used.fact.clone(),
                     Step::Unknown { name, .. } => format!("${name}"),
+                    Step::Then { .. } => "then".into(),
                 };
                 format!("{name} {}", Vec::from_iter(values).join(" "))
             };
@@ -650,13 +676,23 @@ mod tests {
             (used, "if 1", "line 4: r: `if` belongs to a fact"),
             (used, "with bits", "line 4: r: `with` belongs to a fact"),
             ("proof r\n  1", "", "line 2: r: expected a word"),
-            // Other steps.
-            (used, "then 1", "line 4: r: steps with `then` are not built"),
+            // Steps in between.
+            (used, "then", "line 4: r: "),
+            (used, "then 1 2", "line 4: r: "),
+            (used, "then $q 1", "line 4: r: "),
+            (used, "then (load32 $a)", "line 4: r: steps cannot name"),
+            (used, "then (store32 $a $b)", "line 4: r: `store32` has no"),
+            (used, "then (branch $a @l)", "line 4: r: "),
+            (used, "then 4294967296", "line 4: r: 4294967296 does not"),
+            (used, "then 1\n    use f 1", "line 5: nothing can be"),
             (
                 used,
-                "case 1\n    then 1",
-                "line 5: r: steps with `then` are",
+                "then $q\n  unknown $q 1",
+                "line 5: r: `$q` is used before",
             ),
+            (used, "case 1\n    then 1", "line 5: r: `then` below a case"),
+            (fact, "then 1", "line 3: f: `then` is no step of a fact"),
+            // Other steps.
             (fact, "unknown $q 1", "line 3: f: `unknown` is no step of a"),
             (fact, "case 1", "line 3: f: `case` is no step of a fact"),
             // Unknown values. Each must mean something before it is used, also inside itself.

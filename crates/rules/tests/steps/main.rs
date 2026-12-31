@@ -2,6 +2,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod facts;
+mod then;
 mod unknown;
 
 use std::time::{Duration, Instant};
