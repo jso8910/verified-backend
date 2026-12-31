@@ -8,4 +8,4 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 **Nothing is open** since 31 December 2026.
 
-The next one is Q495.
+The next one is Q500.
