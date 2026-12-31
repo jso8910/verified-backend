@@ -16,6 +16,8 @@ struct RuleTable {
   ArrayRef<std::pair<unsigned, RuleOp>> Opcodes;
   ArrayRef<Rule> Rules;
   ArrayRef<ArrayRef<uint16_t>> RulesByOperation;
+  ArrayRef<Rule> Combines;
+  ArrayRef<ArrayRef<uint16_t>> CombinesByOperation;
 };
 
 } // namespace llvm::@ID@

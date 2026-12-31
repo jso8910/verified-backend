@@ -376,7 +376,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and no compiler applies them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them.
 
 #### Structure of the optimization harness
 
@@ -441,7 +441,7 @@ In `a + (b << 1)`, A applies to the part in parentheses, then B turns it back, t
 
 So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, or smaller at the same cost, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
 
-This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules is not built yet, so it can have this from the start. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
+This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules does not have this yet. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
 
 **The backend must choose by cost too** (decided on 28 December 2026). If several selection rules fit, `Rules.cpp` takes the one that covers most operations. That is only how the code was first written, before instructions had costs. Nothing in LLVM requires it. It is a good guess if all instructions cost the same, because fewer instructions are then cheaper. If the shift-and-add instruction cost 3, it would still use it, although a shift and an addition for 1 each are cheaper. The computed cost would then be 2, and the program would pay 3. So the backend has to find the cheapest way to write the whole expression, with the same code that computes the costs. That is a well-known method for one expression. It is not always the best for a whole function, because a value that is used several times belongs to several expressions. [The order, and what such a value costs](decisions.md#choosing-by-the-cost-of-whole-expressions), is decided.
 

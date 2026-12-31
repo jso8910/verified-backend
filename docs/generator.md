@@ -25,7 +25,7 @@ A target has three kinds of files:
 | `Target.td` | Registers and instructions, as LLVM's code generator sees them | `description.rs` |
 | `ABI.h` | Roles of registers, alignment and other facts from the ABI | `codegen.rs` |
 | `Idioms.inc` | The instructions for calls, returns and jumps | `idioms.rs` |
-| `Rules.inc` | The rules, in the order in which to try them | `rules.rs` |
+| `Rules.inc` | The rules, in the order in which to try them, and the `combine` rules in the order of the file | `rules.rs` |
 | `Rules.td` | The [pseudo-instructions](instruction-selection.md#applying-rules) for rules whose instructions must stay together. Rules can share one. | `rules.rs` |
 | `Target.inc` | Name, machine number, data layout and relocation types | `machine_code.rs` |
 

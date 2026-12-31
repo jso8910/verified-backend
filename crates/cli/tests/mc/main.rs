@@ -79,6 +79,9 @@ checks! {
     combining: |t| codegen::check_combining(t.model, t.tools);
     saturating_shifts: |t| combines::check_saturating_shifts(t.model, t.tools);
     combining_steps: |t| combines::check_steps(t.isa, t.model, t.tools);
+    answers_about_combines: |t| combines::check_answers(t.isa, t.model);
+    applied_combines: |t| combines::check_applied(t.isa, t.model, t.tools);
+    numbers_of_combines: |t| combines::check_numbers(t.isa, t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
     memory_operands: |t| rules::check_memory_operands(t.isa, t.model, t.tools);
     calls_of_setjmp: |t| setjmp::check(t.model, t.tools);

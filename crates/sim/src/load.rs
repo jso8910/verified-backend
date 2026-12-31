@@ -132,6 +132,7 @@ pub fn load<'a>(simulator: &Simulator<'a>, file: &[u8]) -> Result<Program<'a>, S
         machine,
         abi: abi.clone(),
         runner: simulator.runner.clone(),
+        decoder: simulator.decoder.clone(),
         syntax: simulator.syntax,
         entry: header.e_entry(endian),
         registers,

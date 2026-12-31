@@ -115,8 +115,14 @@ impl Target {
                         #include \"llvm/Support/DynamicLibrary.h\"\n";
         let table = (includes, "Trial/LoadedRules.inc");
         let before = described.clone();
-        let (mut files, table, pseudos) =
-            emit_with(model, machine_number, Some(rules), note, table, described)?;
+        let (mut files, table, pseudos) = emit_with(
+            model,
+            machine_number,
+            (Some(rules), &[]),
+            note,
+            table,
+            described,
+        )?;
         // If the old ones could not be kept, all are new.
         let is_kept = described.classes.starts_with(&before.classes);
         let kept = if is_kept {

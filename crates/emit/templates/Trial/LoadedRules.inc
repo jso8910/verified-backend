@@ -55,3 +55,5 @@ constexpr LoadedArray<&RuleTable::OperationInfo> OperationInfo{};
 constexpr LoadedArray<&RuleTable::Opcodes> Opcodes{};
 constexpr LoadedArray<&RuleTable::Rules> Rules{};
 constexpr LoadedArray<&RuleTable::RulesByOperation> RulesByOperation{};
+constexpr LoadedArray<&RuleTable::Combines> Combines{};
+constexpr LoadedArray<&RuleTable::CombinesByOperation> CombinesByOperation{};

@@ -41,6 +41,10 @@ cl::opt<std::string>
     PreferredRule("@NAME@-test-preferred-rule", cl::Hidden,
                   cl::desc("Rule to try before all others, for tests"));
 
+cl::list<std::string>
+    TestCombines("@NAME@-test-combines", cl::Hidden, cl::CommaSeparated,
+                 cl::desc("Names of `combine` rules to apply, for tests"));
+
 // The options for random mixes of rules. See docs/testing.md.
 cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
                        cl::desc("Pick at random among the rules that fit"));
@@ -310,6 +314,10 @@ std::optional<RuleOp> llvm::@ID@::operationOf(unsigned Opcode) {
   return Found->second;
 }
 
+unsigned llvm::@ID@::opcodeOf(RuleOp Op) {
+  return find_if(Opcodes, [&](auto &Pair) { return Pair.second == Op; })->first;
+}
+
 /// What the parts of a pattern stand for.
 struct RuleSelector::Match {
   /// A bit for each pattern node whose operands are tried in the other order. The
@@ -430,6 +438,8 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
   llvm_unreachable("not in a pattern");
 }
 
+/// Whether all uses of a value in the rule's replacement must get the same number.
+///
 /// A proof gives a value one number for all its uses. If each use calculated the
 /// value again, they could choose different rules, and these can disagree where
 /// the result is undefined, as for a shift by 40. Such a value matters although
@@ -440,16 +450,20 @@ bool RuleSelector::match(const Rule &R, unsigned Index, Node N, Match &M) {
 /// So if the pattern has one, a value matters also with a single use: a rule that
 /// takes it into its instructions, together with the operation around it, may give
 /// any number, where the replacement relies on `x & 0`, for example.
-bool RuleSelector::shareValues(const Rule &R, Match &M) {
+static bool needsOneValue(const Rule &R, unsigned Index,
+                          const SelectNode &Value) {
   bool HasSelect = any_of(R.Pattern, [](const PatternNode &P) {
     return P.Kind == PatternNode::Operation && P.Op == RuleOp::Select;
   });
-  for (unsigned Index = 0; Index < M.Values.size(); ++Index) {
-    Node &Value = M.Values[Index];
-    auto Uses = count_if(R.Replacement, [&](const PatternNode &P) {
-      return P.Kind == PatternNode::Register && P.Index == Index;
-    });
-    if (Uses < (HasSelect ? 1 : 2) || Value->Kind == SelectNode::Constant)
+  auto Uses = count_if(R.Replacement, [&](const PatternNode &P) {
+    return P.Kind == PatternNode::Register && P.Index == Index;
+  });
+  return Uses >= (HasSelect ? 1 : 2) && Value.Kind != SelectNode::Constant;
+}
+
+bool RuleSelector::shareValues(const Rule &R, Match &M) {
+  for (auto [Index, Value] : enumerate(M.Values)) {
+    if (!needsOneValue(R, Index, *Value))
       continue;
     // Operations from another replacement have no register yet.
     Register Reg = Value->Reg;
@@ -635,6 +649,65 @@ void RuleSelector::shuffle(MutableArrayRef<uint16_t> Order, Node N,
   });
 }
 
+std::optional<bool> RuleSelector::firstMatch(
+    const Rule &R, Node N, function_ref<std::optional<bool>(Match &)> Apply) {
+  unsigned Commuting = 0;
+  for (auto [I, P] : enumerate(R.Pattern))
+    if (P.Kind == PatternNode::Operation && infoOf(P.Op).Commutes)
+      Commuting |= 1u << I;
+  // Goes through all subsets of the operations that commute.
+  unsigned Swaps = 0;
+  do {
+    Match M(R);
+    M.Swaps = Swaps;
+    Swaps = (Swaps - Commuting) & Commuting;
+    if (match(R, 0, N, M) && applies(R, M.Constants))
+      if (std::optional<bool> Done = Apply(M))
+        return Done;
+  } while (Swaps);
+  return std::nullopt;
+}
+
+std::optional<bool> RuleSelector::apply(const Rule &R, Match &M,
+                                        Register Result, bool IsRandom) {
+  if (R.IsRewrite) {
+    bool Done = shareValues(R, M) && select(replacement(R, 0, M), Result);
+    // Without free registers, another rule may still fit.
+    if (!Done && IsRandom && !IsTrial && !MakesRegisters)
+      return std::nullopt;
+    if (Done && !IsTrial)
+      noteUse(R);
+    return Done;
+  }
+  // Those that are known already. Other values are copied or calculated.
+  SmallVector<Register, 8> Slots(R.NumSlots);
+  for (auto [Slot, Value] : enumerate(M.Values))
+    if (Value->Reg && allows(R, Slot, Value->Reg))
+      Slots[Slot] = Value->Reg;
+  bool HasNoRegister = !MakesRegisters && Free.empty();
+  // The real selection may have registers, and then takes this rule.
+  bool EndsTrial = IsTrial && Seed.getNumOccurrences();
+  if ((IsCopying || HasNoRegister) &&
+      is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register())) {
+    if (EndsTrial)
+      return false;
+    return std::nullopt;
+  }
+  if (R.ResultSlot != NoSlot)
+    setSlot(R, R.ResultSlot, Result, Slots);
+  if (!keepsApart(R, Slots))
+    return std::nullopt;
+  if (HasNoRegister && is_contained(Slots, Register())) {
+    if (EndsTrial)
+      return false;
+    return std::nullopt;
+  }
+  if (IsTrial)
+    return true;
+  noteUse(R);
+  return emit(R, M, Slots);
+}
+
 bool RuleSelector::applyRules(Node N, Register Result) {
   SmallVector<uint16_t> Ordered(RulesByOperation[unsigned(N->Op)]);
   bool IsRandom = isRandom();
@@ -656,57 +729,46 @@ bool RuleSelector::applyRules(Node N, Register Result) {
       continue;
     if (Result == Register(StackPointer) && !R.MovesSP)
       continue;
-    unsigned Commuting = 0;
-    for (auto [I, P] : enumerate(R.Pattern))
-      if (P.Kind == PatternNode::Operation && infoOf(P.Op).Commutes)
-        Commuting |= 1u << I;
-    // Goes through all subsets of the operations that commute.
-    unsigned Swaps = 0;
-    do {
-      Match M(R);
-      M.Swaps = Swaps;
-      Swaps = (Swaps - Commuting) & Commuting;
-      if (!match(R, 0, N, M) || !applies(R, M.Constants))
-        continue;
-      if (R.IsRewrite) {
-        bool Done = shareValues(R, M) && select(replacement(R, 0, M), Result);
-        // Without free registers, another rule may still fit.
-        if (!Done && IsRandom && !IsTrial && !MakesRegisters)
-          continue;
-        if (Done && !IsTrial)
-          noteUse(R);
-        return Done;
-      }
-      // Those that are known already. Other values are copied or calculated.
-      SmallVector<Register, 8> Slots(R.NumSlots);
-      for (auto [Slot, Value] : enumerate(M.Values))
-        if (Value->Reg && allows(R, Slot, Value->Reg))
-          Slots[Slot] = Value->Reg;
-      bool HasNoRegister = !MakesRegisters && Free.empty();
-      // The real selection may have registers, and then takes this rule.
-      bool EndsTrial = IsTrial && Seed.getNumOccurrences();
-      if ((IsCopying || HasNoRegister) &&
-          is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register())) {
-        if (EndsTrial)
-          return false;
-        continue;
-      }
-      if (R.ResultSlot != NoSlot)
-        setSlot(R, R.ResultSlot, Result, Slots);
-      if (!keepsApart(R, Slots))
-        continue;
-      if (HasNoRegister && is_contained(Slots, Register())) {
-        if (EndsTrial)
-          return false;
-        continue;
-      }
-      if (IsTrial)
-        return true;
-      noteUse(R);
-      return emit(R, M, Slots);
-    } while (Swaps);
+    std::optional<bool> Done = firstMatch(
+        R, N, [&](Match &M) { return apply(R, M, Result, IsRandom); });
+    if (Done)
+      return *Done;
   }
   return false;
+}
+
+/// Whether a `combine` rule applies. Nothing compares the costs of both sides yet,
+/// so only those do that a test names.
+static bool isOn(const Rule &R) {
+  static const bool AreKnown = all_of(TestCombines, [](StringRef Name) {
+    return any_of(Combines, [&](const Rule &R) { return Name == R.Name; });
+  });
+  if (!AreKnown)
+    reportFatalUsageError("unknown `combine` rule in " +
+                          Twine(TestCombines.ArgStr));
+  return is_contained(TestCombines, R.Name);
+}
+
+std::optional<RuleSelector::Combination>
+RuleSelector::combine(Node N, function_ref<Register(Node)> Freeze) {
+  for (uint16_t Index : CombinesByOperation[unsigned(N->Op)]) {
+    const Rule &R = Combines[Index];
+    if (!isOn(R))
+      continue;
+    Node Result = nullptr;
+    firstMatch(R, N, [&](Match &M) {
+      for (auto [Index, Value] : enumerate(M.Values))
+        if (needsOneValue(R, Index, *Value))
+          Value = value(Freeze(Value));
+      Result = replacement(R, 0, M);
+      return true;
+    });
+    if (!Result)
+      continue;
+    noteUse(R);
+    return Combination{R.Name, Result};
+  }
+  return std::nullopt;
 }
 
 bool RuleSelector::fits(Node N, Register Result) {
