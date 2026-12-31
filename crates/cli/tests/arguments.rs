@@ -311,8 +311,10 @@ fn starts_and_continues_a_run() {
     };
     let options = |options: &str| {
         let start = ["run", "selection", "toymin", "test", "--claude", claude];
+        // A search would cover `add`, and then no agent starts.
+        let start = start.into_iter().chain(["--without-search"]);
         let options = options.split_whitespace();
-        let mut command = command(&start.into_iter().chain(options).collect::<Vec<_>>());
+        let mut command = command(&start.chain(options).collect::<Vec<_>>());
         command.env("VB_RUNS", &folder).current_dir(&folder);
         command.output().unwrap()
     };
