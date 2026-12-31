@@ -144,7 +144,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
+Open: [Q382 and Q383](questions.md#two-smaller-questions-q382-and-q383). Nothing waits for them yet. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
