@@ -1,0 +1,320 @@
+//! `combine` rules: what the check, the random tester and the prover say about them, and
+//! that everything about the compiler refuses them. `rewrite` rules have the same claim, so
+//! each rule here also gets both kinds, which must have the same answers.
+mod common;
+
+use std::{fs, mem::discriminant, time::Duration};
+
+use model::TargetModel;
+use prover::{Answer, NEVER, Times, solve_with};
+use rules::{
+    Action, Rule, RuleSet,
+    compiler::Compiler,
+    test::{About, Failure},
+    work_list::{NoList, WorkList, cycles},
+};
+
+use common::{Both, LIMIT, RUNS, Target, all, both, hand_written::rule_file, marked, toymin};
+
+const RIGHT: &str = include_str!("combine/right.rules");
+const WRONG: &str = include_str!("combine/wrong.rules");
+
+/// The two sides differ for 1 of 2^32 numbers, so random inputs do not find it.
+const RARE: &str = "rare";
+
+/// Both kinds of a rule file that has only operations.
+fn kinds(model: &TargetModel, text: &str) -> Vec<[Rule; 2]> {
+    let read = |text: &str| RuleSet::parse(model, text).unwrap().rules;
+    let combines = read(text);
+    assert!(!combines.is_empty());
+    let both = combines.into_iter().map(|combine| {
+        let rewrite = combine.text(model).replacen("combine", "rewrite", 1);
+        let [rewrite] = <[Rule; 1]>::try_from(read(&rewrite)).unwrap();
+        [combine, rewrite]
+    });
+    both.collect()
+}
+
+/// The answers about a `combine`, after comparing them with those about the same `rewrite`.
+/// `limit` is for the solver and each kind.
+fn same_answers(model: &TargetModel, [combine, rewrite]: &[Rule; 2], limit: Duration) -> Both {
+    let ask = |rule| {
+        both(model, rule, RUNS, limit).unwrap_or_else(|contradiction| {
+            panic!("stop and tell the designer, see docs/prover.md:\n{contradiction}")
+        })
+    };
+    let [ours, theirs] = [ask(combine), ask(rewrite)];
+    let name = &combine.name;
+    // The random inputs do not depend on the kind.
+    assert_eq!(ours.tested, theirs.tested, "{name}");
+    let is_same = match (&ours.proved, &theirs.proved) {
+        (Ok(ours), Ok(theirs)) => discriminant(ours) == discriminant(theirs),
+        (ours, theirs) => ours == theirs,
+    };
+    assert!(is_same, "{name}: {:?} and {:?}", ours.proved, theirs.proved);
+    println!("{name}: {:?} and {:?}", ours.times, theirs.times);
+    ours
+}
+
+#[test]
+fn right_rules_are_proved() {
+    toymin().with(|model| {
+        for rule in kinds(model, RIGHT) {
+            let Both {
+                tested,
+                proved,
+                stack_pointer,
+                ..
+            } = same_answers(model, &rule, LIMIT);
+            let name = &rule[0].name;
+            assert!(tested.is_ok(), "{name}: {tested:?}");
+            assert_eq!(proved, Ok(Answer::Proved), "{name}");
+            // The result is no register yet.
+            assert_eq!(stack_pointer, None, "{name}");
+        }
+    });
+}
+
+#[test]
+fn wrong_rules_have_an_example() {
+    toymin().with(|model| {
+        for rule in kinds(model, WRONG) {
+            let Both { tested, proved, .. } = same_answers(model, &rule, LIMIT);
+            let name = &*rule[0].name;
+            assert!(matches!(proved, Ok(Answer::Wrong(_))), "{name}: {proved:?}");
+            let is_found = matches!(tested, Err(Failure::Example(_)));
+            assert_eq!(is_found, name != RARE, "{name}: {tested:?}");
+        }
+    });
+}
+
+/// Also on ISAs that refuse some addresses. The check refuses none of these rules.
+#[test]
+fn hand_written_rewrites_have_the_same_answers() {
+    // Each proof takes below a second.
+    let limit = Duration::from_secs(10);
+    for isa in all() {
+        isa.with(|model| {
+            let name = &model.machine.name;
+            let text = fs::read_to_string(rule_file(name)).unwrap();
+            let mut rules = RuleSet::parse(model, &text).unwrap().rules;
+            rules.retain(|rule| matches!(rule.action, Action::Rewrite(_)));
+            assert!(!rules.is_empty(), "{name}");
+            for rule in rules {
+                let text = rule.text(model).replacen("rewrite", "combine", 1);
+                for rule in kinds(model, &text) {
+                    let Both { proved, .. } = same_answers(model, &rule, limit);
+                    match (&**name, &*rule[0].name) {
+                        // Nobody has proved this one.
+                        ("or1k", "clmul") => {
+                            assert!(matches!(proved, Ok(Answer::Unknown(_))), "{proved:?}")
+                        }
+                        (_, rule) => assert_eq!(proved, Ok(Answer::Proved), "{name}: {rule}"),
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// A sum of two powers of 2, for which the solver needs very long.
+const SUM_OF_POWERS: &str = "combine sum_of_powers
+  (add (shl $a #c) (shl $a #d))
+  if c >= 0 && c < 32 && d >= 0 && d < 32
+  (mul $a #((1 << c) + (1 << d)))";
+
+fn solve_one(text: &str, limit: Duration) -> (Result<Answer, String>, Times) {
+    toymin().with(|model| {
+        let rule = &RuleSet::parse(model, text).unwrap().rules[0];
+        let answer = solve_with(model, rule, About::Rule, None, limit);
+        answer.map_or_else(
+            |error| (Err(error), Times::default()),
+            |(answer, times)| (Ok(answer), times),
+        )
+    })
+}
+
+#[test]
+fn a_timeout_is_no_answer() {
+    let (answer, times) = solve_one(SUM_OF_POWERS, Duration::from_millis(100));
+    assert!(matches!(answer, Ok(Answer::Unknown(_))), "{answer:?}");
+    assert!(times.bits.is_some());
+}
+
+/// Bits have no answer for this one after 2 seconds.
+#[test]
+fn whole_numbers_get_what_bits_leave_open() {
+    let rule = |replacement: &str| format!("combine rule\n (divu $a $b)\n ({replacement})");
+    let right = rule("divu (sub $a (remu $a $b)) $b");
+    let (answer, times) = solve_one(&right, Duration::from_secs(2));
+    assert_eq!(answer, Ok(Answer::Proved));
+    assert!(times.whole_numbers.is_some());
+    let wrong = rule("divu (add $a (remu $a $b)) $b");
+    let (answer, _) = solve_one(&wrong, Duration::from_secs(20));
+    assert!(matches!(answer, Ok(Answer::Wrong(_))), "{answer:?}");
+}
+
+#[test]
+fn a_rule_that_never_applies_is_no_proof() {
+    let never = "combine never\n (mul $a #c)\n if c < 0 && c > 0\n $a";
+    assert_eq!(solve_one(never, LIMIT).0, Err(NEVER.into()));
+}
+
+/// The error of a rule on toymin, without the line and the name.
+fn refusal(text: &str) -> String {
+    toymin().with(|model| {
+        let error = RuleSet::parse(model, text).expect_err(text);
+        error.replace("line 1: rule: ", "")
+    })
+}
+
+#[test]
+fn the_check_says_what_is_not_allowed() {
+    let fixed = "a `combine` rule cannot use `r14`";
+    let symbol = "a `combine` rule cannot use the symbol `@s`";
+    let copy = "a `combine` rule cannot use `copy`";
+    let value = "the pattern of a `combine` rule cannot have `value`";
+    let load = "a load must be the outermost operation of the pattern";
+    let access = "must have the same load or store as the pattern, once";
+    let branch = "a branch must be the outermost operation on both sides";
+    for (rule, reason) in [
+        ("(add sp #c)\n (add sp #(c + 0))", fixed),
+        ("(sub $a $a)\n (sub sp sp)", fixed),
+        ("(add r0 $a)\n $a", "a `combine` rule cannot use `r0`"),
+        ("(add $a @s)\n (add $a @s)", symbol),
+        ("(value @s)\n (add @s 0)", value),
+        ("(copy $a)\n $a", copy),
+        ("(or $a $a)\n (copy $a)", copy),
+        ("(value #c)\n (add #c 0)", value),
+        ("(add $a (value #c))\n (add $a #c)", value),
+        ("(and (load32 $a) 255)\n (load8u $a)", load),
+        ("(sext8 (load8u $a))\n (load8s $a)", load),
+        ("(store32 $a (load32 $a))\n (store32 $a (load32 $a))", load),
+        (
+            "(branch (eq (load32 $a) 0) @l)\n (branch (eq (load32 $a) 0) @l)",
+            load,
+        ),
+        // More than one access, another one, or none.
+        ("(load32 $a)\n (and (load32 $a) (load32 $a))", access),
+        ("(load32 $a)\n (sub $a $a)", access),
+        ("(sub $a $a)\n (sub (load32 $a) (load32 $a))", access),
+        ("(and $a 0)\n (and (load32 $a) 0)", access),
+        ("(store32 $a $b)\n (store32 $a (or $b (load32 $a)))", access),
+        (
+            "(branch (eq $a $b) @l)\n (branch (eq (load32 $a) $b) @l)",
+            access,
+        ),
+        ("(store32 $a $b)\n (load32 $a)", access),
+        ("(branch (eq $a $b) @l)\n (sub $a $b)", branch),
+        ("(sub $a $b)\n (branch (eq $a $b) @l)", branch),
+        ("(branch (eq $a $b) @l)\n (store32 $a $b)", branch),
+        // As for `rewrite`.
+        (
+            "(add $a $b) -> sp\n (add $b $a)",
+            "a combine cannot choose a register",
+        ),
+        (
+            "(add $a $b)\n (add $a $x)",
+            "the pattern has no register `x`",
+        ),
+        (
+            "(add $a $b)\n (add $a #c)",
+            "the pattern has no constant `c`",
+        ),
+        (
+            "(add $a $b)\n if c > 0\n (add $b $a)",
+            "the pattern has no constant `c`",
+        ),
+        (
+            "(branch (eq $a $b) @l)\n (branch (eq $b $a) @m)",
+            "the pattern has no label `m`",
+        ),
+        (
+            "(add $a $b)\n (add $b $a)\n (add $b $a)",
+            "expected one replacement",
+        ),
+        ("(add $a $b)", "expected one replacement"),
+        ("$a\n $a", "a pattern must be an operation"),
+        // Instructions are for `select`.
+        (
+            "(add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+            "the ABI has no register `ADD`",
+        ),
+    ] {
+        let error = refusal(&format!("combine rule\n {rule}"));
+        assert!(error.contains(reason), "{rule}: {error}");
+    }
+    let unknown = refusal("improve rule\n (add $a $b)\n (add $b $a)");
+    assert!(
+        unknown.contains("`improve` is not `select`, `rewrite` or `combine`"),
+        "{unknown}"
+    );
+    let missing = refusal("combine\n (add $a $b)\n (add $b $a)");
+    assert!(
+        missing.contains("`select NAME`, `rewrite NAME` or `combine NAME`"),
+        "{missing}"
+    );
+}
+
+const SELECT: &str = "select rule\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
+const COMBINE: &str = "combine rule\n  (mul $a 5)\n  (add (shl $a 2) $a)\n";
+
+#[test]
+fn no_two_rules_have_the_same_name() {
+    let rewrite = COMBINE.replace("combine", "rewrite");
+    for (first, second) in [
+        (COMBINE, SELECT),
+        (SELECT, COMBINE),
+        (&*rewrite, COMBINE),
+        (COMBINE, COMBINE),
+    ] {
+        let error = refusal(&format!("{first}{second}"));
+        assert!(error.contains("two rules are named rule"), "{error}");
+    }
+}
+
+/// Nothing about the compiler may take one for a rule without instructions that costs
+/// nothing. All other rules are the complete ones of the ISA.
+#[test]
+fn everything_about_the_compiler_refuses_them() {
+    toymin().with(|model| {
+        let text = fs::read_to_string(rule_file("toymin")).unwrap();
+        let combines = [
+            COMBINE.replace("rule", "first"),
+            COMBINE.replace("rule", "second"),
+        ];
+        let both = marked(model, &format!("{}\n{text}\n{}", combines[0], combines[1]));
+        let error = "the compiler cannot apply `combine` rules yet: first, second";
+        assert_eq!(both.by_priority(model).unwrap_err(), error);
+        assert_eq!(Compiler::new(model, &both).err().unwrap(), error);
+        assert_eq!(WorkList::new(model, &both).unwrap_err(), error);
+        let refused = Err(NoList::Refused(error.into()));
+        assert_eq!(WorkList::decided(model, &both).map(|_| ()), refused);
+        assert_eq!(cycles(model, &both).map(|_| ()), refused);
+        assert_eq!(both.only_required(model).unwrap_err(), error);
+        let cost = both.rules[0].cost(model).unwrap_err();
+        assert_eq!(cost, "the compiler cannot apply `combine` rules yet: first");
+
+        // Without them, the rules are the same as if nobody had written them.
+        let (rules, left) = both.split_combines();
+        let names: Vec<_> = left.iter().map(|rule| &*rule.name).collect();
+        assert_eq!(names, ["first", "second"]);
+        assert_eq!(rules, marked(model, &text));
+        assert!(rules.by_priority(model).is_ok());
+    });
+}
+
+#[test]
+fn text_and_reading_are_opposites() {
+    toymin().with(|model| {
+        let text = format!("{COMBINE}\n{}", SELECT.replace("rule", "other"));
+        let parts = RuleSet::split(model, &text).unwrap();
+        let [(combine, rule), (_, other)] = &parts[..] else {
+            panic!("{parts:?}");
+        };
+        assert_eq!(*combine, COMBINE.trim_end());
+        assert_eq!(rule.text(model), COMBINE);
+        assert!(matches!(rule.action, Action::Combine(_)));
+        assert!(matches!(other.action, Action::Select(_)));
+    });
+}
