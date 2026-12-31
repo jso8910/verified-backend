@@ -1,7 +1,7 @@
 //! Registers, memory and devices of a running program.
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap},
 };
 
 use isa_spec::{
@@ -24,8 +24,8 @@ pub struct State<'a> {
     high: Vec<u64>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
-    /// The addresses of the instructions that ran, if they are wanted.
-    pub executed: Option<HashSet<u32>>,
+    /// See [`Exit::executed`].
+    pub executed: Option<HashMap<u32, u64>>,
     pub cycles: u64,
     /// Bytes stored to the exit device, in memory order.
     exit: Vec<u8>,

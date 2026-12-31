@@ -639,7 +639,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
                 let seconds = start.elapsed().as_secs_f64();
                 test.check(&exit)?;
                 let elf = ElfFile::read(&program)?;
-                let ran = exit.executed.iter().flatten().filter_map(|address| {
+                let ran = exit.executed.iter().flatten().filter_map(|(address, _)| {
                     let bytes = &elf.text[(address - elf.text_address) as usize..];
                     Some(decode(model, bytes)?.0.form)
                 });

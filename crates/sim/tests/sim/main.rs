@@ -1,6 +1,6 @@
 mod elf;
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
@@ -16,7 +16,7 @@ use toy_isas::{
         Item::{self, Inst, Label, Word32},
         Toy,
     },
-    toyflags, toymin,
+    toyflags, toymin, toymixed,
 };
 
 use elf::{ABSOLUTE, CODE, CONTENTS, DATA, DATA_BYTES, EXIT, Elf, OUTPUT, STACK_TOP, Symbol};
@@ -70,7 +70,11 @@ fn both_versions_run_a_linked_c_program() {
             records_executed: true,
             ..Options::steps(10_000)
         };
-        assert_eq!(program.run_both(options), program.run_with(options));
+        let exit = program.run_with(options);
+        assert_eq!(program.run_both(options), exit);
+        let exit = exit.unwrap();
+        let cycles = exit.executed.unwrap().into_values().sum::<u64>();
+        assert_eq!(cycles, exit.cycles);
     }
     let stopped = Options::steps(100);
     assert_eq!(program.run_both(stopped), program.run_with(stopped));
@@ -735,7 +739,10 @@ fn a_program_starts_as_after_a_call() {
     assert_eq!((pushed.status, pushed.executed), (STACK_TOP - 4, None));
     let below = exit(ReturnAddress::Stack { offset: -4 }, true);
     assert_eq!(below.status, STACK_TOP);
-    assert_eq!(below.executed, Some(HashSet::from([CODE, CODE + 4])));
+    assert_eq!(
+        below.executed,
+        Some(HashMap::from([(CODE, 1), (CODE + 4, 1)]))
+    );
 }
 
 #[test]
@@ -797,4 +804,27 @@ fn wrong_files_are_refused() {
     let mut wide = Elf::new(&toy, &abi, &[]).bytes();
     wide[4] = 2;
     assert_eq!(refused(&wide), "expected a 32-bit ELF file, not Elf64");
+}
+
+/// Instructions of 2, 4 and 6 bytes.
+#[test]
+fn the_size_of_an_instruction_is_known() {
+    let toy = Toy::new(toymixed::machine());
+    let long = [Value(5), Value(0)];
+    let cut_off = toy.encode("MOVI32", &[5, 0])[..4].try_into().unwrap();
+    let items = [
+        Inst("CADD", &[Value(5), Value(6)]),
+        Inst("ADD", &[Value(5), Value(5), Value(6)]),
+        Inst("MOVI32", &long),
+        Word32(u32::from_le_bytes(cut_off)),
+    ];
+    let size = |items, offset| {
+        let program = load(&toy, &toymixed::abi(), items);
+        program.instruction_size(CODE.wrapping_add_signed(offset))
+    };
+    let sizes = [0, 2, 6, 12].map(|offset| size(&items, offset));
+    assert_eq!(sizes, [Some(2), Some(4), Some(6), None]);
+    assert_eq!(size(&items[..3], 6), Some(6));
+    // Not aligned, and not in memory.
+    assert_eq!([1, -2, 16].map(|offset| size(&items, offset)), [None; 3]);
 }
