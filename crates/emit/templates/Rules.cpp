@@ -60,6 +60,11 @@ cl::opt<unsigned> MaxSteps("@NAME@-test-cost-steps", cl::Hidden, cl::init(UsualS
 constexpr unsigned UsualDepth = @MAX_DEPTH@;
 cl::opt<unsigned> MaxDepth("@NAME@-test-cost-depth", cl::Hidden, cl::init(UsualDepth),
                            cl::desc("How many operations inside each other are allowed"));
+/// So many rewrites inside each other are not followed further. The work list has the
+/// same number.
+cl::opt<unsigned> MaxRewrites("@NAME@-test-cost-rewrites", cl::Hidden,
+                              cl::init(@MAX_REWRITES@),
+                              cl::desc("How many rewrites inside each other are allowed"));
 cl::opt<bool> FailsAtLimit("@NAME@-test-cost-steps-error", cl::Hidden,
                            cl::desc("Stop if an expression needs more steps"));
 
@@ -89,10 +94,6 @@ cl::opt<unsigned, true>
 /// How many random choices can be inside one another. After that, the cost decides.
 /// Nothing is remembered for random ones, so more of them would take long.
 constexpr unsigned MaxRandomDepth = 4;
-
-/// So many rewrites inside each other are not followed further. The work list has the
-/// same number.
-constexpr unsigned MaxRewrites = @MAX_REWRITES@;
 
 /// The same number in every run of the compiler.
 stable_hash hashOf(const SelectNode &N) {
@@ -714,6 +715,8 @@ enum PartTy : unsigned {
   AgainPart,
   /// The next part has its value in this register too, which was there before.
   WithRegisterPart,
+  /// The next two parts are a register and the constant in it.
+  ConstantInRegisterPart,
   /// Something else uses the next part too.
   SharedPart,
   /// The next part is an addition of a constant in the program, see RuleSelector::match.
@@ -908,6 +911,8 @@ class RuleSelector::Search {
   /// How many operations the search is inside of, also outside of a strict search.
   unsigned Depth = 0;
   bool IsTooDeep = false;
+  /// Whether a way did not count anywhere because it needs too many rewrites.
+  bool HasTooManyRewrites = false;
   /// Whether the way that takes the fewest free registers is the best.
   const bool SavesRegisters;
 
@@ -920,6 +925,8 @@ public:
   /// The same for a branch. If only one with the opposite condition can be written,
   /// IsOpposite says so.
   const Way *bestBranch(Node Branch, bool &IsOpposite);
+  /// Whether there can be another way that it did not find because of a limit.
+  bool isLimited() const { return isOver() || HasTooManyRewrites; }
 
 private:
   /// Whether it has reached a limit. Then it takes the best way so far.
@@ -1029,6 +1036,12 @@ void RuleSelector::Search::describe(Node N, Description &Parts,
     Parts.push_back(Describe(N->Reg));
     return;
   case SelectNode::Constant:
+    // Only the outer operations are read, so another part can have the same register as a
+    // value. Then a rule can name both the same.
+    if (N->Reg && !IsRoot) {
+      Parts.push_back(partOf(ConstantInRegisterPart));
+      Parts.push_back(Describe(N->Reg));
+    }
     Parts.push_back(partOf(ConstantPart, N->Number));
     return;
   case SelectNode::Symbol:
@@ -1069,7 +1082,9 @@ RuleSelector::Search::Question RuleSelector::Search::ask(Node Root,
 RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
                                                            Register Result) {
   if (isThere(*N) && !Result.isPhysical()) {
-    if (N->Reg.isVirtual() || !Result)
+    // LLVM joins two new registers, but not after register allocation.
+    bool IsJoined = Selector.MBB.getParent()->getRegInfo().isSSA();
+    if (!Result || N->Reg == Result || (N->Reg.isVirtual() && IsJoined))
       return {&Here};
     // Only a rule may copy the stack pointer.
     Found Copy = compare(
@@ -1572,11 +1587,12 @@ bool RuleSelector::Search::addCopies(const Rule &R,
   bool IsPseudo = R.PseudoOpcode;
   SaveAndRestore Makes(Selector.MakesRegisters,
                        Selector.MakesRegisters && !IsPseudo);
-  SaveAndRestore Free(Selector.Free);
   SaveAndRestore Expanded(Selector.IsExpanded, Selector.IsExpanded || IsPseudo);
   std::optional<LiveRegUnits> InUse;
+  // Without a pseudo-instruction, what a copy takes is not free any more for what follows.
+  SmallVector<Register, 16> Free;
   if (IsPseudo) {
-    Selector.Free.clear();
+    std::swap(Free, Selector.Free);
     InUse = LiveRegUnits(*STI.getRegisterInfo());
     std::swap(InUse, Selector.InUse);
   }
@@ -1592,8 +1608,10 @@ bool RuleSelector::Search::addCopies(const Rule &R,
     if (IsPseudo)
       Selector.InUse.reset();
   }
-  if (IsPseudo)
+  if (IsPseudo) {
     std::swap(InUse, Selector.InUse);
+    std::swap(Free, Selector.Free);
+  }
   return Done;
 }
 
@@ -1601,8 +1619,10 @@ bool RuleSelector::Search::addCopies(const Rule &R,
 /// than the limit does not count, and neither does one whose result no rule can write.
 RuleSelector::Search::Found
 RuleSelector::Search::follow(const Rule &R, Match M, Register Result) {
-  if (Rewrites >= MaxRewrites)
+  if (Rewrites >= MaxRewrites) {
+    HasTooManyRewrites = true;
     return leaveOut({SIZE_MAX, true});
+  }
   SaveAndRestore Depth(Rewrites, Rewrites + 1);
   Way W;
   W.Kind = Way::ByRule;
@@ -1693,8 +1713,53 @@ bool RuleSelector::fitsRegisters(const Rule &R, const Match &M, Register Result,
          !(HasNoRegister && is_contained(Slots, Register()));
 }
 
+/// Tries N, and then its outermost operation alone if only a limit was in the way. A
+/// larger expression reaches a limit earlier than its operations, and the work list only
+/// says that each operation can be written with its operands in registers.
+bool RuleSelector::orAlone(Node N,
+                           function_ref<bool(Node, bool &IsLimited)> Try) {
+  bool IsLimited = false;
+  if (Try(N, IsLimited))
+    return true;
+  if (!IsLimited || !MakesRegisters)
+    return false;
+  N = alone(N);
+  return N && Try(N, IsLimited);
+}
+
+/// The same operation with its operands in registers, as in the work list. LLVM selects
+/// those of the program on their own later. This selects the others now, each perhaps
+/// alone again. Returns null if that fails.
+RuleSelector::Node RuleSelector::alone(Node N) {
+  if (N->Kind != SelectNode::Operation)
+    return nullptr;
+  SmallVector<Node, 3> Operands;
+  for (Node Operand : N->Children) {
+    if (N->Op == RuleOp::Select && Operands.empty()) {
+      // The comparison is a part of the choice.
+      Operand = alone(Operand);
+    } else if (Operand->Kind != SelectNode::Value && !isTarget(*Operand)) {
+      Register Reg = Operand->Reg;
+      if (!Reg && !select(Operand, Reg = newRegister()))
+        return nullptr;
+      Operand = value(Reg);
+    }
+    if (!Operand)
+      return nullptr;
+    Operands.push_back(Operand);
+  }
+  return operation(N->Op, Operands, N->Memory, N->Reg, N->IsShared);
+}
+
 bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
                           MachineBasicBlock &False) {
+  return orAlone(Condition, [&](Node N, bool &IsLimited) {
+    return tryBranch(N, True, False, IsLimited);
+  });
+}
+
+bool RuleSelector::tryBranch(Node Condition, MachineBasicBlock &True,
+                             MachineBasicBlock &False, bool &IsLimited) {
   auto Branch = [&](Node Condition, MachineBasicBlock &Target) {
     Node Label = target(MachineOperand::CreateMBB(&Target));
     return operation(RuleOp::Branch, {Condition, Label});
@@ -1703,6 +1768,7 @@ bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
   Search Search(*this);
   bool IsOpposite;
   const Way *W = Search.bestBranch(Branch(Condition, True), IsOpposite);
+  IsLimited |= Search.isLimited();
   if (!W)
     return false;
   if (IsOpposite) {
@@ -1718,6 +1784,12 @@ bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
 }
 
 bool RuleSelector::select(Node N, Register Result) {
+  return orAlone(N, [&](Node N, bool &IsLimited) {
+    return trySelect(N, Result, IsLimited);
+  });
+}
+
+bool RuleSelector::trySelect(Node N, Register Result, bool &IsLimited) {
   // With only some free registers, the cheapest way may take more than there are, and
   // another one less. So the second search prefers those that take few.
   for (bool SavesRegisters : {false, true}) {
@@ -1728,6 +1800,7 @@ bool RuleSelector::select(Node N, Register Result) {
       write(*W, N, Result);
       return true;
     }
+    IsLimited |= Search.isLimited();
   }
   return false;
 }

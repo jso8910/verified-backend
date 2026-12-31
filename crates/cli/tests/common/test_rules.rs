@@ -32,38 +32,69 @@ pub const WITH_FOUR: &str = "test_store_with_four";
 /// The smallest offset for these.
 pub const FAR: i64 = 1 << 20;
 
-/// Branches after a sum with 80 or 81, which no hand-written rule needs. The first two
-/// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
-/// last two are also opposites, but need an additional register only once, so they have
-/// different pseudo-instructions.
+/// Branches after a sum with 80 or 81, which no hand-written rule needs. The `xor` with `$b`
+/// on both sides changes nothing. The rules save it, so even the longest one is cheaper
+/// than separate instructions, and the compiler takes it.
+///
+/// The first two share a pseudo-instruction, but the second one is longer, so it reaches less
+/// far. The last two are also opposites, but need an additional register only once, so they
+/// have different pseudo-instructions.
 const BRANCHES: &str = "
 select test_branch_short_eq
-  (branch (eq (add $a 80) #c) @l)
+  (branch (eq (xor (add $a 80) $b) (xor $b #c)) @l)
   ADDI rd=$a -> $sum imm=80
   CMPI rs=$sum imm=c
   BEQ target=@l
 
 select test_branch_long_ne
-  (branch (ne (add $a 80) #c) @l)
+  (branch (ne (xor (add $a 80) $b) (xor $b #c)) @l)
   ADDI rd=$a -> $sum imm=80
   CMPI rs=$sum imm=1
   CMPI rs=$sum imm=2
-  CMPI rs=$sum imm=3
   CMPI rs=$sum imm=c
   BNE target=@l
 
 select test_branch_plain_eq
-  (branch (eq (add $a 81) #c) @l)
+  (branch (eq (xor (add $a 81) $b) (xor $b #c)) @l)
   ADDI rd=$a -> $sum imm=81
   CMPI rs=$sum imm=c
   BEQ target=@l
 
 select test_branch_register_ne
-  (branch (ne (add $a 81) #c) @l)
+  (branch (ne (xor (add $a 81) $b) (xor $b #c)) @l)
   ADDI rd=$a -> $sum imm=81
   MOVI rd=$other imm=c
   CMP rs=$sum rb=$other
   BNE target=@l
+";
+
+/// Averages of numbers, for a rule that names a value twice. LLVM never makes `avgflooru`, and
+/// the pattern of the first one has two operations, so LLVM's legalizer does not count it.
+///
+/// The compiler reads only a few operations inside each other. In the pattern of the third
+/// rule, it reads `$c` but not the operands of `$p` and `$q`. So the same constant can be a
+/// number at one place, and only a register at the other.
+const AVERAGES: &str = "
+select test_average
+  (avgflooru (and $a $b) $c)
+  AND rd=$a -> $x rs=$b
+  MOV rd=$y rs=$x
+  AND rd=$x -> $both rs=$c
+  XOR rd=$y -> $one rs=$c
+  SRLI rd=$one -> $half shamt=1
+  ADD rd=$both -> $dst rs=$half
+
+select test_average_twice
+  (avgflooru (and $a $b) $a)
+  AND rd=$a -> $x rs=$b
+  MOV rd=$y rs=$x
+  XOR rd=$y -> $one rs=$a
+  SRLI rd=$one -> $half shamt=1
+  ADD rd=$x -> $dst rs=$half
+
+rewrite test_average_shift
+  (and (sub (shl (avgflooru $p $c) 3) (shl (avgflooru $q $c) 3)) $d)
+  (and (shl (sub (avgflooru $p $c) (avgflooru $q $c)) 3) $d)
 ";
 
 /// `combine` rules that are right.
@@ -476,8 +507,11 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          MOVI rd=$z imm=0\n  ADD rd=$t -> $r rs=$x\n  ADD rd=$r -> $s rs=$y\n  \
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n"
     );
-    set.rules
-        .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);
+    set.rules.extend(
+        RuleSet::parse(model, &(text + BRANCHES + AVERAGES))
+            .unwrap()
+            .rules,
+    );
     for (index, (pattern, condition, sum)) in NESTED.into_iter().enumerate() {
         let mark = nested_mark(index);
         let text = format!(

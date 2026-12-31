@@ -6,13 +6,12 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;
+#[path = "../../../../tests/expressions.rs"]
+mod expressions;
 
-use std::{collections::BTreeSet, fs, rc::Rc};
+use std::{collections::BTreeSet, env, fs, io::Write, path::Path, rc::Rc};
 
-use isa_spec::{
-    cost::{CostTable, cycles},
-    machine::Machine,
-};
+use isa_spec::machine::Machine;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use rules::{
@@ -36,30 +35,14 @@ const SRA: Operation = Operation::Binary(Binary::ShiftRightArithmetic);
 /// The toy ISA, whose instructions cost 1, except for these.
 fn with_costs(costs: &[(&str, u16)]) -> Machine {
     let (mut machine, _) = common::toymin();
-    let names: Vec<_> = machine
-        .isa
-        .instructions
-        .iter()
-        .map(|i| i.name.clone())
-        .collect();
-    for (known, _) in costs {
-        assert!(
-            names.iter().any(|name| name.eq_ignore_ascii_case(known)),
-            "{known}"
-        );
-    }
-    let rows = names.into_iter().map(|name| {
-        let mut known = costs.iter();
-        let known = known.find(|(other, _)| other.eq_ignore_ascii_case(&name));
-        (
-            vec![name],
-            cycles(known.map_or(1, |(_, cost)| *cost)).into(),
-        )
+    let costs = costs.iter().map(|(name, cost)| {
+        let mut all = machine.isa.instructions.iter();
+        let known = all.find(|known| known.name.eq_ignore_ascii_case(name));
+        let known = known.unwrap_or_else(|| panic!("no instruction {name}"));
+        (known.name.clone(), *cost)
     });
-    machine.costs = vec![CostTable {
-        processor: "a test".into(),
-        rows: rows.collect(),
-    }];
+    let costs = costs.collect();
+    expressions::set_costs(&mut machine, &costs);
     machine
 }
 
@@ -86,7 +69,50 @@ fn costs(compiler: &Compiler, tree: &Rc<Tree>, shared: &[Rc<Tree>]) -> Case {
         .costs(&is_used, tree, shared, None, everything(0))
         .unwrap();
     assert_eq!(cases.len(), 1);
-    cases.remove(0)
+    let case = cases.remove(0);
+    if let Some(file) = env::var_os("VB_ASKED") {
+        write_question(Path::new(&file), compiler, tree, shared, &case);
+    }
+    case
+}
+
+/// Adds a question and its answer to the file for `scripts/compare-costs.sh`, which asks the
+/// finished compiler the same.
+fn write_question(
+    file: &Path,
+    compiler: &Compiler,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    case: &Case,
+) {
+    // The compiler selects a deeper one in several parts, and would write out all instructions.
+    let is_huge = case.used.iter().nth(1000).is_some();
+    // It selects nothing for a value that is in a register already.
+    let is_there = matches!(**tree, Tree::Value(_));
+    // In a program, a value with several uses can always be in a register already.
+    let is_only_here = |part: &Rc<Tree>| {
+        matches!(**part, Tree::Operation(..)) && !shared.iter().any(|other| Rc::ptr_eq(part, other))
+    };
+    let is_new = expressions::reused(tree).iter().any(is_only_here);
+    if is_huge || is_there || is_new || !expressions::is_seen(tree) {
+        return;
+    }
+    let model = compiler.model;
+    let rules: Vec<_> = compiler.rules().map(|rule| rule.text(model)).collect();
+    let asked: expressions::Asked = (
+        expressions::instruction_costs(&model.machine),
+        rules.join("\n"),
+        expressions::function(tree, shared),
+        expressions::expected_costs(compiler, case),
+    );
+    let line = serde_json::to_string(&asked).unwrap() + "\n";
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    // In one piece, because several tests write at the same time.
+    file.write_all(line.as_bytes()).unwrap();
 }
 
 /// The names of the rules that write an expression without unknown constants, and its
@@ -1048,8 +1074,9 @@ fn deep_expressions_have_no_answer() {
     }
 }
 
-/// The operations of a constant that rewrites make are steps too (Q413). So the search for a rule that is never used gives up, and
-/// there is no warning (Q423). The search has few steps apart from these.
+/// The operations of a constant that rewrites make are steps too (Q413). So the search for a
+/// rule that is never used gives up, and there is no warning (Q423). The search has few steps
+/// apart from these.
 #[test]
 fn growing_constants_are_steps() {
     let hidden =

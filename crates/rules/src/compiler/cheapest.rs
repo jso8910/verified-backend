@@ -27,7 +27,6 @@ pub const MAX_DEPTH: usize = 200;
 
 /// One constant that rewrites calculate may have so many operations. Without this limit, a few
 /// rewrites inside each other can need more than 4 GB, long before the limit of steps.
-// TODO: Q503: the designer has not seen this number yet.
 const MAX_OPERATIONS: usize = 1_000;
 
 /// What a [`Selector`] needs to compare whole expressions.

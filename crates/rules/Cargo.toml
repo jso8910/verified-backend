@@ -23,4 +23,5 @@ isa-lanai.workspace = true
 isa-or1k.workspace = true
 isa-riscv.workspace = true
 prover.workspace = true
+serde_json.workspace = true
 toy-isas.workspace = true

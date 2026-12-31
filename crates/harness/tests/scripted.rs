@@ -2788,11 +2788,15 @@ fn a_refusal_names_all_problems() {
 /// An agent that leaves out what its submission needs gets further away from the solution.
 #[test]
 fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
-    let run = start(model("toymin"), &folder("partly_needed"));
-    run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
-    run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
-        .unwrap();
-    run.assign("c", &["a constant".into()]).unwrap();
+    let start = |name: &str| {
+        let run = start(model("toymin"), &folder(name));
+        run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
+        run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
+            .unwrap();
+        run.assign("c", &["a constant".into()]).unwrap();
+        run
+    };
+    let run = start("partly_needed");
     let rewrite = "rewrite xor\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
     let or = WRONG.replace("XOR", "OR");
     let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
@@ -2821,10 +2825,19 @@ fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
     assert_eq!(two[..2], [same("sub"), same("or")]);
     assert!(two.len() == 3 && has(&two, "`xor` would"), "{two:?}");
     assert!(!has(&two, "Leave it out"));
-    assert!(!has(
-        &refused(&[rewrite, SUB, &or, and]),
-        "none of your entries"
-    ));
+    // With all three, it is accepted, and none is unneeded. No rule writes a constant yet, but
+    // that is an entry of its own and says nothing about the rewrite.
+    let other = start("all_needed");
+    let old_xor = id("xor", &add(&other, "a", &[XOR]));
+    let all = replace(&other, "a", &[&old_xor], &[rewrite, SUB, &or, and]);
+    assert!(all.is_done && all.refused.is_empty(), "{all:?}");
+    assert!(all.warnings.is_empty(), "{all:?}");
+    let for_others = all.for_others.iter();
+    let for_others: Vec<_> = for_others.map(|o| (&*o.rule, o.filled.join(" "))).collect();
+    let expected = ["sub", "or", "and"].map(|name| (name, format!("`{name}`")));
+    assert_eq!(for_others, expected);
+    assert_eq!(state(&other, "`xor`"), State::Covered);
+    assert_eq!(state(&other, "a constant"), State::Open);
 
     // The submission is right without these, also without both together.
     let better = XOR.replace("select xor", "select better");

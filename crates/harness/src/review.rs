@@ -105,7 +105,8 @@ pub fn no_list(model: &TargetModel, why: NoList) -> (Reason, String) {
 }
 
 /// Why the new rules are refused because rewrites surely lead back to each other, also if
-/// nobody covers their entries yet. `rules` has the new ones already, and `number_of` knows the others.
+/// nobody covers their entries yet. `rules` has the new ones already, and `number_of` knows
+/// the others.
 pub fn endless(
     model: &TargetModel,
     rules: &RuleSet,
