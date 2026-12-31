@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, [Q369, Q370 and Q373](questions.md#the-tool-compile-q369-q370-and-q373) about `compile`, [Q371](questions.md#the-limit-of-combining-steps-q371) about the limit of combining steps, [Q372](questions.md#the-faster-simulator-and-delay-slots-q372) about the faster simulator, and [Q374 and Q375](questions.md#the-cost-of-whole-expressions-q374-and-q375) about costs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1177,6 +1177,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, the designer's own message: [the coordinator may settle small details](decisions.md#small-details-that-the-coordinator-may-settle), if five conditions hold.
 - 30 December 2026, passed on by vb-advisor ("all new Qs are good" to "Should I tell vb-build that you choose option a for Q358 through Q366, and for Q367 option a in the tool and b in the finished compiler?"): Q358 a to Q365 a, [the pass for `combine` rules](decisions.md#details-of-the-pass-for-combine-rules), Q366 a, [the new programs in the short tests](decisions.md#order-of-the-work-and-long-tests), Q367 a in the tool and b in the finished compiler, [the limit of steps](decisions.md#choosing-by-the-cost-of-whole-expressions). Claude had recommended a for both parts of Q367.
 - 30 December 2026, passed on by vb-advisor ("yes" to "should I tell vb-build that you approve only rerunning programs whose compiled file changed, and letting agents keep working during a measurement?"): [shorter measurements](decisions.md#harnesses-for-the-llm) in the optimization harness.
+- 31 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for all eight, Q368 through Q375, including both parts of Q371?"): Q368 a, [the breakdown of a run with a contradiction](decisions.md#stored-proofs). Q369 a, Q370 a and Q373 a, [details of `compile`](decisions.md#details-of-the-selection-harness). Q371 a for both parts, [the limit of combining steps](decisions.md#details-of-the-pass-for-combine-rules). Q372 a, [delay slots in the faster simulator](decisions.md#order-of-the-work-and-long-tests). Q374 a and Q375 a, [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
 
 ## 5. Merged pull requests
 
