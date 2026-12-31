@@ -952,19 +952,19 @@ private:
   bool addPart(Way &W, const Found &Part, LeftOut &Left);
 };
 
-static void addCost(Cost &Sum, const Cost &Other) {
-  bool Overflows = false;
+/// Returns false if the sum does not fit into 32 bits. Then the way does not count: a sum
+/// that is too small could win.
+[[nodiscard]] static bool addCost(Cost &Sum, const Cost &Other) {
+  bool Fits = true;
   auto Add = [&](uint32_t &To, uint32_t From) {
     To += From;
-    Overflows |= To < From;
+    Fits &= To >= From;
   };
   Add(Sum.Cycles, Other.Cycles);
   Add(Sum.Registers, Other.Registers);
   Add(Sum.Bytes, Other.Bytes);
   Add(Sum.Flags, Other.Flags);
-  // A small sum could win.
-  if (Overflows)
-    internalError("the instructions for an expression cost too much to count");
+  return Fits;
 }
 
 const RuleSelector::Way *RuleSelector::Search::make(Way W) {
@@ -981,8 +981,7 @@ bool RuleSelector::Search::addPart(Way &W, const Found &Part, LeftOut &Left) {
   }
   Left = {};
   W.Parts.push_back(Part.Best);
-  addCost(W.Sum, Part.Best->Sum);
-  return true;
+  return addCost(W.Sum, Part.Best->Sum);
 }
 
 RuleSelector::Search::Found RuleSelector::Search::leaveOut(LeftOut Left) {
@@ -1206,7 +1205,8 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
     W.Kind = Kind;
     LeftOut None;
     for (const Way *Part : Parts)
-      addPart(W, {Part}, None);
+      if (!addPart(W, {Part}, None))
+        return {};
     return {make(std::move(W)), {}, IsFinal};
   };
   auto Failed = [&](Found Answer) {
@@ -1314,8 +1314,8 @@ RuleSelector::Search::Found RuleSelector::Search::byBranch(Node Choice,
   Found Copied = cheapest(Copy, Selector.newVirtual());
   if (!Copied.Best)
     return Copied;
-  addCost(W.Sum, Branch.Best->Sum);
-  addCost(W.Sum, Copied.Best->Sum);
+  if (!addCost(W.Sum, Branch.Best->Sum) || !addCost(W.Sum, Copied.Best->Sum))
+    return {};
   return {make(std::move(W))};
 }
 
@@ -1544,11 +1544,11 @@ bool RuleSelector::Search::addCopies(const Rule &R,
     return true;
   auto Copy = [&](Register From, Register To) {
     Found Part = cheapest(Selector.copyOf(From), To);
-    if (Part.Best)
-      addCost(W.Sum, Part.Best->Sum);
-    else
+    if (!Part.Best) {
       Left = Part.Left;
-    return Part.Best != nullptr;
+      return false;
+    }
+    return addCost(W.Sum, Part.Best->Sum);
   };
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   if (R.PseudoOpcode) {

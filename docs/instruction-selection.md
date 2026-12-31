@@ -58,9 +58,10 @@ For each operation, `Operations.cpp` builds a small tree with the operations tha
 
   `RuleCost` in `crates/rules/src/cost.rs` has these numbers for a rule or a way. The generator sorts the rules by it, and writes the numbers into the compiler's table. [The work list](work-list.md) uses it too, so it predicts the same choices. `cargo test -p rules --test rules` compares two rules for each criterion.
 - **A `rewrite`** costs as much as the best way for its result. It does not count if it leads back to an operation around it, if more than 20 are inside each other, or if no rule can write its result.
+- **A cost above 32 bits** does not count either, and the compiler takes another way. The work list is stricter: it leaves the entry undecided.
 - **How much is one tree.** `Operations.cpp` reads four operations below the outermost one (`MaxDepth`). A deeper value is in a register for the search, and costs nothing.
 - **A limit of steps.** After 1,000,000 steps, the search follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. The number for the compiler is not decided yet. Our tests [fail](testing.md#random-mixes-of-rules) if they reach it.
-- **A limit of depth.** The search calls itself for each operation inside another one. At more than 200 of them, it stops in the same way, because its stack could become full. One takes up to 4 KB, and our rules need at most 41 (measured on 31 December 2026). This number is not decided yet either.
+- **A limit of depth.** The search calls itself for each operation inside another one. At more than 200 of them, it stops in the same way, because its stack could become full. One takes up to 4 KB, and our rules need at most 41 (measured on 31 December 2026).
 - **After register allocation,** few registers are free, and the instructions for a stack frame can cost a place on the stack for each new value:
   - If a frame access has a way without a new register, the best one of these is taken, even if another one is cheaper.
   - If the search finds no way with the free registers, it searches again, and then the way that leaves most registers free wins.
