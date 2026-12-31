@@ -108,6 +108,7 @@ checks! {
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
+    costs_of_steps: |t| work_list::check_costs_of_steps(t.isa, t.model, t.tools);
     nested_conditions: |t| work_list::check_nested_conditions(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);

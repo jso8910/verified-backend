@@ -8,7 +8,9 @@ use std::{
 };
 
 use ::rules::{
+    Action, Node, Rule,
     compiler::{Case, Compiler, Free, Register, Tree, everything},
+    cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
@@ -494,13 +496,14 @@ fn expected_costs(compiler: &Compiler, case: &Case) -> Found {
     }
 }
 
-/// What the compiler selects for each of these trees, as functions in LLVM's text, and
-/// what it prints about their costs.
-fn select<'a>(
+/// What a pass makes of each of these trees, as functions in LLVM's text, and what the
+/// compiler prints about their costs.
+fn run_pass<'a>(
     model: &TargetModel,
     tools: &Tools,
     file: &str,
     trees: impl Iterator<Item = &'a Tree>,
+    options: &[&str],
 ) -> Run {
     let role = &model.abi.registers.roles;
     let result = role.iter().find(|role| model.is_allocatable(role.register));
@@ -513,18 +516,286 @@ fn select<'a>(
         functions += &Writer::default().function(&name, tree, &result);
     }
     let input = tools.write(file, &format!("{module}...\n{functions}"));
+    let costs = format!("-{}-test-costs", model.names.triple);
+    let run = tools.llc(&[&[&*costs, "-o", "-"], options].concat(), &input);
+    assert!(run.success, "{}", run.errors);
+    run
+}
+
+/// What the compiler selects for each of these trees.
+fn select<'a>(
+    model: &TargetModel,
+    tools: &Tools,
+    file: &str,
+    trees: impl Iterator<Item = &'a Tree>,
+) -> Run {
     // LLVM checks first whether the legalizer leaves such operations, and refuses the
     // others. Without this check, only the rules decide.
-    let costs = format!("-{}-test-costs", model.names.triple);
     let options = [
-        &*costs,
         "-run-pass=instruction-select",
         "-global-isel-abort=2",
         "-disable-gisel-legality-check",
     ];
-    let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
-    assert!(run.success, "{}", run.errors);
-    run
+    run_pass(model, tools, file, trees, &options)
+}
+
+/// How many trees each `combine` rule gets.
+const STEPS: usize = 40;
+
+/// A program before and after a step of a `combine` rule.
+struct Step {
+    before: Tree,
+    after: Tree,
+    /// Values that need a register of their own after the step.
+    apart: Vec<Tree>,
+}
+
+impl Trees {
+    /// Random operations for these places, with numbers instead of unknown constants.
+    fn with_numbers(&mut self, make: impl FnOnce(&mut Self) -> Tree) -> Tree {
+        self.constants = 0;
+        let tree = make(self);
+        let numbers = (0..self.constants).map(|index| {
+            let Tree::Constant(Number::Constant(name)) = Tree::unknown(index) else {
+                unreachable!("it is a constant");
+            };
+            (name, self.rng.random_range(1..300))
+        });
+        known(&tree, &numbers.collect())
+    }
+
+    /// Something that `rule` replaces inside a random program. None if its condition holds
+    /// for none of many random constants.
+    fn step(&mut self, model: &TargetModel, rule: &Rule) -> Option<Step> {
+        let Action::Combine(replacement) = &rule.action else {
+            panic!("`{}` is no `combine` rule", rule.name);
+        };
+        let mut names = BTreeSet::new();
+        let mut has_select = false;
+        rule.pattern.visit(&mut |node| match node {
+            Node::Constant(name) => _ = names.insert(name.clone()),
+            Node::Operation(operation, _) => has_select |= *operation == Operation::Select,
+            _ => {}
+        });
+        let constants = (0..1000).find_map(|_| {
+            let numbers = names.iter().map(|name| (name.clone(), self.number()));
+            let constants: Constants = numbers.collect();
+            let is_simple = constants.values().any(|number| *number == 0);
+            (!is_simple && rule.applies(model, &constants).unwrap()).then_some(constants)
+        })?;
+        let uses = |side: &Node, wanted: &str| {
+            let mut uses = 0;
+            side.visit(&mut |node| {
+                uses += usize::from(matches!(node, Node::Register(n) if n == wanted))
+            });
+            uses
+        };
+        let [mut old, mut new] = [HashMap::new(), HashMap::new()];
+        let mut apart = vec![];
+        for (index, name) in (0..).zip(rule.slots().names) {
+            let in_register = Tree::Value(Register::Virtual(index % REGISTERS));
+            let value = match uses(&rule.pattern, &name) {
+                1 => self.with_numbers(|trees| trees.operand(1)),
+                _ => in_register,
+            };
+            // The compiler freezes these, so no instruction contains such a value.
+            let is_frozen = uses(replacement, &name) > usize::from(!has_select);
+            let (value, after) = match value {
+                Tree::Operation(..) if is_frozen => {
+                    apart.push(value.clone());
+                    (value, Tree::Value(Register::Virtual(REGISTERS + index)))
+                }
+                Tree::Constant(_) if is_frozen => (
+                    Tree::Value(Register::Virtual(0)),
+                    Tree::Value(Register::Virtual(0)),
+                ),
+                value => (value.clone(), value),
+            };
+            old.insert(name.clone(), value);
+            new.insert(name, after);
+        }
+        let mut before = instance(&rule.pattern, &old, &constants);
+        let mut after = instance(replacement, &new, &constants);
+        let has_value = matches!(&rule.pattern, Node::Operation(root, _) if root.has_value());
+        for _ in 0..if has_value {
+            self.rng.random_range(0..4)
+        } else {
+            0
+        } {
+            let operations =
+                self.inside.iter().copied().filter(|operation| {
+                    *operation != Operation::Select && operation.operands() == 2
+                });
+            let operation = operations.choose(&mut self.rng).unwrap();
+            let is_first = self.rng.random();
+            let other = self.with_numbers(|trees| trees.operand(1));
+            [before, after] = [before, after].map(|tree| {
+                let operands = match is_first {
+                    true => [tree, other.clone()],
+                    false => [other.clone(), tree],
+                };
+                Tree::operation(operation, operands)
+            });
+        }
+        // It can end in a register, as a condition, as an address, or as a stored value.
+        let (store, load) = (
+            Operation::Store(32),
+            Operation::Load {
+                bits: 32,
+                signed: false,
+            },
+        );
+        let end = if has_value {
+            self.rng.random_range(0..5)
+        } else {
+            0
+        };
+        let register = || Tree::Value(Register::Virtual(0));
+        [before, after] = [before, after].map(|tree| match end {
+            1 => {
+                let condition = match tree {
+                    Tree::Operation(Operation::Compare(_), _) => tree,
+                    _ => Tree::operation(
+                        Operation::Compare(Comparison::LessSigned),
+                        [tree, register()],
+                    ),
+                };
+                Tree::operation(Operation::Branch, [condition, Tree::Label])
+            }
+            2 => Tree::operation(load, [tree]),
+            3 => Tree::operation(store, [tree, register()]),
+            4 => Tree::operation(store, [register(), tree]),
+            _ => tree,
+        });
+        Some(Step {
+            before,
+            after,
+            apart,
+        })
+    }
+}
+
+/// One side of a rule with these values and numbers.
+fn instance(node: &Node, values: &HashMap<String, Tree>, constants: &Constants) -> Tree {
+    match node {
+        Node::Operation(operation, operands) => {
+            let operands = operands.iter().map(|o| instance(o, values, constants));
+            let operands: Vec<_> = operands.collect();
+            match operation {
+                // The program has no operation for a plain value.
+                Operation::Value => operands.into_iter().next().unwrap(),
+                _ => Tree::operation(*operation, operands),
+            }
+        }
+        Node::Register(name) => values[name].clone(),
+        Node::Constant(name) => Tree::constant(Number::Literal(constants[name])).unwrap(),
+        Node::Number(number) => {
+            let number = number.evaluate(constants).unwrap();
+            Tree::constant(Number::Literal(number)).unwrap()
+        }
+        Node::Label(_) => Tree::Label,
+        Node::Fixed(_) | Node::Symbol(_) => unreachable!("no `combine` rule has this"),
+    }
+}
+
+/// The compiler and the work list must agree on what a step of a `combine` rule saves in the
+/// expression around it.
+pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has `combine` rules", test_rules::ISA);
+        return;
+    }
+    let set = rules::read(isa, model);
+    let compiler = Compiler::new(model, &set).unwrap();
+    let mut trees = Trees {
+        rng: StdRng::seed_from_u64(31),
+        inside: OPERATIONS
+            .iter()
+            .map(|(_, operation, _)| *operation)
+            .filter(|operation| match operation {
+                Operation::Binary(_) => set.rules.iter().any(|rule| {
+                    matches!(&rule.pattern, Node::Operation(root, operands)
+                        if root == operation && operands.iter().all(|o| matches!(o, Node::Register(_))))
+                }),
+                Operation::Compare(_) => true,
+                _ => false,
+            })
+            .collect(),
+        constants: 0,
+        borders: rules::border_constants(),
+    };
+    let cost = |tree: &Tree| cheapest(&compiler, &Rc::new(tree.clone()), &[]).cost;
+    let triple = &model.names.triple;
+    let [mut compared, mut cheaper, mut only] = [0; 3];
+    let mut wrong = vec![];
+    for rule in test_rules::combines(model) {
+        let steps = (0..STEPS).filter_map(|_| trees.step(model, &rule));
+        let is_whole = |step: &Step| {
+            [&step.before, &step.after]
+                .iter()
+                .all(|tree| is_seen(tree, DEPTH))
+        };
+        let steps: Vec<_> = steps.filter(is_whole).collect();
+        assert!(!steps.is_empty(), "no tree for {}", rule.name);
+        let pass = [
+            format!("-run-pass={triple}-PostLegalizer-combiner"),
+            format!("-{triple}postlegalizercombiner-disable-rule=*"),
+            format!("-{triple}-test-combines={}", rule.name),
+            format!("-{triple}-test-compare-combines"),
+        ];
+        let file = format!("steps-{}.mir", rule.name);
+        let before = steps.iter().map(|step| &step.before);
+        let run = run_pass(model, tools, &file, before, &pass.each_ref().map(|o| &**o));
+        let mut found: HashMap<&str, Vec<Option<[i64; 2]>>> = HashMap::new();
+        let start = format!(": {}", rule.name);
+        for line in run
+            .errors
+            .lines()
+            .filter_map(|line| line.strip_prefix("step "))
+        {
+            let (function, change) = line.split_once(&start).unwrap();
+            let change: Vec<i64> = change
+                .split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect();
+            let all = found.entry(function).or_default();
+            // After the first step it is another program. All ways to match come first.
+            all.push((!change.is_empty()).then(|| change.try_into().unwrap()));
+        }
+        for (index, step) in steps.iter().enumerate() {
+            let name = format!("f{index}");
+            // The values apart are calculated beside the rest of the program.
+            let after = step
+                .apart
+                .iter()
+                .map(cost)
+                .fold(cost(&step.after), |sum, value| sum?.checked_add(value?));
+            let costs = cost(&step.before).zip(after);
+            let expected = costs.map(|(before, after)| {
+                let change = |of: fn(&Cost) -> u32| i64::from(of(&after)) - i64::from(of(&before));
+                [change(|cost| cost.cycles), change(|cost| cost.bytes)]
+            });
+            let found = found.get(&*name).map_or(&[][..], Vec::as_slice);
+            compared += 1;
+            cheaper +=
+                usize::from(costs.is_some_and(|(before, after)| after.is_cheaper_step(before)));
+            only += usize::from(found.len() == 1);
+            if !found.contains(&expected) {
+                wrong.push(format!(
+                    "{} in {name}: {:?}\n  to {:?}\n  compiler: {found:?}\n  work list: {expected:?}",
+                    rule.name, step.before, step.after
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {compared} steps differ:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    println!("both agree about {compared} steps, {cheaper} of them cheaper, {only} with one line");
+    assert!(compared > 500 && cheaper > 100 && only > 300);
 }
 
 /// Which rules of [`test_rules::NESTED`] must apply to a register with these constants
