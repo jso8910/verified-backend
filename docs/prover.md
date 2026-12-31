@@ -469,7 +469,7 @@ remu 9e44… proved steps llm:2026-12-30-1
 - **The hash of the line covers the rule and all of its steps.** Each rule has all facts that it uses, so it can be repeated alone.
 - **`vb generate` also reads the steps.** It refuses them if they are not for this rule, have an unknown word or another notation, or if a fact does not say how it is proved. It does not prove them. If somebody writes a wrong fact and its hash by hand, only a repetition finds it.
 - **`vb prove` repeats the proof with the same steps.** If there is no proof this time, the line says so, as for every rule, and `vb generate` refuses the rule. The steps stay below the line, and the next `vb prove` tries them again (recommended in Q444, not decided yet).
-- **If the rule or its steps have changed,** `vb prove` stops with an error that names the rule, and leaves the file as it was.
+- **If the rule has changed, `vb prove` tries its old steps on it** (recommended in Q443, not decided yet). The old answer never counts. The claim comes from the new rule alone, so old steps can help and never prove too much. If they do not fit any more, the answer is `error` with the reason, and they stay in the file.
 - **A person cannot give steps to `vb prove`** (Q442, not decided yet).
 - **Nothing writes such a proof yet** except the tests: `proofs::Steps::new` is for the harness, once `submit_rule` takes steps.
 - **An older version of the tool refuses the file,** because it does not know the word `steps`.

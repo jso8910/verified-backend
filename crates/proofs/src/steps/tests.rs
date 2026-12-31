@@ -215,20 +215,85 @@ fn changed_steps_do_not_count() {
                 error,
                 "remu: the rule or its steps have changed since its proof"
             );
-            let nobody = |_: &Rule, _: Option<&Steps>| panic!("nobody asks");
-            let error = repeat(model, &set, &read, false, nobody).0.unwrap_err();
-            assert!(error.contains("have changed since then"), "{error}");
         }
         // A changed rule, with the same steps.
         let other = RULES.replace("(mul (divu $a $b) $b)", "(mul $b (divu $a $b))");
         let other = RuleSet::parse(model, &other).unwrap();
         assert!(allow(model, &other, &file).is_err());
-        let nobody = |_: &Rule, _: Option<&Steps>| panic!("nobody asks");
-        let error = repeat(model, &other, &file, false, nobody).0.unwrap_err();
-        assert!(error.starts_with("remu: it was proved in steps"), "{error}");
         // The hash of a rule alone is another one than with steps.
         let alone = rule_hash(model, &set.rules[0], None).unwrap();
         assert_ne!(alone, file.entries[0].hash);
+    });
+}
+
+/// The old steps are tried, and no old answer counts.
+#[test]
+fn a_changed_rule_tries_its_old_steps() {
+    with(|model| {
+        let (_, file) = stored(model);
+        let with_rule = |old: &str, new: &str| {
+            assert!(RULES.contains(old), "{old}");
+            RuleSet::parse(model, &RULES.replacen(old, new, 1)).unwrap()
+        };
+        let line = |new: &ProofFile| {
+            let remu = &new.entries[0];
+            assert_eq!(remu.steps, file.entries[0].steps);
+            (remu.answer, remu.contradicted)
+        };
+        let right = with_rule("(mul (divu $a $b) $b)", "(mul $b (divu $a $b))");
+        let expected = rule_hash(model, &right.rules[0], file.entries[0].steps.as_ref()).unwrap();
+        assert_ne!(expected, file.entries[0].hash);
+        let steps_used = |rule: &Rule, steps: Option<&Steps>| {
+            assert_eq!(steps.is_some(), rule.name == "remu");
+            really(model, LIMIT)(rule, steps)
+        };
+        let (new, saved, asked) = repeat(model, &right, &file, false, steps_used);
+        let new = new.unwrap();
+        assert_eq!((line(&new), saved.len()), ((IN_STEPS, false), 0));
+        assert_eq!(new.entries[0].hash, expected);
+        // The other one has not changed.
+        assert_eq!(asked, ["remu"]);
+        assert!(allow(model, &right, &new).is_ok());
+
+        // Without an answer, the old one is gone.
+        let late = |rule: &Rule, steps: Option<&Steps>| {
+            let mut decision = really(model, LIMIT)(rule, steps)?;
+            decision.answer = Said::Unknown("time".into());
+            Ok(decision)
+        };
+        let new = repeat(model, &right, &file, false, late).0.unwrap();
+        assert_eq!(line(&new), (Answer::Unknown, false));
+        assert!(allow(model, &right, &new).is_err());
+
+        // A wrong rule is wrong with the best steps, and that contradicts nothing.
+        let wrong = with_rule("(sub $a (mul", "(add $a (mul");
+        let (new, saved, _) = repeat(model, &wrong, &file, false, really(model, LIMIT));
+        assert_eq!(
+            (line(&new.unwrap()), saved.len()),
+            ((Answer::Wrong, false), 0)
+        );
+
+        // The steps name `$b`, which is gone. The other rules are asked all the same.
+        let other = with_rule(
+            "(remu $a $b)\n  (sub $a (mul (divu $a $b) $b))",
+            "(remu $a 1)\n  0",
+        );
+        let (new, _, asked) = repeat(model, &other, &file, true, |rule, steps| {
+            let answer = really(model, LIMIT)(rule, steps);
+            if steps.is_some() {
+                let error = answer.as_ref().unwrap_err();
+                assert!(error.contains("no value `$b`"), "{error}");
+            }
+            answer
+        });
+        let new = new.unwrap();
+        assert_eq!((line(&new), asked.len()), ((Answer::Error, false), 2));
+        assert_eq!(ProofFile::read(&new.to_string()), Ok(new.clone()));
+        assert!(allow(model, &other, &new).is_err());
+        // They wait there until the rule has it again.
+        let set = RuleSet::parse(model, RULES).unwrap();
+        let (again, ..) = repeat(model, &set, &new, false, really(model, LIMIT));
+        assert_eq!(again, Ok(file.clone()));
     });
 }
 

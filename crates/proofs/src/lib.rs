@@ -335,8 +335,8 @@ pub struct Task<'t> {
 /// no answer counts, and the next run asks about every rule again.
 ///
 /// A rule that was proved in steps is proved again with the same ones. They stay in the file
-/// if there is no proof this time, so that the next run can try them again. If the rule has
-/// changed, it is an error, and the old file stays.
+/// if there is no proof this time, so that the next run can try them again. A rule that has
+/// changed is tried with its old steps too, but no old answer counts for it.
 pub fn prove(
     model: &TargetModel,
     versions: Versions,
@@ -370,17 +370,10 @@ fn prove_with(
     let mut rules = vec![];
     for rule in &set.rules {
         let known = old.map_or(Ok(None), |old| old.entry(model, rule))?;
-        if known.is_none() {
-            let mut entries = old.iter().flat_map(|old| &old.entries);
-            if entries.any(|entry| entry.name == rule.name && entry.steps.is_some()) {
-                return Err(format!(
-                    "{}: it was proved in steps, and the rule or its steps have changed since \
-                     then. The file with the proofs stays as it was",
-                    rule.name
-                ));
-            }
-        }
-        let steps = known.and_then(|known| known.steps.as_ref());
+        // Also if the rule has changed. They only help, because the claim comes from the rule.
+        let mut entries = old.iter().flat_map(|old| &old.entries);
+        let named = entries.find(|entry| entry.name == rule.name);
+        let steps = named.and_then(|named| named.steps.as_ref());
         let hash = rule_hash(model, rule, steps)?;
         let origin = known.map_or(origin, |known| &known.origin);
         rules.push((rule, hash, known, steps, origin));
