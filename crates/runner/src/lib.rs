@@ -650,9 +650,9 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(60);
 
-    /// Tests that start a process or continue a run take turns. A new process has the open
-    /// files of this one until its program starts, so the log of another test could look
-    /// as if somebody still used it.
+    /// Tests that start a process take turns. A new process has the open files of this one
+    /// until its program starts. If one of them is a program that another test writes, that
+    /// test cannot start it at that moment ("Text file busy").
     pub fn take_turns() -> MutexGuard<'static, ()> {
         static TURN: Mutex<()> = Mutex::new(());
         TURN.lock().unwrap_or_else(PoisonError::into_inner)
@@ -897,6 +897,7 @@ mod tests {
 
     #[test]
     fn two_ctrl_c_signals_are_counted_before_a_worker_polls() {
+        let _turn = take_turns();
         const CHILD: &str = "VB_TEST_SIGNALS";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())

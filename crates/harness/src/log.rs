@@ -579,26 +579,29 @@ impl Log {
             .append(true)
             .create(true)
             .open(&path);
-        let mut file = options.map_err(explain)?;
+        let file = options.map_err(explain)?;
         file.try_lock().map_err(|error| {
             format!("{}: another program uses this run: {error}", path.display())
         })?;
+        // From here on, dropping it unlocks the file, also after an error.
+        let mut log = Self {
+            file,
+            next: 0,
+            is_broken: false,
+        };
         let mut bytes = vec![];
-        file.read_to_end(&mut bytes).map_err(explain)?;
+        log.file.read_to_end(&mut bytes).map_err(explain)?;
         let complete = complete(&bytes);
         if complete.len() < bytes.len() {
-            file.set_len(complete.len() as u64).map_err(explain)?;
+            let end = complete.len() as u64;
+            log.file.set_len(end).map_err(explain)?;
         }
         let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())
             .map_err(explain)?;
-        let log = Self {
-            file,
-            next: lines.len() as u64,
-            is_broken: false,
-        };
+        log.next = lines.len() as u64;
         Ok((log, lines))
     }
 
@@ -638,10 +641,38 @@ impl Log {
     }
 }
 
+/// Closing the file is not enough. If another thread starts a process at that moment, the
+/// process has all open files of this one until its program starts, and with them the lock.
+impl Drop for Log {
+    fn drop(&mut self) {
+        // If this fails, the lock ends as soon as nobody has the file open any more.
+        let _ = self.file.unlock();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::folder;
+
+    /// A second handle has the same lock, as in a process that another thread starts.
+    #[test]
+    fn a_closed_log_is_free_although_a_new_process_has_it_open() {
+        let folder = folder("closed");
+        let (log, _) = Log::open(&folder).unwrap();
+        let of_a_process = log.file.try_clone().unwrap();
+        let error = Log::open(&folder).err().unwrap();
+        assert!(error.contains("another program uses this run"), "{error}");
+        drop(log);
+        drop(Log::open(&folder).unwrap());
+        // The same if the log cannot be read.
+        fs::write(folder.join(FILE), "damaged\n").unwrap();
+        for _ in 0..2 {
+            let error = Log::open(&folder).err().unwrap();
+            assert!(error.contains("line 1: "), "{error}");
+        }
+        drop(of_a_process);
+    }
 
     /// The other lines stay as they are, and more can follow.
     #[test]

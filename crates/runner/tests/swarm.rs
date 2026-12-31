@@ -118,9 +118,13 @@ impl Test {
         self.folder.join("steps")
     }
 
+    /// The program finds this script beside itself. It is a link, because nobody can start a
+    /// copy while a process that another test starts still has it open for writing.
     fn script_usage(&mut self, script: &str) {
         let program = self.folder.join("claude.sh");
-        fs::copy(settings().program, &program).unwrap();
+        if !program.exists() {
+            std::os::unix::fs::symlink(settings().program, &program).unwrap();
+        }
         fs::write(self.folder.join("usage.sh"), script).unwrap();
         self.settings.program = program;
     }
@@ -168,17 +172,7 @@ impl Test {
     }
 
     fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
-        // Another test may start a process now, which has the open files of this one until
-        // its program starts. For that moment, somebody seems to use the log.
-        let start = Instant::now();
-        loop {
-            match self.job(|job| job.resume_with_budget(raise_to)) {
-                Err(error) if error.contains("another program uses") && start.elapsed() < LONG => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
+        self.job(|job| job.resume_with_budget(raise_to))
     }
 
     fn log(&self) -> String {
