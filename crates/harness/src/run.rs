@@ -23,14 +23,15 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    log::{self, Event, Notes, Reason},
+    in_steps::{AllSteps, HIDDEN_STEPS, fact_list, hide_steps, proved_facts},
+    log::{Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{AllSteps, Harness, Shared, Step, current, fitting, fitting_by},
+    shared::{Harness, Shared, Step, current, fitting, fitting_by},
     tools::{
-        self, Answer, Attempt, BuiltInFact, Call, Changed, CheckArguments, EntryDetails, FactList,
-        ForOthers, Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId,
-        RuleWarning, Tool, WorkListArguments,
+        self, Answer, Attempt, Call, Changed, CheckArguments, EntryDetails, FactList, ForOthers,
+        Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId, RuleWarning,
+        Tool, WorkListArguments,
     },
 };
 
@@ -309,27 +310,14 @@ impl<'m> Run<'m> {
         }))
     }
 
-    /// The built-in facts, and those that this agent may see, without the same text twice.
+    /// The built-in facts, and those that this agent may see, the newest first.
     fn facts(&self, agent: &str, own: &Entries) -> FactList {
         let submissions = own.submissions.values().rev();
         let seen = submissions.flat_map(|one| {
             let facts = one.facts.iter();
             facts.filter(|fact| own.sees_steps(agent, one, &fact.rule))
         });
-        let mut texts = BTreeSet::new();
-        let all: Vec<_> = seen.filter(|fact| texts.insert(&fact.text)).collect();
-        let count = all.len();
-        let proved = fitting(all.into_iter().cloned(), self.settings.shown_characters);
-        let built_in = steps::BUILT_IN.map(|fact| BuiltInFact {
-            name: fact.name,
-            purpose: fact.purpose,
-            text: fact.block(),
-        });
-        FactList {
-            built_in: built_in.into(),
-            left_out: count - proved.len(),
-            proved,
-        }
+        fact_list(seen, self.settings.shown_characters)
     }
 
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
@@ -892,7 +880,9 @@ impl Entries {
             } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
                     submission.answer = Some(answer.clone());
-                    submission.facts = submission.proved_facts(model, &questions.proofs);
+                    let blocks = submission.proofs.as_deref().unwrap_or_default();
+                    let blocks = steps::proofs(model, blocks).unwrap_or_default();
+                    submission.facts = proved_facts(model, &blocks, &questions.proofs);
                 }
                 if let Some(check) = self.checks.get_mut(call) {
                     check.has_answer = true;
@@ -908,10 +898,6 @@ impl Entries {
         }
     }
 }
-
-/// In place of steps that an agent must not see, and of what an answer says about them.
-const HIDDEN_STEPS: &str =
-    "not shown, because it can be about steps of another agent, which you cannot see";
 
 /// The names of the rules that were proved, in the answer of a `check`. A name is there only
 /// once, because [`RuleSet::split`] refuses the same name twice.
@@ -957,8 +943,8 @@ impl Submission {
                     seen.chain(hidden).collect()
                 }
             });
-            if let Some(answer) = &mut answer {
-                hide_steps(answer, &hidden);
+            if let Some(rules) = answer.as_mut().and_then(|answer| answer.get_mut("rules")) {
+                hide_steps(rules, &hidden);
             }
         }
         Attempt {
@@ -967,48 +953,6 @@ impl Submission {
             proofs,
             answer,
             error,
-        }
-    }
-
-    /// Those facts that these proofs of its rules have shown.
-    fn proved_facts(&self, model: &TargetModel, proofs: &[log::Proof]) -> Vec<ProvedFact> {
-        let steps = self.proofs.as_deref().unwrap_or_default();
-        let steps = steps::proofs(model, steps).unwrap_or_default();
-        let mut proved = vec![];
-        for steps in steps {
-            let proofs = proofs.iter().filter(|proof| proof.rule == steps.rule);
-            let names: BTreeSet<_> = proofs.flat_map(log::Proof::proved_facts).collect();
-            let facts = steps.facts.iter();
-            let facts = facts.filter(|fact| names.contains(&*fact.name));
-            proved.extend(facts.map(|fact| ProvedFact {
-                rule: steps.rule.clone(),
-                text: fact.text(model),
-            }));
-        }
-        proved
-    }
-}
-
-/// Takes everything out of an answer that can name a step of these rules. What stays about
-/// them are the parts that come from the rule alone. An example against a rule is one of
-/// them, because the evaluator has replayed it on the rule.
-fn hide_steps(answer: &mut Value, hidden: &BTreeSet<&str>) {
-    let rules = answer.get_mut("rules").and_then(Value::as_array_mut);
-    for result in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
-        let name = result.get("name").and_then(Value::as_str);
-        if name.is_some_and(|name| !hidden.contains(name)) {
-            continue;
-        }
-        let problem = result.get_mut("problem").and_then(Value::as_object_mut);
-        for (kind, text) in problem.into_iter().flatten() {
-            if kind != "wrong" {
-                *text = HIDDEN_STEPS.into();
-            }
-        }
-        if let Some(text) = result.get_mut("stack_pointer")
-            && !text.is_null()
-        {
-            *text = HIDDEN_STEPS.into();
         }
     }
 }
