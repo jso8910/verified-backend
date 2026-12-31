@@ -6,8 +6,6 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Waiting for an answer
+No question is open (30 December 2026).
 
-None.
-
-The next one is Q278.
+The next one is Q302.

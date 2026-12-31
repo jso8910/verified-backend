@@ -1,4 +1,5 @@
 //! The targets that the `vb` command knows, and their rule files.
+pub mod benchmark;
 pub mod generate;
 pub mod rule_files;
 pub mod unseen;

@@ -442,6 +442,8 @@ Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or i
 - **If the pattern of a `rewrite` has a `select`, every value that is not a constant is calculated into a register first, also with one use** (29 December 2026, not built). A `select` can have a defined result although an operand that it does not choose is undefined. If a later rule covers this operand together with the operation around it, it may give any number. With the value in a register, that rule sees only a register, and is proved for every number in it. By our decisions, only `select` has this property. The correction checks whether that is true.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
 - **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no code reads such rules yet.
+  - **How** (Q300, 30 December 2026, passed on by vb-advisor): the proof stays that of a `rewrite`, so each operand is one number. A register is not enough here, because rules of LLVM still run on the result, and two uses of an undefined value may differ for LLVM. So the pass that applies `combine` rules puts LLVM's operation `G_FREEZE` on each value that is not constant and that the replacement uses twice, or once if the pattern has a `select`. This is trusted and tested, as for `rewrite`. The additional copies are measured with the pass.
+  - **A test with exactly this example:** `select(c, a, b)` to `b ^ ((a ^ b) & -c)`, where `a` is undefined and not chosen. It must fail if the `G_FREEZE` is switched off. If no program can be found that shows it, the test looks at the operations after the pass, and the documents say so.
 - **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
 - **[What is trusted](trust.md) names the guarantee:** every use of one value in a rule sees the same number.
 - **Tests:** the reviewer's three rules on all ISAs, which must fail without the fix, and such cases in [the random mixes of rules](#rules-together).
@@ -657,7 +659,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 **The whole order of rules that fit** (Q164 to Q168, 29 December 2026):
 
 1. most operations, constants and symbols, then most fixed values and registers, as before
-2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. The question comes again when the tool can calculate the cost of whole expressions.
+2. a `select` before a `rewrite`. The cost comes after this, because the cost of a `rewrite` is not known yet. When the tool can calculate the cost of whole expressions, [another order](#choosing-by-the-cost-of-whole-expressions) replaces this one.
 3. fewer cycles
 4. fewer additional registers, without flags: how many the rule needs at the same time besides its operands and its result, and not how many names it has. If `$t1` is only read to make `$t2`, and `$t2` only to make `$dst`, the rule needs none, because each value can take the place of the one before. Two values that must exist at the same time need one more. Each fixed register that is overwritten counts as one.
 5. fewer bytes
@@ -673,6 +675,23 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 - If the search of phase B finds a rule that writes flags, it also looks for one of the same cost that does not.
 - Rules that write flags stay allowed.
+
+### Choosing by the cost of whole expressions
+
+Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Not built. [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
+
+1. fewest cycles for the whole expression
+2. fewest additional registers
+3. fewest bytes
+4. fewest changed flags
+5. most operations, constants and symbols covered
+6. the order of the file
+
+A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
+
+- **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
+- **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
+- **No run waits for this change,** although it changes which rules the compiler takes. If it is merged after a run, the programs of that run are compiled and measured again with the same rules before anything is compared, as [after a corrected mistake](#order-of-the-work-and-long-tests).
 - **The number of additional registers is what LLVM needs,** and not what the ISA needs (30 December 2026, Q209, passed on by vb-advisor). ARM's `MUL` is an example: its result must be apart from `rm` only, but LLVM can only keep it apart from all operands. Not built.
 
 ### Registers that nobody reads
@@ -883,6 +902,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 29 December 2026, 14:50 to 15:00 | The first reviewer, and perhaps every agent that was active | The designer's report of the row above, with the feature, was among the messages that are copied to agents when they start or continue. The reviewer also found a detail in this log with a search for something else. It read nothing further, and told the coordinator at once. The details moved to [the page behind the warning](unseen-isa/exceptions.md). | No |
 | 29 December 2026, reported at 17:46 | The agent for the work list | It confirms the row about 14:50 to 15:00: a copied message showed it one detail. It says that it ignored it and used it nowhere. | No |
 | 30 December 2026, 5:53 | The coordinator | Searched the protected folder for the text of the warning, against the rule for searches. The output was discarded, so it saw no line, no file name and no detail. | No |
+| 30 December 2026, reported at 18:01 | The agent for two small changes (#84) | Searches showed it some lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that it saw no details of the ISA, and did not open the file. | No |
 | 30 December 2026, reported at 11:18 | The agent for the attacks on the harness | A search for unusual characters left out only the protected folder in docs/, and printed three file names from the folder with the tests of the protection. It opened none of them, and saw no contents. | No |
 | 30 December 2026, 11:20 | The coordinator | A list of all rule files printed the names of three files from the same folder with the tests of the protection, against the rule for searches. It opened none of them. | No |
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
@@ -926,11 +946,24 @@ Combining replaces operations by better ones before instructions are chosen. For
 - LLVM's code asks the legalizer what the ISA can do, and the legalizer asks the rule files. A division by a constant becomes a multiplication only if there are rules for `mul` and `mulhu`.
 - Without optimization (`-O0`), nothing is combined.
 
-**The LLM's rules.** Claude's proposal for later. No code reads such rules yet.
+**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). No code reads such rules yet.
 
-- A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
+- A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. Its proof is in the same file as the others, and no two rules of a file have the same name, whatever their kind. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
-- The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA.
+- The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA. If bits have no answer in time, it is tried again with whole numbers, as for `rewrite`, so a rule can take twice the limit.
+- **Until the compiler has the pass that applies them,** `vb check-rules` and `vb prove` accept such rules, and `vb generate` and the selection harness refuse them with an error that names the rule. The work list says that they cover nothing. So nobody can think that a rule already has an effect.
+- **Which operations they may have.** Each refusal is a clear error, and can be allowed later:
+
+  | Part | Allowed | Why |
+  |---|---|---|
+  | Calculations, comparisons, `select` | On both sides | The purpose of these rules |
+  | Load or store | In the pattern only as the outermost operation. The replacement has the same single access. | A proof knows one state of the memory. If a load is deeper inside, a store of the program can stand between the two. |
+  | Branch | Outermost on both sides | For example `a - b != 0` to `a != b` |
+  | `sp` and other fixed registers | No | Addresses on the stack get their `sp` only during selection, after this pass |
+  | Symbols, such as `@s` | No | A rule cannot calculate with one, so there is little to gain |
+  | `copy`, and `value` in the pattern | No | LLVM has no operation for `copy`, and `value` would match every constant |
+
+- **Undefined operands** are handled [with `G_FREEZE`](#one-value-one-calculation).
 
 **When a rule of the LLM is accepted.** Decided on 28 December 2026 and changed later that day. Not built. A proof shows that both sides of a rule are equal, not that the right side is better. So the tool also compares their costs:
 
@@ -998,7 +1031,7 @@ Decided on 29 December 2026. The tables and the simulator's cycles are built. Th
 
 Chosen by Claude, and open to change.
 
-- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file.
+- The rule that covers most of the program wins: most operations, constants and symbols, then most fixed values and registers. A `select` comes before a `rewrite`. [The rest of the order](#rules-that-change-less) is decided: cycles, additional registers, bytes, flags, and then the order of the file. [Whole expressions](#choosing-by-the-cost-of-whole-expressions) change this later.
 - The tool tries both orders of operands that commute, and swapped comparisons. An address without an offset matches a rule for one with an offset of 0. A constant that fits no rule is computed into a register first.
 - If the instructions of a rule pass a value in a fixed register or in flags, they are one pseudo-instruction until registers are allocated. Nothing can then come between them.
 - An access to the stack frame also stays a pseudo-instruction until its offset is known, because the offset decides which rule applies.
@@ -1116,16 +1149,23 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **Each run has a folder of its own.** Logs go to `$VB_RUNS`, by default `~/Research/compiler/vb-runs`, in `RUN/`. Rules and proofs of a finished run go to `rules/ISA/RUN/` in git.
 - **The server refuses to accept a change that**
   - makes the benchmark programs slower overall. That is the geometric mean of new cost divided by old cost over all visible benchmark programs, where the cost is the executed instructions, weighted by their costs. Above 1 is refused. A change that only reduces size is allowed if this mean does not get worse.
+    - **Speed means the cycles at `-O2`, and size the bytes at `-Os`** (Q285, 30 December 2026, passed on by vb-advisor). The other two numbers are always shown.
   - leaves a required entry of the work list without a rule, or makes any test program fail.
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
-- **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs.
+- **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
+- **Where the time goes** (Q283, 30 December 2026, in a version of the designer, passed on by vb-advisor). Not built. Agents of the optimization harness and the orchestrator get two answers about the visible benchmark, both without code and without names of programs:
+  - **An overview:** for each rule, its share of the cycles, and in how many groups of programs it occurs.
+  - **A tool for their own patterns:** an agent gives a pattern in the notation of our rules, such as `(add _ (shl _ #_))`, and gets its share of the time and the number of groups.
+  - The tool does not look for common patterns by itself. That agents get no program of the benchmark from `compile` stays as it is.
+  - Nobody has checked yet how to measure the time of a pattern. If it can mean several things, that is a new question.
 - **Hidden programs:** agents see measurements of `tests/c` and half of Embench. The other half is only for the final result. [Test programs](#test-programs) says how they are chosen.
 
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
+- **Four parts of phase C may start beside phase B** (Q280, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The last one waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
@@ -1202,7 +1242,7 @@ Decided on 29 December 2026. Not built.
 
 Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built.
 
-- **A run takes every proved rule for one operation.** Larger patterns are only counted in the report. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
+- **A run takes every proved rule for one operation.** Larger patterns are only counted in the report. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. A crash or another error of the tool gets two more tries too (Q279, 30 December 2026). So a rare crash does not change the rules either, and one that always comes back does not block the run. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
 - **`vb run search ISA RUN`** is the run with only the search. It ends for good, and writes its rules and a report, which is also in `report.txt` beside the log. `--continue` goes on after a stop. `--seconds` is the limit of the solver for one rule, in the search and in the proofs, for now 60 without the option (Q274). A later run with agents searches again itself.
 - **An open optional entry gets an agent** if an instruction does the same only for certain numbers, if the solver did not decide about one in time, or if a found rule was left out. A larger pattern is not enough.
 - **One time limit for all proofs of one pattern,** as a setting. What it stops is listed as undecided. Claude proposes the number after measuring, and the designer decides it.
@@ -1275,12 +1315,25 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. Not built. The reports of the selection harness count:
+Decided on 29 December 2026. The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
 
 If one reason is frequent, the prompt or an error message is probably unclear there. Then Claude proposes a correction.
+
+### The breakdown of a run
+
+Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+
+- **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
+- **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
+- **Quality against a hand-written rule** compares only the number of instructions, because the log has no costs. Costs can follow later.
+- **The cost of a kind of entry** is the tokens of all agents that had such entries, because the log knows tokens only for each agent. So the rows overlap, and the report says so.
+- **Versions:** the log of each new run names the specification, Z3, the hash of the tool that the search uses, the git commit, and whether files were changed.
+- **Accepted rules for each million tokens** counts single rules and weighted tokens.
+- **Hidden programs:** a text of an agent that names any program or suite of the benchmark is left out, with its line in the log instead, because nobody may know which programs are hidden. Harmless texts are left out too, because some names are normal words. How many that is in a large run is not known.
+- **How the last run shows the hidden half and the unseen ISA** is decided when that run is prepared.
 
 ### Facts and the proof helper
 
@@ -1328,7 +1381,13 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
 
-**An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that. Claude's proposal for step 6 uses this, unless it finds something better.
+**An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that.
+
+**The form of a list** (Q287, 30 December 2026, passed on by vb-advisor): each entry is a pattern in the notation of our rules, at most two operations deep, with `_` for anything and `#_` for a constant, such as `(mul _ #_)`, `(add _ (shl _ #_))` and `(add _ _)`.
+
+- A rule belongs to an entry if its left side fits it, also with swapped operands where the order does not matter.
+- An entry is more specific if everything that fits it fits the other one too. If two entries overlap otherwise, the server names a pattern that fits both, and accepts the lists once an entry for exactly this common part exists.
+- It is the same for `select` and `combine` rules, so an agent can submit both together.
 
 **Who decides whether a rule is in scope:**
 
@@ -1343,6 +1402,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - **The agent only hears "in scope" or "outside of your area":** no reason, no name of another area, and not whether somebody tried it. The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
+- **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
@@ -1367,6 +1427,44 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - **The refused rules are tried after the run,** without an LLM: they are proved and measured, and the report shows how much faster the programs would have been. Not for the hidden programs.
 - The comparison with "neither" in the experiment also shows whether areas help at all.
 - After the first runs, Claude says whether it would keep, simplify or remove them, and why. The designer decides. They do not change during a run, or between runs that are compared with each other.
+
+### Runs of the optimization harness
+
+Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not built.
+
+**Agents.** The runner starts each subagent as a process of its own, as in the selection harness. The orchestrator asks for it with a tool of our server, and waits for news with another one. The server knows each agent from a header that only the runner writes. Token limits, notes, replacements and rate limits stay as they are.
+
+**Accepting a change that no visible program notices:**
+
+- **Adding is allowed.** The rule is proved and cheaper by the costs, so it may help other programs. The answer says that no visible program uses it.
+- **Removing or replacing** is allowed only if the rules that are left cover every case at no higher cost, by the same check as for [waiting rules](#costs-before-the-proof). Otherwise an agent could remove a rule that only hidden programs need.
+
+**Which programs must pass:**
+
+- **For each change:** `tests/c` and the visible benchmark, at `-O2` and `-Os`.
+- **After the run:** the hidden half and the complete GCC tests. A wrong result with proved rules is a mistake in our tool. It stands first in the report, and the designer hears about it. After a correction, the programs are compiled again with the same rules, as [already decided](#order-of-the-work-and-long-tests).
+
+**Unfinished work:**
+
+- **After a crash,** one new agent takes over the area in the same round, with all notes and measured submissions.
+- **Before its limit,** the runner tells an agent to accept its best submission or to leave it.
+- **What is still left** can go to the agent of the area in the next round, with its note, like a waiting idea. Nothing is ever accepted automatically. The report lists the rest.
+
+**Budget:** one for the run, a limit for each agent, and a number of rounds. The orchestrator can give an agent less, but not more. The runner keeps a part back for the final report, and starts no round for which the rest is too small. Subagents do not hear their budget, and the orchestrator sees which share is used. The numbers are proposed after the practice run: tokens, rounds, the reserve, "improves less than a limit" and "clearly slower".
+
+**Names, start and versions:**
+
+- **An optimization is a part of its run,** `RUN/NAME`, with a log and a folder of its own. The origin of its rules names both. A file may have the rules of one run and one of its parts, as an addition to [Q221](#a-run-uses-only-its-own-rules).
+- **It starts only if** every required entry has a rule and all programs above pass. A complete result of `vb run search` is enough.
+- **It does not continue if something changed that can change a measurement:** the compiler, LLVM, the simulator, the cost tables or the programs. A selection run may [continue then](#the-search-inside-a-run). The reason: old and new numbers would be mixed.
+- **A new optimization may start from the rules that a stopped one has accepted.** Its report says so, and it does not count in comparisons. The reason: if a mistake in the simulator is corrected after round 5 of 6, the work is not lost.
+
+**The first runs.** Each one still needs the designer's own message, with a budget proposed from the one before:
+
+1. A practice run on OpenRISC with Haiku 5.5, one round, whose results do not count. OpenRISC is not one of the two ISAs of step 6, and one measurement takes about a quarter of the time that it takes on toymin (80 and 307 seconds of processor time, measured on 30 December 2026).
+2. RV32IM and ARM once each, with areas, and the model that stage 3 of the selection harness chooses. The orchestrator has the same model.
+
+**Still open:** how many runs [the experiment](harnesses.md#experiment-areas-or-a-message-board) has (24 or 12), and the model of its orchestrator. The question comes again when the second stage shows what a run costs.
 
 ### Attacks on the harness
 
@@ -1422,10 +1520,13 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **The length of a group** (Q277, 30 December 2026, passed on by vb-advisor): for each program, the geometric mean of its executed instructions over all ISAs and both levels, then the geometric mean of the group's programs that count. The smallest, largest and mean numbers are in `tests/benchmark.txt`.
   - **If a kind has an odd number of groups,** its longest one is left over. The left-over integer group and the left-over floating-point group form a pair (Q277).
   - **No agent reads this file,** as for the unseen ISA. It is in `~/.local/share/verified-backend-hidden-half/`, its first line is a warning, and it has no permissions at all. So it only opens after somebody runs `chmod` on purpose. `AGENTS.md` has the rule too (Q277). This prevents accidents, but not somebody who wants to read it, because all agents use the designer's account.
-  - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs.
+  - **Results before the last run are only totals** (Q284, 30 December 2026, passed on by vb-advisor). After a run that counts, a command measures the hidden half and shows the geometric mean of cycles and of size, for all, integer and floating-point groups. The names and the numbers of single programs come after the last run, so until then this is an exception to "results always show every program". Practice runs never use the hidden half. The reason: if somebody who develops the tool sees single programs and then changes the tool or a prompt, these programs are not hidden any more.
+    - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
+  - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
+  - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
-- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first.
+- **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first. The first check is [done](#more-programs-for-the-benchmark).
 - **Named profiles** choose what the optimization is for (decided on 29 December 2026, to be built later, when there are enough programs):
   - A file lists the programs, each with one or more kinds of application. This file exists from the start, in phase B.
   - A run names a profile, such as `general` or `signal-processing`, which gives each kind a weight in the geometric mean. `general` is the default and uses everything.
@@ -1433,6 +1534,25 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
   - The final report also shows the result for `general`.
   - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
+
+### More programs for the benchmark
+
+Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
+
+**Ten programs join, each as a group of its own, in five pairs.** The number of repetitions gives both programs of a pair about the same length, so that they become neighbours, and one is visible and one hidden. The pairs 1, 2 and 4 come first.
+
+| Pair | Programs | Closes |
+|---|---|---|
+| 1 | [littlefs](https://github.com/littlefs-project/littlefs), a file system in memory, and [lwIP](https://github.com/lwip-tcpip/lwip), TCP and UDP to itself | callbacks, files, network |
+| 2 | [jsmn](https://github.com/zserge/jsmn), reads JSON, and [printf](https://github.com/mpaland/printf), formats text | text |
+| 3 | [heatshrink](https://github.com/atomicobject/heatshrink), compression, and [libcanard](https://github.com/OpenCyphal/libcanard), messages on a CAN bus | 16-bit values, protocols |
+| 4 | [micro-ecc 1.1](https://github.com/kmackay/micro-ecc), signatures, and [Monocypher](https://github.com/LoupVaillant/Monocypher), a modern cipher | cryptography |
+| 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
+
+- **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
+- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is looked for, because it may be a gap on our side.
+- **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
+- **Floating-point groups count like all others,** and every report names the integer mean first.
 
 ## Deliberate mistakes in our own code
 
