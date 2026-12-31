@@ -601,6 +601,11 @@ impl Log {
     /// The last line can be incomplete if the program was killed. Nobody got an answer
     /// that depends on it, so it is removed.
     pub fn open(folder: &Path) -> Result<(Self, Vec<Line>), String> {
+        Self::lock(folder)?.read(folder)
+    }
+
+    /// Opens the file, without reading it.
+    fn lock(folder: &Path) -> Result<Self, String> {
         let path = folder.join(FILE);
         let explain = |error| format!("{}: {error}", path.display());
         fs::create_dir_all(folder).map_err(explain)?;
@@ -614,25 +619,31 @@ impl Log {
             format!("{}: another program uses this run: {error}", path.display())
         })?;
         // From here on, dropping it unlocks the file, also after an error.
-        let mut log = Self {
+        Ok(Self {
             file,
             next: 0,
             is_broken: false,
-        };
+        })
+    }
+
+    /// Reads the lines of a log that was just opened.
+    fn read(mut self, folder: &Path) -> Result<(Self, Vec<Line>), String> {
+        let path = folder.join(FILE);
+        let explain = |error| format!("{}: {error}", path.display());
         let mut bytes = vec![];
-        log.file.read_to_end(&mut bytes).map_err(explain)?;
+        self.file.read_to_end(&mut bytes).map_err(explain)?;
         let complete = complete(&bytes);
         if complete.len() < bytes.len() {
             let end = complete.len() as u64;
-            log.file.set_len(end).map_err(explain)?;
+            self.file.set_len(end).map_err(explain)?;
         }
         let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())
             .map_err(explain)?;
-        log.next = lines.len() as u64;
-        Ok((log, lines))
+        self.next = lines.len() as u64;
+        Ok((self, lines))
     }
 
     /// A log that cannot be written any more.
@@ -695,10 +706,13 @@ mod tests {
         assert!(error.contains("another program uses this run"), "{error}");
         drop(log);
         drop(Log::open(&folder).unwrap());
+        drop(of_a_process);
         // The same if the log cannot be read.
         fs::write(folder.join(FILE), "damaged\n").unwrap();
-        for _ in 0..2 {
-            let error = Log::open(&folder).err().unwrap();
+        let log = Log::lock(&folder).unwrap();
+        let of_a_process = log.file.try_clone().unwrap();
+        for result in [log.read(&folder), Log::open(&folder)] {
+            let error = result.err().unwrap();
             assert!(error.contains("line 1: "), "{error}");
         }
         drop(of_a_process);
