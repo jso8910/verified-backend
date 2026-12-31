@@ -287,7 +287,7 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
   - **"Wrong" and later "proved" for the same rule also ends the run for good,** even if the run does not have the rule any more (30 December 2026, Q355, passed on by vb-advisor). The run compares every new answer with all earlier ones in its log about the same rule. Built.
   - **The word `contradicted` stays in the files of a run,** also with another version of the prover (30 December 2026, Q356, passed on by vb-advisor). For other files, it still goes away as described below (Q246). The evaluation of a run refuses a log with a contradiction. Not built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Built.
-  - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Not built.
+  - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Built.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover

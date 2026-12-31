@@ -1167,14 +1167,15 @@ fn nothing_hides_a_contradiction_about_another_rule() {
 
 /// Q317. The run has written its files, and continues before the contradiction. While a
 /// `vb prove` is at work, the file cannot get it, and the message says so. The next
-/// `--continue` makes up for it.
+/// `--continue` makes up for it. The file can also have the rule under another name (Q357).
 #[test]
 fn a_continued_run_knows_its_files() {
     let model = model("toymixed");
     let folder = folder("contradicts-files");
     let finished = folder.join("rules");
     let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
-    for is_locked in [false, true] {
+    let renamed = TWICE.replace("select twice", "select again");
+    for (is_locked, rule) in [(false, TWICE), (true, &renamed), (false, &renamed)] {
         let _ = fs::remove_dir_all(&folder);
         let run = start_alone(model, &folder);
         add(&run, "a", &[COPY_FOR_CADD]);
@@ -1193,8 +1194,9 @@ fn a_continued_run_knows_its_files() {
         };
         assert!(!is_stored());
         let lock = is_locked.then(|| proofs::Lock::of(&file.with_extension("rules")).unwrap());
-        let error = check(&run, TWICE).unwrap_err();
+        let error = check(&run, rule).unwrap_err();
         assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+        assert!(!error.contains("does not have this rule"), "{error}");
         for part in ["`vb prove` may be at work", "does not say this"] {
             assert_eq!(error.contains(part), is_locked, "{error}");
         }
@@ -1319,6 +1321,9 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
         };
         assert_eq!((why.about(), &*why.rule), (About::Rule, WRONG));
         assert_eq!(fs::read_to_string(&file).unwrap(), new);
+        // Q357: then nothing else would say it.
+        let is_missing = "does not have this rule, under any name, so it does not say this: `or`";
+        assert_eq!(error.contains(is_missing), old == &honest, "{error}");
     }
     fs::write(&file, with_answer(&mistaken, "or", "wrong contradicted")).unwrap();
     set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();

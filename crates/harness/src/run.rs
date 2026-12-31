@@ -1467,12 +1467,25 @@ fn with_files(
             Err(error) => errors.push(error),
         }
     }
-    errors.extend(store_contradictions(proofs, model, &rules).err());
+    let missing = match store_contradictions(proofs, model, &rules) {
+        Ok(missing) => missing,
+        Err(error) => {
+            errors.push(error);
+            vec![]
+        }
+    };
     if !errors.is_empty() {
         reason += &format!(
             ". Also, the file with the proofs of this run does not say this, so nobody may use \
              its rules: {}",
             errors.join("; ")
+        );
+    }
+    if !missing.is_empty() {
+        reason += &format!(
+            ". Also, the file with the proofs of this run does not have this rule, under any name, \
+             so it does not say this: `{}`",
+            missing.join("`, `")
         );
     }
     reason
