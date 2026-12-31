@@ -1,11 +1,14 @@
 //! Assembles instructions and data, with numbers and with symbols that the
 //! assembler or the linker resolves.
-use std::{fmt::Write, fs, path::Path};
+use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 
 use isa_abi::elf::{AddendStorage, Bits, ByteOrder, Formula, Patch, Relocation};
 use isa_spec::syntax::{AsmInstruction, OperandKind, Token};
 use isa_testing::random_words;
-use model::TargetModel;
+use model::{
+    TargetModel,
+    processor::{Numbers, Processor, Range},
+};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
@@ -16,29 +19,114 @@ use crate::{
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_cases(isa, tools);
+    check_limits(isa, model, tools);
     check_numbers(model, tools);
     check_symbols(model, tools);
     check_padding(model, tools);
     check_directives(model, tools);
 }
 
-/// The statements in `tests/asm`, whose README describes the files.
-fn check_cases(isa: &str, tools: &Tools) {
+/// The two parts of each line of a file in `tests/asm`, whose README describes them.
+fn cases(isa: &str, kind: &str) -> Vec<(String, String)> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/asm");
-    let cases = |kind: &str| -> Vec<(String, String)> {
-        let path = directory.join(format!("{isa}.{kind}"));
-        let text = if path.exists() {
-            fs::read_to_string(path).unwrap()
-        } else {
-            String::new()
-        };
-        let cases = text
-            .lines()
-            .map(|line| line.split_once(" => ").expect("has =>"));
-        cases
-            .map(|(left, right)| (left.into(), right.into()))
-            .collect()
+    let path = directory.join(format!("{isa}.{kind}"));
+    let text = if path.exists() {
+        fs::read_to_string(path).unwrap()
+    } else {
+        String::new()
     };
+    let cases = text
+        .lines()
+        .map(|line| line.split_once(" => ").expect("has =>"));
+    cases
+        .map(|(left, right)| (left.into(), right.into()))
+        .collect()
+}
+
+/// What the backend tells LLVM about numbers in instructions, just inside and just outside
+/// of every limit.
+fn check_limits(isa: &str, model: &TargetModel, tools: &Tools) {
+    let processor = Processor::derive(model).unwrap();
+    let shifts = |bits: u32| {
+        let shifts = (0..32).filter(|shift| bits >> shift & 1 == 1);
+        Numbers(
+            shifts
+                .map(|n| Range {
+                    first: n,
+                    last: n,
+                    step: 1,
+                })
+                .collect(),
+        )
+    };
+    let mut answers = vec![
+        ("add".to_owned(), processor.added),
+        ("compare".to_owned(), processor.compared),
+    ];
+    for (name, sizes) in [("load", processor.loads), ("store", processor.stores)] {
+        for (bytes, addresses) in [1, 2, 4].into_iter().zip(sizes) {
+            // A second register without a shift needs no number.
+            if addresses.shifts > 1 {
+                answers.push((format!("{name}{bytes}.shift"), shifts(addresses.shifts)));
+            }
+            answers.push((format!("{name}{bytes}"), addresses.offsets));
+        }
+    }
+    let mut statements = cases(isa, "limits");
+    let mut count = 0;
+    for (question, numbers) in answers {
+        let own = statements.extract_if(.., |(name, _)| *name == question);
+        let own: Vec<_> = own.map(|(_, statement)| statement).collect();
+        assert_eq!(own.is_empty(), numbers.0.is_empty(), "{isa}: {question}");
+        let near = numbers.0.iter().flat_map(|range| {
+            let step = i64::from(range.step);
+            let ends = [i64::from(range.first), i64::from(range.last)];
+            ends.into_iter()
+                .flat_map(move |end| [-step, -1, 0, 1, step].map(|distance| end + distance))
+        });
+        let near: BTreeSet<_> = near.filter_map(|value| i32::try_from(value).ok()).collect();
+        let near: Vec<_> = near.into_iter().collect();
+        // An operand can be signed or not, so a number is written in both ways.
+        let texts = |value: i32| {
+            own.iter().flat_map(move |statement| {
+                let opposite = -i64::from(value);
+                [
+                    (i64::from(value), opposite),
+                    (i64::from(value as u32), i64::from(opposite as u32)),
+                ]
+                .map(|(value, opposite)| {
+                    let statement = statement.replace("{}", &value.to_string());
+                    statement.replace("{-}", &opposite.to_string())
+                })
+            })
+        };
+        let text: Vec<_> = near.iter().flat_map(|value| texts(*value)).collect();
+        let name = format!("limits-{question}");
+        let run = assemble(tools, &name, &(text.join("\n") + "\n"));
+        let source = tools.path(&format!("{name}.s"));
+        let refused: BTreeSet<_> = run
+            .complaints(&source)
+            .iter()
+            .map(|(line, _)| *line)
+            .collect();
+        let each = 2 * own.len();
+        for (index, value) in near.iter().enumerate() {
+            let mut lines = (1..=each).map(|line| index * each + line);
+            let is_accepted = lines.any(|line| !refused.contains(&line));
+            assert_eq!(
+                is_accepted,
+                numbers.contains(*value),
+                "{isa}: {question} {value}"
+            );
+        }
+        count += near.len();
+    }
+    assert!(statements.is_empty(), "{isa}: not asked: {statements:?}");
+    println!("{count} numbers near the limits of instructions");
+}
+
+/// The statements that are equal, and those that are errors.
+fn check_cases(isa: &str, tools: &Tools) {
     let assemble_all = |name: &str, statements: Vec<String>| {
         let run = assemble(tools, name, &(statements.join("\n") + "\n"));
         (
@@ -48,7 +136,7 @@ fn check_cases(isa: &str, tools: &Tools) {
         )
     };
 
-    let (left, right): (Vec<_>, Vec<_>) = cases("same").into_iter().unzip();
+    let (left, right): (Vec<_>, Vec<_>) = cases(isa, "same").into_iter().unzip();
     let count = left.len();
     let (run, _, left) = assemble_all("same-left", left);
     run.succeeded();
@@ -56,7 +144,7 @@ fn check_cases(isa: &str, tools: &Tools) {
     run.succeeded();
     assert_same(&left, &ElfFile::read(&right).unwrap().text);
 
-    let (statements, messages): (Vec<_>, Vec<_>) = cases("refused").into_iter().unzip();
+    let (statements, messages): (Vec<_>, Vec<_>) = cases(isa, "refused").into_iter().unzip();
     let (run, source, _) = assemble_all("refused-cases", statements);
     let messages = messages.iter().map(|message| format!("error: {message}"));
     let messages: Vec<_> = messages.collect();

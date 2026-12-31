@@ -1,0 +1,8 @@
+load1 => l.lbz r3, {}(r4)
+load2 => l.lhz r3, {}(r4)
+load4 => l.lwz r3, {}(r4)
+store1 => l.sb {}(r4), r3
+store2 => l.sh {}(r4), r3
+store4 => l.sw {}(r4), r3
+add => l.addi r3, r4, {}
+compare => l.sfeqi r3, {}
