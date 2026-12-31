@@ -29,7 +29,7 @@ use nix::{
 };
 use programs::{
     ElfFile, Output, Tools, check, compile_file, functions, host_output, in_parallel,
-    library_files, link, load, options_of, outside, programs, stem,
+    library_files, link, load, options_of, outside, prevent_core_dumps, programs, stem, unseen,
 };
 use rules::RuleSet;
 use sim::{Options, Reason, Simulator};
@@ -68,11 +68,28 @@ pub struct Compiler {
 type Expected = dyn Fn(&Tools, &Path) -> Result<Vec<u8>, String> + Send + Sync;
 
 impl Compiler {
-    /// The usual one for the run with this name: a build of its own beside all others.
-    pub fn of_run(name: &str, machine_number: u16) -> Result<Self, String> {
+    /// The usual one for the run with this name in `folder`: a build of its own beside all
+    /// others.
+    pub fn of_run(folder: &Path, name: &str, machine_number: u16) -> Result<Self, String> {
         let root = outside("VB_ROOT", "llvm-verified-backend")?;
-        let name = format!("run-{name}");
-        let build = root.join("build").join(&name);
+        Self::with_source(root, folder, name, machine_number)
+    }
+
+    /// `root` has LLVM's source and its builds. The files of a run about an unseen ISA are in
+    /// a protected folder, so its build gets one too.
+    pub fn with_source(
+        root: PathBuf,
+        folder: &Path,
+        name: &str,
+        machine_number: u16,
+    ) -> Result<Self, String> {
+        let builds = root.join("build");
+        let mut name = format!("run-{name}");
+        if unseen::is_in_protected_folder(folder) {
+            unseen::protect(&builds.join(unseen::FOLDER), folder)?;
+            name = format!("{}/{name}", unseen::FOLDER);
+        }
+        let build = builds.join(&name);
         let scripts = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts"));
         let command = move |targets: &Path| {
             let mut command = Command::new(scripts.join("heavy.sh"));
@@ -242,7 +259,7 @@ impl<'m> Trials<'m> {
 
     /// Exists after a build that has ended well, until the next one begins.
     fn complete(&self) -> PathBuf {
-        self.folder.join("complete")
+        self.folder.join("complete.txt")
     }
 
     fn targets(&self) -> PathBuf {
@@ -260,7 +277,7 @@ impl<'m> Trials<'m> {
             };
             work.build = None;
             match status.success() {
-                true => fs::write(&complete, "").map_err(|error| at(&complete, error))?,
+                true => unseen::write(&complete, "")?,
                 false => {
                     let log = fs::read(self.folder.join("build.log")).unwrap_or_default();
                     let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]);
@@ -327,7 +344,10 @@ impl<'m> Trials<'m> {
     /// None if a build of this run goes on, whoever started it.
     fn lock(&self) -> Result<Option<File>, String> {
         fs::create_dir_all(&self.folder).map_err(|error| at(&self.folder, error))?;
-        let path = self.folder.join("lock");
+        let path = self.folder.join("lock.txt");
+        if !path.exists() {
+            unseen::write(&path, "")?;
+        }
         let mut options = OpenOptions::new();
         let file = options.read(true).append(true).create(true).open(&path);
         let file = file.map_err(|error| at(&path, error))?;
@@ -342,7 +362,13 @@ impl<'m> Trials<'m> {
     /// ended, also if this program is killed.
     fn start_build(&self, targets: &Path, lock: File) -> Result<Child, String> {
         let path = self.folder.join("build.log");
-        let log = File::create(&path).map_err(|error| at(&path, error))?;
+        unseen::write(&path, "")?;
+        let log = OpenOptions::new().append(true).open(&path);
+        let log = log.map_err(|error| at(&path, error))?;
+        // They have the whole memory of a program. The limit also holds for the build.
+        if !prevent_core_dumps() {
+            return Err("cannot switch off core dumps".into());
+        }
         let errors = log.try_clone().map_err(|error| at(&path, error))?;
         let mut command = (self.compiler.command)(targets);
         command.stdin(lock).stdout(log).stderr(Stdio::from(errors));

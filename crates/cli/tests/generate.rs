@@ -14,10 +14,16 @@ use cli::{
     with_model,
 };
 use emit::trial;
-use rules::stack_pointer::StackPointer;
+use harness::{Run, Settings, tools::Answer};
+use rules::{Rule, RuleSet, stack_pointer::StackPointer};
+use serde_json::json;
 
+#[path = "../../harness/tests/common/mod.rs"]
+mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "../../harness/tests/common/saved.rs"]
+mod saved;
 
 /// Hand-written rules without a proof need both.
 const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
@@ -428,6 +434,104 @@ fn needs_a_valid_proof_for_each_rule() {
     assert_eq!(fs::read_to_string(&proofs).unwrap(), contradicted);
 }
 
+/// The files of a run need no option, and only once its rules are complete. The search adds
+/// some of them, and an agent adds the others, before and after a stop.
+#[test]
+fn takes_the_files_of_a_run() {
+    let model = common::model("toymin");
+    let versions = common::versions(model);
+    let folder = common::folder("files-of-a-run");
+    let settings = || Settings::new(common::LIMIT);
+    saved::save(&folder, &saved::found(model, saved::RULES));
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let mut rules = RuleSet::split(model, &text).unwrap();
+    let searched = RuleSet::parse(model, saved::RULES).unwrap().rules;
+    rules.retain(|(_, rule)| searched.iter().all(|other| other.name != rule.name));
+    let (first, second) = rules.split_at(rules.len() / 2);
+    let submit = |run: &Run, rules: &[(String, Rule)]| {
+        let rules: Vec<_> = rules.iter().map(|(text, _)| text.trim_end()).collect();
+        let arguments = json!({ "rules": rules.join("\n\n") });
+        let answer = run.call_json("a", "submit_rule", &arguments);
+        assert!(
+            matches!(&answer, Ok(Answer::Change(changed)) if changed.is_done),
+            "{answer:?}"
+        );
+    };
+    let output = folder.join("rules");
+    let files = output.join("toymin").join(saved::RUN);
+    let use_files = || generate("of-a-run", &["--rules", files.to_str().unwrap()]);
+
+    let started = Run::start(model, &folder, saved::RUN, settings()).unwrap();
+    started.search(common::LIMIT).unwrap();
+    let list = started.work_list().unwrap();
+    let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
+    started.assign("a", &entries).unwrap();
+    submit(&started, first);
+    let missing = started.write_unfinished(&output, &versions).unwrap();
+    assert!(!missing.is_empty());
+    drop(started);
+    let error = use_files().unwrap_err();
+    assert!(error.contains("no rule covers"), "{error}");
+    let proofs = proofs_of(&files.join("toymin.rules"));
+    let of_fewer_rules = fs::read_to_string(&proofs).unwrap();
+
+    let continued = Run::resume(model, &folder, saved::RUN, settings()).unwrap();
+    submit(&continued, second);
+    assert_eq!(continued.finish(&output, &versions), Ok(vec![]));
+    drop(continued);
+    let code = fs::read_to_string(use_files().unwrap().join("Rules.inc")).unwrap();
+    assert!(!code.contains("HAND-WRITTEN") && !code.contains("UNPROVED"));
+
+    // `vb prove` has nothing to do, and keeps who added the rules.
+    let known = fs::read_to_string(&proofs).unwrap();
+    let rules = files.join("toymin.rules");
+    let prove = [
+        "prove",
+        "toymin",
+        rules.to_str().unwrap(),
+        "--seconds",
+        "60",
+    ];
+    run(&prove).unwrap();
+    run(&[&prove[..], &["--again"]].concat()).unwrap();
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), known);
+
+    // Wrong files.
+    let text = fs::read_to_string(&rules).unwrap();
+    let add = "ADDI rd=$dst ra=$a imm=c";
+    let changed = text.replacen(add, &add.replace("imm=c", "imm=c + 0"), 1);
+    assert_ne!(changed, text);
+    fs::write(&rules, changed).unwrap();
+    let error = use_files().unwrap_err();
+    assert!(error.contains("has changed since its proof"), "{error}");
+    fs::write(&rules, &text).unwrap();
+    let [search, llm] = ["search", "llm"].map(|who| format!("{who}:{}", saved::RUN));
+    assert!(known.contains(&search) && known.contains(&llm));
+    for (wrong, why) in [
+        (of_fewer_rules, "the file has no entry for the rule"),
+        (
+            known.replacen(&llm, "hand-written", 1),
+            "--allow-hand-written",
+        ),
+        (
+            known.replacen(&llm, "llm:other", 1),
+            "one run: `other`, `run`",
+        ),
+    ] {
+        fs::write(&proofs, wrong).unwrap();
+        let error = use_files().unwrap_err();
+        assert!(error.contains(why), "{error}");
+    }
+    // Only the log of the run shows these mistakes, and `vb generate` does not read it.
+    let swapped = known.replacen(&llm, &search, 1);
+    let of_another_run = known.replace(":run", ":other");
+    for wrong in [swapped, of_another_run] {
+        assert_ne!(wrong, known);
+        fs::write(&proofs, wrong).unwrap();
+        use_files().unwrap();
+    }
+}
+
 #[test]
 fn refuses_incomplete_rules() {
     let rules = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
@@ -618,6 +722,49 @@ fn hand_written_rules_need_no_other_build() {
             Ok(())
         })
         .unwrap();
+    }
+}
+
+/// The folder for an unseen ISA: a trial for a public one changes nothing there.
+#[test]
+fn a_trial_stays_out_of_a_protected_folder() {
+    let rules = hand_written::rule_file("toymin");
+    let rules = rules.parent().unwrap().to_str().unwrap();
+    let from = [&["--rules", rules], &ALLOW[..]].concat();
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial-protected");
+    let _ = fs::remove_dir_all(&place);
+    let protected = place.join("unseen-isa");
+    fs::create_dir_all(&protected).unwrap();
+    let library = protected.join("rules.so");
+    fs::write(&library, "a library").unwrap();
+    let names = [&place, &protected, &library].map(|path| path.to_str().unwrap());
+    let [open, folder, inside] = names;
+    let outside = place.join("rules.so");
+    let outside = outside.to_str().unwrap();
+    // A link with the name of the target, which no argument names.
+    let links = place.join("links");
+    fs::create_dir_all(&links).unwrap();
+    std::os::unix::fs::symlink(&protected, links.join("VBToymin")).unwrap();
+    let links = links.to_str().unwrap();
+    let trials = [
+        [links, open, outside],
+        [open, open, inside],
+        [open, folder, outside],
+        [folder, open, outside],
+    ];
+    let trials = trials.map(|places| [&["trial-rules"], &places[..], &from, &["toymin"]].concat());
+    let targets = [folder, links]
+        .map(|to| [&["generate", to], &from[..], &["--for-trials", "toymin"]].concat());
+    for arguments in trials.into_iter().chain(targets) {
+        let output = vb(&arguments);
+        assert!(!output.status.success(), "{arguments:?}");
+        // The fixed answer, and no reason that another check has found.
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert_eq!(text.trim(), "not passed", "{arguments:?}");
+        let files = fs::read_dir(&protected).unwrap();
+        let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(files, ["rules.so"], "{arguments:?}");
+        assert_eq!(fs::read_to_string(&library).unwrap(), "a library");
     }
 }
 

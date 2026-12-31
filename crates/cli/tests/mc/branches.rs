@@ -242,7 +242,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
     let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
-        let name = format!("copies{level}.ll");
+        let name = format!("branch-copies{level}.ll");
         let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let memory = program.symbol("memory").unwrap();
         let mut caller = program.caller();
@@ -255,7 +255,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
             }
         }
     }
-    let input = tools.path("copies-O2.ll");
+    let input = tools.path("branch-copies-O2.ll");
     let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
     run.succeeded();
     let rules = numbers.all_in(&run.output);

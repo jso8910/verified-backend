@@ -22,6 +22,11 @@ pub struct StandIn {
 
 impl StandIn {
     pub fn new(model: &TargetModel, place: &Path) -> Self {
+        Self::with_build(model, place, None)
+    }
+
+    /// Without `build`, that is a folder in `place`.
+    pub fn with_build(model: &TargetModel, place: &Path, build: Option<PathBuf>) -> Self {
         fs::create_dir_all(place).unwrap();
         let place = place.canonicalize().unwrap();
         let data = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/tests/data"));
@@ -42,14 +47,16 @@ impl StandIn {
         assert!(words.next().is_none());
         fs::write(place.join("program"), program).unwrap();
         fs::copy(data.join("program.out"), place.join("output")).unwrap();
-        let [build, output] = ["build.sh", "output"].map(|name| place.join(name));
+        let [script, output] = ["build.sh", "output"].map(|name| place.join(name));
+        let build = build.unwrap_or_else(|| place.join("build"));
+        let to = build.clone();
         let compiler = Compiler {
             machine_number: model.abi.elf.machine,
             source: place.join("source"),
-            build: place.join("build"),
+            build,
             command: Arc::new(move |targets| {
-                let mut command = Command::new(&build);
-                command.arg(targets);
+                let mut command = Command::new(&script);
+                command.arg(targets).arg(&to);
                 command
             }),
             expected: Arc::new(move |_, _| fs::read(&output).map_err(|error| error.to_string())),

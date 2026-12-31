@@ -34,7 +34,8 @@ in the model. The child reads the same standard input, so rules can come from a
 pipe. `--show-unseen-details` prints the warning and explains it on both streams
 before the command runs.
 
-- **Core dumps** are off for a marked command, with and without details. The limit
+- **Core dumps** are off for a marked command, with and without details, and in
+  `scripts/heavy.sh` and the machine-code tests for all ISAs. The limit
   is 1 byte, because with 0 Linux still starts systemd-coredump, which logs the
   command line.
 - **After Ctrl-C** or another signal that ends the command, Linux ends the child
@@ -47,29 +48,71 @@ before the command runs.
   if its name contains the name of an unseen ISA. A copy without the warning and
   with another name is not found.
 
-Only the read-only forms of `model`, `check-rules`, `work-list`, and `prove`
-can open a marked target. New commands start in the public dispatcher.
-`prompt`, `mcp` and `run` refuse it, so no agent gets anything about it. `find-operations` and `work-list` with `--seconds` refuse it too, until somebody has checked what they print and store.
-`generate` refuses a request that includes a marked target before it writes
-any files. The public end-to-end script builds `vb` and then refuses marked
-targets before it compares models, builds LLVM, or runs tests. Errors of this
-build and mistyped names of public ISAs stay visible. **Known gap:** once an unseen
-specification has a crate of its own, a compiler error could quote it here. That
-must be hidden before such a crate exists. Direct machine-code tests
-also refuse marked targets before constructing a model.
+Only `model`, `check-rules`, `work-list`, `prove`, `find-operations`, and
+`generate` without rules can open a marked target. All but `generate` write no
+files: a test runs the two that search for instructions in an empty folder, which
+stays empty. New commands start in the public dispatcher. `prompt`, `mcp`, `run`,
+and `generate --rules` refuse a marked target before they write any file, so no
+agent gets anything about it. Where the rules, proofs and logs of a run about an
+unseen ISA go is an open question.
 
-Generating and running a marked target is not built. Its files will go to
-`target/unseen-isa`, as [decided](decisions.md#the-warning).
+`generate` writes a marked target only into `target/unseen-isa`,
+[as decided](decisions.md#the-warning). `README.md` at its top has the warning, and so
+does the first line of each generated file. A kind of file whose comments `add_warning`
+does not know is an error. If the command also names public ISAs, their files get the
+warning too.
+
+`generate` also deletes other files in the folder of a target, `DIRECTORY/NAME`. So for
+every ISA, it checks this folder just before it writes:
+
+- It refuses if this folder is itself a link, and removes links inside it.
+- `DIRECTORY` can be or contain a link. Where it really leads must be in a folder
+  `unseen-isa` for a marked target, and in none for a public one.
+
+This is no protection from somebody who changes the folders at the same moment.
+
+**`scripts/e2e.sh ISA mc`, `mc-all` and `required`** have a protected form for a marked
+target. The script asks `vb unseen-folder`, which succeeds only for one. Then all output
+of CMake, Ninja and the tests goes to `target/unseen-isa/logs/STAGE.log`, and the terminal
+shows only `passed` or `not passed`. With `--show-unseen-details` at the end, the output
+goes to the terminal, after the warning. An error of the script itself also gives only
+`not passed`, such as for a full disk.
+
+| Files | Where, for a marked target |
+|---|---|
+| Generated targets | `target/unseen-isa/llvm-targets` |
+| Files of the machine-code tests | `target/unseen-isa/tests`. `Tools::write` of the crate `programs` puts the warning into each text file, also for later callers of this crate. |
+| Temporary files of compilers and of ccache | `target/unseen-isa/tmp` |
+| The LLVM build | `build/unseen-isa/NAME` in `VB_ROOT`. Above it are `README.md` with the warning, and `.ignore`, so that `rg` leaves out the build. |
+
+Text files that CMake, Ninja and LLVM write have no warning, and are only in these
+folders. The compiler cache is shared, so such a build only reads it. The script does not
+check for links that somebody put into these folders on purpose, or for a `VB_BUILD` with
+`..`: both can lead out of them.
+
+**A real run is not possible yet.** The tests need rules, and where those of a marked
+target are is an open question. So the script prints `not passed` when it generates the
+target. Only stubs of Cargo, CMake and Ninja have tested the rest. The stage `model`
+refuses a marked target.
+
+Every call of Cargo in the script goes through one function, also for public ISAs. Each call
+can repeat stored warnings, which quote code. If what Cargo says names a folder
+`unseen-isa`, the function leaves out all of it, and prints only `not passed` if Cargo
+failed. Other errors and warnings, mistyped names of public ISAs, and what the started
+programs print stay visible. **Known gap:** once an unseen specification has a crate of its
+own, a compiler error or warning can still quote it when somebody calls `cargo` directly,
+or through another script. Direct machine-code tests also refuse marked targets before constructing a
+model.
 
 Keep private material in `unseen-isa/` directories. Start every file with the
-warning, using a comment prefix where the file format requires one. The header
-check reads the first line and reports only filenames for missing warnings. The
-names that a warning may have are in `WARNING_NAMES`, so files can come before the
-specification. It
-checks the fixture directory, and every file that Git has in `docs/unseen-isa`. A
-missing file is a failure. Only if a sparse checkout leaves out the whole folder, as
-on the server, the test prints that these files are not checked. Leaving out some of
-them is a failure.
+warning, using a comment prefix where the file format requires one. The names that
+a warning may have are in `WARNING_NAMES`, so files can come before the
+specification. The header check reads only the first line of each file, in every
+folder `unseen-isa` that has files in Git, and also of files there that Git does not
+know yet. A missing file is a failure. **It only prints how many files are wrong,**
+never a name or a line. Only if a sparse checkout leaves out a whole folder, as on the
+server, the test prints that files are not checked, without their number. Leaving out some files of a
+folder is a failure.
 
 `.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
 marks their files as binary, so Git prints no content, but still the names of files
@@ -256,12 +299,20 @@ The tests of the tests are:
 
 - `cargo test -p cli --test unseen` checks the fixed output and exit status, the
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
-  links and copies of protected files, and the public end-to-end script's early
-  refusal with a stub instead of a build. With `git check-attr`, it checks that
-  every file below a folder `unseen-isa` has the attribute `binary`. The test
+  links and copies of protected files, generated files and their warnings, also
+  those of the tool `compile` with a stand-in for LLVM, links in the
+  folders that `generate` empties, the search in an empty folder, and the public
+  end-to-end script's early refusal and hidden errors. Stubs of Cargo, CMake and Ninja
+  print names of the ISA, fail or crash at each step, and nothing may be on the terminal or
+  outside of the protected folders. The real Cargo builds a small workspace with a warning
+  in a crate below `unseen-isa`. With `git check-attr`, it checks that every file below a folder `unseen-isa` has the attribute `binary`. The test
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.
+- `cargo test -p runner --test swarm search_first` starts runs that search before
+  their agents. It needs no LLM and no real search: the agents are a script, and the
+  result of the search is a small saved file. [Harnesses](harnesses.md#how-to-test)
+  has the other tests of the harness.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 

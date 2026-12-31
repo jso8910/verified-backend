@@ -95,11 +95,17 @@ fn emit_with(
 
 /// Makes `directory` contain exactly `files`. Unchanged files keep their time,
 /// so that a build compiles only what changed.
+///
+/// This deletes files, so it never follows a link: `directory` must not be one, and those
+/// inside it are removed like other files that do not belong there.
 pub fn write(directory: &Path, files: &Files) -> io::Result<()> {
+    if directory.is_symlink() {
+        return Err(io::Error::other("this folder is a link"));
+    }
     fs::create_dir_all(directory)?;
     for path in existing_files(directory)? {
         let relative = path.strip_prefix(directory).expect("inside the directory");
-        if !relative.to_str().is_some_and(|p| files.contains_key(p)) {
+        if path.is_symlink() || !relative.to_str().is_some_and(|p| files.contains_key(p)) {
             fs::remove_file(path)?;
         }
     }

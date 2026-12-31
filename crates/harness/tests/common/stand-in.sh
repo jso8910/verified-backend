@@ -32,9 +32,9 @@ build.sh)
         cat "$place/no-build" >&2
         exit 1
     fi
-    build=$place/build
+    build=$2
     mkdir -p "$build/bin"
-    ln -sf ../../clang ../../ld.lld "$build/bin"
+    ln -sf "$place/clang" "$place/ld.lld" "$build/bin"
     target=$(realpath "$1"/*)
     # The object has the fingerprint, as a real one.
     cp "$target/Trial/RuleTable.h" "$build/Rules.o"

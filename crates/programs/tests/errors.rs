@@ -27,6 +27,23 @@ fn failures_of_tools_are_errors() {
     assert!(!verifier.success);
 }
 
+/// Otherwise nobody would read what the linker says about a program that works.
+#[test]
+fn a_warning_of_the_linker_is_an_error() {
+    let stand_ins = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stand-ins");
+    let warned = link(&tools(stand_ins), "warned", &[], &[], &[]);
+    assert_eq!(warned, Err("ld.lld: warning: reason\n".to_owned()));
+}
+
+/// `programs_have_limits` tests that such a limit ends a program.
+#[test]
+fn processor_time_is_limited() {
+    let limit = |tools: &Tools| tools.try_run("sh", &["-c", "ulimit -t"], &[]).unwrap();
+    let tools = tools("/bin");
+    assert_eq!(limit(&tools.with_processor_time(7)).output, "7\n");
+    assert_ne!(limit(&tools).output, "7\n");
+}
+
 #[test]
 fn missing_programs_and_files_are_errors() {
     let tools = tools("/nonexistent");

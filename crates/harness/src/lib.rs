@@ -18,6 +18,10 @@ mod proved;
 mod review;
 mod run;
 #[cfg(test)]
+#[path = "../tests/common/saved.rs"]
+#[allow(dead_code)]
+mod saved;
+#[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
 pub mod tools;
@@ -26,4 +30,4 @@ pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use proved::{Change, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{Run, Settings, default_folder, log_of};
+pub use run::{Run, SearchSummary, Settings, default_folder, log_of};

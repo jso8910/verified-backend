@@ -240,6 +240,9 @@ impl<'a> Text<'a> {
         let end = match run.end {
             End::Finished => match run.progress.finishing {
                 Some(true) => "The run ended because its budget was used up.".into(),
+                Some(false) if run.progress.rounds.is_empty() => {
+                    "The run ended. No entry was left for agents.".into()
+                }
                 Some(false) => "The run ended. Agents worked on all entries.".into(),
                 None => "The run ended.".into(),
             },
@@ -310,16 +313,31 @@ impl<'a> Text<'a> {
     fn search(&mut self) {
         let search = &self.run.search;
         let Some((line, searched)) = search.searched.last() else {
+            let began = self.run.progress.began.as_ref();
+            if began.is_some_and(|began| !began.search) {
+                self.title("The search without an LLM");
+                self.say("This run is without the search. So agents started without any rules.");
+            }
             return;
         };
         let has_states = search.checked.last();
         let has_states = has_states.is_some_and(|(_, checked)| checked.states.is_some());
         self.title("The search without an LLM");
+        let one = searched.operations;
         self.say(&format!(
             "- It found {} rules for {} patterns with one operation. Candidates without an answer: \
              {}",
-            searched.proved, searched.patterns, searched.undecided
+            one.proved, one.patterns, one.undecided
         ));
+        self.say(&match searched.larger {
+            Some(larger) => format!(
+                "- It found {} rules for {} larger patterns. Candidates without an answer: {}",
+                larger.proved, larger.patterns, larger.undecided
+            ),
+            None => "- The log is too old to say how many rules for larger patterns it found. The \
+                     run did not take them"
+                .into(),
+        });
         self.say(&format!(
             "- It added {} rules to the run, and {} are left at the end. No other number of \
              accepted rules has them",

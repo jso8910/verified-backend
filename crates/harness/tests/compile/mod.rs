@@ -168,7 +168,7 @@ fn only_one_build_of_a_run_goes_on() {
     // A build of an earlier start that was killed still has the lock.
     let place = folder.join(RUN).join("compiler");
     fs::create_dir_all(&place).unwrap();
-    let lock = fs::File::create(place.join("lock")).unwrap();
+    let lock = fs::File::create(place.join("lock.txt")).unwrap();
     lock.try_lock().unwrap();
     assert!(is_building(&run) && is_building(&run));
     assert_eq!(stand_in.builds().len(), 0);
@@ -263,7 +263,11 @@ fn a_wrong_result_stops_the_run_until_somebody_continues_it() {
     assert!(run.has_wrong_program() && !error.contains("SECRET"));
     let refused = run.call_json("a", "submit_rule", &json!({ "rules": SUB }));
     assert_eq!(refused.unwrap_err(), error);
-    assert_eq!(run.finish(&folder.join("rules")).unwrap_err(), error);
+    assert_eq!(
+        run.finish(&folder.join("rules"), &versions(run.model()))
+            .unwrap_err(),
+        error
+    );
     assert!(!folder.join("rules").exists());
     let failures = failures(&folder);
     assert_eq!(failures.len(), 1);
@@ -299,9 +303,11 @@ fn deletes_the_build_after_the_end() {
     let targets = folder.join(RUN).join("compiler/targets");
     add(&run, "a", &[ADD]);
     compiled(&run);
-    run.write_unfinished(&folder.join("rules")).unwrap();
+    run.write_unfinished(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     assert!(build.exists());
-    run.finish(&folder.join("rules")).unwrap();
+    run.finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     assert!(!build.exists() && targets.exists());
     assert!(call(&run, json!({})).is_err());
     assert!(!build.exists());
@@ -350,7 +356,7 @@ fn no_tool_reads_the_files_of_the_compiler() {
 fn real_llvm() {
     let model = model("toymin");
     let folder = folder("compile-real");
-    let mut compiler = Compiler::of_run("test-of-compile", model.abi.elf.machine).unwrap();
+    let mut compiler = Compiler::of_run(&folder, "test-of-compile", model.abi.elf.machine).unwrap();
     let count = Arc::new(AtomicUsize::new(0));
     let build = compiler.build.clone();
     compiler.command = {
@@ -433,6 +439,7 @@ fn real_llvm() {
         }
     }
     assert_eq!(failures(&folder), []);
-    run.finish(&folder.join("rules")).unwrap();
+    run.finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     assert!(!build.exists());
 }

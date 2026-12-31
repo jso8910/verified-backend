@@ -19,10 +19,11 @@ use sim::{Exit, Program, Simulator};
 mod assembly;
 mod elf;
 mod tools;
+pub mod unseen;
 
 pub use assembly::functions;
 pub use elf::ElfFile;
-pub use tools::{Run, Tools, limited, output_of, run_limited};
+pub use tools::{Run, Tools, limited, output_of, prevent_core_dumps, run_limited};
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
 
