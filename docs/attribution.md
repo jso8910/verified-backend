@@ -37,7 +37,7 @@
   - [printf](https://github.com/mpaland/printf), MIT, by Marco Paland
   - [micro-ecc](https://github.com/kmackay/micro-ecc), BSD 2-clause, by Kenneth MacKay
   - [Monocypher](https://github.com/LoupVaillant/Monocypher), BSD 2-clause or CC0, by Loup Vaillant, Michael Savage and Fabio Scotoni
-- The test vectors in these programs come from [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979), by Thomas Pornin, and [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), by Yoav Nir and Adam Langley.
+- The test vectors in these programs come from [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979), section A.2.3, by Thomas Pornin, and [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), section 2.8.2, by Yoav Nir and Adam Langley.
 - Claude wrote the small C library in [tests/libc](../tests/libc) for these programs.
 - [QEMU](https://www.qemu.org), GPL-2.0, runs test programs if it is installed. It is an independent check of the ISA specifications.
 - [TrueBit's Lanai interpreter](https://github.com/TrueBitProject/lanai), revision af91efbfb38880c0d5a93918ff66ad6a3cefb51b, no license. It ran once, only locally, [to compare single instructions](trust.md#lanai-forms-that-are-not-checked-independently), and was removed again. None of its code is in our repositories. Which description of Lanai its authors used is not known.
