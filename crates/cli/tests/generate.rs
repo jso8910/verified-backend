@@ -475,7 +475,14 @@ fn takes_the_files_of_a_run() {
     let proofs = proofs_of(&files.join("toymin.rules"));
     let of_fewer_rules = fs::read_to_string(&proofs).unwrap();
 
-    let continued = Run::resume(model, &folder, saved::RUN, settings()).unwrap();
+    let continued = Run::resume(
+        model,
+        &folder,
+        saved::RUN,
+        &folder.join("rules"),
+        settings(),
+    )
+    .unwrap();
     submit(&continued, second);
     assert_eq!(continued.finish(&output, &versions), Ok(vec![]));
     drop(continued);
@@ -745,15 +752,28 @@ fn a_trial_stays_out_of_a_protected_folder() {
     let links = place.join("links");
     fs::create_dir_all(&links).unwrap();
     std::os::unix::fs::symlink(&protected, links.join("VBToymin")).unwrap();
-    let links = links.to_str().unwrap();
+    let new = links.join("VBToymin/new/rules.so");
+    // Links inside folders that are not protected themselves.
+    let described = trial::described_file(&place.join("described/VBToymin"));
+    let commands = trial::commands_file(&place.join("build"));
+    for link in [&described, &commands] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&library, link).unwrap();
+    }
+    let [described, build] = ["described", "build"].map(|name| place.join(name));
+    let paths = [&links, &new, &described, &build].map(|path| path.to_str().unwrap());
+    let [links, new, described, build] = paths;
     let trials = [
         [links, open, outside],
+        [open, open, new],
+        [described, open, outside],
+        [open, build, outside],
         [open, open, inside],
         [open, folder, outside],
         [folder, open, outside],
     ];
     let trials = trials.map(|places| [&["trial-rules"], &places[..], &from, &["toymin"]].concat());
-    let targets = [folder, links]
+    let targets = [folder, links, described]
         .map(|to| [&["generate", to], &from[..], &["--for-trials", "toymin"]].concat());
     for arguments in trials.into_iter().chain(targets) {
         let output = vb(&arguments);
@@ -772,8 +792,10 @@ fn a_trial_stays_out_of_a_protected_folder() {
 /// place of the C++ compiler.
 #[test]
 fn a_trial_needs_a_build_that_fits() {
-    let rules = hand_written::rule_file("toymin");
-    let rules = rules.parent().unwrap().to_str().unwrap();
+    // Without the stored proofs of the repository, which are only valid for one Z3.
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let folder = write_rules("trial-rules", &text);
+    let rules = folder.to_str().unwrap();
     let from = [&["--rules", rules], &ALLOW[..]].concat();
     let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial");
     let _ = fs::remove_dir_all(&place);
@@ -813,7 +835,9 @@ fn a_trial_needs_a_build_that_fits() {
     // It gets the options of the build, without the names of its files.
     let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
                   [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
+                  case \"$*\" in *-fno-crash-diagnostics*) ;; *) exit 5;; esac\n\
                   while [ \"$1\" != -I ]; do shift; done\n\
+                  [ \"$TMPDIR\" = \"$2\" ] || exit 6\n\
                   [ -f \"$5\" ] || exit 3\n\
                   grep -q '^#include \"Note.inc\"' \"$5\" || exit 4\n\
                   cat \"$2/Rules.inc\" \"$2/Note.inc\" >\"$4\"\n";
@@ -831,9 +855,15 @@ fn a_trial_needs_a_build_that_fits() {
     refused("was not built from");
     describe(&target);
     refused("is older than");
-    fs::write(&object, "vb-trial-").unwrap();
-    refused("is older than");
     let header = fs::read_to_string(target.join("Trial/RuleTable.h")).unwrap();
+    // The same header with the fingerprint of another target.
+    let (before, hash) = header.split_once("\"vb-trial-\"").unwrap();
+    let (space, hash) = hash.split_once('"').unwrap();
+    let other = if hash.starts_with('0') { "1" } else { "0" };
+    let other = format!("{before}\"vb-trial-\"{space}\"{other}{}", &hash[1..]);
+    assert_eq!(other.len(), header.len());
+    fs::write(&object, other).unwrap();
+    refused("is older than");
     fs::write(&object, header).unwrap();
     refused("cannot start");
     // It fails halfway through its output.
@@ -858,14 +888,29 @@ fn a_trial_needs_a_build_that_fits() {
     let note = note.strip_suffix(")note\"\n").unwrap();
     assert!(note.contains("HAND-WRITTEN: "), "{note}");
     assert!(messages.contains(note), "{messages}");
+
+    // LLVM was built with a register class that no rule needs, as after a rule is removed.
+    const WARNING: &str = "toymin: warning: the cycles may differ from the final compiler";
+    assert!(!messages.contains(WARNING), "{messages}");
+    let path = trial::described_file(&target);
+    let mut described: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    let register = described["classes"][0][0].clone();
+    let classes = described["classes"].as_array_mut().unwrap();
+    classes.push(serde_json::json!([register]));
+    fs::write(&path, described.to_string()).unwrap();
+    generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
+    fs::write(&object, read(&target.join("Trial/RuleTable.h"))).unwrap();
+    let (is_done, messages) = trial(rules, &ALLOW);
+    assert!(is_done && messages.contains(WARNING), "{messages}");
+    assert!(library.exists());
+
     let left = fs::read_dir(&place).unwrap().count();
     assert_eq!(left, 4, "the build, both targets and the library");
 
     // Everything else fits now, so only the missing option can stop these.
-    let text = read(&hand_written::rule_file("toymin"));
-    let unproved = write_rules("trial-unproved", &text);
-    let unproved = unproved.to_str().unwrap();
+    refused_with(rules, &ALLOW[..1], "needs --allow-unproved");
+    refused_with(rules, &ALLOW[1..], "needs --allow-hand-written");
+    let file = folder.join("toymin.rules");
+    run(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]).unwrap();
     refused_with(rules, &[], "needs --allow-hand-written");
-    refused_with(unproved, &ALLOW[..1], "needs --allow-unproved");
-    refused_with(unproved, &ALLOW[1..], "needs --allow-hand-written");
 }

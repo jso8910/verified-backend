@@ -1,11 +1,11 @@
 //! Runs that search before their agents start, with a saved result instead of a real search.
 use std::collections::BTreeSet;
 
-use harness::log::Searched;
+use harness::{LargerRules, log::Searched};
 use search::Found;
 
 use super::{
-    saved::{EIGHT_TIMES, RULES, found, save},
+    saved::{EIGHT_TIMES, LBU, RULES, found, larger, save},
     *,
 };
 
@@ -370,4 +370,69 @@ fn a_breakdown_counts_the_search_and_agents_separately() {
         &text,
         &["- `search`: false", "This run is without the search."],
     );
+}
+
+/// Q321. No agent starts while the run waits, and the breakdown says what was chosen.
+#[test]
+fn a_run_with_very_many_larger_rules_waits_before_any_agent() {
+    let mut found = some();
+    found.larger = vec![larger("(load8u (add $a #c))", LBU)];
+    // Left out in any case, because another rule has the same name.
+    let mut compared = found.compared.iter_mut();
+    let xor = compared.find(|c| c.pattern == "(xor $a $b)").unwrap();
+    xor.proved.push(xor.proved[0].clone());
+    let mut test = with_search("search_larger", &found);
+    test.entries = ["`mul`"].map(str::to_owned).into();
+    test.default_step(&finished("done"));
+    test.harness.larger_rules = LargerRules::UpTo(0);
+    let error = test.start().unwrap_err();
+    assert!(error.contains("--larger-rules leave-out"), "{error}");
+    assert!(test.agents().is_empty());
+    let text = breakdown::of(&test.log()).unwrap();
+    let waits = "- Its rules were not checked before the log ended";
+    breakdown::has(&text, &[waits]);
+
+    test.harness.larger_rules = LargerRules::LeaveOut;
+    test.resume().unwrap();
+    assert!(!test.agents().is_empty());
+    assert_eq!(searches(&test).len(), 1);
+    let text = breakdown::of(&test.log()).unwrap();
+    let limits = "with a limit of 60 seconds for each candidate, and 600 for all proofs of one \
+                  pattern\n";
+    let chosen = "- Rules for larger patterns that whoever ran it chose to leave out: 1";
+    breakdown::has(
+        &text,
+        &[
+            limits,
+            chosen,
+            // The reasons are below their own line.
+            "- Rules that it found and left out: 1\n  - select xor",
+        ],
+    );
+
+    // Killed before it took the rules: whoever continues it can choose again.
+    let log = test.log();
+    let end = log
+        .lines()
+        .position(|line| line.contains("\"search_checked\""));
+    let killed: String = log.split_inclusive('\n').take(end.unwrap() + 1).collect();
+    let killed = breakdown::of(&killed).unwrap();
+    breakdown::has(&killed, &["- The log ends before the run took its rules"]);
+    assert!(!killed.contains("chose to leave out"), "{killed}");
+    assert!(!text.contains("before the run took its rules"), "{text}");
+
+    // Neither text is there for a log from before this, or without such a choice.
+    let old = breakdown::edited(&test.log(), |line| {
+        for (event, field) in [
+            ("searched", "pattern_limit_seconds"),
+            ("search_checked", "larger_left_out"),
+        ] {
+            if let Some(event) = line.pointer_mut(&format!("/event/{event}")) {
+                event.as_object_mut().unwrap().remove(field).unwrap();
+            }
+        }
+    });
+    let old = breakdown::of(&old).unwrap();
+    breakdown::has(&old, &["with a limit of 60 seconds for each candidate\n"]);
+    assert!(!old.contains("chose to leave out"), "{old}");
 }

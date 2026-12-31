@@ -1,0 +1,1 @@
+How the compiler optimizes: `-O2` for speed, which is the default, or `-Os` for size.

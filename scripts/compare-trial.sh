@@ -22,7 +22,7 @@ shift
 # The search for the sets is slow without optimization.
 cargo build --quiet --release --package cli --bin vb --example trial-variants
 target=${CARGO_TARGET_DIR:-target}/release
-[[ $# -gt 0 ]] || read -ra known < <("$target/vb" list | tr '\n' ' ')
+[[ $# -gt 0 ]] || mapfile -t known < <("$target/vb" list)
 isas=("$@" "${known[@]}")
 name=${VB_BUILD:-$(basename "$PWD")}
 root=${VB_ROOT:-$HOME/Research/compiler/llvm-verified-backend}

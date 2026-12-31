@@ -129,7 +129,7 @@ fn known(tree: &Tree, constants: &Constants) -> Tree {
             });
             let operands: Vec<_> = operands.collect();
             match (operation, &*operands) {
-                // `InstructionSelector.cpp` does this one, also at the root.
+                // `Operations.cpp` does this one, also at the root.
                 (Operation::Binary(Binary::And), [value, one])
                     if is_constant(one, 1)
                         && matches!(value, Tree::Operation(Operation::Compare(_), _)) =>

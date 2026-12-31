@@ -6,7 +6,7 @@ use rules::{
     stack_pointer::StackPointer,
     work_list::{Entry, Search, SearchState, State as EntryState},
 };
-use search::{SHAPE_LIMIT, TRIED, Undecided};
+use search::{Found, SHAPE_LIMIT, TRIED, Undecided};
 
 use super::Run;
 use crate::{Group, log::LeftOut, proved::View};
@@ -40,11 +40,15 @@ impl Run<'_> {
             versions.tool,
             versions.z3
         ));
+        let pattern = searched.pattern_limit_seconds;
+        let pattern =
+            pattern.map(|limit| format!(", {limit} seconds for all proofs of one pattern"));
         say(&format!(
-            "Limits: {} seconds for each candidate of the search, {} seconds for looking for the \
+            "Limits: {} seconds for each candidate of the search{}, {} seconds for looking for the \
              sequences for all patterns of one shape, and {} seconds for each proof of a rule \
              that it found.",
             searched.limit_seconds,
+            pattern.unwrap_or_default(),
             SHAPE_LIMIT.as_secs(),
             checked.proof_seconds
         ));
@@ -77,6 +81,13 @@ impl Run<'_> {
             taken.len(),
             checked.left_out.len()
         ));
+        if checked.larger_left_out > 0 {
+            say(&format!(
+                "Besides, all {} rules for larger patterns were left out, because whoever ran this \
+                 chose that.",
+                checked.larger_left_out
+            ));
+        }
         let is_late = |view: &&View| view.rule.moves_sp == Some(StackPointer::Unknown);
         say(&format!(
             "The solver had no answer in time whether the results of {} of the taken rules may be \
@@ -109,7 +120,9 @@ impl Run<'_> {
             .collect();
         // Those that make the compiler fail come first.
         open.sort_by_key(|entry| !entry.is_error());
-        list(&mut say, "Open entries:", open.into_iter().map(describe));
+        let found = self.searches.get().map(|usable| &usable.found);
+        let open = open.into_iter().map(|entry| describe(entry, found));
+        list(&mut say, "Open entries:", open);
         let rules = checked.left_out.iter();
         let rules = rules.map(|LeftOut { rule, reason }| with_reason(rule, reason));
         list(&mut say, "Found, but left out:", rules);
@@ -137,8 +150,9 @@ impl Run<'_> {
     }
 }
 
-/// An open entry, and what the search says about it.
-fn describe(entry: &Entry) -> String {
+/// An open entry, and what the search says about it. `found` is `None` if its result is
+/// missing.
+fn describe(entry: &Entry, found: Option<&Found>) -> String {
     let kind = match entry.is_required {
         true => "required",
         false => "optional",
@@ -173,6 +187,11 @@ fn describe(entry: &Entry) -> String {
         }
         SearchState::Undecided => ". The search did not decide about some candidates",
     };
+    let not_searched = found.map(|found| found.not_searched_for(&entry.served_by));
+    if let Some(forms) = not_searched.filter(|forms| !forms.is_empty()) {
+        let forms = forms.join(", ");
+        write!(text, "; the time was over for {forms}").expect("writing to a string");
+    }
     for (what, names) in [
         ("found", instructions),
         ("only for certain numbers", only_with_numbers),

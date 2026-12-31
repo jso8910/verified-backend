@@ -29,7 +29,7 @@ If `search` is `null`, it says nothing about this entry.
 5. Look at the entry with `work_list` if it is still open. An entry can need several rules, for example for small and for large constants, and `problem` says what is missing.
 6. To improve or correct one of your rules that was added, submit the new one, and name the old one in `replaces`, with its name and number. Both are in `work_list` for the entry. Use `remove_rule` only for a rule that is not needed at all.
 7. If you cannot solve an entry after serious attempts, give it up with `report_problem`, kind `giving_up`, and say what you tried. If the reason is the limit for new values in stack frames (see "Limits" below), use the kind `too_many_values` instead. Then go on with the next one.
-8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they save an instruction, such as a load with an offset.
+8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they save an instruction, such as a load with an offset. With `compile`, you can see which rules a sample program uses, and the assembly of its functions.
 
 Then you are finished. Answer with one short sentence, without another call. Nobody reads your answers during the work or replies to them, so never ask a question.
 

@@ -46,7 +46,7 @@ GlobalISel runs in the mode in which it does not stop at an operation that it ca
 
 ### Applying rules
 
-`InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
+For each operation, `Operations.cpp` builds a small tree with the operations that calculate its operands, and `InstructionSelector.cpp` asks for it. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
 - **Order.** If several rules fit, the compiler takes the first one in this order ([decision](decisions.md#rules-that-change-less)). The generator sorts the rules, and each criterion counts only if all before it are equal:
   1. most operations, constants and symbols of the program, then most fixed values and registers
@@ -164,8 +164,10 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 | `scavenger_slots` | That LLVM's scavenger saves registers without a rule that needs another register, also if that one comes first. This needs the extra rules of toyshort too. |
 | `memory_operands` | That LLVM hears about a store only at the instruction that stores, if another one of the same rule loads a word near the code. This needs the extra rules of toyshort too. |
 | `combining` | Operations that LLVM's combining rules should replace |
+| `saturating_shifts` | That LLVM's combining rules do not change saturating shifts, where [one of them is wrong](decisions.md#a-wrong-combining-rule-in-llvm), and still change normal ones. Also the results in the simulator. |
+| `combining_steps` | The C programs with at most 0, 1 and 5 combining steps in each function, before and after the legalizer. They must print the same. One known exception: `volatile_structs` with 0 steps before the legalizer is an error, because copies of undefined vectors stay that nobody uses. This can happen with any limit there, if the limit comes before all such copies are gone, because each can need a step. [A hidden option](testing.md#random-mixes-of-rules) makes reaching the limit an error, which must name the last rules, with the right number. |
 | `unsupported_features` | That unsupported code is an error, and that LLVM never chooses more alignment for a local variable than the stack has |
 | `refused_features` | For every feature that [is refused](unsupported.md#c-features), the text of the error, that it does not look like a crash, and that no output file is left. Also the warnings, the functions of the C library that operations call, the text of internal errors, and the address in the messages for real crashes of Clang and llc. It fails if a feature is missing in the document. |
 | `calls_of_setjmp` | [Functions that call `setjmp`](unsupported.md#setjmp-of-a-c-library) of a C library, at all levels: 24 values that are still needed after `longjmp`, and the program of LLVM's issue 235647. `setjmp` and `longjmp` are made from the ABI, so the test runs on every ISA. |
 | `many_arguments` | Functions that need more registers than there are, and then call one with up to 9000 arguments. Each must compile, or be a clear error. The test searches a number that works and whose next one does not. |
-| `c_programs`, `embench`, `gcc_torture`, `tacle_bench` | Whole programs. See [testing](testing.md). |
+| `c_programs`, `device_libraries`, `embench`, `gcc_torture`, `tacle_bench` | Whole programs. See [testing](testing.md). |

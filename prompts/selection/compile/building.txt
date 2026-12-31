@@ -1,0 +1,1 @@
+A build of the compiler has started, or still goes on, because the compiler does not know all rules yet. The result will be ready later. Go on with your work, and call `compile` again then.
