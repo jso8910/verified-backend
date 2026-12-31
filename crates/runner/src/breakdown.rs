@@ -43,6 +43,7 @@ pub struct Options<'a> {
 pub fn isa(lines: &[Line]) -> Result<&str, String> {
     match lines.first().map(|line| &line.event) {
         Some(Event::Started { isa, .. }) => Ok(isa),
+        Some(Event::Optimizes(start)) => Ok(&start.isa),
         _ => Err("the log does not begin with the start of a run".into()),
     }
 }

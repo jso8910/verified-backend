@@ -810,3 +810,50 @@ fn a_breakdown_names_the_right_line_and_shows_no_part_of_a_word() {
         &[&format!("{start}(withheld, see line {stop} of the log)")],
     );
 }
+
+/// An optimization has no report of its own yet, but its log can be read, wherever it ends.
+#[test]
+fn a_breakdown_reads_the_log_of_an_optimization() {
+    const RULE: &str = "select add_sub\n  (add (sub $a $b) $b)\n  MOV rd=$dst ra=$a";
+    let change = json!({ "rules": RULE, "replaces": [], "note": "idea" });
+    let note = json!({ "name": "idea", "text": "" });
+    let events = [
+        json!({ "optimizes": {
+            "isa": "toymin", "run": RUN, "proof_seconds": 60.0, "question_seconds": 60.0,
+            "prover": search::Versions::current(), "versions": {}, "has_areas": true,
+            "rules": [{ "text": "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b", "line": 3 }],
+            "not_checked": [], "proofs": [], "stack_pointer": [],
+        } }),
+        json!({ "optimization": { "began": { "agent": "a", "area": "sums" } } }),
+        json!({ "called": {
+            "agent": "a", "call": { "tool": "submit_change", "arguments": change },
+        } }),
+        json!({ "optimization": { "submitted": {
+            "call": 2, "agent": "a", "number": 1, "replaced": [], "note": note,
+        } } }),
+        json!({ "answered": {
+            "call": 2, "answer": { "Ok": { "submission": 1, "state": "waits_for_proof" } },
+            "milliseconds": 1, "proofs": [], "stack_pointer": [], "refused": [], "limit": null,
+        } }),
+        json!({ "optimization": { "moved": {
+            "submission": 2, "to": { "proved": { "rules": [] } }, "proofs": [], "stack_pointer": [],
+        } } }),
+    ];
+    let lines = events.iter().enumerate().map(|(number, event)| {
+        json!({ "number": number, "milliseconds": number, "event": event }).to_string() + "\n"
+    });
+    let lines: Vec<_> = lines.collect();
+    for count in 1..=lines.len() {
+        let text = of(&lines[..count].concat()).unwrap_or_else(|error| panic!("{count}: {error}"));
+        has(
+            &text,
+            &["cannot count its submissions yet", "- Limits: 60 seconds"],
+        );
+    }
+    let twice = [
+        &*lines[0],
+        &lines[0].replace("\"number\":0", "\"number\":1"),
+    ]
+    .concat();
+    assert!(of(&twice).unwrap_err().contains("a second time"));
+}

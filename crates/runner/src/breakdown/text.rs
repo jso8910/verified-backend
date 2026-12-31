@@ -199,6 +199,17 @@ impl<'a> Text<'a> {
         for (what, value) in all {
             self.say(&format!("- {what}: {value}"));
         }
+        if let Some(Event::Optimizes(start)) = self.lines.first().map(|line| &line.event) {
+            self.say(&format!(
+                "- Limits: {} seconds for each way to prove a rule, {} seconds for a question \
+                 about the work list",
+                start.proof_seconds, start.question_seconds
+            ));
+            self.say(
+                "- **This is an optimization, and the breakdown cannot count its submissions yet.** \
+                 So the numbers of submissions and the states of entries below say nothing",
+            );
+        }
         for line in self.lines {
             let (what, proof, question) = match &line.event {
                 Event::Started {
