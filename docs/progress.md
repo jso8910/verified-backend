@@ -159,7 +159,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. Q402 to Q531 are answered ([section 4](#4-decisions)). The next question is Q532.
+[Q532](questions.md#q532-how-do-we-get-gcc-for-openrisc) (GCC for OpenRISC) is open, and nothing urgent waits for it. Q402 to Q531 are answered ([section 4](#4-decisions)). The next question is Q533.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1270,6 +1270,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 13:32, passed on by vb-advisor ("yes" to "Should I tell vb-build that these eight new texts are OK as written?"): the last eight texts after the practice run. They tell agents and the orchestrator what Q523, Q524, Q528 and Q529 decided.
 - 31 December 2026, recorded at 13:38, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for Q531, and that the sentence can change to 'They passed'?"): Q531 a, [answers hold for one area](decisions.md#areas-of-the-optimization-harness), and one corrected sentence in the description of `work_list`
 - 31 December 2026, recorded at 13:49, passed on by vb-advisor ("yes." to "Should I tell vb-build that both new texts and the extra sentence are OK as written?"): two new texts about the choice by cost in `prompts/shared/rule-format.md`, "Ranges" and "Warnings", and one more sentence after the first: "So a rule for a larger pattern is mostly useful only if it saves cycles, registers or bytes compared with separate rules." They go in with the merge of `costs-3`, not before.
+- 31 December 2026, recorded at 13:52, passed on by vb-advisor. The designer's own idea: "when we test with a real ISA, can we benchmark (for analysis after the fact) against the real llvm backend?", and "sure. and we can do gcc for openrisc" to the question whether ARM and Lanai are compared too, with four versions and without the agents seeing the numbers: [the comparison with other compilers](decisions.md#compared-with-other-compilers)
 
 ## 5. Merged pull requests
 

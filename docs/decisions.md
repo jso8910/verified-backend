@@ -1981,6 +1981,22 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - The final report also shows the result for `general`.
   - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
 
+### Compared with other compilers
+
+Decided on 31 December 2026, passed on by vb-advisor. Not built. It extends the comparison of RV32IM with LLVM's own backend ([Q324](next-steps.md#stages)).
+
+After each run on a real ISA, the visible benchmark programs are compiled in four versions, and their cycles in our simulator and their size are compared:
+
+1. with the rules at the start of the run
+2. with the rules after the run
+3. with our hand-written rules
+4. with a mature compiler: LLVM's own backend for RV32IM, ARM and Lanai, and GCC for OpenRISC, because LLVM has no backend for it. [Q532](questions.md) asks how we get this GCC.
+
+- **The same C library in all versions.**
+- **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
+- As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
+- [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
+
 ### More programs for the benchmark
 
 Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Built: all ten programs, the memory functions that copy words, and leaving out unused functions. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
