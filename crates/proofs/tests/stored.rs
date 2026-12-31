@@ -698,7 +698,6 @@ fn a_file_has_rules_of_one_run_at_most() {
     });
 }
 
-/// The word comes from what the prover did, and the proof counts like any other.
 /// The answer is still reported, because then nothing else says it.
 #[test]
 fn a_contradiction_that_cannot_be_saved_ends_the_run() {
@@ -737,13 +736,24 @@ fn cargo_watches_every_crate_that_counts() {
     });
     let watched: Vec<_> = watched.collect();
     let isas = env!("VB_ISAS").split(' ').step_by(2);
-    for name in isas.chain(["proofs", "prover", "rules", "model", "isa-spec"]) {
+    // A published crate never changes, so its version in `Cargo.lock` is enough.
+    let lock = fs::read_to_string("../../Cargo.lock").unwrap();
+    let published = |name: &&str| {
+        let name = format!("\nname = \"{name}\"\n");
+        let mut same = lock.split("[[package]]").filter(|p| p.contains(&name));
+        same.any(|package| package.contains("\nsource = \"registry+"))
+    };
+    let prover = env!("VB_PROVER_CRATES").split(' ');
+    let prover: Vec<_> = prover.filter(|name| !published(name)).collect();
+    assert!(prover.contains(&"rules") && prover.contains(&"isa-abi"));
+    for name in isas.chain(prover) {
         let line = format!("name = \"{name}\"");
         let is_it = |manifest: &String| manifest.lines().any(|other| other == line);
         assert!(watched.iter().any(is_it), "{name}: {printed}");
     }
 }
 
+/// The word comes from what the prover did, and the proof counts like any other.
 #[test]
 fn the_file_says_that_whole_numbers_worked() {
     let rules = "\
