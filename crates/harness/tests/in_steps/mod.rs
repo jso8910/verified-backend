@@ -705,15 +705,14 @@ fn an_entry_that_is_taken_over_shows_only_its_steps() {
             let seen = attempts(run, "some", entry);
             assert_eq!(seen.as_array().unwrap().len(), 4);
             let text = seen.to_string();
-            assert!(
-                !text.contains("fact secret") && !text.contains("; secret"),
-                "{text}"
-            );
-            assert!(!text.contains("`secret`"), "{text}");
+            // Neither the fact, nor the comment, nor the rule that is not there.
+            assert!(!text.contains("secret"), "{text}");
             assert_eq!(seen[0]["proofs"], seen[0]["error"]);
-            for attempt in seen.as_array().unwrap() {
+            for (number, attempt) in seen.as_array().unwrap().iter().enumerate() {
                 let proofs = attempt["proofs"].as_str().unwrap();
-                assert!(proofs.contains("not shown"), "{proofs}");
+                // Without the name of the rule that is not there, only the error says it.
+                assert_eq!(proofs.contains("not shown"), number != 1, "{proofs}");
+                assert_eq!(attempt["error"].is_string(), number < 2, "{attempt}");
                 if let Some(error) = attempt["error"].as_str() {
                     assert!(error.starts_with("not shown"), "{error}");
                 }

@@ -885,7 +885,10 @@ impl Submission {
                 // Without comments, which can be about the other rules.
                 false => {
                     let seen = seen.into_iter().map(|(_, steps)| steps.clone());
-                    let hidden = hidden.iter();
+                    // A block can be for a rule that is not there. Its name is hidden too.
+                    let hidden = hidden
+                        .iter()
+                        .filter(|rule| self.entries.contains_key(**rule));
                     let hidden = hidden.map(|rule| format!("; proof {rule}: {HIDDEN_STEPS}\n"));
                     seen.chain(hidden).collect()
                 }
