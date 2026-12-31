@@ -3,6 +3,7 @@
 #include "MachineFunctionInfo.h"
 #include "Rules.h"
 #include "TargetInfo/TargetInfo.h"
+#include "TargetTransformInfo.h"
 #include "Unsupported.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/OptimizationRemarkEmitter.h"
@@ -231,7 +232,11 @@ public:
 class @ID@PassConfig : public TargetPassConfig {
 public:
   @ID@PassConfig(@ID@TargetMachine &TM, PassManagerBase &PM)
-      : TargetPassConfig(TM, PM) {}
+      : TargetPassConfig(TM, PM) {
+    // A loop that also counts an address or another number can then end by comparing
+    // that, and needs no counter of its own.
+    EnableLoopTermFold = true;
+  }
 
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
@@ -305,6 +310,11 @@ void @ID@TargetMachine::registerPassBuilderCallbacks(PassBuilder &PB) {
         if (Level != OptimizationLevel::O0)
           FPM.addPass(@ID@KeepLoopsScalarPass());
       });
+}
+
+TargetTransformInfo
+@ID@TargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<@ID@TTIImpl>(this, F));
 }
 
 TargetPassConfig *@ID@TargetMachine::createPassConfig(PassManagerBase &PM) {

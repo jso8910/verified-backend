@@ -3,6 +3,7 @@
 
 #include "ABI.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "Processor.h"
 #include "RegisterInfo.h"
 #include "Rules.h"
 #include "llvm/CodeGen/TargetLowering.h"
@@ -33,6 +34,18 @@ public:
                         ISD::BSWAP, ISD::BITREVERSE, ISD::CTLZ, ISD::CTTZ,
                         ISD::CTPOP},
                        MVT::i32, Expand);
+  }
+
+  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM, Type *Ty,
+                             unsigned AS,
+                             Instruction *I = nullptr) const override;
+
+  bool isLegalAddImmediate(int64_t Value) const override {
+    return @ID@::contains(@ID@::AddedNumbers, Value);
+  }
+
+  bool isLegalICmpImmediate(int64_t Value) const override {
+    return @ID@::contains(@ID@::ComparedNumbers, Value);
   }
 
   bool useSoftFloat() const override { return true; }
