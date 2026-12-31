@@ -171,28 +171,37 @@ fn proves(isa: &str, instructions: usize, expected: &[(&str, &[&str])]) {
         let mut wanted = patterns();
         wanted.retain(|p| expected.iter().any(|(text, _)| *text == p.node.text(model)));
         assert_eq!(wanted.len(), expected.len(), "a pattern is unknown");
-        let (found, _) =
-            find_and_measure(model, &wanted, instructions, LIMIT, &Progress::quiet()).unwrap();
-        for (text, expected) in expected {
-            let mut compared = found.compared.iter();
-            let compared = compared.find(|c| c.pattern == *text).unwrap();
-            assert!(compared.undecided.is_empty(), "{:?}", compared.undecided);
-            let rules = compared.proved.iter().map(|rule| {
-                // Without the name and the pattern.
-                let lines = rule.lines().skip(2).map(str::trim);
-                lines.collect::<Vec<_>>().join("; ")
-            });
-            let rules: Vec<_> = rules.collect();
-            for rule in *expected {
-                assert!(
-                    rules.iter().any(|known| known == rule),
-                    "{text}: {rules:#?}"
-                );
-            }
-        }
+        proves_for(model, &wanted, instructions, expected);
         Ok(())
     })
     .unwrap();
+}
+
+fn proves_for(
+    model: &TargetModel,
+    patterns: &[Pattern],
+    instructions: usize,
+    expected: &[(&str, &[&str])],
+) {
+    let (found, _) =
+        find_and_measure(model, patterns, instructions, LIMIT, &Progress::quiet()).unwrap();
+    for (text, expected) in expected {
+        let mut compared = found.compared.iter();
+        let compared = compared.find(|c| c.pattern == *text).unwrap();
+        assert!(compared.undecided.is_empty(), "{:?}", compared.undecided);
+        let rules = compared.proved.iter().map(|rule| {
+            // Without the name and the pattern.
+            let lines = rule.lines().skip(2).map(str::trim);
+            lines.collect::<Vec<_>>().join("; ")
+        });
+        let rules: Vec<_> = rules.collect();
+        for rule in *expected {
+            assert!(
+                rules.iter().any(|known| known == rule),
+                "{text}: {rules:#?}"
+            );
+        }
+    }
 }
 
 /// OpenRISC's instructions for smaller unsigned numbers are `and` with one constant.
@@ -258,10 +267,17 @@ fn sequences_of_two() {
     proves(
         "lanai",
         2,
-        &[(
-            "(eq $a $b)",
-            &["SUBS_R rs1=$b rs2=$a rd=r0; SCC rd=$dst cond=\"eq\""],
-        )],
+        &[
+            (
+                "(eq $a $b)",
+                &["SUBS_R rs1=$b rs2=$a rd=r0; SCC rd=$dst cond=\"eq\""],
+            ),
+            // The field has 16 bits, and a negative distance shifts to the right.
+            (
+                "(sext8 $a)",
+                &["SH_RI rs1=$a imm=24 rd=$t1; SHA_RI rs1=$t1 imm=-24 rd=$dst"],
+            ),
+        ],
     );
     proves(
         "toyshort",
@@ -271,6 +287,34 @@ fn sequences_of_two() {
             &["CMP rs=$b rb=$a; BEQ target=@l"],
         )],
     );
+}
+
+/// Fields with many bits get every number from -31 to 31. No pattern of the catalogue
+/// needs one of the others on a toy ISA, so these patterns are only for this test.
+#[test]
+fn small_fixed_numbers() {
+    with_model("toymin", |model, _| {
+        let all = patterns();
+        let copy = all.iter().find(|p| p.node.text(model) == "(copy $a)");
+        let pattern = |number: i64| {
+            let text = format!("select it\n (add $a {number})\n ADDI rd=$dst ra=$a imm=0");
+            Pattern {
+                node: parse(model, &text).remove(0).pattern,
+                ..copy.unwrap().clone()
+            }
+        };
+        proves_for(
+            model,
+            &[24, -24].map(pattern),
+            1,
+            &[
+                ("(add $a 24)", &["ADDI rd=$dst ra=$a imm=24"]),
+                ("(add $a -24)", &["ADDI rd=$dst ra=$a imm=-24"]),
+            ],
+        );
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// Every hand-written rule with one or two instructions and one operation, that is not
