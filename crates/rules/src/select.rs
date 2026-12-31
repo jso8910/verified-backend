@@ -10,7 +10,7 @@ use model::TargetModel;
 
 use crate::{
     Action, Node, Operand, Rule, RuleSet, Step, number::Constants, operation::Operation,
-    registers::Registers,
+    refuse_combines, registers::Registers,
 };
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
@@ -150,11 +150,14 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
+        let has_unknown_cost = match self.action {
+            Action::Select(_) => false,
+            Action::Rewrite(_) | Action::Combine(_) => true,
+        };
         Ok((
             Reverse(replaced),
             Reverse(special),
-            // The cost of a rewrite is not known.
-            matches!(self.action, Action::Rewrite(_)),
+            has_unknown_cost,
             self.cost_with(model, decoder)?,
             Registers::new(model, self)?.additional(model, self)?,
             self.bytes(model),
@@ -201,8 +204,10 @@ impl Rule {
 }
 
 impl RuleSet {
-    /// The rules in the order in which the compiler tries them.
+    /// The rules in the order in which the compiler tries them. An error for `combine`
+    /// rules, which it cannot apply yet. So every analysis of the compiler refuses them.
     pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
+        refuse_combines(&self.rules)?;
         let decoder = model.machine.isa.decode_index();
         let rules = self.rules.iter().map(|rule| {
             let priority = rule.priority(model, &decoder);

@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`, except for `combine` rules.
+**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored, but no compiler applies them yet.
 
 ## What it does
 
@@ -33,15 +33,44 @@ select add_constant
 rewrite sext8
   (sext8 $a)
   (shrs (shl $a 24) 24)
+
+combine mul_5
+  (mul $a 5)
+  (add (shl $a 2) $a)
 ```
 
-- `select NAME` gives instructions, one on each line. `rewrite NAME` gives one replacement made of other operations, which need rules of their own.
+- `select NAME` gives instructions, one on each line. `rewrite NAME` gives one replacement made of other operations, which need rules of their own. `combine NAME` has the same form as a `rewrite`, and [another purpose](#combine-rules).
+- No two rules of a file have the same name, also if one is a `select` and the other a `combine`.
 - The first line of a rule is its pattern. A line may continue while a parenthesis is open, and has at most 500 words and symbols. `;` starts a comment.
 - A rule has at most 50 instructions, and its name at most 100 characters. [This is checked](decisions.md#attacks-on-the-harness) when the file is read, before any expensive work.
 - `if EXPRESSION` may follow the pattern. The rule applies only if the expression, made of the pattern's constants, is not 0.
 - `(add sp #c) -> sp` puts the result in a fixed register instead of `$dst`.
 
-`combine`, for improvements such as a multiplication that becomes a shift, is planned and [not built](decisions.md#combining-).
+### `combine` rules
+
+A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). It will apply before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
+
+**No compiler applies them yet.** The pass for them is not built, so a proved `combine` rule has no effect. Nothing may use or skip one silently:
+
+| Who reads the file | What happens to a `combine` rule |
+|---|---|
+| `vb check-rules` | Random inputs test it. It covers nothing in the work list, and a line on stderr names it. |
+| `vb prove` | It is proved and [stored](prover.md#stored-proofs) like a `rewrite`. |
+| `vb work-list` | It covers nothing, and a line on stderr names it. The list itself does not mention it. |
+| `vb generate`, `crates/emit` | An error names it, with every option. |
+| Everything that follows the compiler, such as the order and the cost of rules | The same error |
+| The selection harness | A submission with one is refused. A log with one does not continue. |
+
+A `combine` rule has the limits of a `rewrite`, and more (`check_combine` in `check.rs`). Each refusal has its own error:
+
+| Part | Allowed | Why |
+|---|---|---|
+| Calculations, comparisons, `select` | On both sides | This is what the rules are for |
+| Load or store | In the pattern only as the outermost operation. The replacement has the same single access, and no other. | A proof knows one state of the memory. The program can store something between a load and the operations around it. |
+| Branch | Outermost on both sides, or on none | For example `a - b != 0` to `a != b` |
+| `sp` and other fixed registers, also as `-> sp` | No | Addresses on the stack get their `sp` later, during selection |
+| Symbols, such as `@s` | No | A rule cannot calculate with one |
+| `copy`, and `value` in the pattern | No | LLVM has no operation for `copy`, and `value` would match every constant. The replacement can have `value`. |
 
 ### Patterns
 
@@ -230,6 +259,8 @@ The meanings of the operations, the ISA specification, and the code that turns r
 ## How to test
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
+- `cargo test -p rules --test combine`: right and wrong `combine` rules, one refusal for each row of [the table](#combine-rules), and that nothing about the compiler takes one. Each of these rules and each hand-written `rewrite` gets both kinds, and the random tester and the prover must have the same answers. `--test changes` does the same with every changed `rewrite` that it tries.
+- `cargo test -p cli --test combine`: a file with one `combine` rule beside complete selection rules, for each command. Tests in `crates/harness` and `crates/cli/tests/search.rs` do the same for a run and for the result of a search.
 - `cargo test -p rules --test given`: instructions that run on [given values](harnesses.md), with flags, memory, jumps and cases that the manual does not define.
 - `cargo test -p cli --test text`: every hand-written rule that is written as text and read again is the same.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.

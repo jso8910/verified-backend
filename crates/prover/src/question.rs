@@ -420,8 +420,11 @@ impl<'q> Question<'q> {
             Verdict::Broken { requirement, .. }
                 if requirement.kind == RequirementKind::Accesses =>
             {
-                let Action::Select(steps) = &self.rule.action else {
-                    unreachable!("only instructions have requirements");
+                let steps = match &self.rule.action {
+                    Action::Select(steps) => steps,
+                    Action::Rewrite(_) | Action::Combine(_) => {
+                        unreachable!("only instructions have requirements")
+                    }
                 };
                 let form = steps[requirement.instruction].form;
                 let reason = lost_access(&self.model.syntax.forms[form]);

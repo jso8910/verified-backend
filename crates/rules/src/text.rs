@@ -10,19 +10,20 @@ use crate::{
 impl Rule {
     /// The rule as in a rule file. The model must be the one that it is for.
     pub fn text(&self, model: &TargetModel) -> String {
-        let (kind, action) = match &self.action {
+        let action = match &self.action {
             Action::Select(steps) => {
                 let steps = steps.iter().map(|step| step.text(model));
-                ("select", steps.collect::<Vec<_>>().join("\n  "))
+                steps.collect::<Vec<_>>().join("\n  ")
             }
-            Action::Rewrite(node) => ("rewrite", node.text(model)),
+            Action::Rewrite(node) | Action::Combine(node) => node.text(model),
         };
         let pattern = self.pattern.text(model);
         let into = self.into.map(|r| format!(" -> {}", fixed(model, r)));
         let condition = self.condition.as_ref();
         let condition = condition.map(|number| format!("  if {}\n", number.text()));
         format!(
-            "{kind} {}\n  {pattern}{}\n{}  {action}\n",
+            "{} {}\n  {pattern}{}\n{}  {action}\n",
+            self.action.kind(),
             self.name,
             into.unwrap_or_default(),
             condition.unwrap_or_default(),

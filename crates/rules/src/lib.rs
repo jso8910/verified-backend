@@ -56,14 +56,26 @@ pub struct Rule {
     pub moves_sp: Option<StackPointer>,
 }
 
-/// A third kind, `combine`, is planned for improvements. "Combining" in
-/// docs/decisions.md says how it must work, and when the tool accepts one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Instructions to run in order.
     Select(Vec<Step>),
     /// Other operations, which need rules of their own.
     Rewrite(Node),
+    /// Better operations for a pattern that has instructions of its own. It can be proved
+    /// and stored, but no compiler applies it yet: see [`refuse_combines`].
+    Combine(Node),
+}
+
+impl Action {
+    /// The word before the name of the rule.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Select(_) => "select",
+            Self::Rewrite(_) => "rewrite",
+            Self::Combine(_) => "combine",
+        }
+    }
 }
 
 /// An operation and its operands.
@@ -182,7 +194,30 @@ impl Rule {
     }
 }
 
+/// An error with the names of all `combine` rules, if there are some. For everything that
+/// is about the generated compiler, which has no pass that applies them yet. Without this,
+/// they would count there as rules that have no instructions and cost nothing.
+pub fn refuse_combines<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(), String> {
+    let combines = rules.into_iter().filter(|rule| rule.is_combine());
+    let names: Vec<_> = combines.map(|rule| &*rule.name).collect();
+    match names[..] {
+        [] => Ok(()),
+        _ => Err(format!(
+            "the compiler cannot apply `combine` rules yet: {}",
+            names.join(", ")
+        )),
+    }
+}
+
 impl RuleSet {
+    /// The rules that the compiler can apply, and the `combine` rules. Only for those that
+    /// name the `combine` rules afterwards, so that nobody thinks that they have an effect.
+    /// All others use [`refuse_combines`].
+    pub fn split_combines(self) -> (Self, Vec<Rule>) {
+        let (combines, rules) = self.rules.into_iter().partition(Rule::is_combine);
+        (Self { rules }, combines)
+    }
+
     /// Reads a rule file. An error names the line.
     pub fn parse(model: &TargetModel, text: &str) -> Result<Self, String> {
         let rules = Self::parse_with_lines(model, text).map_err(String::from)?;
@@ -270,10 +305,19 @@ impl Rule {
         })
     }
 
+    /// The instructions of a `select`. The other kinds have none, which does not mean that
+    /// they cost nothing.
     pub fn steps(&self) -> &[Step] {
         match &self.action {
             Action::Select(steps) => steps,
-            Action::Rewrite(_) => &[],
+            Action::Rewrite(_) | Action::Combine(_) => &[],
+        }
+    }
+
+    fn is_combine(&self) -> bool {
+        match self.action {
+            Action::Combine(_) => true,
+            Action::Select(_) | Action::Rewrite(_) => false,
         }
     }
 

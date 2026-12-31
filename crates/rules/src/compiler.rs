@@ -898,7 +898,10 @@ impl<'a> Compiler<'a> {
     /// turns around a branch that another rule selected. This leaves out its
     /// conditions on registers, so it is only good enough for a warning.
     fn can_reverse(&self, index: usize) -> Result<bool, String> {
-        let is_select = |rule: &Prepared| matches!(rule.rule.action, Action::Select(_));
+        let is_select = |rule: &Prepared| match rule.rule.action {
+            Action::Select(_) => true,
+            Action::Rewrite(_) | Action::Combine(_) => false,
+        };
         let (tree, Some(path)) = self.own_program(index)? else {
             return Ok(false);
         };
@@ -1445,9 +1448,13 @@ impl Selector<'_> {
                 continue;
             }
             for found in prepared.matches(root)? {
-                let is_rewrite = matches!(prepared.rule.action, Action::Rewrite(_));
                 let slots = self.known_slots(prepared, &found, result);
-                if !is_rewrite && !self.is_usable(prepared, &slots, &free) {
+                let is_usable = match prepared.rule.action {
+                    Action::Select(_) => self.is_usable(prepared, &slots, &free),
+                    Action::Rewrite(_) => true,
+                    Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
+                };
+                if !is_usable {
                     continue;
                 }
                 let [yes, no] = compiler.split_by_rule(path, index, &found)?;
@@ -1471,6 +1478,7 @@ impl Selector<'_> {
                             self.rewrite(next, node, &found, state)?
                         }
                         Action::Select(_) => self.emit(index, &found, slots, state)?,
+                        Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
                     });
                 }
                 match no {

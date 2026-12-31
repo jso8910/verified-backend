@@ -42,6 +42,20 @@ pub fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
 }
 
+/// All public ISAs.
+pub fn all() -> [Toy; 8] {
+    [
+        toymin(),
+        toyflags(),
+        toyshort(),
+        (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+    ]
+}
+
 /// A model, or what it can be derived from.
 pub trait Target {
     fn with<R>(self, work: impl FnOnce(&TargetModel) -> R) -> R;

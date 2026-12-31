@@ -27,7 +27,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Assembler, disassembler, object files, linker | `crates/emit/templates/MCTargetDesc`, `AsmParser`, `Disassembler`, `LLD` | [Machine code](machine-code.md) | Built |
 | Choosing instructions | `Rules.cpp`, `LegalizerInfo.cpp` and others in `crates/emit/templates` | [Instruction selection](instruction-selection.md) | Built |
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
-| Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
+| Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built. No compiler applies `combine` rules yet. |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
 | Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do, and larger patterns for one instruction. `vb run search` makes a run with only these rules. |
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
@@ -60,7 +60,7 @@ Pages about the project as a whole:
 `vb generate` does this for each ISA:
 
 1. **Derive the model.** `crates/model` finds out what each instruction does, and refuses ISAs that the generator cannot handle.
-2. **Read the rules**, if there are any. `crates/rules` parses and checks them, and refuses a file that leaves an operation uncovered.
+2. **Read the rules**, if there are any. `crates/rules` parses and checks them, and refuses a file that leaves an operation uncovered or has a `combine` rule.
 3. **Write the files.** `crates/emit` turns the model and the rules into tables, and fills the values into fixed C++ files.
 
 `scripts/build-llvm.sh` then builds LLVM with the generated directory.

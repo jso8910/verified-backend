@@ -52,14 +52,20 @@ fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         return Err(format!("`${RESULT}` is the result, not an operand"));
     }
     check_nesting(&rule.pattern, true)?;
+    match &rule.action {
+        // First, because it explains more than the other reasons.
+        Action::Combine(replacement) => check_combine(model, &rule.pattern, replacement)?,
+        Action::Select(_) | Action::Rewrite(_) => {}
+    }
     check_fixed(model, rule)?;
     if let Some(condition) = &rule.condition {
         bound.check_number(condition)?;
     }
     match &rule.action {
-        Action::Rewrite(node) => {
+        Action::Rewrite(node) | Action::Combine(node) => {
             if rule.into.is_some() {
-                return Err("a rewrite cannot choose a register".into());
+                let kind = rule.action.kind();
+                return Err(format!("a {kind} cannot choose a register"));
             }
             check_nesting(node, true)?;
             bound.check_rewrite(node, &Kept::of(model, &rule.pattern))?;
@@ -103,8 +109,10 @@ fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         }
     };
     rule.pattern.visit(&mut add);
-    if let Action::Rewrite(node) = &rule.action {
-        node.visit(&mut add);
+    match &rule.action {
+        Action::Rewrite(node) | Action::Combine(node) => node.visit(&mut add),
+        // Instructions name registers themselves, and flags are among them.
+        Action::Select(_) => {}
     }
     match registers.iter().find(|register| register.width != 32) {
         Some(register) => Err(format!(
@@ -135,6 +143,77 @@ fn check_nesting(node: &Node, is_root: bool) -> Result<(), String> {
         return Err("a branch needs a label such as `@l`".into());
     }
     operands.iter().try_for_each(|o| check_nesting(o, false))
+}
+
+/// What a `combine` rule may have, besides what holds for every rule. docs/rules.md has the
+/// same list with the reasons. The pass that applies these rules relies on all of it.
+fn check_combine(model: &TargetModel, pattern: &Node, replacement: &Node) -> Result<(), String> {
+    let mut refused = None;
+    let mut refuse = |reason: String| {
+        refused.get_or_insert(reason);
+    };
+    for (side, is_pattern) in [(pattern, true), (replacement, false)] {
+        side.visit(&mut |node| match node {
+            Node::Fixed(register) => refuse(format!(
+                "a `combine` rule cannot use {}, because it applies before the compiler chooses \
+                 registers and stack addresses",
+                name(model, *register)
+            )),
+            Node::Symbol(symbol) => refuse(format!(
+                "a `combine` rule cannot use the symbol `@{symbol}`, because a rule cannot \
+                 calculate with its address"
+            )),
+            Node::Operation(Operation::Copy, _) => refuse(
+                "a `combine` rule cannot use `copy`, because LLVM has no operation for it".into(),
+            ),
+            Node::Operation(Operation::Value, _) if is_pattern => refuse(
+                "the pattern of a `combine` rule cannot have `value`, because it would match \
+                 every constant of the program"
+                    .into(),
+            ),
+            _ => {}
+        });
+    }
+    if let Some(reason) = refused {
+        return Err(reason);
+    }
+
+    let root = |node: &Node| match node {
+        Node::Operation(operation, _) => Some(*operation),
+        _ => None,
+    };
+    let is_branch = |node: &Node| root(node) == Some(Operation::Branch);
+    if is_branch(pattern) != is_branch(replacement) {
+        return Err("a branch must be the outermost operation on both sides".into());
+    }
+    let accesses = |node: &Node| {
+        let (mut loads, mut stores) = (0, 0);
+        node.visit(&mut |node| match root(node) {
+            Some(Operation::Load { .. }) => loads += 1,
+            Some(Operation::Store(_)) => stores += 1,
+            _ => {}
+        });
+        (loads, stores)
+    };
+    let wanted = accesses(pattern);
+    // `check_nesting` refuses a store inside of another operation.
+    // Also a load in the address of another one is inside of an operation.
+    let outermost = usize::from(matches!(root(pattern), Some(Operation::Load { .. })));
+    if wanted.0 > outermost {
+        return Err(
+            "a load must be the outermost operation of the pattern of a `combine` rule, because \
+             the program can store something between the load and the operations around it"
+                .into(),
+        );
+    }
+    if wanted != accesses(replacement) {
+        return Err(
+            "the replacement of a `combine` rule must have the same load or store as the \
+             pattern, once, and no other"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Names that a pattern binds.

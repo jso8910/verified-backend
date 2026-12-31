@@ -1,8 +1,10 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` or `combine` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
-Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
+A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because no compiler applies it.
+
+Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -20,6 +22,8 @@ For a `select` rule: take any registers that LLVM may choose, any values in them
 If the instructions are undefined for a state in which the behavior of the pattern is defined, the rule is wrong, also if nothing uses the result ([decision](decisions.md#what-the-manuals-leave-open)).
 
 For a `rewrite` rule: whenever the pattern has a defined result, the replacement has one too, and the values are equal. Whenever the behavior of the pattern is defined, so is that of the replacement. It loads and stores exactly the same bytes. This needs no ISA, except for whether accesses must be aligned.
+
+For a `combine` rule, the claim and its proof are the same as for a `rewrite` with the same text. It says nothing about whether the replacement is better, and it holds for a program only if [the compiler does its part](trust.md#why-proved-rules-also-work-together).
 
 ## How it works
 
@@ -338,7 +342,7 @@ Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic fo
 
 ### Bits first, then whole numbers
 
-The solver gets every question with bits first. If their time is over for a `rewrite` rule, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
+The solver gets every question with bits first. If their time is over for a `rewrite` or `combine` rule, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
 
 **A `select` rule gets no whole numbers by itself** ([decision](decisions.md#proof-timeouts-)). Whoever calls the prover can still choose them.
 
@@ -397,7 +401,7 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
 - **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
-- **Unknown**, because of a timeout. For a `rewrite` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
+- **Unknown**, because of a timeout. For a `rewrite` or `combine` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
   Whether a proof ends in time can depend on what else the program does. As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One rule of a test takes 19 milliseconds alone, and got no answer in 60 seconds beside a thread that held memory. This never makes a wrong rule look proved. [It stays like this for now](decisions.md#proof-timeouts-).
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
@@ -451,7 +455,7 @@ If something is missing in this list, an old proof would count for a new questio
 
 | What | Where it is in the code | Covered by |
 |---|---|---|
-| The rule: name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. |
+| The rule: kind, name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. The text begins with the kind, so the proof of a `rewrite` never counts for a `combine` with the same operations, or the other way round. |
 | Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
 | `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
 | The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
@@ -518,6 +522,8 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. A run ends if it cannot save a contradiction. Cargo watches every crate that a hash covers. |
+| `cargo test -p rules --test combine` | [`combine` rules](rules.md#how-to-test): right and wrong ones, and the same answers as for a `rewrite`. Whole numbers prove one that bits leave open. |
+| `cargo test -p cli --test combine` | A stored proof counts only for its kind of rule |
 | `cargo test -p cli --test proofs` | The stored proofs of the hand-written rules, as above |
 | `cargo test -p cli --test generate` | The way from `vb prove` to the generated code, also with a proof that somebody wrote by hand. `vb prove` fails without its summary if it cannot save, and replaces no file that it cannot read |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |
