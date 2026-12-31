@@ -539,6 +539,8 @@ If the prover now gives another answer than the log of `OTHER` has, nothing star
 | The ISA with its costs | The specification and the ABI, as for the proofs |
 | The programs | Our folders in `tests`, the script that downloads the rest, and the names, C files and expected outputs of the measured programs. **A change in a downloaded header is not noticed.** |
 
+**`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. If somebody has made the run again under the same name, for example, nothing starts.
+
 **Not decided yet:** the format of `tests/visible-half.txt` (Q451), what a rule from `OTHER` has as its origin (Q452), whether `--from` may use an optimization that ended normally (Q453), and what counts as the same compiler (Q454).
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.

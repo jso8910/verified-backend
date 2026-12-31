@@ -8,8 +8,8 @@
 mod leading;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    mem,
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fs, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -28,8 +28,8 @@ use crate::{
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
     log::{
-        Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Limit, Line, Log,
-        Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
+        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Limit,
+        Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
         ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
@@ -552,6 +552,56 @@ fn start_rules(
     rules.collect()
 }
 
+/// Whether an optimization still begins with rules of its own run: each one must be in the
+/// change that it names, in the log of the run or of the earlier optimization. It is not, for
+/// example, if somebody made the run again under the same name. Those rules can have been
+/// replaced later, so the end of a log does not count.
+fn check_origins(
+    model: &TargetModel,
+    runs: &Path,
+    run: &str,
+    rules: &[StartRule],
+) -> Result<(), String> {
+    let mut logs: BTreeMap<Option<&str>, Vec<Line>> = BTreeMap::new();
+    for rule in rules {
+        let origin = rule.optimization.as_deref();
+        let lines = match logs.entry(origin) {
+            Entry::Occupied(lines) => lines.into_mut(),
+            Entry::Vacant(place) => {
+                let folder = match origin {
+                    Some(name) => folder_in(runs, run, name)?,
+                    None => folder_of(runs, run)?,
+                };
+                // Nobody has to stop for this.
+                let file = folder.join(log::FILE);
+                let bytes = fs::read(&file);
+                let bytes = bytes.map_err(|error| format!("{}: {error}", file.display()))?;
+                place.insert(log::parse(log::complete(&bytes))?)
+            }
+        };
+        let changes = lines.iter().filter_map(|line| match &line.event {
+            Event::Changed(change) if change.call() == rule.line => Some(change.added()),
+            _ => None,
+        });
+        let is_there = |text: &String| {
+            let split = RuleSet::split(model, text);
+            split.is_ok_and(|rules| rules.iter().any(|(text, _)| *text == rule.text))
+        };
+        if !changes.flatten().any(is_there) {
+            let origin = origin.map_or(format!("the run {run}"), |name| {
+                format!("the optimization {name}")
+            });
+            return Err(format!(
+                "this rule is not in line {} of {origin}, where it should be from. Perhaps the \
+                 log is another one now: {}",
+                rule.line + 1,
+                rule.text
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Writes contradictions that `base.from` has into the logs that these rules are from, and
 /// into the proofs of the run (Q317). Otherwise, the next start from there would know nothing.
 /// Returns what was not possible, to follow the reason.
@@ -637,6 +687,9 @@ fn start_from<'m>(
         },
         questions: Questions::default(),
     };
+    if from.is_some() {
+        check_origins(model, runs, run, &first.rules)?;
+    }
     let costs = "costs, because they cannot be compared yet";
     first.not_checked.push(costs.into());
     let line = Line {
@@ -728,12 +781,12 @@ fn started<'e>(
 }
 
 /// Why an optimization cannot continue from a log with this first line.
-fn may_continue(
-    first: Option<&Event>,
+fn may_continue<'e>(
+    first: Option<&'e Event>,
     isa: &str,
     (run, name): (&str, &str),
     options: &Options,
-) -> Result<(), String> {
+) -> Result<&'e Optimizes, String> {
     let start = started(first, isa, (run, name))?;
     if start.has_areas != options.has_areas {
         return Err(format!(
@@ -768,7 +821,7 @@ fn may_continue(
     });
     let changed: Vec<_> = changed.collect();
     match changed.is_empty() {
-        true => Ok(()),
+        true => Ok(start),
         false => Err(format!(
             "{name} cannot continue, because its measurements would not fit together: {}",
             changed.join("; ")
@@ -880,7 +933,8 @@ impl<'m> Optimization<'m> {
         let (mut opened, unanswered) =
             Self::open_again_if(model, folder.clone(), name, finished, settings, |lines| {
                 let first = lines.first().map(|line| &line.event);
-                may_continue(first, isa, (run, name), &options)?;
+                let start = may_continue(first, isa, (run, name), &options)?;
+                check_origins(model, runs, run, &start.rules)?;
                 readable(model, lines)
             })?;
         let measuring = options.measuring.as_ref();

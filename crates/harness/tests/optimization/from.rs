@@ -251,3 +251,37 @@ fn an_earlier_optimization_hears_of_a_contradiction() {
         [""; 0]
     );
 }
+
+/// The run is made again under the same name with another rule, or a rule is from nowhere.
+#[test]
+fn every_rule_must_be_where_it_is_from() {
+    let test = Test::new("from-origins");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    accept(&run, "a", 1).unwrap();
+    drop(run);
+    drop(try_after(&test, NAME, "next").unwrap());
+    let of_run = test.folder.join(RUN).join("log.jsonl");
+    let [first, next] = [NAME, "next"].map(|name| log_of(&test.folder, name));
+    let resume = |name: &str| {
+        let names = (RUN, name);
+        try_resume(model("toymin"), &test.folder, names, test.options.clone()).map(|_| ())
+    };
+    let source = |rule: &str| format!(r"select {rule}\n");
+    for (log, rule) in [(&of_run, "add"), (&first, "double"), (&next, "add")] {
+        let right = fs::read_to_string(log).unwrap();
+        let wrong = right.replace(&source(rule), &source("plus"));
+        assert_ne!(right, wrong);
+        fs::write(log, &wrong).unwrap();
+        for error in [
+            error_after(&test, "next", "third"),
+            resume("next").unwrap_err(),
+        ] {
+            assert!(error.contains("where it should be from"), "{error}");
+        }
+        assert_eq!(fs::read_to_string(log).unwrap(), wrong);
+        fs::write(log, right).unwrap();
+    }
+    drop(try_after(&test, "next", "third").unwrap());
+    resume("next").unwrap();
+}
