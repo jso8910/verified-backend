@@ -181,6 +181,8 @@ struct RuleCost {
   uint16_t Registers;
   uint16_t Bytes;
   uint16_t Flags;
+  /// The rule's place in the rule file. Of ways that are otherwise equal, the first wins.
+  uint16_t Position;
 };
 
 /// A rule has a slot for each register that it does not fix: first those of the
@@ -228,6 +230,9 @@ struct SelectNode {
   SmallVector<MachineMemOperand *, 1> Memory;
   /// The register that has the value already, if there is one.
   Register Reg;
+  /// Whether something else needs that register too. Then its value is calculated in
+  /// any case.
+  bool IsShared = false;
   int64_t Number = 0;
   std::optional<MachineOperand> Target;
 };
@@ -258,14 +263,16 @@ public:
 
   // The selector owns the nodes.
   Node value(Register Reg);
-  Node constant(int64_t Number, Register Reg = Register());
+  Node constant(int64_t Number, Register Reg = Register(),
+                bool IsShared = false);
   /// A symbol's address or a block, as an instruction's operand. IsAddress says
   /// that a block stands for its address, and not for where to branch.
   Node target(const MachineOperand &Operand, bool IsAddress = false);
-  /// If Reg has the result already, rules may use it instead of the operands.
+  /// If Reg has the result already, rules may use it instead of the operands. IsShared
+  /// says that they are not the only ones that need it.
   Node operation(RuleOp Op, ArrayRef<Node> Children,
                  ArrayRef<MachineMemOperand *> Memory = {},
-                 Register Reg = Register());
+                 Register Reg = Register(), bool IsShared = false);
 
   /// Puts the value of N in Result, which a store or branch does not have.
   /// Before register allocation, comparisons and selects only need rules for

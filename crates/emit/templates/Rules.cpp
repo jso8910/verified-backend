@@ -350,11 +350,13 @@ RuleSelector::Node RuleSelector::value(Register Reg) {
   return add(std::move(N));
 }
 
-RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg) {
+RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg,
+                                          bool IsShared) {
   SelectNode N{SelectNode::Constant};
   // Rules calculate with sign-extended constants.
   N.Number = int32_t(Number);
   N.Reg = Reg;
+  N.IsShared = IsShared;
   return add(std::move(N));
 }
 
@@ -368,12 +370,13 @@ RuleSelector::Node RuleSelector::target(const MachineOperand &Operand,
 
 RuleSelector::Node RuleSelector::operation(RuleOp Op, ArrayRef<Node> Children,
                                            ArrayRef<MachineMemOperand *> Memory,
-                                           Register Reg) {
+                                           Register Reg, bool IsShared) {
   SelectNode N{SelectNode::Operation};
   N.Op = Op;
   N.Children.assign(Children.begin(), Children.end());
   N.Memory.assign(Memory.begin(), Memory.end());
   N.Reg = Reg;
+  N.IsShared = IsShared;
   return add(std::move(N));
 }
 

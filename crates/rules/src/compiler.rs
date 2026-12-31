@@ -442,8 +442,6 @@ impl<'a> Prepared<'a> {
         let told = pseudo.iter().flat_map(|pseudo| &pseudo.overlaps);
         let changes = rule.changes(model);
         let is_passed = |register| passed.contains(register);
-        let mut all = rules.rules.iter();
-        let position = all.position(|other| std::ptr::eq(other, rule));
         Ok(Self {
             overlaps: registers.overlaps().iter().chain(told).cloned().collect(),
             latest: if pseudo.is_some() {
@@ -456,7 +454,7 @@ impl<'a> Prepared<'a> {
                 Stage::InsideRule
             },
             rule,
-            position: position.expect("it is one of them"),
+            position: rules.position(rule),
             cost,
             slots,
             pseudo,

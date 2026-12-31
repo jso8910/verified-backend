@@ -212,6 +212,13 @@ impl RuleSet {
         Ok(rules.map(|(_, rule)| rule).collect())
     }
 
+    /// The place of one of the rules in the file.
+    pub fn position(&self, rule: &Rule) -> usize {
+        let mut rules = self.rules.iter();
+        let place = rules.position(|other| std::ptr::eq(other, rule));
+        place.expect("it is one of them")
+    }
+
     /// The same, with the numbers of each rule.
     pub fn with_costs(&self, model: &TargetModel) -> Result<Vec<(RuleCost, &Rule)>, String> {
         refuse_combines(&self.rules)?;
