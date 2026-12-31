@@ -453,6 +453,23 @@ fn many_slow_proofs_hold_nobody_up() {
             assert!(time < 2 * limits + Duration::from_secs(60), "{time:?}");
             assert!(waited < limits, "{waited:?}");
         });
+        // The whole time allows much for a busy computer. So this compares the time of the
+        // solver for one rule with the limit too. The median, because some can be slow.
+        let log = fs::read_to_string(folder.join("run/log.jsonl")).unwrap();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let proofs = lines.filter_map(|line: Line| Some(line.event.questions()?.proofs.clone()));
+        let proofs = proofs
+            .flatten()
+            .filter(|proof| proof.rule.starts_with("slow"));
+        let times = proofs.map(|proof| proof.solver);
+        let mut times: Vec<_> = times
+            .filter_map(|solver| solver.bits_milliseconds)
+            .collect();
+        assert_eq!(times.len(), count);
+        times.sort();
+        let median = Duration::from_millis(times[count / 2]);
+        println!("the median of the solver was {median:?}");
+        assert!(median < 2 * PROOF, "{median:?}");
         assert!(!run.rules().unwrap().contains("slow"));
     })
     .unwrap();
