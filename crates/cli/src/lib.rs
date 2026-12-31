@@ -5,6 +5,7 @@ pub mod breakdown;
 #[cfg(test)]
 mod commit;
 pub mod generate;
+pub mod mature;
 mod names;
 pub mod rule_files;
 pub mod unseen;

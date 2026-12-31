@@ -10,12 +10,19 @@ use std::{
 };
 
 use anyhow::{Context, Error, Result, anyhow, bail};
-use cli::{generate::read_rules, rule_files::RuleSource, unseen::Scope};
+use cli::{
+    benchmark::{LIST, not_measured},
+    generate::read_rules,
+    mature::Mature,
+    rule_files::RuleSource,
+    unseen::Scope,
+};
 use harness::{Compiler, Trials, built_with};
 use isa_abi::Abi;
+use isa_spec::machine::Machine;
 use model::TargetModel;
 use programs::{
-    Output, Tools, compile_file, in_parallel, library_files,
+    Output, compile_file, in_parallel, library_files,
     measure::{Comparison, LEVELS, List, Measure, Measured, Problem, Ratios, Rules},
     run_limited, stem,
 };
@@ -40,51 +47,8 @@ pub struct Options {
     versions: Vec<(String, PathBuf)>,
 }
 
-/// A compiler that others wrote, for the processor itself.
-struct Mature {
-    clang: PathBuf,
-    target: &'static str,
-    options: &'static [&'static str],
-    /// The folder of the linker.
-    bin: PathBuf,
-}
-
-impl Mature {
-    fn of(isa: &str) -> Result<Self> {
-        let installed = PathBuf::from("/usr/bin");
-        match isa {
-            "rv32im" => Ok(Self {
-                clang: installed.join("clang"),
-                target: "riscv32-unknown-elf",
-                options: &["-march=rv32im", "-mabi=ilp32"],
-                bin: installed,
-            }),
-            _ => bail!("{isa}: no mature compiler is known"),
-        }
-    }
-
-    fn description(&self) -> Result<String> {
-        let version = run_limited(&self.clang, ["--version"], 60).map_err(Error::msg)?;
-        let version = String::from_utf8_lossy(&version.stdout);
-        let version = version.lines().next().unwrap_or("unknown version");
-        let options = self.options.join(" ");
-        Ok(format!("{version}, --target={} {options}", self.target))
-    }
-
-    /// Without its library.
-    fn rules(&self, folder: &Path) -> Result<Rules, String> {
-        let tools = Tools::new(self.bin.clone(), self.target.into(), folder.to_owned())?;
-        Ok(Rules {
-            tools: tools.with_clang(&self.clang, self.target, "files")?,
-            options: self.options.iter().map(|&option| option.into()).collect(),
-            library: vec![],
-        })
-    }
-}
-
 /// What all versions have in common.
-struct Common<'m> {
-    model: &'m TargetModel<'m>,
+struct Common {
     list: List,
     /// LLVM's source, which has compiler-rt.
     source: PathBuf,
@@ -128,7 +92,7 @@ impl Options {
         same_llvm(Path::new(ROOT)).map_err(Error::msg)?;
         let isa = &model.machine.name;
         // Before everything that takes long.
-        let mature = Mature::of(isa)?;
+        let mature = Mature::of(model.machine, &model.abi, machine_number).map_err(Error::msg)?;
         let commit = commit()?;
         let clang = match self.clang.is_empty() {
             true => "none".to_owned(),
@@ -137,7 +101,7 @@ impl Options {
         let about = format!(
             "{isa}, our compiler from commit {commit}.\nMature compiler: {}.\nOptions for all \
              versions besides the level: {clang}.\n",
-            mature.description()?
+            mature.description().map_err(Error::msg)?
         );
         let sets = self.versions.iter().map(|(name, folder)| {
             // This measures code, and does not decide whether rules count as proved. So it takes
@@ -162,10 +126,13 @@ impl Options {
         }
         let files = folder.join("files");
         let visible = visible_programs(Path::new(VISIBLE)).map_err(Error::msg)?;
+        let too_long = not_measured(LIST, &fs::read_to_string(VISIBLE)?).map_err(Error::msg)?;
         let host = files.join("host");
-        let (mut list, left_out) = programs_of(model, &visible, &host).map_err(Error::msg)?;
+        let (mut list, mut left_out) = programs_of(model, &visible, &host).map_err(Error::msg)?;
         // Our own test programs are not in the benchmark.
         list.others.clear();
+        left_out.retain(|why| !why.starts_with("C "));
+        left_out.extend(too_long);
 
         // Each worktree has a build of its own.
         let worktree = Path::new(ROOT).canonicalize()?;
@@ -173,8 +140,8 @@ impl Options {
         let build = format!("{isa}.compare-{worktree}");
         let compiler = Compiler::of_run(&folder, &build, machine_number).map_err(Error::msg)?;
         let abi = compiler.abi(model);
+        let ours = compiler.build.join("bin");
         let common = Common {
-            model,
             list,
             source: compiler.source.clone(),
         };
@@ -187,11 +154,20 @@ impl Options {
                 eprintln!("{name}: warning: {warning}");
             }
             let results = folder.join("ours.txt");
-            measured.push(self.measure(name, &common, &abi, side.rules(), &results)?);
+            measured.push(self.measure(
+                name,
+                &common,
+                (model.machine, &abi),
+                side.rules(),
+                &results,
+            )?);
         }
-        let rules = mature.rules(&files.join("mature")).map_err(Error::msg)?;
+        let rules = mature
+            .rules(&ours, &files.join("mature"))
+            .map_err(Error::msg)?;
         let results = folder.join("mature.txt");
-        measured.push(self.measure(MATURE, &common, &model.abi, rules, &results)?);
+        let simulated = (&mature.machine, &mature.abi);
+        measured.push(self.measure(MATURE, &common, simulated, rules, &results)?);
 
         let names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
         let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
@@ -204,7 +180,7 @@ impl Options {
         &self,
         name: &str,
         common: &Common,
-        abi: &Abi,
+        (machine, abi): (&Machine, &Abi),
         mut rules: Rules,
         results: &Path,
     ) -> Result<Measured> {
@@ -225,8 +201,7 @@ impl Options {
             }
         }
         let is_first = !results.exists();
-        let measure = Measure::new(common.model.machine, abi).map_err(Error::msg)?;
-        let measure = measure.with_syntax(&common.model.syntax);
+        let measure = Measure::new(machine, abi).map_err(Error::msg)?;
         let (measure, problem) = measure.with_file(results).map_err(Error::msg)?;
         if let Some(problem) = problem.filter(|_| !is_first) {
             eprintln!("earlier results are not used: {problem}");
@@ -331,7 +306,7 @@ fn report(
     let count = |list: &List| list.groups.iter().map(|g| g.programs.len()).sum::<usize>();
     line(&format!(
         "\n{} programs in {} groups count, each at {}. {} do not run in all versions, and {} \
-         cannot work on this ISA:\n",
+         cannot be measured on this ISA or at all:\n",
         count(&counted),
         counted.groups.len(),
         LEVELS.join(" and "),

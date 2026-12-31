@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# GCC for OpenRISC, called with the arguments that crates/programs gives to Clang.
+#
+# VB_OR1K_GCC  the folder where the package or1k-elf-gcc of Arch Linux is unpacked. It uses the
+#              installed binutils for OpenRISC, through -B.
+set -euo pipefail
+: "${VB_OR1K_GCC:=$HOME/Research/compiler/or1k-gcc}"
+arguments=()
+while (($#)); do
+    case $1 in
+    # Only Clang has these, and they do not change its code.
+    --target=* | -fno-crash-diagnostics) ;;
+    # The option after it is one of GCC too, such as -mcmodel=large.
+    -Xclang) ;;
+    *) arguments+=("$1") ;;
+    esac
+    shift
+done
+# GCC's own limits.h includes one of newlib, which is not there. This leaves that out.
+exec "$VB_OR1K_GCC/usr/bin/or1k-elf-gcc" -B/usr/or1k-elf/bin/ -D_LIBC_LIMITS_H_ "${arguments[@]}"

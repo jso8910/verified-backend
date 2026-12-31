@@ -85,7 +85,7 @@ impl<'a> Tools<'a> {
     pub fn with_installed_clang(&self, clang: InstalledClang<'a>) -> Self {
         let tools = self.with_clang(Path::new("clang"), clang.target, "installed-clang");
         Self {
-            tools: tools.unwrap(),
+            tools: tools.unwrap().with_machine_number(self.abi.elf.machine),
             installed_clang: Some(Arc::new(clang)),
             ..self.clone()
         }
@@ -160,17 +160,6 @@ impl Deref for Tools<'_> {
     fn deref(&self) -> &programs::Tools {
         &self.tools
     }
-}
-
-/// Changes the ISA that an ELF file names.
-pub fn set_machine_number(file: &Path, number: u16) {
-    let mut elf = fs::read(file).unwrap();
-    let number = match elf[5] {
-        1 => number.to_le_bytes(),
-        _ => number.to_be_bytes(),
-    };
-    elf[18..20].copy_from_slice(&number);
-    fs::write(file, elf).unwrap();
 }
 
 /// The instruction that does nothing.
