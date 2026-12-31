@@ -636,6 +636,7 @@ Not built: `post` and `read_board`, which exist only with the message board.
 - **For the runner, all rounds of the orchestrator are one,** because the orchestrator works in all of them. `crates/harness/src/optimization/leading.rs` counts its rounds and the agents in each.
 - **After the orchestrator has ended the run,** or if it works no more, areas without an agent are dropped, and agents that work finish. Then another agent writes the report. It also does this if the budget without the reserve is used up.
 - **No news is lost.** The log says which news have arrived: those of an answer after which the agent made another call. All others come again after a crash, for the next process and for the next orchestrator. An open question comes to each new orchestrator.
+- **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.
 - **No call waits for ever.** `wait_for_news` ends when there is news, when nobody works, and when the run stops, also by Ctrl-C. It also ends when the process of its agent has stopped or another orchestrator takes over.
 - **Submissions are checked, proved and measured** by as many threads as agents can work at once.
 
