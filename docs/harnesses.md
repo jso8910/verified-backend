@@ -1366,6 +1366,8 @@ On 31 December 2026, 12:39 to 12:52, as [the designer ordered](progress.md#the-p
 | Proved and measured, but not accepted | 5: four had almost no effect on the programs that count, and one made them slower |
 | Refused | 5: no proof within 60 seconds (2), more than 5 questions at once (2), a wrong rule (1). Random inputs found the wrong one before anything used it |
 
+**GCC's complete tests pass with the final rules:** all 5,797 programs give the right result in the simulator, at all four levels. This ran afterwards without an LLM, as decided, with main at `3f783ec6`.
+
 **The programs need 69% fewer cycles and 22% fewer bytes at `-O2`** (at `-Os` 68% and 21%). These are geometric means over the groups of the visible half. **This does not show how good the tool is.** Nearly all of it comes from four rules for multiplication and division (65% fewer cycles). The rules at the start had none, so the compiler called library functions. The next best were the rules for comparisons as values and for `select` (6%), and for branches that compare with a constant (5%). Nobody compared the result with LLVM's own backend. The benchmark is also [only partly representative](decisions.md#test-programs), and good for small loops.
 
 **What the log shows:**

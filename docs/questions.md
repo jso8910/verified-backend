@@ -45,4 +45,15 @@ You accepted that the comparison looks at most 4 operations above the replaced o
 - **a:** exactly as decided in Q518, with both cases.
 - **b (recommended):** the assumption goes. The comparison still looks at the prices of at most 4 operations, and only the case with the `select` stays. It needs a few lines less. If a test shows that the first case is still there, you hear it.
 
-The next question is Q527.
+## Q527: With which other rules is the cost of a new `select` rule compared?
+
+A new `select` rule waits only if it costs more for all of its constants (Q514 a). The code on the branch compares it with all other rules. But some rules cannot be used everywhere: for example not while the flags are still needed, or only before the registers are chosen. So a dearer rule can be needed, because the cheaper one is not allowed there. The review shows this with two invented copies on `toyshort`: one takes 2 cycles and changes the flags, the other takes 3 and does not. The second one would wait, although the work list does not call it unneeded. In our eight hand-written files, the rules that are dearer for all constants look like deliberate test rules (the reviewer read the comments of some, not of all). So this should be rare.
+
+**What waits:** the corrections of `combine-harness`, which the first real optimization needs, since 31 December 2026, 13:20. The other corrections go on.
+
+- **a (recommended):** only with rules that can be used wherever the new one can. The warning "this rule is never used" already works this way.
+- **b:** with all other rules, as now. Then such a rule waits, and the text says that the others cannot be used everywhere.
+
+Both only decide which rules wait. A rule is still used only after its proof and its measurement.
+
+The next question is Q528.
