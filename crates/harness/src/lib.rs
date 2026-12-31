@@ -51,6 +51,7 @@ mod texts;
 #[path = "../tests/common/times.rs"]
 mod times;
 pub mod tools;
+mod unnoticed;
 mod worthwhile;
 
 pub use compiler::{Compiler, step_limit};

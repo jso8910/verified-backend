@@ -301,7 +301,35 @@ You have not seen the current result of this submission, so nothing is accepted 
 
 ### accept not noticed
 
-No program of a group notices that these rules are removed. The tool does not check yet whether the rules that are left cost more, so this is not accepted
+No program of a group notices this submission, so only the costs can show that it is right, and they do not. {{reasons}}
+
+### unnoticed removal without costs
+
+{{rule}} cannot be removed or replaced then, because the tool cannot compare the costs without a `combine` or `rewrite` rule yet
+
+### unnoticed removal
+
+Without {{rule}}, the rules that are left cost more for some constants, or cannot write its pattern. {{costs}}
+
+### unnoticed without gain
+
+{{rule}} is new, and the accepted rules already do the same for the same cost or for less. {{costs}}
+
+### unnoticed never applies
+
+{{rule}} is new, and its condition allows no constants, so it never applies
+
+### unnoticed rewrite
+
+{{rule}} is new, and the tool does not compare the costs of `rewrite` rules yet
+
+### unnoticed without an answer
+
+For {{rule}}, the tool does not know whether the other rules cost more or less: {{why}}
+
+### accepted unnoticed
+
+No program of a group notices this change. It is accepted because of its costs
 
 ### accept not better
 

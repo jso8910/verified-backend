@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    accepting::{Case, No, decide, slower},
+    accepting::{Case, No, decide, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
@@ -59,6 +59,7 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
+    unnoticed::{Unnoticed, cost_objections},
     worthwhile::{ComparedSides, Costs, compare, is_rewrite},
 };
 
@@ -2266,12 +2267,13 @@ impl<'m> Optimization<'m> {
                 let why = text(what).to_owned();
                 return accepted(Some(why), Accepted::default());
             };
-            let (call, version, after) = match next.map_err(&mut refuse)? {
+            let (call, version, after, unnoticed) = match next.map_err(&mut refuse)? {
                 Next::Accept {
                     call,
                     version,
                     after,
-                } => (call, version, after),
+                    unnoticed,
+                } => (call, version, after, unnoticed),
                 Next::Refuse(call, why) => {
                     let mut state = self
                         .working(agent)
@@ -2301,6 +2303,10 @@ impl<'m> Optimization<'m> {
             // This can take a moment, so nothing is locked.
             let (list, _) =
                 review(self.model, &after).map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            let objections = unnoticed.map(|change| cost_objections(self.model, &change));
+            let objections = objections
+                .transpose()
+                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
             self.reach(Step::Described);
             let mut state = self
                 .working(agent)
@@ -2316,6 +2322,12 @@ impl<'m> Optimization<'m> {
                 let why = fill("no result", &[("number", &number)]);
                 return Err(refuse((Reason::NotMeasured, why)));
             };
+            let is_unnoticed = is_unnoticed(&compared.programs);
+            if is_unnoticed && objections.is_none() {
+                // It was measured again in the meantime, and nobody has looked at the costs.
+                continue;
+            }
+            let objections = objections.unwrap_or_default();
             let is_unseen = submission.must_see && submission.seen != submission.measured;
             let seen = match &submission.seen {
                 _ if is_unseen => None,
@@ -2330,9 +2342,10 @@ impl<'m> Optimization<'m> {
                 lost_functions: &compared.broken_functions,
                 limited_functions: &compared.limited_functions,
                 seen,
+                is_right_by_costs: objections.is_empty(),
             });
             let decided = match decided {
-                Err(why) => Err(not_accepted(why, &missing, &compared)),
+                Err(why) => Err(not_accepted(why, &missing, &compared, &objections)),
                 Ok(()) if is_unseen => Err((Reason::NotSeen, text("accept not seen").into())),
                 Ok(()) => Ok(()),
             };
@@ -2366,7 +2379,8 @@ impl<'m> Optimization<'m> {
                 not_checked: Some(text("no costs")),
                 ..Accepted::default()
             };
-            return accepted(None, rest);
+            let why = is_unnoticed.then(|| text("accepted unnoticed").into());
+            return accepted(why, rest);
         }
     }
 
@@ -2478,13 +2492,21 @@ impl<'m> Optimization<'m> {
         };
         if own.is_current(call, version) {
             let new = own.proofs[&call].rules.iter();
-            let new = new.map(|rule| rule.marked().clone()).collect();
-            let after = preview(state.rules.marked(), &submission.removed(), new);
+            let new: Vec<_> = new.map(|rule| rule.marked().clone()).collect();
+            let (before, removed) = (state.rules.marked(), submission.removed());
+            let after = preview(before.clone(), &removed, new.clone());
             let after = after.map_err(|why| (Reason::Names, why))?;
+            let unnoticed = is_unnoticed(&compared.programs).then(|| Unnoticed {
+                before,
+                after: after.clone(),
+                removed,
+                new,
+            });
             return Ok(Some(Next::Accept {
                 call,
                 version,
                 after,
+                unnoticed,
             }));
         }
         let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
@@ -3050,6 +3072,8 @@ enum Next<'m> {
         version: u64,
         /// All rules as they would be then.
         after: Vec<Marked<'m>>,
+        /// If no program notices it, so that the costs have to say whether it is right.
+        unnoticed: Option<Unnoticed<'m>>,
     },
     /// It can never be accepted.
     Refuse(u64, (Reason, String)),
@@ -4512,8 +4536,13 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
     }
 }
 
-/// The names in `missing` belong to [`No::Missing`].
-fn not_accepted(why: No, missing: &[String], compared: &ComparedRules) -> (Reason, String) {
+/// The names in `missing` belong to [`No::Missing`], and `objections` to [`No::NotNoticed`].
+fn not_accepted(
+    why: No,
+    missing: &[String],
+    compared: &ComparedRules,
+    objections: &[String],
+) -> (Reason, String) {
     let (reason, what) = match why {
         No::StepLimit => {
             let places = compiler::shown(&measuring::at_the_limit(compared));
@@ -4540,7 +4569,11 @@ fn not_accepted(why: No, missing: &[String], compared: &ComparedRules) -> (Reaso
         No::Slower => (Reason::Slower, "accept slower"),
         No::Larger => (Reason::Larger, "accept larger"),
         No::WorseThanSeen => (Reason::WorseThanSeen, "accept worse"),
-        No::NotNoticed => (Reason::NotNoticed, "accept not noticed"),
+        No::NotNoticed => {
+            let reasons = objections.join(". ");
+            let why = fill("accept not noticed", &[("reasons", &reasons)]);
+            return (Reason::NotNoticed, why);
+        }
         No::NotBetter => (Reason::NotBetter, "accept not better"),
     };
     (reason, text(what).into())

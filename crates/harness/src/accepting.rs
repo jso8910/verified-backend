@@ -27,6 +27,8 @@ pub struct Case<'a> {
     /// If other rules have changed since the agent wanted to accept it: the result that it saw
     /// then.
     pub seen: Option<&'a [ComparedProgram]>,
+    /// If no program notices it: whether the costs allow it.
+    pub is_right_by_costs: bool,
 }
 
 /// Why a submission is not accepted.
@@ -49,8 +51,7 @@ pub enum No {
     Larger,
     /// It is good enough, but not as good as what the agent saw.
     WorseThanSeen,
-    /// No program notices that rules are removed. The costs would have to say
-    /// whether that is right, and nobody compares them for this yet.
+    /// No program notices it, and the costs do not allow it either.
     NotNoticed,
     /// New rules without fewer cycles, and without fewer bytes at the same cycles.
     NotBetter,
@@ -89,11 +90,11 @@ pub fn decide(case: &Case) -> Result<(), No> {
             return Err(No::WorseThanSeen);
         }
     }
-    if !case.programs.iter().any(is_noticed) {
-        return Err(match case.has_new {
-            true => No::NotBetter,
-            false => No::NotNoticed,
-        });
+    if is_unnoticed(case.programs) {
+        return match case.is_right_by_costs {
+            true => Ok(()),
+            false => Err(No::NotNoticed),
+        };
     }
     // Q438: only removing may leave both means the same.
     if case.has_new && means.cycles.compare() == Ordering::Equal {
@@ -126,6 +127,11 @@ fn reaches_limit(programs: &[ComparedProgram]) -> bool {
     results.any(|[_, new]| {
         matches!(new, ProgramResult::Failed { problem, .. } if *problem == ProgramProblem::StepLimit)
     })
+}
+
+/// Then only the costs can say whether a submission is right.
+pub fn is_unnoticed(programs: &[ComparedProgram]) -> bool {
+    !programs.iter().any(is_noticed)
 }
 
 /// Only programs of a group count (Q436). Any difference in cycles or bytes is enough,
@@ -438,6 +444,7 @@ mod tests {
             lost_functions: &[],
             limited_functions: &[],
             seen: None,
+            is_right_by_costs: false,
         }
     }
 
@@ -550,7 +557,7 @@ mod tests {
             (SAME, [100, 101], Err(No::Larger)),
             (SAME, [100, 99], Ok(())),
             ([100, 101], [100, 1], Err(No::Slower)),
-            (SAME, SAME, Err(No::NotBetter)),
+            (SAME, SAME, Err(No::NotNoticed)),
         ] {
             let programs = [program(0, cycles, bytes)];
             assert_eq!(decide(&case(&programs)), expected, "{cycles:?} {bytes:?}");
@@ -558,7 +565,26 @@ mod tests {
     }
 
     #[test]
-    fn removing_needs_a_program_that_notices_it() {
+    fn the_costs_count_only_if_no_program_notices_it() {
+        let programs = [program(0, SAME, SAME), program(1, SAME, SAME)];
+        let turned = [program(0, [100, 99], SAME), program(0, [99, 100], SAME)];
+        let slower = [program(0, [100, 101], SAME)];
+        for has_new in [false, true] {
+            let decide = |programs: &[ComparedProgram]| {
+                super::decide(&Case {
+                    has_new,
+                    is_right_by_costs: true,
+                    ..case(programs)
+                })
+            };
+            assert_eq!(decide(&programs), Ok(()));
+            assert_eq!(decide(&turned).is_ok(), !has_new);
+            assert_eq!(decide(&slower), Err(No::Slower));
+        }
+    }
+
+    #[test]
+    fn a_change_needs_a_program_that_notices_it() {
         let mut programs = [program(0, SAME, SAME), program(1, SAME, SAME)];
         let decide = |programs: &[ComparedProgram]| {
             let has_new = false;

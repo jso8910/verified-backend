@@ -143,14 +143,19 @@ fn a_bad_result_is_refused() {
     test.stand_in
         .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
     let run = test.start();
-    let unused = OR_SAME.replace("or_or", "unused");
+    let same = "select same\n  (or $a $b)\n  OR rd=$dst ra=$b rb=$a";
     let optional = id(&run, "a", "shl_constant");
     for (index, (rules, replaces, reason, why)) in [
         (SUB_ADD, json!([]), Reason::Slower, "cycles at -O2 is above"),
         (OR_SAME, json!([]), Reason::Larger, "bytes at -Os is above"),
         (XOR_XOR, json!([]), Reason::ProgramFailed, "program failed"),
-        (&unused, json!([]), Reason::NotBetter, "need an improvement"),
-        ("", json!([optional]), Reason::NotNoticed, "No program"),
+        (same, json!([]), Reason::NotNoticed, "`same` is new"),
+        (
+            "",
+            json!([optional]),
+            Reason::NotNoticed,
+            "Without `shl_constant`",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -281,7 +286,16 @@ fn a_replacement_needs_an_improvement() {
         .write("with/noticed-0-Os", program(RUNS + 1, OTHERS - 1, 0));
     let run = test.start();
     let old = id(&run, "a", "shl_constant");
-    for (name, is_noticed) in [("unused", false), ("noticed", true)] {
+    for (name, is_noticed, reason, expected) in [
+        // It is cheaper, but nothing else does what the old one did.
+        (
+            "unused",
+            false,
+            Reason::NotNoticed,
+            "Without `shl_constant`",
+        ),
+        ("noticed", true, Reason::NotBetter, "need an improvement"),
+    ] {
         let rule = OR_SAME.replace("or_or", name);
         let number = measured(&run, "a", &rule, json!([old]));
         let programs = &test.compared().pop().unwrap().programs;
@@ -290,10 +304,46 @@ fn a_replacement_needs_an_improvement() {
         let answer = accept(&run, "a", number).unwrap();
         assert_eq!(answer["is_accepted"], false, "{answer}");
         let why = answer["why"].as_str().unwrap();
-        assert!(why.contains("need an improvement"), "{why}");
-        assert_eq!(reasons(&test.folder).0, [Reason::NotBetter]);
+        assert!(why.contains(expected), "{why}");
+        assert_eq!(reasons(&test.folder).0, [reason]);
     }
     assert_eq!(accepted(&test.folder), (vec![], 0));
+}
+
+/// Q286: the costs decide if no program notices a change. They are compared with the rules that
+/// are accepted then, also after a restart.
+#[test]
+fn a_change_that_no_program_notices_needs_its_costs() {
+    let narrow = "select narrow\n  (or (or $a #c) #d)\n  if c >= 0 && c < 16 && d == c\n  \
+                  ORI rd=$dst ra=$a imm=c";
+    let wide = narrow.replace("narrow", "wide").replace("16", "256");
+    let test = Test::new("unnoticed");
+    let run = test.start();
+    let is_accepted = |run: &Optimization, agent, number| {
+        let answer = accept_and_work(run, agent, number).unwrap();
+        let why = answer["why"].as_str().unwrap();
+        let expected = match answer["is_accepted"] == true {
+            true => "It is accepted because of its costs",
+            false => "so only the costs can show",
+        };
+        assert!(why.contains(expected), "{why}");
+        answer["is_accepted"] == true
+    };
+    measured(&run, "a", narrow, json!([]));
+    // The same with another name, before the other one is accepted.
+    measured(&run, "b", &narrow.replace("narrow", "again"), json!([]));
+    assert!(is_accepted(&run, "a", 1));
+    assert!(!is_accepted(&run, "b", 1));
+    assert_eq!(reasons(&test.folder).0, [Reason::NotNoticed]);
+    drop(run);
+
+    let run = test.resume();
+    let old = id(&run, "a", "narrow");
+    measured(&run, "a", "", json!([old]));
+    assert!(!is_accepted(&run, "a", 2));
+    measured(&run, "a", &wide, json!([old]));
+    assert!(is_accepted(&run, "a", 3));
+    assert_eq!(accepted(&test.folder), (vec!["wide".into()], 2));
 }
 
 /// Q391: if the program is killed before the answer or right after it, nobody knows whether the

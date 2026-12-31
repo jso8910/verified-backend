@@ -111,7 +111,7 @@ impl ComparedSides {
         Some(match &self.costs {
             Costs::Worthwhile | Costs::Unknown => return None,
             Costs::Dearer { examples } => {
-                let costs = shown(examples, ["prices with a select", "price of a select"]);
+                let costs = select_sides(examples);
                 fill("dearer select", &[("costs", &costs)])
             }
             Costs::NotCheaper { examples } if examples.is_empty() => fill("never applies", &[]),
@@ -135,6 +135,10 @@ impl ComparedSides {
 
 fn sides(examples: &[Example]) -> String {
     shown(examples, ["both prices", "price"])
+}
+
+fn select_sides(examples: &[Example]) -> String {
+    shown(examples, ["prices with a select", "price of a select"])
 }
 
 /// With the names of the texts for both sides together, and for each of them.
@@ -184,6 +188,9 @@ pub fn is_rewrite(rule: &Rule) -> bool {
     matches!(rule.action, Action::Rewrite(_))
 }
 
+/// What both sides of a rule cost, or why nobody knows it.
+pub type Known = Result<Vec<Sides>, (Undecided, String)>;
+
 /// Compares each of these rules with these selection rules, which include its own ones. The
 /// rules have passed all checks. An error says nothing about them. `rewrite` rules are left out.
 pub fn compare(
@@ -191,7 +198,27 @@ pub fn compare(
     selection: &RuleSet,
     rules: &[&Rule],
 ) -> Result<Vec<ComparedSides>, (Reason, String)> {
-    let compare = |rule: &&Rule| {
+    let rules: Vec<_> = rules.iter().filter(|rule| !is_rewrite(rule)).collect();
+    let rules = rules.iter().map(|rule| (selection, **rule));
+    compare_all(model, rules, |rule, known| {
+        let costs = match known {
+            Ok(sides) => judge(rule, &sides),
+            Err((side, why)) if is_combine(rule) => Costs::Undecided { side, why },
+            Err(_) => Costs::Unknown,
+        };
+        let rule = rule.name.clone();
+        ComparedSides { rule, costs }
+    })
+}
+
+/// The same for rules that each have their own selection rules. `judge` says what the costs of a
+/// rule mean. None of them is a `rewrite` rule.
+pub fn compare_all<'a, T: Send>(
+    model: &TargetModel,
+    rules: impl Iterator<Item = (&'a RuleSet, &'a Rule)> + Send,
+    judge: impl Fn(&Rule, Known) -> T + Sync,
+) -> Result<Vec<T>, (Reason, String)> {
+    let compare = |(selection, rule): (&RuleSet, &Rule)| {
         // One question without an answer spoils everything that a compiler says afterwards.
         // So each rule has its own.
         let compiler = Compiler::new(model, selection).map_err(NoList::Refused)?;
@@ -204,39 +231,53 @@ pub fn compare(
             Some(Side::After) => Undecided::Replacement,
             None => Undecided::Constants,
         };
-        let undecided = |side, why| match rule.action {
-            Action::Combine(_) => Costs::Undecided { side, why },
-            Action::Select(_) | Action::Rewrite(_) => Costs::Unknown,
+        let NotCompared { side, why } = match sides {
+            Ok(sides) => return Ok(judge(rule, Ok(sides))),
+            Err(why) => why,
         };
-        let costs = match sides {
-            Ok(sides) => judge(rule, &sides),
-            Err(NotCompared { side, why }) => {
-                let side = unknown(side);
-                let error = match why {
-                    NoCosts::Undecided(why) => {
-                        let rule = rule.name.clone();
-                        let costs = undecided(side, why);
-                        return Ok(ComparedSides { rule, costs });
-                    }
-                    NoCosts::Failed(error) => error,
-                };
-                let failure = compiler.failure();
-                match failure.map_or(NoList::Failed(error), NoList::from) {
-                    // The time for a question ran out. Another set of rules can have an answer.
-                    late @ NoList::NoAnswer(_) => undecided(side, no_list(model, late).1),
-                    failed => return Err(failed),
-                }
-            }
+        let side = unknown(side);
+        let error = match why {
+            NoCosts::Undecided(why) => return Ok(judge(rule, Err((side, why)))),
+            NoCosts::Failed(error) => error,
         };
-        let rule = rule.name.clone();
-        Ok(ComparedSides { rule, costs })
+        let failure = compiler.failure();
+        match failure.map_or(NoList::Failed(error), NoList::from) {
+            // The time for a question ran out. Another set of rules can have an answer.
+            late @ NoList::NoAnswer(_) => Ok(judge(rule, Err((side, no_list(model, late).1)))),
+            failed => Err(failed),
+        }
     };
-    let compared: Result<_, _> = with_enough_stack(|| {
-        let rules = rules.iter();
-        let compared = rules.filter(|rule| !is_rewrite(rule));
-        compared.map(compare).collect()
-    });
+    let compared: Result<_, _> = with_enough_stack(|| rules.map(compare).collect());
     compared.map_err(|why| no_list(model, why))
+}
+
+/// These costs of a rule, for an answer.
+pub fn shown_costs<'a>(rule: &Rule, costs: impl Iterator<Item = &'a Sides>) -> String {
+    let examples = examples(rule, costs);
+    match is_combine(rule) {
+        true => sides(&examples),
+        false => select_sides(&examples),
+    }
+}
+
+/// Different pairs of costs, with constants for each.
+fn examples<'a>(rule: &Rule, sides: impl Iterator<Item = &'a Sides>) -> Vec<Example> {
+    let mut examples: Vec<Example> = vec![];
+    for side in sides {
+        let new = Example {
+            constants: side.constants(rule),
+            before: side.before.map(Price::from),
+            after: side.after.map(Price::from),
+        };
+        let is_same = |old: &Example| (old.before, old.after) == (new.before, new.after);
+        if !examples.iter().any(is_same) {
+            examples.push(new);
+        }
+    }
+    // Small constants are the usual ones, and need the fewest instructions.
+    examples.sort_by_key(|example| [example.before, example.after].map(|p| p.map(|p| p.cycles)));
+    examples.truncate(MOST_EXAMPLES);
+    examples
 }
 
 fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
@@ -245,28 +286,8 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
     if is_select && (sides.is_empty() || !sides.iter().all(Sides::is_dearer)) {
         return Costs::Worthwhile;
     }
-    let (mut cheaper, mut others, mut unknown) = (vec![], vec![], vec![]);
-    for side in sides {
-        let kind = match side.is_cheaper() {
-            Some(true) => &mut cheaper,
-            Some(false) => &mut others,
-            None => &mut unknown,
-        };
-        let new = Example {
-            constants: side.constants(rule),
-            before: side.before.map(Price::from),
-            after: side.after.map(Price::from),
-        };
-        let is_same = |old: &Example| (old.before, old.after) == (new.before, new.after);
-        if !kind.iter().any(is_same) {
-            kind.push(new);
-        }
-    }
-    // Small constants are the usual ones, and need the fewest instructions.
-    for kind in [&mut cheaper, &mut others, &mut unknown] {
-        kind.sort_by_key(|example| [example.before, example.after].map(|p| p.map(|p| p.cycles)));
-        kind.truncate(MOST_EXAMPLES);
-    }
+    let kind = |kind| examples(rule, sides.iter().filter(|side| side.is_cheaper() == kind));
+    let [mut cheaper, mut others, unknown] = [Some(true), Some(false), None].map(kind);
     if is_select {
         // All cases of it, whether it needs fewer cycles or bytes or not.
         cheaper.append(&mut others);

@@ -632,8 +632,13 @@ The client, its version and the usage of the account are checked first. Once age
 5. There is no mean, because no program belongs to a group (Q437).
 6. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
 7. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again. **If the submission comes from another agent,** by a take-over or from an earlier round, `accept` is refused once and shows the numbers, unless the log shows that the agent has seen the current ones, for example with `work_list` (Q479, Q493, Q494). Numbers that were measured again since then are not the current ones.
-8. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
-9. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. Programs without a group do not count (Q436). If programs change and both means stay the same, the change is accepted (Q438).
+8. No program of a group needs other cycles or bytes, at any level, and the costs do not show that the change is right (Q286). Programs without a group do not count (Q436). `crates/harness/src/unnoticed.rs` compares the costs, one rule at a time, and the answer names each rule that is a reason:
+   - **A new `select` rule** must cost less than the accepted rules for at least some constants (Q536), or do what they cannot. They include the ones that it replaces, so a replacement of the same cost is refused (Q514). It is not compared with other new rules of the submission.
+   - **A new `combine` rule** must be cheaper for all of its constants, as before its proof.
+   - **A removed or replaced `select` rule** must cost no less than the rules that are left, for any constants. Only those that can be used wherever it can count (Q527). So two removed rules cannot cover each other.
+   - **A removed or replaced `combine` or `rewrite` rule** is always a reason (Q535), and so is a new `rewrite` rule: nothing compares these costs yet.
+   - **Without an answer** of the search or the solver, the rule is a reason too.
+9. A program notices it, and it has new rules, but neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too. If it only removes rules and both means stay the same, the change is accepted (Q438).
 
 **The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers. If a mean is so close to 1 that 64 binary digits cannot tell, all digits count. That takes less than a millisecond if programs of only two groups changed, and gets slow only if many groups of very different sizes all changed and still nearly cancel out.
 
@@ -649,7 +654,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 **The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. So it shows nothing about the calls of others.
 
-**The answer** names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
+**The answer** says if no program notices the change, and names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
 
 **What is trusted.** Every rule still needs its proof by this program, so a mistake here can only lead to slower or larger code, or to an entry that no rule covers.
 

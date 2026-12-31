@@ -1700,10 +1700,10 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 **Accepting a change that no visible program notices:**
 
 - **Adding is allowed.** The rule is proved and cheaper by the costs, so it may help other programs. The answer says that no visible program uses it.
-  - **A new selection rule that is cheaper for only some constants is accepted too** (Q536, option a, 31 December 2026, passed on by vb-advisor). The compiler takes it only where it is the cheapest, so nothing gets dearer. Not built.
+  - **A new selection rule that is cheaper for only some constants is accepted too** (Q536, option a, 31 December 2026, passed on by vb-advisor). The compiler takes it only where it is the cheapest, so nothing gets dearer. Built.
 - **Removing or replacing** is allowed only if the rules that are left cover every case at no higher cost, by the same check as for [waiting rules](#costs-before-the-proof). Otherwise an agent could remove a rule that only hidden programs need.
   - **Switching off counts as removing** (Q534, option a, 31 December 2026, passed on by vb-advisor). An accepted `combine` rule is switched off if a new rule makes it useless for some of its constants, and it may still help for others. Then the submission is refused, and the answer names the rule and the constants. The agent can submit it again together with a narrower rule. Not built.
-  - **Removing an accepted `combine` or `rewrite` rule is refused for now** (Q535, option a, 31 December 2026, passed on by vb-advisor), because the tool cannot compare what is left. The answer says so. If a visible program notices, the measurement decides.
+  - **Removing an accepted `combine` or `rewrite` rule is refused for now** (Q535, option a, 31 December 2026, passed on by vb-advisor), because the tool cannot compare what is left. The answer says so. If a visible program notices, the measurement decides. Built.
 
 **Which programs must pass:**
 
