@@ -16,6 +16,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{Mutex, PoisonError},
@@ -721,7 +722,7 @@ impl<'m> Rules<'m> {
             proved.map_err(|why| unproved_again(answers, marked.rule(), text, why))
         };
         let indexed: Vec<_> = texts.iter().enumerate().collect();
-        let proved = try_in_parallel(&indexed, ask, is_wrong);
+        let proved = try_in_parallel(settings.proofs_at_once, &indexed, ask, is_wrong);
         let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
         found.sort_by_key(|(index, ..)| *index);
         // One after the other, because the same rule can be there with two names: then both
@@ -771,7 +772,7 @@ impl<'m> Rules<'m> {
             let proved = prove_again(limit, marked);
             proved.map_err(|why| unproved(&marked.rule.name, &marked.text, why))
         };
-        let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
+        let proved = try_in_parallel(NonZero::<usize>::MAX, &self.rules, ask, is_wrong)?;
         let mut again = self.clone();
         let mut questions = Questions::default();
         for (accepted, (rule, proof)) in again.rules.iter_mut().zip(proved) {
@@ -945,8 +946,16 @@ fn exchange_any<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{cell::RefCell, slice, sync::Mutex, thread};
+pub(crate) mod tests {
+    use std::{
+        cell::RefCell,
+        slice,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
 
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
@@ -960,6 +969,27 @@ mod tests {
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+
+    /// Counts how many threads do something at the same time.
+    #[derive(Default)]
+    pub(crate) struct AtOnce {
+        now: AtomicUsize,
+        highest: AtomicUsize,
+    }
+
+    impl AtOnce {
+        pub(crate) fn during<T>(&self, act: impl FnOnce() -> T) -> T {
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.highest.fetch_max(now, Ordering::SeqCst);
+            let result = act();
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+
+        pub(crate) fn highest(&self) -> usize {
+            self.highest.load(Ordering::SeqCst)
+        }
+    }
 
     fn proved<'m>(model: &'m TargetModel<'m>, text: &str) -> ProvedRule<'m> {
         prove(&marked(model, text), LIMIT).0.ok().expect(text)
@@ -1361,6 +1391,38 @@ mod tests {
         let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
         assert_ne!(stored(&rules), new);
+    }
+
+    /// Q440: also with more processors, no more rules than this are proved at once.
+    #[test]
+    fn proves_few_rules_at_once_when_a_run_continues() {
+        let model = model("toymin");
+        let added = (0..12).map(|index| ADD.replacen("add", &format!("add{index}"), 1));
+        let line = Line {
+            number: 3,
+            milliseconds: 0,
+            event: Event::Changed(Change {
+                steps: BTreeMap::new(),
+                call: 2,
+                removed: vec![],
+                added: added.collect(),
+            }),
+        };
+        for most in [1, 2] {
+            let mut settings = settings(LIMIT);
+            settings.proofs_at_once = NonZero::new(most).unwrap();
+            let count = AtOnce::default();
+            let lines = slice::from_ref(&line);
+            let restored = Rules::restore_with(
+                model,
+                lines,
+                &mut Answers::default(),
+                &settings,
+                |text, _, limit| count.during(|| Marked::new(model, text, limit)),
+            );
+            assert_eq!(restored.ok().unwrap().0.views().count(), 12);
+            assert!(count.highest() <= most, "{} with {most}", count.highest());
+        }
     }
 
     /// Q184: when a run continues, this question gets more time as a proof does.

@@ -2477,6 +2477,7 @@ fn refuses_what_is_over_a_limit() {
     assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.proofs_at_once.get(), 16);
     assert_eq!(known.call_bytes, 131_072);
     assert_eq!(known.shown_characters, 100_000);
 

@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -95,6 +96,10 @@ pub struct Settings {
     pub report_characters: usize,
     /// For each agent.
     pub calls_at_once: usize,
+    /// How many rules are proved at once when a run starts or continues. It is never more than
+    /// one for each processor. Each needs 50 to 70 MB, and without enough memory, a right rule
+    /// can be refused (Q440).
+    pub proofs_at_once: NonZero<usize>,
 }
 
 impl Settings {
@@ -113,6 +118,7 @@ impl Settings {
             run_instructions: 50,
             report_characters: 10_000,
             calls_at_once: 4,
+            proofs_at_once: NonZero::new(16).expect("it is not 0"),
         }
     }
 }

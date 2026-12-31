@@ -450,7 +450,8 @@ fn find_in_time(
                 }
                 Ok(judging)
             };
-            let decided = try_in_parallel(&numbers, decide, |_: &String| true)?;
+            let decided =
+                try_in_parallel(NonZero::<usize>::MAX, &numbers, decide, |_: &String| true)?;
             open = BTreeMap::new();
             for (index, decided) in numbers.into_iter().zip(decided) {
                 if !is_done(index, &decided) {
