@@ -8,10 +8,13 @@
 mod leading;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    fs,
+    io::ErrorKind,
     mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
+    slice,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -31,19 +34,20 @@ use crate::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
     },
     log::{
-        self, Asked, BrokenFunction, ComparedRules, DecidedAbout, Event, Limit, Line, Log,
-        Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
+        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Limit,
+        Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
         ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
-        Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, prove_longer,
-        rules_after, set_of,
+        Logged, Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
+        prove_longer, rules_after, set_of,
     },
     review::{endless, missing, objections, review},
     shared::{
-        COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of,
-        log_of, no_longer_than, not_again, proofs_in, reason_of,
+        COMPILER, Harness, Settings, Shared, State, Step, also, contradictions_in, current,
+        files_of, fitting, folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
+        shown_length, store,
     },
     texts::{answer as text, fill},
     tools::{
@@ -76,6 +80,9 @@ pub struct Options {
     /// How many submissions of one agent can be checked, proved or measured at a time. Those
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
+    /// How many questions of one agent to the orchestrator can be open at a time. 5 in a real
+    /// run (Q425).
+    pub open_questions: usize,
     pub note_characters: usize,
     /// Of the text of `ask_orchestrator`. 10,000 in a real run, as for a report (Q421).
     pub question_characters: usize,
@@ -90,6 +97,8 @@ pub struct Options {
 pub struct Improvement<'m> {
     /// Set as soon as the optimization is open.
     options: Option<Options>,
+    /// The same.
+    place: Option<Place>,
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
     outside: Mutex<leading::Outside>,
@@ -124,6 +133,10 @@ pub struct Work<'m> {
     lead: leading::Lead,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
+    /// The submissions that threads may work on, the next one first. The others of an agent
+    /// wait until it has a place, see [`Work::fill_queue`]. This does not follow from the log,
+    /// so after a restart, they get in again in the order in which they arrived.
+    queue: Vec<u64>,
     /// Whether submissions are measured after their proofs.
     measures: bool,
     /// While LLVM is being built, nobody tries to measure before this. It does not follow from
@@ -154,15 +167,26 @@ struct Agent {
     submissions: u64,
     /// With the line of the log.
     news: Vec<(u64, Item)>,
-    /// It got all news up to this line, but nobody knows yet whether they arrived. This does
+    /// It got all news up to this one, but nobody knows yet whether they arrived. This does
     /// not follow from the log.
-    given: u64,
+    given: NewsOrder,
     /// What answers told it since its last call. This only counts from the next call on: until
     /// then, nobody knows whether they arrived.
     answered: Vec<Telling>,
     /// The line where its last process stopped, or 0. Nobody reads the answers to calls
     /// before it, so these tell the agent nothing.
     stopped: u64,
+}
+
+/// Where something new is in the order of the news: its line, and which question it is. One line
+/// can ask several.
+type NewsOrder = (u64, u64);
+
+fn place((line, item): &(u64, Item)) -> NewsOrder {
+    match item {
+        Item::Question(question) => (*line, *question),
+        _ => (*line, 0),
+    }
 }
 
 impl Agent {
@@ -174,7 +198,7 @@ impl Agent {
             gone: None,
             submissions: 0,
             news: vec![],
-            given: 0,
+            given: (0, 0),
             answered: vec![],
             stopped: 0,
         }
@@ -329,6 +353,7 @@ pub enum Subject {
     /// Whether the idea may replace or remove this accepted rule.
     OldRule {
         rule: String,
+        wants_to: OldRuleChange,
         note: Note,
     },
     /// The agent thinks that its submission was refused by mistake. For a yes, the areas must
@@ -344,6 +369,14 @@ pub enum Subject {
     AreaTooLarge {
         text: String,
     },
+}
+
+/// What the idea wants to do with an accepted rule (Q434).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldRuleChange {
+    Replace,
+    Remove,
 }
 
 impl<'m> Harness<'m> for Improvement<'m> {
@@ -370,6 +403,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
             proofs: BTreeMap::new(),
             lead: leading::Lead::default(),
             busy: BTreeMap::new(),
+            queue: vec![],
             measures: false,
             not_before: None,
             measured_again: BTreeSet::new(),
@@ -442,6 +476,15 @@ impl<'m> Harness<'m> for Improvement<'m> {
         })
     }
 
+    fn tell_others(&self, model: &TargetModel, new: &[Contradiction]) -> Vec<String> {
+        let place = self.place.as_ref();
+        place.map_or(vec![], |place| {
+            place
+                .tell(model, slice::from_ref(&place.name), new)
+                .problems
+        })
+    }
+
     fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
         let options = self.options();
         let (limit, what, most, written) = match call {
@@ -483,7 +526,7 @@ impl News {
 }
 
 /// `RUNS/RUN/NAME`: an optimization is a part of its run.
-fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
+pub fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
     // The files of `compile` are there.
     if name == COMPILER {
         return Err("an optimization cannot be named `compiler`".into());
@@ -491,37 +534,433 @@ fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
     folder_of(&folder_of(runs, run)?, name)
 }
 
-/// The rules of a finished run of the selection harness, proved again. `finished` is the
-/// folder for the files of all runs, because a contradiction must be written there too.
-fn start_from<'m>(
-    model: &'m TargetModel<'m>,
-    selection: &Path,
-    run: &str,
-    finished: &Path,
-    settings: &Settings,
-    options: &Options,
-) -> Result<(Event, Rules<'m>), String> {
-    let isa = &model.machine.name;
-    // Nobody can continue the run in the meantime.
-    let (mut log, lines) = Log::open(selection)?;
-    match lines.first().map(|line| &line.event) {
-        Some(Event::Started { isa: other, .. }) if other != isa => {
-            return Err(format!("the run {run} is for {other}, not {isa}"));
+/// Whose rules an optimization starts with.
+struct Base<'a> {
+    /// The folder of all runs, and a finished run of the selection harness in it.
+    runs: &'a Path,
+    run: &'a str,
+    /// A stopped optimization of this run. Otherwise, the rules are those of the run itself.
+    from: Option<&'a str>,
+    /// The folder for the files of all runs, because a contradiction must be written there
+    /// too.
+    finished: &'a Path,
+}
+
+impl Base<'_> {
+    fn place(&self, name: &str) -> Place {
+        Place {
+            runs: self.runs.into(),
+            finished: self.finished.into(),
+            run: self.run.into(),
+            name: name.into(),
         }
+    }
+}
+
+/// An error if this log of `who` is for another ISA.
+fn check_isa(lines: &[Line], isa: &str, who: &str) -> Result<(), String> {
+    let other = match lines.first().map(|line| &line.event) {
+        Some(Event::Started { isa, .. }) => isa,
+        Some(Event::Optimizes(start)) => &start.isa,
+        _ => return Ok(()),
+    };
+    match other == isa {
+        true => Ok(()),
+        false => Err(format!("{who} is for {other}, not {isa}")),
+    }
+}
+
+/// The log of a finished run, and its lines.
+fn read_run(isa: &str, folder: &Path, run: &str) -> Result<(Log, Vec<Line>), String> {
+    let (log, lines) = Log::open(folder)?;
+    check_isa(&lines, isa, &format!("the run {run}"))?;
+    match lines.first().map(|line| &line.event) {
         Some(Event::Started { .. }) => {}
         _ => return Err(format!("{run} is no run of the selection harness")),
     }
+    not_contradicted(&lines)?;
     let last = |is_it: fn(&Event) -> bool| lines.iter().rposition(|line| is_it(&line.event));
-    if let Some(Event::Contradicted(all)) =
-        last(|event| matches!(event, Event::Contradicted(_))).map(|at| &lines[at].event)
-    {
-        return Err(reason_of(all).unwrap_or_default());
-    }
     let ended = last(|event| matches!(event, Event::Finished));
     if ended.is_none() || ended < last(|event| matches!(event, Event::Changed(_))) {
         return Err(format!("the run {run} is not finished"));
     }
-    let rules = rules_after(model, &lines)?;
+    Ok((log, lines))
+}
+
+/// The log of an optimization that no other program has open, and its lines.
+fn open_stopped(runs: &Path, (run, name): (&str, &str)) -> Result<(Log, Vec<Line>), String> {
+    let folder = folder_in(runs, run, name)?;
+    // Otherwise, opening the log would make the folder.
+    if !folder.exists() {
+        return Err(format!("the run {run} has no optimization {name}"));
+    }
+    Log::open(&folder)
+}
+
+/// The same as [`read_run`] for a stopped optimization of this run.
+fn read_stopped(
+    isa: &str,
+    runs: &Path,
+    (run, name): (&str, &str),
+) -> Result<(Log, Vec<Line>), String> {
+    let (log, lines) = open_stopped(runs, (run, name))?;
+    started(&lines, isa, (run, name))?;
+    not_contradicted(&lines)?;
+    let mut events = lines.iter().map(|line| &line.event);
+    // Whether this is allowed is open (Q453).
+    if events.any(|event| matches!(event, Event::Finished)) {
+        return Err(format!(
+            "the optimization {name} has ended normally, and only a stopped one can be a start"
+        ));
+    }
+    Ok((log, lines))
+}
+
+/// If two answers about a rule contradict each other, nobody may use the rules of this log.
+fn not_contradicted(lines: &[Line]) -> Result<(), String> {
+    reason_of(&contradictions_in(lines)).map_or(Ok(()), Err)
+}
+
+/// The rules after these lines, each with the log and the line that it is from. `from` is the
+/// optimization with this log, if it is not a run.
+fn start_rules(
+    rules: Vec<Logged>,
+    lines: &[Line],
+    from: Option<&str>,
+) -> Result<Vec<StartRule>, String> {
+    let earlier = match lines.first().map(|line| &line.event) {
+        Some(Event::Optimizes(first)) => &first.rules[..],
+        _ => &[],
+    };
+    let first = lines.first().map(|line| line.number);
+    let rules = rules.into_iter().map(|rule| {
+        // The optimization started with it, so it is from another log.
+        if from.is_some() && Some(rule.changed) == first {
+            let mut earlier = earlier.iter();
+            let found = earlier.find(|earlier| earlier.text == rule.text);
+            let found = found.ok_or_else(|| format!("nothing says where {} is from", rule.name));
+            return found.cloned();
+        }
+        Ok(StartRule {
+            text: rule.text,
+            line: rule.call,
+            optimization: from.map(Into::into),
+        })
+    });
+    rules.collect()
+}
+
+/// Whether an optimization still begins with rules of its own run: each one must be in the
+/// change that it names, in the log of the run or of the earlier optimization. It is not, for
+/// example, if somebody made the run again under the same name. Those rules can have been
+/// replaced later, so the end of a log does not count.
+fn check_origins(
+    model: &TargetModel,
+    runs: &Path,
+    run: &str,
+    rules: &[StartRule],
+) -> Result<(), String> {
+    let mut logs: BTreeMap<Option<&str>, Vec<Line>> = BTreeMap::new();
+    for rule in rules {
+        let origin = rule.optimization.as_deref();
+        let lines = match logs.entry(origin) {
+            Entry::Occupied(lines) => lines.into_mut(),
+            Entry::Vacant(place) => {
+                let folder = match origin {
+                    Some(name) => folder_in(runs, run, name)?,
+                    None => folder_of(runs, run)?,
+                };
+                place.insert(lines_in(&folder)?)
+            }
+        };
+        let changes = lines.iter().filter_map(|line| match &line.event {
+            Event::Changed(change) if change.call() == rule.line => Some(change.added()),
+            _ => None,
+        });
+        let is_there = |text: &String| {
+            let split = RuleSet::split(model, text);
+            split.is_ok_and(|rules| rules.iter().any(|(text, _)| *text == rule.text))
+        };
+        if !changes.flatten().any(is_there) {
+            let origin = origin.map_or(format!("the run {run}"), |name| {
+                format!("the optimization {name}")
+            });
+            return Err(format!(
+                "this rule is not in line {} of {origin}, where it should be from. Perhaps the \
+                 log is another one now: {}",
+                rule.line + 1,
+                rule.text
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// An optimization, and where the logs and the files of its run are.
+#[derive(Clone)]
+struct Place {
+    /// The folder of all runs, and the one for the files of all runs.
+    runs: PathBuf,
+    finished: PathBuf,
+    run: String,
+    name: String,
+}
+
+/// What [`Place::tell`] has found and done.
+#[derive(Default)]
+struct Told {
+    /// All contradictions in the logs, and those about rules of the run.
+    found: Vec<Contradiction>,
+    of_run: Vec<Contradiction>,
+    /// Whether there can be others, because something could not be read.
+    is_unsure: bool,
+    /// What was not possible, for whoever started this.
+    problems: Vec<String>,
+}
+
+impl Told {
+    fn unsure(&mut self, error: String) {
+        self.is_unsure = true;
+        self.problems.push(error);
+    }
+}
+
+impl Place {
+    /// Q317: whoever has a rule with a contradiction must know it, and for the run also its
+    /// proofs. All callers use this function. It looks at the logs of the optimizations
+    /// `names`, at `new`, which this optimization has found, and at the log of the run, because
+    /// the program can have been killed between any two of the files. An answer in one of
+    /// `names` that contradicts one in the log of the run counts too. The name of a rule does
+    /// not count. Each file is written whatever happens to the others, and nothing twice.
+    fn tell(&self, model: &TargetModel, names: &[String], new: &[Contradiction]) -> Told {
+        let mut told = Told::default();
+        let folder = folder_of(&self.runs, &self.run);
+        let of_run = folder.and_then(|folder| lines_in(&folder));
+        let mut in_proofs = match &of_run {
+            // Before that, it has no such file.
+            Ok(lines)
+                if lines
+                    .iter()
+                    .any(|line| matches!(line.event, Event::Writing { .. })) =>
+            {
+                contradictions_in(lines)
+            }
+            _ => vec![],
+        };
+        told.of_run.clone_from(&in_proofs);
+        let rules = of_run.and_then(|lines| {
+            let rules = rules_after(model, &lines)?.into_iter();
+            let rules = rules.map(|rule| Ok((without_name(model, &rule.text)?, rule.text)));
+            let rules = rules.collect::<Result<BTreeMap<_, _>, String>>()?;
+            Ok((rules, Answers::of_run(model, &self.run, &lines)?))
+        });
+        let (rules, answers) = match rules {
+            Ok((rules, answers)) => (Some(rules), answers),
+            Err(error) => {
+                told.unsure(error);
+                (None, Answers::default())
+            }
+        };
+
+        let mut origins = BTreeMap::<_, Vec<_>>::new();
+        for name in names {
+            let lines = folder_in(&self.runs, &self.run, name).and_then(|folder| lines_in(&folder));
+            let lines = lines
+                .map_err(|error| told.unsure(error))
+                .unwrap_or_default();
+            let mut all = if *name == self.name {
+                new.to_vec()
+            } else {
+                vec![]
+            };
+            add_new(&mut all, &contradictions_in(&lines));
+            let known = all.len();
+            add_new(
+                &mut all,
+                &answers.contradictions(model, &Answers::read(model, &lines)),
+            );
+            if all.len() > known {
+                let own = origins.entry(name.clone()).or_default();
+                own.extend_from_slice(&all[known..]);
+            }
+            let first = match lines.first().map(|line| &line.event) {
+                Some(Event::Optimizes(first)) => &first.rules[..],
+                _ => &[],
+            };
+            for why in &all {
+                let same = without_name(model, &why.rule);
+                if let Err(error) = &same {
+                    told.unsure(format!("{error}. The rule: {}", why.rule));
+                }
+                let with = |rule: &str| Contradiction {
+                    reason: format!(
+                        "Found in the optimization {name}, whose log is meant if this names no \
+                         other: {}",
+                        why.reason
+                    ),
+                    rule: rule.into(),
+                    // The number of a line in another log.
+                    earlier: None,
+                    ..why.clone()
+                };
+                for rule in first {
+                    if let Some(origin) = &rule.optimization
+                        && same.is_ok()
+                        && without_name(model, &rule.text) == same
+                    {
+                        let all = origins.entry(origin.clone()).or_default();
+                        all.push(with(&rule.text));
+                    }
+                }
+                match (&rules, &same) {
+                    (Some(rules), Ok(same)) => {
+                        told.of_run.extend(rules.get(same).map(|rule| with(rule)));
+                    }
+                    // Its proofs say whether it has the rule.
+                    _ => in_proofs.push(with(&why.rule)),
+                }
+            }
+            told.found.extend(all);
+        }
+        add_new(&mut in_proofs, &told.of_run);
+
+        for (origin, all) in origins {
+            let folder = folder_in(&self.runs, &self.run, &origin);
+            let who = format!("the optimization {origin}");
+            told.problems.extend(append_new(folder, &who, &all));
+        }
+        let folder = folder_of(&self.runs, &self.run);
+        let who = format!("the log of the run {}", self.run);
+        told.problems.extend(append_new(folder, &who, &told.of_run));
+        if !in_proofs.is_empty() {
+            let isa = &model.machine.name;
+            let proofs = proofs_in(&files_of(&self.finished, isa, &self.run), isa);
+            told.problems.extend(store(model, &in_proofs, &proofs));
+        }
+        let what = match told.of_run.is_empty() && !told.is_unsure {
+            true => "This also writes what is missing",
+            false => "That only writes what is missing, and then refuses",
+        };
+        if let Some(last) = told.problems.last_mut() {
+            *last += &format!(
+                ". What to do next: remove the cause, and then start an optimization of {} under \
+                 any name. {what}",
+                self.run
+            );
+        }
+        told
+    }
+
+    /// What new answers of this optimization are also compared with.
+    fn answers_of_run(&self, model: &TargetModel) -> Result<Answers, String> {
+        let lines = lines_in(&folder_of(&self.runs, &self.run)?)?;
+        Answers::of_run(model, &self.run, &lines)
+    }
+
+    /// All optimizations of the run, also those that cannot be read: whoever reads them then
+    /// gets the error.
+    fn all(&self) -> Result<Vec<String>, String> {
+        let folder = folder_of(&self.runs, &self.run)?;
+        let explain = |error| format!("{}: {error}", folder.display());
+        let mut names = vec![];
+        for entry in fs::read_dir(&folder).map_err(explain)? {
+            let entry = entry.map_err(explain)?;
+            // `exists` would be false for a folder that nobody may open.
+            let has_none = match fs::metadata(entry.path().join(log::FILE)) {
+                Ok(_) => false,
+                Err(error) => {
+                    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                }
+            };
+            if !has_none {
+                names.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+}
+
+/// The same for each rule that differs only in its name. The steps of its proof do not count:
+/// a contradiction is about the rule.
+fn without_name(model: &TargetModel, text: &str) -> Result<Vec<String>, String> {
+    let mut rules = RuleSet::parse(model, text)?.rules;
+    rules.iter_mut().for_each(|rule| rule.name = "same".into());
+    let hashes = rules
+        .iter()
+        .map(|rule| proofs::rule_hash(model, rule, None));
+    hashes.collect()
+}
+
+/// Adds those that are not there yet.
+fn add_new(all: &mut Vec<Contradiction>, others: &[Contradiction]) {
+    for other in others {
+        if !all.iter().any(|known| known.is_same(other)) {
+            all.push(other.clone());
+        }
+    }
+}
+
+/// Writes those contradictions into the log in this folder that it does not have. Returns why
+/// this was not possible.
+fn append_new(folder: Result<PathBuf, String>, who: &str, all: &[Contradiction]) -> Option<String> {
+    let new = |lines: &[Line]| {
+        let mut known = contradictions_in(lines);
+        let count = known.len();
+        add_new(&mut known, all);
+        known.split_off(count)
+    };
+    let append = |folder: PathBuf| {
+        // Nobody has to stop if there is nothing new. This also never makes a folder.
+        if new(&lines_in(&folder)?).is_empty() {
+            return Ok(());
+        }
+        let (mut log, lines) = Log::open(&folder)?;
+        match new(&lines) {
+            new if new.is_empty() => Ok(()),
+            new => log.append(Event::Contradicted(new)).map(|_| ()),
+        }
+    };
+    if all.is_empty() {
+        return None;
+    }
+    let error = folder.and_then(append).err()?;
+    let rules: Vec<_> = all.iter().map(|why| &*why.rule).collect();
+    Some(format!(
+        "{who} does not know this yet, so nobody may use its rules: {error}. The rules: {}",
+        rules.join("\n")
+    ))
+}
+
+/// The lines of a log. Nobody has to stop for this.
+pub fn lines_in(folder: &Path) -> Result<Vec<Line>, String> {
+    let file = folder.join(log::FILE);
+    let explain = |error: String| format!("{}: {error}", file.display());
+    let bytes = fs::read(&file).map_err(|error| explain(error.to_string()))?;
+    log::parse(log::complete(&bytes)).map_err(explain)
+}
+
+/// The rules that an optimization starts with, proved again.
+fn start_from<'m>(
+    model: &'m TargetModel<'m>,
+    base: &Base,
+    settings: &Settings,
+    options: &Options,
+    others: &Answers,
+) -> Result<(Event, Rules<'m>), String> {
+    let isa = &model.machine.name;
+    let &Base {
+        runs, run, from, ..
+    } = base;
+    // Also if its rules are not the start: it must be right too. While its log is open, nobody
+    // can continue the run.
+    let mut of_run = read_run(isa, &folder_of(runs, run)?, run)?;
+    let stopped = match from {
+        Some(name) => Some(read_stopped(isa, runs, (run, name))?),
+        None => None,
+    };
+    let (_, lines) = stopped.as_ref().unwrap_or(&of_run);
+    let rules = rules_after(model, lines)?;
     let steps = rules
         .iter()
         .filter_map(|rule| Some((rule.name.clone(), rule.steps_text(model)?)));
@@ -529,27 +968,29 @@ fn start_from<'m>(
     let mut first = Optimizes {
         isa: isa.clone(),
         run: run.into(),
+        from: from.map(Into::into),
         proof_seconds: settings.proof_limit.as_secs_f64(),
         question_seconds: model.question_limit.as_secs_f64(),
         prover: ::search::Versions::current(),
         versions: options.versions.clone(),
         has_areas: options.has_areas,
-        rules: rules
-            .into_iter()
-            .map(|rule| StartRule {
-                text: rule.text,
-                line: rule.call,
-            })
-            .collect(),
+        rules: start_rules(rules, lines, from)?,
         steps,
         programs: options.measuring.as_ref().map(Measuring::names),
         numbers: vec![],
+        left_out: options
+            .measuring
+            .as_ref()
+            .map_or(vec![], |chosen| chosen.left_out.clone()),
         not_checked: match options.measuring {
             Some(_) => vec![],
             None => vec!["whether all programs are right with these rules".into()],
         },
         questions: Questions::default(),
     };
+    if from.is_some() {
+        check_origins(model, runs, run, &first.rules)?;
+    }
     let costs = "costs, because they cannot be compared yet";
     first.not_checked.push(costs.into());
     let line = Line {
@@ -557,12 +998,25 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    let mut answers = Answers::read(model, &lines);
-    let (rules, questions) =
-        Rules::restore(model, &[line], &mut answers, settings).map_err(|why| {
-            let proofs = proofs_in(&files_of(finished, isa, run), isa);
-            not_again(model, &mut log, Some(&proofs), why)
-        })?;
+    let mut answers = Answers::read(model, lines);
+    if from.is_some() {
+        answers.extend(others.clone());
+    }
+    let restored = Rules::restore(model, &[line], &mut answers, settings);
+    let (rules, questions) = restored.map_err(|why| {
+        let (Some((mut log, _)), Some(from)) = (stopped, from) else {
+            let proofs = proofs_in(&files_of(base.finished, isa, run), isa);
+            let (reason, problem) = not_again(model, &mut of_run.0, Some(&proofs), why);
+            return also(reason, problem);
+        };
+        let found = why.contradictions().to_vec();
+        // An optimization has no such file yet.
+        let (reason, problem) = not_again(model, &mut log, None, why);
+        // The next step opens it.
+        drop(of_run);
+        let told = base.place(from).tell(model, &[from.into()], &found);
+        also(reason, problem.into_iter().chain(told.problems))
+    })?;
     let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);
     if !missing.is_empty() {
@@ -613,24 +1067,32 @@ fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
     Ok(())
 }
 
-/// Why an optimization cannot continue from a log with this first line.
-fn may_continue(
-    first: Option<&Event>,
+/// The start of an optimization of this run, from the first line of its log.
+fn started<'e>(
+    lines: &'e [Line],
     isa: &str,
     (run, name): (&str, &str),
-    options: &Options,
-) -> Result<(), String> {
-    let start = match first {
+) -> Result<&'e Optimizes, String> {
+    let start = match lines.first().map(|line| &line.event) {
         Some(Event::Optimizes(start)) => start,
         Some(_) => return Err(format!("{name} is no optimization")),
         None => return Err(format!("the optimization {name} has not started")),
     };
-    if start.isa != isa {
-        return Err(format!("{name} is for {}, not {isa}", start.isa));
-    }
+    check_isa(lines, isa, name)?;
     if start.run != run {
         return Err(format!("{name} belongs to the run {}", start.run));
     }
+    Ok(start)
+}
+
+/// Why an optimization cannot continue from this log.
+fn may_continue<'e>(
+    lines: &'e [Line],
+    isa: &str,
+    (run, name): (&str, &str),
+    options: &Options,
+) -> Result<&'e Optimizes, String> {
+    let start = started(lines, isa, (run, name))?;
     if start.has_areas != options.has_areas {
         return Err(format!(
             "{name} started {} areas, and this cannot change",
@@ -664,7 +1126,7 @@ fn may_continue(
     });
     let changed: Vec<_> = changed.collect();
     match changed.is_empty() {
-        true => Ok(()),
+        true => Ok(start),
         false => Err(format!(
             "{name} cannot continue, because its measurements would not fit together: {}",
             changed.join("; ")
@@ -686,6 +1148,57 @@ fn measure_in<'m>(
 }
 
 impl<'m> Optimization<'m> {
+    /// Q317: tells the run about each contradiction that the logs already have, and completes
+    /// what a stop of the program has left out. An error if this one can then not start, or not
+    /// continue. Otherwise, it gives what could not be written, and the caller must show this. A
+    /// start looks at all optimizations of the run. The functions below do this too, but do not
+    /// show anything, and a caller that checks something else first must call it before that.
+    pub fn tell_run(
+        model: &TargetModel,
+        runs: &Path,
+        (run, name): (&str, &str),
+        finished: &Path,
+        is_continued: bool,
+    ) -> Result<Vec<String>, String> {
+        let place = Place {
+            runs: runs.into(),
+            finished: finished.into(),
+            run: run.into(),
+            name: name.into(),
+        };
+        let (names, folder, who) = if is_continued {
+            (vec![name.into()], folder_in(runs, run, name)?, name.into())
+        } else {
+            log_of(runs, run)?;
+            // Any of them can know what the run has not heard yet (Q483).
+            (
+                place.all()?,
+                folder_of(runs, run)?,
+                format!("the run {run}"),
+            )
+        };
+        // Nobody can read the rules of another ISA. `tell` gives the error for a log that
+        // cannot be read.
+        if let Ok(lines) = lines_in(&folder) {
+            check_isa(&lines, &model.machine.name, &who)?;
+        }
+        let told = place.tell(model, &names, &[]);
+        let why = match is_continued && !told.found.is_empty() {
+            true => reason_of(&told.found),
+            // One about any rule of the run counts, also when this one continues (Q475).
+            false => reason_of(&told.of_run),
+        };
+        let why = match why {
+            Some(why) => why,
+            // Q484. When one continues, the next step says which log cannot be read.
+            None if told.is_unsure && !is_continued => {
+                format!("nobody knows whether the prover contradicts itself about a rule of {run}")
+            }
+            None => return Ok(told.problems),
+        };
+        Err(also(why, told.problems))
+    }
+
     /// Starts one from the finished run `run`. It becomes the folder `name` inside of that of
     /// the run. `finished` is the folder that [`crate::Run::finish`] got.
     ///
@@ -699,15 +1212,53 @@ impl<'m> Optimization<'m> {
         settings: Settings,
         options: Options,
     ) -> Result<Self, String> {
-        let folder = folder_in(runs, run, name)?;
-        // Opening a log makes the folder.
-        log_of(runs, run)?;
-        let selection = folder_of(runs, run)?;
+        let base = Base {
+            runs,
+            run,
+            from: None,
+            finished,
+        };
+        Self::start_with(model, name, &base, settings, options)
+    }
+
+    /// The same, but it starts with the rules that the stopped optimization `from` of the same
+    /// run has accepted. The log says so, because this one does not count in comparisons. This
+    /// saves the work if `from` cannot continue, for example because of a corrected simulator.
+    pub fn start_after(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        (run, from, name): (&str, &str, &str),
+        finished: &Path,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        if from == name {
+            return Err(format!("{name} cannot start from itself"));
+        }
+        let base = Base {
+            runs,
+            run,
+            from: Some(from),
+            finished,
+        };
+        Self::start_with(model, name, &base, settings, options)
+    }
+
+    fn start_with(
+        model: &'m TargetModel<'m>,
+        name: &str,
+        base: &Base,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        let folder = folder_in(base.runs, base.run, name)?;
+        // Opening a log makes the folder, so this must know that there is a run.
+        Self::tell_run(model, base.runs, (base.run, name), base.finished, false)?;
+        let of_run = base.place(name).answers_of_run(model)?;
         let mut measuring = None;
         let mut notes = vec![];
         let begin = || {
-            let (mut first, rules) =
-                start_from(model, &selection, run, finished, &settings, &options)?;
+            let (mut first, rules) = start_from(model, base, &settings, &options, &of_run)?;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
                 let numbers = measurer.start(trials, &rules, &mut notes)?;
@@ -718,7 +1269,10 @@ impl<'m> Optimization<'m> {
             Ok((first, rules))
         };
         let mut opened = Self::open_with(model, folder.clone(), name, settings.clone(), begin)?;
+        // No agent has asked anything yet.
+        opened.locked()?.answers.extend(of_run);
         opened.harness.options = Some(options);
+        opened.harness.place = Some(base.place(name));
         opened.measure_with(measuring);
         opened.note_compiler(None, notes)?;
         Ok(opened)
@@ -736,16 +1290,35 @@ impl<'m> Optimization<'m> {
     ) -> Result<Self, String> {
         let folder = folder_in(runs, run, name)?;
         let isa = &model.machine.name;
-        let (mut opened, unanswered) =
-            Self::open_again_if(model, folder.clone(), name, finished, settings, |lines| {
-                let first = lines.first().map(|line| &line.event);
-                may_continue(first, isa, (run, name), &options)?;
-                readable(model, lines)
-            })?;
+        let base = Base {
+            runs,
+            run,
+            from: None,
+            finished,
+        };
+        let place = base.place(name);
+        Self::tell_run(model, runs, (run, name), finished, true)?;
+        let may_continue = |lines: &[Line]| {
+            let start = may_continue(lines, isa, (run, name), &options)?;
+            check_origins(model, runs, run, &start.rules)?;
+            readable(model, lines)?;
+            place.answers_of_run(model)
+        };
+        let tell = |new: &[Contradiction]| place.tell(model, &[name.into()], new).problems;
+        let (mut opened, unanswered) = Self::open_again_if(
+            model,
+            folder.clone(),
+            name,
+            finished,
+            settings,
+            may_continue,
+            tell,
+        )?;
         let measuring = options.measuring.as_ref();
         let measuring = measuring.map(|chosen| measure_in(model, &folder, chosen));
         opened.measure_with(measuring.transpose()?);
         opened.harness.options = Some(options);
+        opened.harness.place = Some(place);
         opened.answer_rest(unanswered)?;
         // The program can have stopped after an answer that did not arrive.
         let unsure: Vec<_> = {
@@ -1008,10 +1581,16 @@ impl<'m> Optimization<'m> {
     fn hear(&self, agent: &str) -> Result<(), String> {
         let mut state = self.working(agent)?;
         let Agent { news, given, .. } = &state.own.agents[agent];
-        let line = *given;
-        if news.iter().any(|(at, _)| *at <= line) {
-            let agent = agent.into();
-            self.log(&mut state, Happened::Heard { agent, line })?;
+        let (line, question) = *given;
+        let mut places = news.iter().map(place);
+        if places.clone().any(|at| at <= *given) {
+            let has_more = places.any(|at| at.0 == line && at > *given);
+            let happened = Happened::Heard {
+                agent: agent.into(),
+                line,
+                question: has_more.then_some(question),
+            };
+            self.log(&mut state, happened)?;
         }
         Ok(())
     }
@@ -1021,17 +1600,30 @@ impl<'m> Optimization<'m> {
         Ok(self.news_in(&mut *self.working(agent)?, call, agent))
     }
 
+    /// As many of the news as fit into one answer, so the rest comes with the next call.
     fn news_in(&self, state: &mut State<'m, Improvement<'m>>, call: u64, agent: &str) -> Vec<News> {
         let own = &state.own;
         if call < own.agents[agent].stopped {
             return vec![];
         }
-        let new = own.unread(agent);
-        let news = new.filter_map(|(_, item)| own.show(self.model, item));
-        let news: Vec<_> = news.collect();
-        let last = own.unread(agent).map(|(line, _)| *line).max();
+        let mut given = own.agents[agent].given;
+        let (mut news, mut left) = (vec![], self.settings.shown_characters);
+        for new in own.unread(agent) {
+            if let Some(shown) = own.show(self.model, &new.1) {
+                // With a comma or a bracket.
+                let length = shown_length(&shown) + 1;
+                // None is longer alone, see `is_short_question`. But nothing may block the
+                // others.
+                if length >= left && !news.is_empty() {
+                    break;
+                }
+                left = left.saturating_sub(length);
+                news.push(shown);
+            }
+            given = place(new);
+        }
         if let Some(agent) = state.own.agents.get_mut(agent) {
-            agent.given = last.unwrap_or(agent.given);
+            agent.given = given;
         }
         news
     }
@@ -1090,7 +1682,9 @@ impl<'m> Optimization<'m> {
             }
             (false, Call::WriteNotes(arguments)) => self.write_note(number, agent, arguments)?,
             (false, Call::ReadNotes(arguments)) => self.read_notes(agent, arguments)?,
-            (false, Call::AskOrchestrator(arguments)) => self.ask(number, agent, arguments)?,
+            (false, Call::AskOrchestrator(arguments)) => {
+                self.ask(number, agent, arguments, notes)?
+            }
             // A call in JSON never gets here.
             (_, other) => {
                 let tools = Improvement::tools(&self.locked()?.own, agent);
@@ -1155,12 +1749,13 @@ impl<'m> Optimization<'m> {
         call: u64,
     ) -> Answer {
         let submission = &state.own.submissions[&call];
-        let replaces = submission.replaced.iter().map(|old| tools::CurrentRule {
+        let replaced = submission.replaced.iter().zip(&submission.old);
+        let replaces = replaced.map(|(old, rule)| tools::CurrentRule {
             id: RuleId {
                 name: old.name.clone(),
                 number: old.number,
             },
-            text: old.text.clone(),
+            text: without_comments(self.model, rule),
         });
         Answer::WholeSubmission(Box::new(WholeSubmission {
             details: self.details_in(state, reader, call),
@@ -1303,11 +1898,14 @@ impl<'m> Optimization<'m> {
                     Some(owner.into())
                 }
             };
-            Some(ListedRule {
-                cost: self.catalog.costs.of_rule(view.rule),
-                rule: current(view),
-                is_in,
-            })
+            let is_author = agent.is_some_and(|(agent, _)| own.has_written(agent, view.text));
+            let plain = without_comments(self.model, view.rule);
+            let cost = self.catalog.costs.of_rule(view.rule);
+            let mut rule = current(view);
+            if !is_author {
+                rule.text = plain;
+            }
+            Some(ListedRule { cost, rule, is_in })
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
@@ -1367,7 +1965,12 @@ impl<'m> Optimization<'m> {
         if arguments.name.is_none() {
             notes.iter_mut().for_each(|note| note.text = None);
         }
-        Ok(Answer::AllNotes(AllNotes { notes }))
+        let count = notes.len();
+        let notes = fitting(notes.into_iter(), self.settings.shown_characters);
+        Ok(Answer::AllNotes(AllNotes {
+            left_out: count - notes.len(),
+            notes,
+        }))
     }
 
     fn ask(
@@ -1375,6 +1978,7 @@ impl<'m> Optimization<'m> {
         call: u64,
         agent: &str,
         arguments: AskOrchestratorArguments,
+        notes: &mut Notes,
     ) -> Result<Answer, String> {
         let mut state = self.working(agent)?;
         let own = &state.own;
@@ -1410,12 +2014,32 @@ impl<'m> Optimization<'m> {
                 if !decisions.iter().any(is_by_list) {
                     return Err(fill("decided already", &[("number", &number)]));
                 }
+                let denied =
+                    submission.judged(|submission| own.areas.denied(self.model, submission));
+                if !denied.is_empty() {
+                    let rules = quoted(&denied.into_iter().collect::<Vec<_>>());
+                    let values: [(&str, &dyn std::fmt::Display); 2] =
+                        [("number", &number), ("rules", &rules)];
+                    return Err(fill("appeal decided", &values));
+                }
                 if own.areas.has_appeal(&submission.idea) {
                     return Err(text("asked before").into());
                 }
                 Asked::RefusedIdea { submission: call }
             }
         };
+        let (open, most) = (
+            own.open_questions(agent),
+            self.harness.options().open_questions,
+        );
+        if open >= most {
+            notes.limit = Some(Limit::OpenQuestions);
+            let wait = || fill("ask too many", &[("open", &open), ("most", &most)]);
+            return Err(own.nobody_answers().map_or_else(wait, Into::into));
+        }
+        let question = own.asked_by(agent, about, &arguments.text);
+        let checked = self.is_short_question(own, &question);
+        checked.inspect_err(|_| notes.limit = Some(Limit::ShownCharacters))?;
         let happened = Happened::Asked {
             call,
             agent: agent.into(),
@@ -1506,8 +2130,9 @@ impl<'m> Optimization<'m> {
             };
             if view.number != id.number {
                 // Together, they could get very long.
-                let length = view.text.chars().count();
-                let shown = if length <= left { view.text } else { "..." };
+                let text = without_comments(self.model, view.rule);
+                let length = text.chars().count();
+                let shown = if length <= left { &text } else { "..." };
                 left = left.saturating_sub(length);
                 let values: [(&str, &dyn std::fmt::Display); 3] =
                     [("name", name), ("number", &view.number), ("text", &shown)];
@@ -1784,7 +2409,7 @@ impl<'m> Optimization<'m> {
         }
         let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
         // An outdated one only needs its checks.
-        if count >= most && submission.outdated(&state.rules).is_none() {
+        if count >= most && submission.outdated(self.model, &state.rules).is_none() {
             let error = fill("too many", &[("count", &count), ("most", &most)]);
             return Err((Reason::TooMany, error));
         }
@@ -1849,9 +2474,10 @@ impl<'m> Optimization<'m> {
         }
     }
 
-    /// Does the next step for the oldest submission that can go on, and says whether there was
-    /// one. The checks of a submission are one step, its proofs are another one, and measuring
-    /// it is the last one. That step only waits a moment if LLVM must be built first.
+    /// Does the next step for the first submission of the queue that can go on, and says
+    /// whether there was one. The checks of a submission are one step, its proofs are another
+    /// one, and measuring it is the last one. That step only waits a moment if LLVM must be
+    /// built first.
     pub fn work(&self) -> Result<bool, String> {
         let next = {
             let mut state = self.state()?;
@@ -1951,11 +2577,60 @@ impl<'m> Optimization<'m> {
             if checked_for != (state.own.generation, state.rules.version()) {
                 continue;
             }
+            let to = match self.may_wait(&state.own, call, &to) {
+                Ok(()) => to,
+                Err(why) => refusal([why]),
+            };
             self.moved(&mut state, call, to, questions)?;
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
             }
             return Ok(());
+        }
+    }
+
+    /// Whether the orchestrator can get all questions of a submission that is about to wait for
+    /// it (Q425).
+    fn may_wait(&self, own: &Work, call: u64, to: &Progress) -> Result<(), (Reason, String)> {
+        let Progress::Asking { parts } = to else {
+            return Ok(());
+        };
+        let open = own.open_questions(&own.submissions[&call].agent);
+        let (new, most) = (parts.len(), self.harness.options().open_questions);
+        if open + new > most {
+            let values: [(&str, &dyn std::fmt::Display); 3] =
+                [("new", &new), ("open", &open), ("most", &most)];
+            let wait = || fill("too many questions", &values);
+            let why = own.nobody_answers().map_or_else(wait, Into::into);
+            return Err((Reason::TooManyQuestions, why));
+        }
+        for (edit, part) in parts.iter().copied() {
+            let submission = call;
+            let question = Question::Rule {
+                submission,
+                edit,
+                part,
+            };
+            self.is_short_question(own, &question)
+                .map_err(|why| (Reason::Limit, why))?;
+        }
+        Ok(())
+    }
+
+    /// One that is too long alone could never be shown. Its text says how to make it shorter.
+    fn is_short_question(&self, own: &Work, question: &Question) -> Result<(), String> {
+        let most = self.settings.shown_characters;
+        let shown = own.shown_question(self.model, own.asked + 1, question);
+        // With the brackets around the news.
+        let length = shown.map_or(0, |shown| {
+            shown_length(&News::Question(Box::new(shown))) + 2
+        });
+        match length > most {
+            true => Err(fill(
+                "question too long",
+                &[("length", &length), ("most", &most)],
+            )),
+            false => Ok(()),
         }
     }
 
@@ -1979,7 +2654,7 @@ impl<'m> Optimization<'m> {
                 areas: Some(decisions.to_vec()),
             });
         }
-        if let Some(why) = submission.outdated(rules) {
+        if let Some(why) = submission.outdated(self.model, rules) {
             return Ok(refusal([why]));
         }
         let new = &submission.new;
@@ -2303,6 +2978,16 @@ impl<'m> Work<'m> {
         found.map_or(&[], |area| &area.entries)
     }
 
+    /// Whether this agent, or one that it follows, has submitted exactly this accepted rule.
+    fn has_written(&self, agent: &str, text: &str) -> bool {
+        let mut own = self.submissions.values();
+        own.any(|submission| {
+            submission.is_accepted
+                && submission.agent == agent
+                && submission.new.iter().any(|(new, _)| new == text)
+        })
+    }
+
     /// The line of the call of a submission.
     fn submission(&self, agent: &str, number: u64) -> Result<u64, String> {
         let mut all = self.submissions.iter();
@@ -2404,13 +3089,59 @@ impl<'m> Work<'m> {
         self.nobody_answers().filter(|_| is_asking)
     }
 
-    /// The oldest submission that can go on. At most `most` of each agent are proved at the
-    /// same time, and only one of all is measured.
+    /// Whether a thread still has to do something for it, now or later.
+    fn has_work(&self, call: u64) -> bool {
+        self.going_on(call)
+            .is_some_and(|submission| match submission.state {
+                Progress::Checking | Progress::Checked { .. } | Progress::Proving => true,
+                Progress::Proved { .. } => {
+                    self.is_proved_before(call) || submission.end(self.measures).is_none()
+                }
+                Progress::Asking { .. } | Progress::Refused { .. } => false,
+            })
+    }
+
+    /// At most `most` submissions of each agent are in the queue, from the first check to the
+    /// end of the measurement (Q426). An answer of the orchestrator can release many at once,
+    /// and nobody should wait for all of them.
+    fn fill_queue(&mut self, most: usize) {
+        self.leave_queue();
+        let mut queue = mem::take(&mut self.queue);
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for call in &queue {
+            *counts.entry(&self.submissions[call].agent).or_default() += 1;
+        }
+        // What a call of the agent itself checks already comes first.
+        for call in self.busy.keys().chain(self.submissions.keys()) {
+            if queue.contains(call) || !self.has_work(*call) {
+                continue;
+            }
+            let count = counts.entry(&self.submissions[call].agent).or_default();
+            if *count < most {
+                *count += 1;
+                queue.push(*call);
+            }
+        }
+        self.queue = queue;
+    }
+
+    /// Whatever has nothing to do now loses its place, and gets in at the end later. Otherwise,
+    /// a submission that was in the queue during its first check would come back from the
+    /// orchestrator before all that arrived in the meantime.
+    fn leave_queue(&mut self) {
+        let mut queue = mem::take(&mut self.queue);
+        queue.retain(|call| self.has_work(*call));
+        self.queue = queue;
+    }
+
+    /// The first submission of the queue that can go on. Only one of all is measured at a time.
     fn claim(&mut self, version: u64, most: usize) -> Option<(u64, Stage)> {
+        self.fill_queue(most);
         let is_waiting = self.not_before.is_some_and(|time| Instant::now() < time);
         let can_measure = !is_waiting && self.busy.values().all(|stage| *stage != Stage::Measure);
         let now = Some((self.generation, version));
-        let next = |(call, submission): (&u64, &Submission)| {
+        let next = |call: &u64| {
+            let submission = &self.submissions[call];
             let stage = match submission.state {
                 _ if self.going_on(*call).is_none() || self.busy.contains_key(call) => return None,
                 Progress::Checking => Stage::Check,
@@ -2429,13 +3160,9 @@ impl<'m> Work<'m> {
                     return None;
                 }
             };
-            let is_same = |(other, stage): &(&u64, &Stage)| {
-                matches!(stage, Stage::Proof) && self.submissions[*other].agent == submission.agent
-            };
-            let is_full = self.busy.iter().filter(is_same).count() >= most;
-            (stage != Stage::Proof || !is_full).then_some((*call, stage))
+            Some((*call, stage))
         };
-        let (call, stage) = self.submissions.iter().find_map(next)?;
+        let (call, stage) = self.queue.iter().find_map(next)?;
         self.busy.insert(call, stage);
         Some((call, stage))
     }
@@ -2459,7 +3186,7 @@ impl<'m> Work<'m> {
         let answered = agent.map_or(&[][..], |agent| &agent.answered);
         let news = agent
             .into_iter()
-            .flat_map(|agent| agent.news.iter().filter(|(line, _)| *line > agent.given));
+            .flat_map(|agent| agent.news.iter().filter(|new| place(new) > agent.given));
         let news = news.take_while(|(_, item)| match item {
             Item::Ended(call) => !self.is_proved_before(*call),
             _ => true,
@@ -2533,9 +3260,41 @@ impl<'m> Work<'m> {
         }))
     }
 
+    /// How many questions of this agent the orchestrator has not answered.
+    fn open_questions(&self, agent: &str) -> usize {
+        let questions = self.questions.values().map(|(_, question)| question);
+        let of_agent = questions.filter(|question| {
+            agent
+                == match question {
+                    Question::Rule { submission, .. } => &self.submissions[submission].agent,
+                    Question::Asked { agent, .. } => agent,
+                }
+        });
+        of_agent.count()
+    }
+
+    fn asked_by(&self, agent: &str, about: Asked, text: &str) -> Question {
+        Question::Asked {
+            agent: agent.into(),
+            about,
+            text: text.into(),
+            entries: self.entries_of(self.area_of(agent)).to_vec(),
+        }
+    }
+
     /// `None` if it is not open.
     fn question(&self, model: &TargetModel, number: u64) -> Option<OpenQuestion> {
-        let (agent, subject) = match &self.questions.get(&number)?.1 {
+        self.shown_question(model, number, &self.questions.get(&number)?.1)
+    }
+
+    /// The same for one that nobody has asked yet.
+    fn shown_question(
+        &self,
+        model: &TargetModel,
+        number: u64,
+        question: &Question,
+    ) -> Option<OpenQuestion> {
+        let (agent, subject) = match question {
             Question::Rule {
                 submission,
                 edit,
@@ -2546,7 +3305,16 @@ impl<'m> Work<'m> {
                 let note = submission.note.clone();
                 let subject = match part {
                     Part::New => Subject::NewRule { rule, note },
-                    Part::Old => Subject::OldRule { rule, note },
+                    Part::Old => Subject::OldRule {
+                        rule,
+                        wants_to: match submission
+                            .judged(|submission| submission.edits[*edit].removes(*part))
+                        {
+                            true => OldRuleChange::Remove,
+                            false => OldRuleChange::Replace,
+                        },
+                        note,
+                    },
                 };
                 (&submission.agent, subject)
             }
@@ -2558,10 +3326,10 @@ impl<'m> Work<'m> {
                     Asked::AreaTooLarge => Subject::AreaTooLarge { text },
                     Asked::RefusedIdea { submission } => {
                         let submission = &self.submissions[submission];
-                        let old = submission.replaced.iter();
+                        let old = submission.old.iter();
                         Subject::RefusedIdea {
                             rules: submission.text.clone(),
-                            replaces: old.map(|old| old.text.clone()).collect(),
+                            replaces: old.map(|old| without_comments(model, old)).collect(),
                             outside: submission.outside(match &submission.state {
                                 Progress::Refused { areas, .. } => areas.as_deref()?,
                                 _ => return None,
@@ -2780,7 +3548,7 @@ impl<'m> Work<'m> {
             Happened::TookOver { old, new } => self.take_over(model, line, old, new),
             Happened::ProcessStopped { agent } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
-                    agent.given = 0;
+                    agent.given = (0, 0);
                     agent.answered.clear();
                     agent.stopped = line;
                 }
@@ -2883,6 +3651,8 @@ impl<'m> Work<'m> {
                     submission.add_facts(model, &questions.proofs);
                 }
                 self.moved(model, line, *call, to);
+                // Now, because an answer can come before a thread looks for work again.
+                self.leave_queue();
             }
             Happened::Measured { submission, result } => {
                 let Some(measured) = self.submissions.get_mut(submission) else {
@@ -2895,6 +3665,7 @@ impl<'m> Work<'m> {
                 if !self.calls.contains_key(submission) {
                     self.tell(&agent, line, Item::Ended(*submission));
                 }
+                self.leave_queue();
             }
             Happened::Renewed {
                 submission,
@@ -2925,12 +3696,7 @@ impl<'m> Work<'m> {
                 if let Asked::RefusedIdea { submission } = about {
                     self.areas.appeal(&self.submissions[submission].idea);
                 }
-                let question = Question::Asked {
-                    agent: agent.clone(),
-                    about: *about,
-                    text: text.clone(),
-                    entries: self.entries_of(self.area_of(agent)).to_vec(),
-                };
+                let question = self.asked_by(agent, *about, text);
                 self.open_question(line, question);
             }
             Happened::Decided {
@@ -2938,9 +3704,14 @@ impl<'m> Work<'m> {
                 is_allowed,
                 ..
             } => self.decided(model, line, *question, *is_allowed),
-            Happened::Heard { agent, line } => {
+            Happened::Heard {
+                agent,
+                line,
+                question,
+            } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
-                    agent.news.retain(|(at, _)| at > line);
+                    let heard = (*line, question.unwrap_or(u64::MAX));
+                    agent.news.retain(|new| place(new) > heard);
                 }
             }
         }
@@ -3134,10 +3905,13 @@ impl<'m> Work<'m> {
                 part,
             } => {
                 let submission = &self.submissions[&call];
-                let rule = submission.rule(edit, part);
+                let rule = submission.judged(|submission| {
+                    let edit = submission.edits[edit];
+                    let idea = (submission.idea, submission.note);
+                    self.areas.decide(model, idea, (edit, part), is_allowed);
+                    edit.rule(part).cloned()
+                });
                 let rule = rule.expect("the question is about it");
-                self.areas
-                    .decide(model, &submission.idea, part, &rule, is_allowed);
                 let item = Item::Decided {
                     submission: call,
                     rule: rule.name,
@@ -3244,12 +4018,13 @@ impl Submission {
     }
 
     /// Why it cannot replace or remove one of its rules any more.
-    fn outdated(&self, rules: &Rules) -> Option<(Reason, String)> {
+    fn outdated(&self, model: &TargetModel, rules: &Rules) -> Option<(Reason, String)> {
         self.replaced.iter().find_map(|old| {
             let name = &old.name;
             match rules.views().find(|view| view.rule.name == *name) {
                 None => Some((Reason::NoSuchRule, fill("no rule", &[("name", name)]))),
-                Some(View { number, text, .. }) if number != old.number => {
+                Some(View { number, rule, .. }) if number != old.number => {
+                    let text = without_comments(model, rule);
                     let values: [(&str, &dyn std::fmt::Display); 3] =
                         [("name", name), ("number", &number), ("text", &text)];
                     Some((Reason::Outdated, fill("outdated", &values)))
@@ -3278,6 +4053,7 @@ impl Submission {
             agent: &self.agent,
             area: &self.area,
             idea: &self.idea,
+            note: &self.note.text,
             edits: &edits,
         })
     }
@@ -3316,6 +4092,12 @@ impl From<Owner> for PatternIsIn {
             Owner::Nobody => Self::NoArea,
         }
     }
+}
+
+/// An accepted rule as everybody except its author sees it. A comment would be a way to tell
+/// all agents something (Q433).
+fn without_comments(model: &TargetModel, rule: &Rule) -> String {
+    rule.text(model).trim_end().into()
 }
 
 fn quoted(names: &[String]) -> String {
@@ -3380,29 +4162,32 @@ mod tests {
 
     /// For an area that has `add`, without a selection run: most of these tests need no rules.
     fn start(name: &str) -> (Optimization<'static>, PathBuf) {
-        start_with(name, vec![])
+        let folder = folder(name);
+        (start_in(&folder, name, vec![]), folder)
     }
 
-    fn start_with(name: &str, rules: Vec<StartRule>) -> (Optimization<'static>, PathBuf) {
-        start_on(model("toymin"), name, rules, Settings::new(LIMIT))
+    fn start_in(folder: &Path, name: &str, rules: Vec<StartRule>) -> Optimization<'static> {
+        start_on(model("toymin"), folder, name, rules, Settings::new(LIMIT))
     }
 
     fn start_on(
         model: &'static TargetModel<'static>,
+        folder: &Path,
         name: &str,
         rules: Vec<StartRule>,
         settings: Settings,
-    ) -> (Optimization<'static>, PathBuf) {
-        let folder = folder(name);
+    ) -> Optimization<'static> {
         let options = Options {
             versions: BTreeMap::new(),
             has_areas: true,
             unfinished: 2,
+            open_questions: 5,
             note_characters: 100,
             question_characters: 100,
             measuring: None,
         };
         let first = Event::Optimizes(Box::new(Optimizes {
+            from: None,
             isa: model.machine.name.clone(),
             run: "run".into(),
             proof_seconds: 0.0,
@@ -3413,6 +4198,7 @@ mod tests {
             rules,
             steps: BTreeMap::new(),
             programs: None,
+            left_out: vec![],
             numbers: vec![],
             not_checked: vec![],
             questions: Questions::default(),
@@ -3425,7 +4211,7 @@ mod tests {
         let rules = Rules::restore(model, &[line], &mut Answers::default(), &settings);
         let (rules, _) = rules.unwrap_or_else(|why| panic!("{why:?}"));
         let begin = || Ok((first, rules));
-        let run = Optimization::open_with(model, folder.clone(), name, settings, begin);
+        let run = Optimization::open_with(model, folder.into(), name, settings, begin);
         let mut run = run.unwrap();
         run.harness.options = Some(options);
         run.change_areas(vec![area(&["(add _ _)"])]).unwrap();
@@ -3433,7 +4219,7 @@ mod tests {
         run.begin("a", Some("own")).unwrap();
         let note = json!({ "name": "idea", "text": "text" });
         run.call_json("a", "write_notes", &note).unwrap();
-        (run, folder)
+        run
     }
 
     fn area(entries: &[&str]) -> Area {
@@ -3444,9 +4230,10 @@ mod tests {
         }
     }
 
+    const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+
     fn submit(run: &Optimization) -> SubmissionState {
-        let rule = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
-        let arguments = json!({ "rules": rule, "note": "idea" });
+        let arguments = json!({ "rules": ADD, "note": "idea" });
         run.call_json("a", "submit_change", &arguments).unwrap();
         state(run)
     }
@@ -3506,7 +4293,8 @@ mod tests {
         let machine = Box::leak(Box::new(isa_arm::machine()));
         let abi = Box::leak(Box::new(isa_arm::abi::aapcs32()));
         let model = Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
-        let (run, folder) = start_on(model, "optimization-sp-steps", vec![], settings);
+        let folder = folder("optimization-sp-steps");
+        let run = start_on(model, &folder, "optimization-sp-steps", vec![], settings);
         run.change_areas(vec![area(&["(eq _ _)"])]).unwrap();
         let rule = "select same\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
                     MOV_I rd=$zero imm=0\n  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq";
@@ -3555,15 +4343,48 @@ mod tests {
         run.decide(question, true, "").unwrap();
         assert!(run.work().unwrap());
         let (send, found) = std::sync::mpsc::channel();
-        // During the proof of the first one, the second one is only checked.
+        // During the proof of the first one, the second one waits, also for its checks.
         at(&run, Step::Proved, move |run| {
-            send.send([run.work(), run.work()]).unwrap();
+            send.send(run.work()).unwrap();
         });
         assert!(run.work().unwrap());
-        assert_eq!(found.recv().unwrap(), [Ok(true), Ok(false)]);
+        assert_eq!(found.recv().unwrap(), Ok(false));
+        assert_eq!(state(&run), SubmissionState::BeingChecked);
+        assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::WaitsForProof);
         assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// Q426: a thread looks for work during the check of each submission, before it waits for
+    /// the orchestrator. That gives none of them a place before a later one of another agent.
+    #[test]
+    fn released_submissions_have_no_old_place_in_the_queue() {
+        let (run, _) = start("optimization-released");
+        run.begin("b", Some("own")).unwrap();
+        let note = json!({ "name": "idea", "text": "text" });
+        run.call_json("b", "write_notes", &note).unwrap();
+        for number in 1..=5 {
+            let rule = format!("select r{number}\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b");
+            at(&run, Step::Checked, |run| assert!(!run.work().unwrap()));
+            let arguments = json!({ "rules": rule, "note": "idea" });
+            run.call_json("a", "submit_change", &arguments).unwrap();
+        }
+        let rule = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let arguments = json!({ "rules": rule, "note": "idea" });
+        run.call_json("b", "submit_change", &arguments).unwrap();
+        let question = run.questions().unwrap()[0].question;
+        run.decide(question, true, "").unwrap();
+        let is_proved = |agent: &str, number: u64| {
+            let shown = json!({ "submission": number });
+            let shown = run.call_json(agent, "work_list", &shown).unwrap();
+            json!(shown)["state"] == "proved"
+        };
+        while !is_proved("b", 1) {
+            assert!(run.work().unwrap());
+        }
+        let before = (1..=5).filter(|number| is_proved("a", *number)).count();
+        assert!(before <= 2, "{before} were proved first");
     }
 
     #[test]
@@ -3647,6 +4468,149 @@ mod tests {
         assert!(last.contains("\"proofs\":[{"), "{last}");
     }
 
+    /// RUN has `add`. The optimization starts with this rule, from the optimization `origin` or
+    /// from RUN. Also gives the folder of RUN.
+    fn start_of(name: &str, text: &str, origin: Option<&str>) -> (Optimization<'static>, PathBuf) {
+        let runs = folder(name);
+        let of_run = runs.join("run");
+        let changed = |text: &str| -> Event {
+            let changed = json!({ "changed": { "call": 0, "removed": [], "added": [text] } });
+            serde_json::from_value(changed).unwrap()
+        };
+        let mut log = Log::open(&of_run).unwrap().0;
+        log.append(changed(ADD)).unwrap();
+        if let Some(origin) = origin {
+            let mut log = Log::open(&of_run.join(origin)).unwrap().0;
+            log.append(changed(text)).unwrap();
+        }
+        let rule = StartRule {
+            text: text.into(),
+            line: 0,
+            optimization: origin.map(Into::into),
+        };
+        let mut run = start_in(&of_run.join("opt"), "opt", vec![rule]);
+        run.harness.place = Some(Place {
+            finished: runs.join("rules"),
+            runs,
+            run: "run".into(),
+            name: "opt".into(),
+        });
+        (run, of_run)
+    }
+
+    /// The rules with a contradiction in the log of this folder.
+    fn contradicted(folder: &Path) -> Vec<String> {
+        let all = contradictions_in(&lines_in(folder).unwrap()).into_iter();
+        all.map(|why| why.rule).collect()
+    }
+
+    const OWN: &str = "select own\n  (add $a $a)\n  ADD rd=$dst ra=$a rb=$a";
+
+    /// Q317: the run has the same rule, under another name.
+    #[test]
+    fn the_run_hears_of_a_contradiction() {
+        let text = ADD.replace("select add", "select other");
+        let (run, of_run) = start_of("optimization-contradiction-of-run", &text, None);
+        submit(&run);
+        let about = rules::test::About::Rule;
+        *run.contradicts.lock().unwrap() = Some((about, "add".into()));
+        let error = run.work().unwrap_err();
+        // This run has no such file. Only whoever started the command hears of that, and what to
+        // do next.
+        assert!(error.contains("Do not try again"), "{error}");
+        assert!(!error.contains("Also"), "{error}");
+        assert_eq!(run.news("a", Duration::ZERO).unwrap_err(), error);
+        let whole = run.contradiction().unwrap();
+        let missing = "the file with the proofs of this run does not say this";
+        assert!(whole.starts_with(&error), "{whole}");
+        assert!(
+            whole.contains(missing) && whole.contains("What to do next"),
+            "{whole}"
+        );
+        let all = contradictions_in(&lines_in(&of_run).unwrap());
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].rule, ADD);
+        assert!(all[0].reason.contains("optimization opt"), "{all:?}");
+    }
+
+    /// Two threads find one at the same time. Everybody hears the first one, and the second is
+    /// not lost, whichever of the two is about a rule of RUN.
+    #[test]
+    fn two_contradictions_at_once_are_both_written() {
+        for (name, both) in [("first", [ADD, OWN]), ("second", [OWN, ADD])] {
+            let name = format!("optimization-two-contradictions-{name}");
+            let (run, of_run) = start_of(&name, ADD, None);
+            let stop = |text: &str, about| run.stop(vec![contradiction(about, "x", text, text)]);
+            let first = stop(both[0], About::Rule);
+            // The same one again changes nothing.
+            for text in [both[1], both[1], both[0]] {
+                assert_eq!(stop(text, About::Rule), first);
+            }
+            assert_eq!(run.rules().unwrap_err(), first);
+            assert_eq!(contradicted(&of_run.join("opt")), both);
+            assert_eq!(contradicted(&of_run), [ADD]);
+            // Another question about the same rule.
+            assert_eq!(stop(ADD, About::StackPointer), first);
+            assert_eq!(contradicted(&of_run.join("opt")), [both[0], both[1], ADD]);
+            assert_eq!(contradicted(&of_run), [ADD, ADD]);
+        }
+    }
+
+    /// An earlier optimization has given RUN's rule another name.
+    #[test]
+    fn the_run_hears_of_a_rule_that_was_renamed_since() {
+        let plus = ADD.replace("select add", "select plus");
+        let (run, of_run) = start_of("optimization-renamed", &plus, Some("first"));
+        run.stop(vec![contradiction(About::Rule, "plus", &plus, "both")]);
+        assert_eq!(contradicted(&of_run.join("first")), [plus]);
+        assert_eq!(contradicted(&of_run), [ADD]);
+    }
+
+    /// The disk is full, for example. Then nobody may continue without a look at it.
+    #[test]
+    fn the_run_hears_of_a_contradiction_if_the_own_log_fails() {
+        for is_poisoned in [false, true] {
+            let name = format!("optimization-own-log-fails-{is_poisoned}");
+            let (run, of_run) = start_of(&name, ADD, None);
+            run.state().unwrap().log = Log::broken(&of_run.join("elsewhere"));
+            if is_poisoned {
+                let crash = || {
+                    let _state = run.state();
+                    panic!("a crash");
+                };
+                assert!(catch_unwind(AssertUnwindSafe(crash)).is_err());
+            }
+            let error = run.stop(vec![contradiction(About::Rule, "add", ADD, "both")]);
+            assert_eq!(contradicted(&of_run), [ADD], "{error}");
+            let whole = run.contradiction().unwrap();
+            assert_eq!(whole.contains("the log does not say this"), !is_poisoned);
+            assert!(whole.contains("the file with the proofs"), "{whole}");
+        }
+    }
+
+    /// Then no log has it, so only the error can say it. It names all of them.
+    #[test]
+    fn a_contradiction_about_an_own_rule_is_in_the_error_if_the_own_log_fails() {
+        let (run, of_run) = start_of("optimization-own-rule-log-fails", ADD, None);
+        assert_eq!(run.contradiction(), None);
+        run.state().unwrap().log = Log::broken(&of_run.join("elsewhere"));
+        let stop = |rule| run.stop(vec![contradiction(About::Rule, rule, OWN, rule)]);
+        let first = stop("own");
+        assert!(contradicted(&of_run).is_empty() && contradicted(&of_run.join("opt")).is_empty());
+        let whole = run.contradiction().unwrap();
+        assert!(whole.starts_with(&first), "{whole}");
+        assert!(whole.contains("the log does not say this"), "{whole}");
+        assert_eq!(
+            run.stop(vec![contradiction(About::StackPointer, "other", ADD, "2")]),
+            first
+        );
+        let whole = run.contradiction().unwrap();
+        assert!(
+            whole.contains("`own`") && whole.contains("`other`"),
+            "{whole}"
+        );
+    }
+
     /// The proof of a submission that an earlier program had proved can fail.
     #[test]
     fn a_proof_that_fails_later_is_news_once() {
@@ -3696,8 +4660,13 @@ mod tests {
     fn start_complete(name: &str) -> (Optimization<'static>, PathBuf) {
         let text = fs::read_to_string(rule_file("toymin")).unwrap();
         let rules = RuleSet::split(model("toymin"), &text).unwrap().into_iter();
-        let rules = rules.map(|(text, _)| StartRule { text, line: 0 });
-        let (run, folder) = start_with(name, rules.collect());
+        let rules = rules.map(|(text, _)| StartRule {
+            text,
+            line: 0,
+            optimization: None,
+        });
+        let folder = folder(name);
+        let run = start_in(&folder, name, rules.collect());
         run.change_areas(vec![area(&["(rotl _ _)"])]).unwrap();
         let rotate = "rewrite rotl\n  (rotl $a $b)\n  \
                       (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";

@@ -194,10 +194,7 @@ impl<'a> Text<'a> {
         }
         let commit = self.settings().and_then(|options| options.get("commit"));
         let commit = match commit.map(Option::<Commit>::deserialize) {
-            Some(Ok(Some(Commit { hash, is_changed }))) => {
-                let files = if is_changed { "with" } else { "without" };
-                format!("{}, {files} changed files", self.quote(first, &hash))
-            }
+            Some(Ok(Some(commit))) => self.quote(first, &commit.to_string()),
             Some(Ok(None)) => "not known, because the tool was not built in a git checkout".into(),
             _ => NOT_IN_LOG.into(),
         };

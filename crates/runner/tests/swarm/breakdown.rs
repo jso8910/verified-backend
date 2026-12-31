@@ -78,7 +78,7 @@ fn a_breakdown_has_what_the_agents_did() {
             "The search only tries sequences of one and two instructions",
             &format!("- Z3: {}", versions.z3),
             &format!("- Tool: {}", versions.tool),
-            "- Model: a-model",
+            "- Model: claude-haiku-5-5",
             "- Budget: 1000000000 weighted tokens",
             &format!("- Used: {:.0} weighted tokens", outcome.spent),
             &outcome.second.to_string(),

@@ -296,6 +296,10 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
     - `vb breakdown` still prints everything for such a run, because the numbers help to find the mistake. At the top, it says that the result of this run does not count, and it ends with an error code (Q368, 31 December 2026, passed on by vb-advisor). Built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Built.
   - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Built.
+  - **`vb run optimization` completes what a stop of the program has left out** (31 December 2026, Q483, Q484 and Q475, passed on by the coordinator). Built.
+    - Each start from a run looks at the logs of all optimizations of this run. It refuses if one of them has a contradiction about a rule of the run (Q483).
+    - It also refuses if one of these logs is damaged. What a killed program leaves, such as an empty log or an incomplete last line, is no damage (Q484).
+    - `--continue` looks at its own log and at that of the run, and refuses if one of them has a contradiction (Q475).
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 - **Steps in the file** (Q442 to Q444 and Q466, 31 December 2026, passed on by vb-advisor). Q443, Q444 and Q466 are built. An old proof never counts for a changed rule.
   - **A person cannot give steps to `vb prove` for now** (Q442, 31 December 2026). Steps get into the file through a run, and `vb prove` repeats them.
@@ -742,13 +746,14 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 - **If the finished compiler reaches the limit of steps before it has any way for the outermost operation** (Q410.3, 31 December 2026), it follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile. Drafted.
 - **Few free registers after register allocation** (Q410.4, 31 December 2026): if the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does. Drafted.
 - **Each operation in a new constant counts as a step** (Q413, 31 December 2026), when the tool looks at all constants at once. So constants that keep growing leave the entry undecided with a clear message. The limit of steps stays the same. Not built.
-  - **One calculated constant also has a largest size** (Q503, option b, 31 December 2026, passed on by vb-advisor). A larger one leaves the entry undecided, with a clear message. Otherwise a few rewrites inside each other can need more than 4 GB. The designer gets the number with a measurement before the merge. Not built.
+  - **One calculated constant also has a largest size** (Q503, option b, 31 December 2026, passed on by vb-advisor). A larger one leaves the entry undecided, with a clear message. Otherwise a few rewrites inside each other can need more than 4 GB. At most 1,000 operations. The designer saw this number, with its measurement, on 31 December 2026. Not built.
 - **The search counts the depth of nested operations, and stops there like at the limit of steps** (Q418, 31 December 2026). In the tool, it runs in a thread with a fixed stack, so that the limit always fits. Not built.
   - **The limit is 200 in both** (Q502, option a, 31 December 2026, passed on by vb-advisor), and the thread of the tool has 16 MB of stack. Our rules reach at most 41 levels, and the compiler needs about 0.8 MB of stack for 200. Drafted.
 - **If a cost does not fit into 32 bits, only this entry is undecided** (Q419, 31 December 2026), and not the whole work list. Drafted.
   - **In the finished compiler, such a way does not count** (Q504, option a, 31 December 2026, passed on by vb-advisor). It is an error only if there is no other way. Not built.
 - **After register allocation, a branch for a `select` that no rule covers is no way** (Q505, option a, 31 December 2026, passed on by vb-advisor), in the tool and in the compiler, because the compiler cannot make one so late. If there is another way, it takes that. Not built.
 - **The limit of 40 rewrites for one operation goes** (Q423.1, 31 December 2026), because the limit of 1,000,000 steps covers it. The limit of 20 rewrites inside each other stays. Drafted.
+- **If a limit stops the compiler inside a larger expression, it searches once more for the outermost operation alone** (Q517, option a, 31 December 2026, passed on by vb-advisor), with its operands in registers, as the work list does. LLVM then selects the operands one by one. So an operation that is covered also compiles inside a larger expression, although the code can be slower there. It is like the second search for few registers (Q410.4). Not built.
 - **The warning "it is never used" gets a limit of its own,** 2,000 steps for one rule (Q423.2, 31 December 2026). If it is reached, there is no warning. No entry and no accepted rule changes. Not built.
 - [What was measured](harnesses.md#costs) for these limits.
 
@@ -1089,10 +1094,11 @@ Decided on 28 December 2026, for two more cases:
 
 - **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
   - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first.
+  - **Switching off is [postponed](#built-only-if-a-run-shows-the-need)** (31 December 2026). Until then, the agent narrows its own rule or leaves it, and the answer does not advise to switch off.
   - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
   - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.
   - The final compiler keeps the limit, because other programs can have conflicts that no test program shows. When it is reached there, combining stops and the program stays correct.
-- **An operation becomes a call to a library function.** The ISA specification can give the cost. Otherwise the tool measures each function in the simulator, as part of generating the backend, and uses that. One number for all functions would be crude, because a division usually costs much more than a multiplication.  Decided on 29 December 2026:
+- **An operation becomes a call to a library function.** The ISA specification can give the cost. Otherwise the tool measures each function in the simulator, as part of generating the backend, and uses that. One number for all functions would be crude, because a division usually costs much more than a multiplication. [Postponed](#built-only-if-a-run-shows-the-need) on 31 December 2026. Decided on 29 December 2026:
   - It measures right after the selection harness has a working backend, and again between rounds of the optimization harness. During a round the costs stay the same.
   - When the numbers change, the costs of all rules are compared again, as when selection rules change. The log says which rules that switched on or off.
   - The inputs are a mix of small, large and special numbers, the same for all runs, so that runs can be compared.
@@ -1104,9 +1110,19 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 - In both cases, [the size decides](#costs-before-the-proof) if the cost is equal.
 
+### Built only if a run shows the need
+
+Decided on 31 December 2026, passed on by vb-advisor. The designs stay as decided, but nobody builds these three parts before a run shows that they are needed:
+
+- **Measuring the costs of library calls** ([above](#combining-)). Nothing uses it since Q362 and Q363.
+- **[The proof helper](#facts-and-the-proof-helper).**
+- **Switching off a rule of LLVM** ([above](#combining-), Q365).
+
+The instructions for agents name the proof helper and switching off as not available, so that the reports of the agents show whether a run needs them. The designer sees the wording in the complete final prompts before the first run.
+
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Not built: all that needs costs, and random tests of these rules (Q361, Q363, Q364), what the tool says about library calls (Q362), and switching off a rule of LLVM (Q365).
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Not built: all that needs costs, and random tests of these rules (Q361, Q363, Q364), what the tool says about library calls (Q362), and switching off a rule of LLVM (Q365), which is [postponed](#built-only-if-a-run-shows-the-need).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
@@ -1114,6 +1130,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
 - **A value that is used in several places:** the pass compares the sum of the value itself, if it stays, and of everything that uses it (Q361).
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
+  - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible. Not built.
 - **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364).
 - **Switching off one of LLVM's rules** is a line in the rule file, with its name and the reason. It holds only in the pass where our rules work too (Q365).
 - **The limit of steps** (Q371) is 7 for each operation that the function has when the pass starts. This is ten times the most that LLVM's rules alone needed in `tests/c`, on toyshort and OpenRISC. Users see no message, and our tests fail at the limit. It is measured again when our own rules apply, and the designer hears if the number is too low.
@@ -1451,7 +1468,7 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
   - **The list has at most 10,000 characters** (Q500, 1a and 2a, 31 December 2026, passed on by vb-advisor), as a setting of its own. The newest rules come first, and the text says how many are missing. The number is a guess, not measured. A third agent gets the rules of all agents before it. The designer approved the text for the new agent word for word (31 December 2026, passed on by vb-advisor). Built.
 - **`--continue` without `--entries` is refused if the run was started for named entries and stopped before its first round** (Q427, 31 December 2026, passed on by vb-advisor). The error names the entries in the log. Built on the branch `named-entries`, not merged.
 - **A harness limits how many proofs it makes at once when it starts** (Q440, 31 December 2026, passed on by vb-advisor). It is a setting, and 16 without it. Without enough memory, a right rule can be refused, or the program ends. Built. [Measured](harnesses.md#the-runner).
-  - **The same limit holds at the end of a run** (Q501, 1a and 2a, 31 December 2026, passed on by vb-advisor), where all rules are proved again. The option `--proofs-at-once N` of `vb run` sets it, and 0 is refused. Built. Only `vb run optimization` does not have the option yet.
+  - **The same limit holds at the end of a run** (Q501, 1a and 2a, 31 December 2026, passed on by vb-advisor), where all rules are proved again. The option `--proofs-at-once N` of `vb run` sets it, and 0 is refused. Built.
 - **A rate limit without a time of reset:** one agent tries again after a time that is a setting, 15 minutes at first. The others continue when it succeeds. After 6 hours without success, the run stops, can be continued, and tells the designer. If the included usage is used up and credits are required, the run stops at once, and never buys anything.
 - **The log has everything that an agent writes,** without the results of tools, which it has already.
   - Claude checks whether the thinking really arrives, because Claude Code often leaves it empty. If summaries can be switched on without more tokens, they are, the same for all runs.
@@ -1556,7 +1573,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 **If a fact from a run becomes built-in,** that is a change of the tool. It is logged, and runs from before and after it are not compared. For MicroBlaze, the built-in facts are fixed before the first run, and none becomes built-in because of it before all its runs are done.
 
-**The proof helper** is a separate agent for proofs that are too slow. It comes after [intermediate steps](harnesses.md#intermediate-steps). It works in both harnesses, and the same with separate areas and with the message board. It can be switched off.
+**The proof helper** is a separate agent for proofs that are too slow. It is [postponed until a run shows the need](#built-only-if-a-run-shows-the-need) (31 December 2026). It comes after [intermediate steps](harnesses.md#intermediate-steps). It works in both harnesses, and the same with separate areas and with the message board. It can be switched off.
 
 - **It starts if** a proof timed out, random tests found no mistake, the automatic attempts failed, and the agent's own second attempt failed too or the agent gave up. The number of attempts is a setting.
 - **It sees** this rule, the failed attempts, the built-in facts, and all facts proved in this run, also those of other agents.
@@ -1616,23 +1633,26 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 | Everything else | The orchestrator reads the rule and the [note](harnesses.md#notes) of the idea, and decides |
 
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
-  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Not built.
+  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Built, but no run uses it yet.
+  - **The last answer about an idea counts** (Q510, option a, 31 December 2026, passed on by vb-advisor). After a no, an earlier yes to the same question holds no longer, also if the agent writes the first text of the note again. A yes about another operation, or about another old rule, stays, because the orchestrator decides about each separately. Built, but no run uses it yet.
+    - **A no to removing an old rule forbids only removing it** (Q516, option b, 31 December 2026, passed on by vb-advisor). An earlier yes to replacing it stays, and without one, the orchestrator is asked. A no to replacing forbids both. Built, but no run uses it yet.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
-  - **Not if the orchestrator itself has refused one of the rules of this submission** (Q449, 31 December 2026, passed on by vb-advisor). The answer says why. The agent submits the other rules alone, and can ask about them. Not built.
+  - **Not if the orchestrator itself has refused one of the rules of this submission** (Q449, 31 December 2026, passed on by vb-advisor). The answer says why. The agent submits the other rules alone, and can ask about them. Built, but no run uses it yet.
 - **For a rule, the agent only hears "in scope" or "outside of your area":** no reason of the orchestrator, no name of another area, and not whether somebody tried it. The lists themselves [are visible](#areas-of-the-optimization-harness). The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
   - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Built, but no run uses it yet.
-  - **The question says whether the agent wants to replace or to remove the old rule,** and a yes to a replacement does not allow a removal (Q434, 31 December 2026, passed on by vb-advisor). Not built.
+  - **The question says whether the agent wants to replace or to remove the old rule,** and a yes to a replacement does not allow a removal (Q434, 31 December 2026, passed on by vb-advisor). Built, but no run uses it yet.
+  - **A new rule with another outermost operation counts as removing the old one** (Q509, option a, 31 December 2026, passed on by vb-advisor). Otherwise a yes for a better rule for `xor` could be used to replace it by a rule for `add`. Built, but no run uses it yet.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
   - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Built, but no run uses it yet.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
 
-**Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost, and [its share of the cycles](#harnesses-for-the-llm) (Q432). **Others get the rule without its comments** (Q433, 31 December 2026, passed on by vb-advisor), because a comment would be a way to tell all agents something without a message board. The author and the final rule file keep them. Not built. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
+**Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost, and [its share of the cycles](#harnesses-for-the-llm) (Q432). **Others get the rule without its comments** (Q433, 31 December 2026, passed on by vb-advisor), because a comment would be a way to tell all agents something without a message board. The author and the final rule file keep them. Built, but no run uses it yet. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
 
 **Rules that belong together.** A submission may contain a new rule outside of the agent's area if a rule inside of it needs that rule. The server checks this without an LLM: with the other rules of the submission but without this one, the rule inside the area is not worthwhile, and with it, it is.
 
@@ -1648,7 +1668,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 - They are built so that they can be switched off or made simpler without changing the rest of the harness. If building them takes much more work than expected, Claude stops and tells the designer.
 - **The report of each run shows what they cost:**
   - refused submissions, and how many of them the orchestrator allowed afterwards
-  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache. Only the first one is built, on the branch `run-optimization`.
+  - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
   - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer approved the two sentences about it on the same day. Built, the kind is called `areas`.
@@ -1722,8 +1742,12 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 **Submissions and waiting:**
 
 - **At most two submissions of each agent are being proved or measured** (Q395). This is a setting, and the 2 is a guess. The whole run measures one change at a time, in the order in which they arrive. Each answer of a tool has a short line such as "submission 12 is measured". A tool shows the result, and can wait for up to two minutes, as `compile` does.
-  - **Submissions that the orchestrator releases wait in a queue of their own agent** (Q426, 31 December 2026, passed on by vb-advisor). At most two of each agent are in the common queue, also for the checks before the proof, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. The order of the common queue stays as it is. Not built.
+  - **Submissions that the orchestrator releases wait in a queue of their own agent** (Q426, 31 December 2026, passed on by vb-advisor). At most two of each agent are in the common queue, also for the checks before the proof, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. The order of the common queue stays as it is. Built, but no run uses it yet.
 - **A waiting rule that becomes worthwhile is only proved** (Q399). The agent asks for the measurement if it wants one.
+  - **`accept NUMBER` asks for it** (Q511, option a, 31 December 2026, passed on by vb-advisor). It waits up to two minutes, as after changes of other rules. Then it is refused once and shows the numbers, because the agent has not seen any. Not built.
+- **If a submission makes the cost of an accepted `combine` rule unknown, the submission waits,** and the answer names the accepted rule (Q512, option a, 31 December 2026, passed on by vb-advisor). Not built.
+- **If a rule that was switched off becomes worthwhile again,** its author, or else the agent of its area, and the orchestrator hear it, with the text of the rule (Q513, option a, 31 December 2026, passed on by vb-advisor). Someone submits it again, and it is proved and measured like any other. Not built.
+- **A new `select` rule waits only if it costs more for all of its constants** (Q514, option a, 31 December 2026, passed on by vb-advisor). At equal cost it goes on, and it is refused if no visible program notices it (Q286). `combine` rules are different, because the compiler takes a `select` rule only where it is the cheapest. Not built.
 
 **The practice run on OpenRISC.** It still needs the designer's own message:
 
@@ -1822,16 +1846,16 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 **Names and the report:**
 
-- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026). Not built.
-- **How the report counts** (Q481, option b, 31 December 2026). Built on the branch `run-optimization`, except for the second point:
+- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026).
+- **How the report counts** (Q481, option b, 31 December 2026):
   - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
-  - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator. Not built: the branch includes this time.
+  - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
   - A submission that a later agent continues counts for that agent. The report also names the agent who had the idea.
   - Edits that were allowed only because another rule needed them are counted only for accepted submissions.
 
 ### Starting and continuing an optimization
 
-Decided on 31 December 2026, in the morning, passed on by vb-advisor. The first three points are built on the branch `run-optimization`, which is not merged. The others are not built.
+Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Built](harnesses.md#starting-an-optimization).
 
 - **Each rule keeps its true origin if an optimization starts from a stopped one** (Q452, 31 December 2026). A file may then also have rules of the optimizations that the log of the new one names as its start.
 - **An optimization cannot start from one that has ended normally** (Q453, 31 December 2026). Going on from there is a larger budget, and the designer decides about that. The error is clear.
@@ -1877,11 +1901,12 @@ Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), bec
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 
-Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. The first one is built, and a run cannot start without this setting:
+Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. Both are built, and a run cannot start without them:
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 is a proposal without a measurement, and the practice run should show whether it fits. A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
+  - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
 ## Test programs
 
@@ -1915,7 +1940,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **Results before the last run are only totals** (Q284, 30 December 2026, passed on by vb-advisor). After a run that counts, a command measures the hidden half and shows the geometric mean of cycles and of size, for all, integer and floating-point groups. The names and the numbers of single programs come after the last run, so until then this is an exception to "results always show every program". Practice runs never use the hidden half. The reason: if somebody who develops the tool sees single programs and then changes the tool or a prompt, these programs are not hidden any more.
     - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
   - **How the tool learns which programs are visible** (Q402 and Q451, 31 December 2026, passed on by vb-advisor). A small command, reviewed first, writes only the visible names to `tests/visible-half.txt`, which goes into git. The designer runs it once, because it opens the secret file, and it takes the permissions away again. Afterwards, every tool reads only this public list. The agents of a run still have no access to files, and never see a list of all programs. [The command](testing.md#the-list-of-the-visible-half) ran on 31 December 2026 at 10:08, and [the list](../tests/visible-half.txt) is in git.
-    - **The file has the names of the visible groups,** one per line (Q451, 31 December 2026). The tool takes their programs from the list of all groups, without those that are not measured (Q271). It refuses the file if it does not have exactly one group of each pair, and the error names no group. Built on the branch `run-optimization`, not merged.
+    - **The file has the names of the visible groups,** one per line (Q451, 31 December 2026). The tool takes their programs from the list of all groups, without those that are not measured (Q271). It refuses the file if it does not have exactly one group of each pair, and the error names no group. [Built](harnesses.md#starting-an-optimization).
   - **What those who develop the tool may measure until the last run** (Q403, 31 December 2026, passed on by vb-advisor): single programs only from `tests/c` and the visible half, as soon as the list exists. For all programs together, only means. The tests still run all programs, and a wrong result is always shown with its name, because correctness comes first.
   - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).

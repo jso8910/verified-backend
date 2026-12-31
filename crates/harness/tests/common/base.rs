@@ -35,6 +35,7 @@ pub fn options() -> Options {
         versions: BTreeMap::from(versions.map(|(what, version)| (what.into(), version.into()))),
         has_areas: true,
         unfinished: 2,
+        open_questions: 5,
         note_characters: 200,
         question_characters: 300,
         measuring: None,
@@ -111,7 +112,16 @@ pub fn try_resume(
     names: (&str, &str),
     options: Options,
 ) -> Result<Optimization<'static>, String> {
+    try_resume_with(model, folder, names, (settings(), options))
+}
+
+pub fn try_resume_with(
+    model: &'static TargetModel<'static>,
+    folder: &Path,
+    names: (&str, &str),
+    (settings, options): (Settings, Options),
+) -> Result<Optimization<'static>, String> {
     let _only = only_start();
     let finished = folder.join("rules");
-    Optimization::resume(model, folder, names, &finished, settings(), options)
+    Optimization::resume(model, folder, names, &finished, settings, options)
 }

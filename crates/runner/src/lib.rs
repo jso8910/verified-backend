@@ -108,6 +108,13 @@ pub struct Commit {
     pub is_changed: bool,
 }
 
+impl std::fmt::Display for Commit {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let files = if self.is_changed { "with" } else { "without" };
+        write!(f, "{}, {files} changed files", self.hash)
+    }
+}
+
 /// The settings that the designer has not decided yet, so they have no value here.
 #[derive(Clone, Debug)]
 pub struct Open {
@@ -425,6 +432,10 @@ fn open_again<R: Record>(
     if run.wrong_program().is_some() {
         return Err(reason);
     }
+    // Perhaps its log does not have the contradiction, so opening it again could work.
+    if let Some(contradiction) = run.contradiction() {
+        return Err(contradiction);
+    }
     // Its log must be closed before it is opened again.
     drop(run);
     let run = resume()?;
@@ -665,14 +676,11 @@ impl<'a> Job<'a> {
                 Err(Stop::BudgetUsed) => {
                     break (true, run.write_unfinished(self.rules, &self.versions)?);
                 }
-                Err(Stop::Interrupted) => {
-                    return Err(INTERRUPTED_RUN.into());
-                }
-                Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     run = open_again(run, reason, before, weights, || self.resume_run())?;
                     is_retry = true;
                 }
+                Err(stop) => return Err(stop.reason()),
             }
         };
         let progress = Progress::new(&run.runner_events()?);
@@ -924,6 +932,99 @@ mod tests {
                 assert_eq!(times.get(), times_expected);
             });
         }
+    }
+
+    /// Its harness has found a contradiction, and its own log cannot be written.
+    struct Contradicted<'a>(Run<'a>);
+
+    impl Record for Contradicted<'_> {
+        fn record_runner(&self, _: RunnerEvent) -> Result<u64, String> {
+            Err("the disk is full".into())
+        }
+
+        fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
+            self.0.runner_events()
+        }
+
+        fn wrong_program(&self) -> Option<String> {
+            None
+        }
+
+        fn contradiction(&self) -> Option<String> {
+            Some("both answers. Also, the log does not say this".into())
+        }
+    }
+
+    /// Whatever stopped it first. The log cannot say it, so only the error is left, and it must
+    /// not say that `--continue` goes on.
+    #[test]
+    fn a_contradiction_is_in_the_error_after_every_end() {
+        let alone = "both answers. Also, the log does not say this";
+        let and_full = format!("{alone}. Also, the work stopped for another reason: it is full");
+        for (ended, expected) in [
+            (Ok(Err(Stop::Interrupted)), alone),
+            (Ok(Err(Stop::BudgetUsed)), alone),
+            (Ok(Ok(())), alone),
+            (Ok(Err(Stop::Run("both answers".into()))), alone),
+            (Ok(Err(Stop::Run("it is full".into()))), &and_full),
+            (Ok(Err(Stop::Everyone("it is full".into()))), &and_full),
+            (Ok(Err(Stop::TooLittleLeft("it is full".into()))), &and_full),
+            (Err("it is full".to_owned()), &and_full),
+        ] {
+            with_job("contradiction_after_an_end", |job| {
+                let _ = fs::remove_dir_all(job.logs);
+                let run = Contradicted(new_run(job));
+                let resume = || panic!("it must not continue");
+                let weights = &job.settings.weights;
+                let result = optimize::until_end(run, resume, weights, |_, _| ended.clone());
+                assert_eq!(result.err().unwrap(), expected, "{ended:?}");
+            });
+        }
+    }
+
+    /// The report of an earlier start has ended already.
+    #[test]
+    fn a_report_that_has_ended_does_not_hide_an_error() {
+        with_job("ended_report", |job| {
+            let run = new_run(job);
+            let round = RunnerEvent::Round {
+                round: 0,
+                groups: vec![],
+                optional: BTreeSet::new(),
+            };
+            let place = RunnerEvent::Place {
+                round: 0,
+                group: 0,
+                limit: 1.0,
+                text: "report".into(),
+                is_outside: false,
+                is_report: true,
+            };
+            let ended = RunnerEvent::GroupEnded {
+                round: 0,
+                group: 0,
+                reason: "it is done".into(),
+            };
+            for event in [round, place, ended] {
+                run.record_runner(event).unwrap();
+            }
+            let files = Files::new(&job.logs.join(job.name)).unwrap();
+            let interrupts = Interrupts::default();
+            let budget = Budget {
+                whole: 100.0,
+                reserve: 10.0,
+                for_a_round: 10.0,
+            };
+            serve(&run, |server| {
+                let swarm = Swarm::new(&run, server, &job.settings, budget, &interrupts, &files);
+                let swarm = swarm.unwrap();
+                assert_eq!(swarm.write_report(&swarm, "report"), Ok(()));
+                let error = Stop::Run("both answers".into());
+                swarm.stop(error.clone());
+                assert_eq!(swarm.write_report(&swarm, "report"), Err(error));
+            })
+            .unwrap();
+        });
     }
 
     /// Not even if its agents used tokens in the meantime.

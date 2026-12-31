@@ -320,6 +320,13 @@ pub fn is_logged(message: &Value) -> bool {
     message["type"] != "stream_event" && message["type"] != "user"
 }
 
+/// Whether this part of an answer calls this tool of ours.
+pub fn calls(message: &Value, tool: &str) -> bool {
+    let names = parts(&message["message"], "tool_use", "name");
+    let is_it = |name: &String| name.strip_prefix("mcp__vb__") == Some(tool);
+    message["type"] == "assistant" && names.iter().any(is_it)
+}
+
 /// The error is for a message that the runner needs and cannot understand. A kind of
 /// message that is not known is no error.
 pub fn read(message: &Value) -> Result<Message, Problem> {

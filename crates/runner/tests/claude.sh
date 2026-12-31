@@ -66,7 +66,7 @@ wait_for() {
 call() {
     LD_LIBRARY_PATH=$(cat "$steps/libraries") \
         VB_TEST_CONFIGURATION=$configuration VB_TEST_TOOL=$1 VB_TEST_ARGUMENTS=$2 \
-        "$(cat "$steps/tests")" --exact agent_that_calls_a_tool --ignored --nocapture \
+        "$(cat "$steps/tests")" --exact "$(cat "$steps/tool")" --ignored --nocapture \
         >"$seen/$1" 2>&1 || {
         cat "$seen/$1" >&2
         exit 98

@@ -8,7 +8,7 @@ use crate::{
     areas::{Area, Areas},
     log::{OptimizationEvent as Happened, RoundEndedBy, RunnerEvent},
     measuring,
-    shared::fitting,
+    shared::fitting_beside,
     texts::{answer as text, fill},
     tools::{
         Answer, AreaState, ChangeAreasArguments, Choice, DecideArguments, Done, EndRunArguments,
@@ -364,11 +364,13 @@ impl<'m> Optimization<'m> {
             }
             let working = state.own.lead.working();
             let news = self.news_in(&mut state, call, agent);
-            Ok((!news.is_empty() || working.is_empty()).then_some((news, working)))
+            let has_more = state.own.unread(agent).next().is_some();
+            Ok((!news.is_empty() || working.is_empty()).then_some((news, has_more, working)))
         })?;
-        let (news, working) = answer.unwrap_or_default();
+        let (news, has_more, working) = answer.unwrap_or_default();
         Ok(Answer::LeaderNews(LeaderNews {
             news,
+            has_more,
             working,
             used_percent_of_budget: self.harness.outside().used_percent,
         }))
@@ -513,13 +515,20 @@ impl<'m> Optimization<'m> {
             .filter(|one| is_wanted(&one.agent))
             .collect();
         let most = self.settings.shown_characters;
-        let (all_submissions, all_reports) = (submissions.len(), reports.len());
-        let mut submissions = fitting(submissions.into_iter().rev(), most);
-        submissions.reverse();
-        let mut reports = fitting(reports.into_iter().rev().cloned(), most);
-        reports.reverse();
         let questions = own.questions.keys();
         let questions = questions.filter_map(|number| own.question(self.model, *number));
+        let questions: Vec<_> = questions.collect();
+        let (all_submissions, all_reports) = (submissions.len(), reports.len());
+        let all_questions = questions.len();
+        // All three together have one limit. The questions come after the submissions, because
+        // they are news too.
+        let mut used = 0;
+        let submissions = submissions.into_iter().rev();
+        let mut submissions = fitting_beside(submissions, most, &mut used);
+        submissions.reverse();
+        let open_questions = fitting_beside(questions.into_iter(), most, &mut used);
+        let mut reports = fitting_beside(reports.into_iter().rev().cloned(), most, &mut used);
+        reports.reverse();
         let (rounds_left, agents_left, used_percent_of_budget) = {
             let outside = self.harness.outside();
             let agents = outside
@@ -537,7 +546,8 @@ impl<'m> Optimization<'m> {
             agents_left,
             used_percent_of_budget,
             areas: areas.collect(),
-            open_questions: questions.collect(),
+            questions_left_out: all_questions - open_questions.len(),
+            open_questions,
             submissions_left_out: all_submissions - submissions.len(),
             submissions,
             reports_left_out: all_reports - reports.len(),

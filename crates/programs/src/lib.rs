@@ -255,7 +255,7 @@ pub fn check(exit: &Exit, expected: Option<&Result<Vec<u8>, String>>) -> Result<
 }
 
 /// An error about a file.
-fn at(path: &Path, error: impl Display) -> String {
+pub fn at(path: &Path, error: impl Display) -> String {
     format!("{}: {error}", path.display())
 }
 
