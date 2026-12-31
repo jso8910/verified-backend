@@ -19,7 +19,7 @@ use isa_spec::{
 };
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, PROGRAMS, c_files, entries, host_output, in_parallel, options_of, programs,
+    FAR_CALLS, Output, PROGRAMS, c_files, entries, host_output, in_parallel, options_of, programs,
     run_limited, stem,
 };
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
@@ -132,7 +132,8 @@ pub fn compile_file(
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
-    let compile = |options: &[&str]| programs::compile_file(tools, prefix, file, options);
+    let compile =
+        |options: &[&str]| programs::compile_file(tools, prefix, file, Output::Object, options);
     if tools.installed_clang.is_some() {
         let (object, _) = compile(options)?;
         set_machine_number(&object, tools.abi.elf.machine);
@@ -166,11 +167,7 @@ pub fn compile_file(
 /// Where source code from others is: in the directory that `variable` names, or
 /// else in the one that the scripts use.
 fn source(variable: &str, usual: &str) -> PathBuf {
-    let named = std::env::var_os(variable).map(PathBuf::from);
-    named.unwrap_or_else(|| {
-        let home = std::env::home_dir().expect("there is a home directory");
-        home.join("Research/compiler").join(usual)
-    })
+    programs::outside(variable, usual).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// The functions that compiled code can call, for the simulator.

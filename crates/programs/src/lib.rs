@@ -3,6 +3,7 @@
 //!
 //! What a compiler, a linker or a missing file does wrong is an error, not a panic.
 use std::{
+    env,
     fmt::Display,
     fs, io,
     path::{Path, PathBuf},
@@ -15,12 +16,14 @@ use std::{
 
 use sim::{Exit, Program, Simulator};
 
+mod assembly;
 mod elf;
 mod tools;
 pub mod unseen;
 
+pub use assembly::functions;
 pub use elf::ElfFile;
-pub use tools::{Run, Tools, prevent_core_dumps, run_limited};
+pub use tools::{Run, Tools, limited, output_of, prevent_core_dumps, run_limited};
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
 
@@ -30,6 +33,17 @@ const LIBC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/libc");
 /// Makes Clang call through registers. `long_branch` has functions so large that
 /// some call instructions do not reach past them.
 pub const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
+
+/// A folder that is not in git: the one that `variable` names, or else `usual` beside the
+/// others.
+pub fn outside(variable: &str, usual: &str) -> Result<PathBuf, String> {
+    if let Some(folder) = env::var_os(variable) {
+        return Ok(folder.into());
+    }
+    let home = env::home_dir();
+    let home = home.ok_or_else(|| format!("there is no home folder, so {variable} must be set"))?;
+    Ok(home.join("Research/compiler").join(usual))
+}
 
 /// Links a program with those of the `libraries` that it needs, and returns its path,
 /// or the linker's errors.
@@ -77,16 +91,28 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
     results.into_iter().map(|(_, result)| result).collect()
 }
 
-/// Compiles a C file with Clang, and returns the object file and Clang's messages. The
+/// What Clang writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Object,
+    Assembly,
+}
+
+/// Compiles a C file with Clang, and returns the new file and Clang's messages. The
 /// files that programs include are those of the small C library.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
     file: &Path,
+    output: Output,
     options: &[&str],
 ) -> Result<(PathBuf, String), String> {
     let name = stem(file);
-    let object = tools.path(&format!("{prefix}{name}.o"));
+    let (kind, extension) = match output {
+        Output::Object => ("-c", "o"),
+        Output::Assembly => ("-S", "s"),
+    };
+    let to = tools.path(&format!("{prefix}{name}.{extension}"));
     let include = format!("-I{LIBC}/include");
     // Clang ignores options such as -fno-builtin-abs if it finds -ffreestanding,
     // even before -fhosted.
@@ -100,15 +126,15 @@ pub fn compile_file(
         "-ffunction-sections",
         // Otherwise a crash leaves files in the system's temporary directory.
         "-fno-crash-diagnostics",
-        "-c",
+        kind,
         "-o",
-        object.to_str().unwrap(),
+        to.to_str().unwrap(),
     ];
     let run = tools.try_clang(&[&arguments, options, &[&include]].concat(), file)?;
     if !run.success {
         return Err(run.errors);
     }
-    Ok((object, run.errors))
+    Ok((to, run.errors))
 }
 
 /// The entries of a directory, sorted.
@@ -174,21 +200,26 @@ pub fn options_of(program: &Path) -> &'static [&'static str] {
     }
 }
 
-/// The functions that compiled code can call: those in `runtime.c`, the small C
-/// library, and compiler-rt in the source of LLVM at `llvm`. `compile` makes an object
-/// file of each.
+/// The functions that compiled code can call. `compile` makes an object file of each of
+/// [`library_files`].
 pub fn library(
     llvm: &Path,
     compile: impl Fn(&Path) -> Result<PathBuf, String> + Sync,
 ) -> Result<Vec<PathBuf>, String> {
+    let objects = in_parallel(&library_files(llvm)?, |file| compile(file));
+    objects.into_iter().collect()
+}
+
+/// The source of the functions that compiled code can call: `runtime.c`, the small C
+/// library, and compiler-rt in the source of LLVM at `llvm`.
+pub fn library_files(llvm: &Path) -> Result<Vec<PathBuf>, String> {
     let builtins = llvm.join("compiler-rt/lib/builtins");
     let list = Path::new(PROGRAMS).join("builtins.txt");
     let list = fs::read_to_string(&list).map_err(|error| at(&list, error))?;
     let mut files: Vec<_> = list.lines().map(|name| builtins.join(name)).collect();
     files.push(format!("{PROGRAMS}/runtime.c").into());
     files.extend(c_files(Path::new(LIBC))?);
-    let objects = in_parallel(&files, |file| compile(file));
-    objects.into_iter().collect()
+    Ok(files)
 }
 
 /// Loads a linked program into the simulator.

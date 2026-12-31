@@ -21,7 +21,7 @@ use std::{
 };
 
 use harness::{
-    Run, SearchSummary,
+    Compiler, Run, SearchSummary,
     log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
@@ -308,6 +308,8 @@ pub struct Job<'a> {
     /// Which entries agents work on, unless rules cover them already. Without them, all for
     /// which the compiler would fail, and some optional ones because of the search.
     pub entries: Option<Vec<String>>,
+    /// Without it, `compile` only says that there is none.
+    pub compiler: Option<Compiler>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -361,6 +363,7 @@ impl<'a> Job<'a> {
             self.check_client()?;
             self.check_usage(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
+            let run = self.with_compiler(run);
             let budget = self.settings.budget;
             // Before everything else, because only this says that it is a run with agents.
             self.record_start(&run, budget, None)?;
@@ -422,7 +425,21 @@ impl<'a> Job<'a> {
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
-        Run::resume(self.model, self.logs, self.name, self.harness.clone())
+        let run = Run::resume(
+            self.model,
+            self.logs,
+            self.name,
+            self.rules,
+            self.harness.clone(),
+        )?;
+        Ok(self.with_compiler(run))
+    }
+
+    fn with_compiler(&self, run: Run<'a>) -> Run<'a> {
+        match &self.compiler {
+            Some(compiler) => run.with_compiler(compiler.clone()),
+            None => run,
+        }
     }
 
     fn check_client(&self) -> Result<(), String> {
@@ -497,6 +514,7 @@ impl<'a> Job<'a> {
                 self.check_usage(interrupts)?;
                 self.record_start(run, budget, None)?;
             }
+            run.prepare_compiler()?;
             self.work(run, budget, entries, interrupts)
         })
     }
@@ -532,6 +550,8 @@ impl<'a> Job<'a> {
                     return Err(INTERRUPTED_RUN.into());
                 }
                 Err(Stop::Everyone(reason)) => return Err(reason),
+                // Somebody must look at it first.
+                Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     // A tool crashed, for example. The log stays right and has all
                     // tokens. It must be closed before it is opened again.
@@ -628,6 +648,10 @@ mod client;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+#[cfg(test)]
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 
 #[cfg(test)]
 mod tests {
@@ -638,6 +662,7 @@ mod tests {
         thread,
     };
 
+    use harness::log::Event;
     use harness::{log::Count, tools::Description};
     use serde_json::{Value, json};
     use server::serve_tools;
@@ -645,6 +670,7 @@ mod tests {
     use super::{
         client::Client,
         common::{folder, model, versions},
+        compiler::{PROGRAM, StandIn, rv32im},
         *,
     };
 
@@ -699,6 +725,7 @@ mod tests {
                 open: Open { group_size: 1 },
             },
             entries: None,
+            compiler: None,
         })
     }
 
@@ -786,6 +813,74 @@ mod tests {
             assert_eq!(times.get(), 1);
             assert!(!job.rules.exists());
             assert_eq!(job.resume_run().err().unwrap(), "both answers");
+        });
+    }
+
+    /// The tool has a mistake, so a person must look at it before the run goes on.
+    #[test]
+    fn a_run_with_a_wrong_program_does_not_continue_by_itself() {
+        with_job("wrong-program", |job| {
+            let model = rv32im();
+            let stand_in = StandIn::new(model, &job.logs.join("stand-in"));
+            stand_in.write("output", "another output");
+            let job = Job {
+                model,
+                harness: job.harness.clone(),
+                settings: job.settings.clone(),
+                versions: job.versions.clone(),
+                entries: None,
+                compiler: Some(stand_in.compiler),
+                ..*job
+            };
+            let times = Cell::new(0);
+            let run = job.with_compiler(new_run(&job));
+            let outcome = job.finish_with(run, |run, _| {
+                times.set(times.get() + 1);
+                // Otherwise, nothing would have changed, and no run continues then.
+                use_tokens(run, times.get());
+                let files = Files::new(&job.logs.join(job.name)).unwrap();
+                let interrupts = Interrupts::default();
+                let (settings, budget) = (&job.settings, job.settings.budget);
+                let error = serve(run, |server| {
+                    let swarm = Swarm::new(run, server, settings, budget, &interrupts, &files);
+                    let swarm = swarm.unwrap();
+                    assert!(swarm.check().is_ok());
+                    let arguments = json!({ "program": PROGRAM, "wait": true });
+                    let error = run.call_json("a", "compile", &arguments).unwrap_err();
+                    assert_eq!(run.work_list().unwrap_err(), error);
+                    // Every agent asks this again and again, and stops then.
+                    let is_stopped = |result| matches!(result, Err(Stop::Run(why)) if why == error);
+                    assert!(is_stopped(swarm.check()));
+                    // The log gets the last tokens and the reason.
+                    use_tokens(run, times.get() + 1);
+                    assert!(is_stopped(swarm.work(&[])));
+                    error
+                })
+                .unwrap();
+                Ok(Err(Stop::Run(error)))
+            });
+            let error = outcome.unwrap_err();
+            assert!(error.contains(PROGRAM), "{error}");
+            assert_eq!(times.get(), 1);
+            assert!(!job.rules.exists());
+
+            let log = fs::read(job.logs.join(job.name).join("log.jsonl")).unwrap();
+            let options = breakdown::Options {
+                name: job.name,
+                hand_written: None,
+                may_show: &|_| true,
+            };
+            let lines = harness::log::parse(&log).unwrap();
+            let Event::Runner(RunnerEvent::Stopped { reason }) = &lines.last().unwrap().event
+            else {
+                panic!("the log does not say that the run stopped")
+            };
+            assert_eq!(reason, &error);
+            let text = breakdown::breakdown(model, &lines, false, &options).unwrap();
+            assert!(text.contains("so the run stopped: crc32 at -O2"), "{text}");
+            assert!(text.contains("- `compile` failed 1 times"), "{text}");
+            // A person can continue it.
+            assert!(job.resume_run().unwrap().work_list().is_ok());
         });
     }
 

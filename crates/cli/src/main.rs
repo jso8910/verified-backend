@@ -20,7 +20,9 @@
 //! real LLM. It first searches like `vb run search`, except with
 //! `--without-search`. It prints the report. The name of this command is only a proposal.
 //! `vb run search <isa> <run> [--continue] [--seconds <limit>]` starts or continues a run with
-//! only the search, without an LLM. It ends the run, and prints and saves its report.
+//! only the search, without an LLM. It ends the run, and prints and saves its report. If the
+//! search finds very many rules for larger patterns, the run waits until `--larger-rules`
+//! says what to do with them.
 //! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
@@ -35,7 +37,7 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs::{self, File},
+    fs,
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -52,9 +54,9 @@ use cli::{
     versions, with_model_within,
 };
 use emit::trial::{self, Outcome};
-use harness::{Run, Settings, default_folder, missing, work_list};
+use harness::{Compiler, Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
-use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
+use proofs::{Allowed, Lock, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     Rule, RuleSet,
@@ -153,7 +155,7 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 if scope.is_public() {
                     let file = Path::new(file);
                     // Before anybody reads the proofs, and until this program ends.
-                    let _lock = lock(file)?;
+                    let _lock = Lock::of(file).map_err(Error::msg)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
@@ -209,8 +211,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             // Before the model, which takes a while, and before anything starts.
             let options =
                 Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
-            with_model_within(isa, question_limit, |model, _| {
-                let report = options.run(model, name).map_err(Error::msg)?;
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(model, number, name).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })
@@ -230,18 +232,24 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 ["--hand-written", file] => Some(*file),
                 _ => bail!("{}", usage()),
             };
-            let text = breakdown(scope, run, hand_written)?;
+            let (text, is_contradicted) = breakdown(scope, run, hand_written)?;
             write!(std::io::stdout(), "{text}")?;
             writeln!(
                 std::io::stderr(),
                 "It quotes agents. Look through it before it goes into git."
             )?;
+            if is_contradicted {
+                bail!(
+                    "the result of this run does not count: two answers about a rule contradict \
+                     each other"
+                );
+            }
             Ok(())
         }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;
-            with_model_within(isa, question_limit, |model, _| {
-                serve(model, run, limit).map_err(Error::msg)
+            with_model_within(isa, question_limit, |model, number| {
+                serve(model, number, run, limit).map_err(Error::msg)
             })
         }
         ["generate", directory, "--rules", rules, rest @ ..] => {
@@ -263,7 +271,10 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             rules,
             rest @ ..,
         ] => {
-            // Before anything else can fail.
+            // The library's folder may not exist yet, below a link into a protected one.
+            let path = std::path::absolute(library)?;
+            scope.prepare_folder(path.parent().unwrap_or(&path))?;
+            // Before anything about the rules can fail.
             trial::remove_old(Path::new(library)).map_err(Error::msg)?;
             let (source, others, isas) = rule_source(rules, rest)?;
             let ([], &[isa]) = (&others[..], isas) else {
@@ -361,10 +372,17 @@ fn print_work_list(
 }
 
 /// Answers the tools of a new run until the input ends. One agent has all entries.
-fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String> {
+fn serve(
+    model: &TargetModel,
+    machine_number: u16,
+    name: &str,
+    limit: Duration,
+) -> Result<(), String> {
     const AGENT: &str = "client";
     let folder = default_folder()?;
-    let run = Run::start(model, &folder, name, Settings::new(limit))?;
+    let compiler = Compiler::of_run(&folder, name, machine_number)?;
+    let run = Run::start(model, &folder, name, Settings::new(limit))?.with_compiler(compiler);
+    run.prepare_compiler()?;
     let list = run.work_list()?;
     let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
     run.assign(AGENT, &entries)?;
@@ -378,6 +396,8 @@ fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String>
         ended.map(|_| ()).map_err(|error| error.to_string())
     });
     let _ = fs::remove_file(&file);
+    // No command continues this run.
+    run.remove_compiler()?;
     served?
 }
 
@@ -454,15 +474,6 @@ fn not_shown(tested: &Result<Inputs, Failure>) -> String {
         lines += &format!("\n  random inputs, no error: {notice}");
     }
     lines
-}
-
-/// Lets only one `vb prove` work on a rule file. Otherwise the last one would replace what
-/// the other one has stored, which could be a contradiction.
-fn lock(rules: &Path) -> Result<File> {
-    let file = File::open(rules)?;
-    let locked = file.try_lock();
-    locked.with_context(|| format!("another `vb prove` may be at work on {}", rules.display()))?;
-    Ok(file)
 }
 
 /// Prints an answer for every rule, and stores all of them. It is an error if one is not

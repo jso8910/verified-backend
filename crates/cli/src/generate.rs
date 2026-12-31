@@ -13,7 +13,11 @@ use rules::{
     work_list::{Entry, State, WorkList},
 };
 
-use crate::{rule_files::RuleSource, unseen::Scope, with_model_within};
+use crate::{
+    rule_files::RuleSource,
+    unseen::{Scope, is_protected},
+    with_model_within,
+};
 
 /// Writes the targets of ISAs. Those of an unseen ISA must be in the folder for it.
 pub fn generate(
@@ -41,11 +45,21 @@ pub fn generate(
 }
 
 /// The folder of an ISA's target for trials. An older target there is read, and an error
-/// could quote it, so this refuses a protected folder first, also behind a link.
+/// could quote it, so this refuses a protected folder or file first, also behind a link.
 fn trial_folder(scope: &Scope<'_>, directory: &str, model: &TargetModel) -> Result<PathBuf> {
     let directory = Path::new(directory).join(&model.names.id);
     scope.prepare_folder(&directory)?;
+    refuse_protected(scope, &trial::described_file(&directory))?;
     Ok(directory)
+}
+
+/// For a file that `emit` reads, which knows nothing about protected ones. It explains
+/// other errors itself, such as a missing file.
+fn refuse_protected(scope: &Scope<'_>, file: &Path) -> Result<()> {
+    match scope.read(file) {
+        Err(error) if is_protected(&error) => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Writes the targets of compilers for trials, which load their rules. If such a target is
@@ -71,7 +85,8 @@ pub fn generate_for_trials(
 
 /// Compiles the rules of an ISA as a library for the compiler for trials in LLVM's build
 /// directory `build`, which was built from the targets in `directory`. Prints what the
-/// library says about its rules.
+/// library says about its rules, and a warning if the final compiler has fewer register
+/// classes.
 pub fn trial_rules(
     scope: &Scope<'_>,
     [directory, build, library]: [&str; 3],
@@ -81,6 +96,7 @@ pub fn trial_rules(
 ) -> Result<trial::Outcome> {
     with_model_within(isa, question_limit, |model, machine_number| {
         let directory = trial_folder(scope, directory, model)?;
+        refuse_protected(scope, &trial::commands_file(Path::new(build)))?;
         let (rules, note) = read_rules(scope, model, rules, isa)?;
         let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
         let target = target.map_err(Error::msg)?;
@@ -88,6 +104,9 @@ pub fn trial_rules(
         let outcome = outcome.map_err(Error::msg)?;
         if let trial::Outcome::Library(_) = outcome {
             eprint!("{note}");
+            if let Some(warning) = target.warning() {
+                eprintln!("{isa}: warning: {warning}");
+            }
         }
         Ok(outcome)
     })

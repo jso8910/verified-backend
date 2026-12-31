@@ -22,6 +22,8 @@ use rules::{
     test::Failure,
 };
 
+use crate::limits::{Limits, solver_time};
+
 /// What is known about the candidates for one pattern.
 #[derive(Clone, Debug, Default)]
 pub struct Judged {
@@ -39,6 +41,9 @@ pub struct Judged {
     pub questions: usize,
     /// Whether the proved rules apply to all constants that were tried.
     pub is_complete: bool,
+    /// The solver's time for all proofs of the pattern, also those for
+    /// [`Group::proved`].
+    pub used: Duration,
     pub time: Duration,
 }
 
@@ -48,6 +53,8 @@ pub struct Group {
     /// Rules that this has proved before. They are not proved again.
     pub proved: Vec<Rule>,
     pub candidates: Vec<Rule>,
+    /// What earlier proofs for this pattern took, from [`Judged::used`].
+    pub used: Duration,
 }
 
 impl Group {
@@ -55,21 +62,21 @@ impl Group {
         Self {
             proved: vec![],
             candidates,
+            used: Duration::ZERO,
         }
     }
 }
 
-/// Decides about groups of candidates, several at the same time. `limit` is for the
-/// solver and one candidate.
+/// Decides about groups of candidates, several at the same time.
 ///
 /// An error means that the prover or the random tester has a mistake.
 pub fn judge(
     model: &TargetModel,
     groups: &[Group],
-    limit: Duration,
+    limits: impl Into<Limits>,
     threads: usize,
 ) -> Result<Vec<Judged>, String> {
-    judge_and_say(model, groups, limit, threads, &|_, _| ())
+    judge_and_say(model, groups, limits, threads, &|_, _| ())
 }
 
 /// Like [`judge`]. Calls `end` with the index of each group and its result, as soon as
@@ -77,10 +84,11 @@ pub fn judge(
 pub fn judge_and_say(
     model: &TargetModel,
     groups: &[Group],
-    limit: Duration,
+    limits: impl Into<Limits>,
     threads: usize,
     end: &(dyn Fn(usize, &Judged) + Sync),
 ) -> Result<Vec<Judged>, String> {
+    let limits = limits.into();
     let next = AtomicUsize::new(0);
     let has_failed = AtomicBool::new(false);
     let results = Mutex::new(BTreeMap::new());
@@ -92,7 +100,7 @@ pub fn judge_and_say(
                     let Some(group) = groups.get(index) else {
                         break;
                     };
-                    let result = judge_group(model, group, limit);
+                    let result = judge_group(model, group, limits);
                     if let Ok(judged) = &result {
                         end(index, judged);
                     }
@@ -107,9 +115,12 @@ pub fn judge_and_say(
     results.into_values().collect()
 }
 
-fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Judged, String> {
+fn judge_group(model: &TargetModel, group: &Group, limits: Limits) -> Result<Judged, String> {
     let start = Instant::now();
-    let mut judged = Judged::default();
+    let mut judged = Judged {
+        used: group.used,
+        ..Judged::default()
+    };
     let decoder = model.machine.isa.decode_index();
     // A candidate has its place, and a proved rule has none.
     let known = group.proved.iter().map(|rule| (rule, None));
@@ -154,8 +165,11 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
             judged.unneeded += 1;
             continue;
         }
+        let limit = limits.next(judged.used);
         let answer = if let Some(place) = place {
-            let decision = match decide(model, rule, None, limit) {
+            // Random inputs still sort out wrong ones. They need no solver, and without
+            // time it does not start.
+            let decision = match decide(model, rule, None, limit.unwrap_or_default()) {
                 Err(error) if error == NEVER => {
                     judged.wrong.push(place);
                     continue;
@@ -164,8 +178,12 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
             };
             let decision =
                 decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-            // An example from random inputs needs no solver.
-            judged.questions += usize::from(!matches!(decision.tested, Err(Failure::Example(_))));
+            if limit.is_some() {
+                // An example from random inputs needs no solver.
+                let is_wrong = matches!(decision.tested, Err(Failure::Example(_)));
+                judged.questions += usize::from(!is_wrong);
+                judged.used += solver_time(&decision);
+            }
             if let Answer::Wrong(_) = decision.answer {
                 judged.wrong.push(place);
             }
@@ -191,7 +209,10 @@ fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Ju
                 judged.proved.push(rule.clone());
             }
             Answer::Wrong(_) => {}
-            Answer::Unknown(open) => judged.undecided.push((rule.clone(), open.reason)),
+            Answer::Unknown(open) => {
+                let reason = limit.map_or_else(|| limits.is_over(), |_| open.reason);
+                judged.undecided.push((rule.clone(), reason));
+            }
             Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
         }
     }
@@ -295,6 +316,7 @@ mod tests {
     use toy_isas::toymin;
 
     use super::*;
+    use crate::{LIMIT, PATTERN_LIMIT};
 
     /// Special rules have conditions such as `c == 16`. Random inputs meet it, so they
     /// sort out the wrong ones without the solver.
@@ -321,5 +343,56 @@ mod tests {
         let mut places = judged[0].wrong.clone();
         places.sort_unstable();
         assert_eq!(places, [0, 1, 2]);
+    }
+
+    /// Q311 and Q320: the proof that uses up the time goes on, and no new one starts.
+    #[test]
+    fn all_proofs_of_a_pattern_share_a_limit() {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = |constant: u32, number: u32| {
+            let text = format!(
+                "select it\n (add $a #c)\n if c == {constant}\n ADDI rd=$dst ra=$a imm={number}"
+            );
+            RuleSet::parse(&model, &text).unwrap().rules.remove(0)
+        };
+        let candidates = vec![rule(16, 16), rule(17, 17), rule(18, 19), rule(20, 20)];
+        let judge = |pattern: Duration, used: Duration| {
+            let limits = Limits {
+                pattern,
+                ..LIMIT.into()
+            };
+            let group = Group {
+                used,
+                ..Group::new(candidates.clone())
+            };
+            // Another pattern has its own time.
+            let groups = [group, Group::new(vec![rule(16, 16)])];
+            let judged = super::judge(&model, &groups, limits, 1).unwrap();
+            assert_eq!(judged[1].proved.len(), usize::from(!pattern.is_zero()));
+            // Random inputs still find the wrong one.
+            assert_eq!(judged[0].wrong, [2]);
+            judged.into_iter().next().unwrap()
+        };
+        let counts = |judged: &Judged| {
+            let questions = judged.questions;
+            (judged.proved.len(), judged.undecided.len(), questions)
+        };
+
+        let all = judge(PATTERN_LIMIT, Duration::ZERO);
+        assert_eq!(counts(&all), (3, 0, 3));
+        assert!(all.used > Duration::ZERO && all.used < all.time);
+        let first = judge(Duration::from_nanos(1), Duration::ZERO);
+        assert_eq!(counts(&first), (1, 2, 1));
+        assert!(first.used > Duration::from_nanos(1));
+        // What was used before counts too.
+        let none = judge(PATTERN_LIMIT, PATTERN_LIMIT);
+        assert_eq!(counts(&none), (0, 3, 0));
+        assert_eq!(none.used, PATTERN_LIMIT);
+        assert_eq!(counts(&judge(Duration::ZERO, Duration::ZERO)), (0, 3, 0));
+        for (_, reason) in none.undecided {
+            let expected = "the 600 seconds for all proofs of this pattern together were over";
+            assert_eq!(reason, expected);
+        }
     }
 }
