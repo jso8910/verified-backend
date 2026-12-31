@@ -344,7 +344,7 @@ scripts/heavy.sh cargo run --package cli --bin vb -- compare-compilers rv32im \
 ```
 
 - **The table has only geometric means over the groups,** of cycles and bytes at `-O2` and `-Os`, divided by those of the mature compiler. It never has a number of one program.
-- **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. If our compiler reaches a time limit, there is no table. `--clang OPTION` adds an option to all versions, also for the library functions.
+- **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. If our compiler reaches a time limit, there is no table. All versions are compiled with `-fomit-frame-pointer`, also the library functions.
 - **The measuring code is that of [the optimization harness](harnesses.md#measuring-a-change),** with the same programs, library, limits and simulator. Rules without a valid proof are allowed here, as in the tests.
 
 | ISA | Mature compiler | Linker |
@@ -358,7 +358,6 @@ scripts/heavy.sh cargo run --package cli --bin vb -- compare-compilers rv32im \
 - **ARM:** the simulator accepts a stack that is aligned to 4 bytes between functions (Q538). Ours keeps 8.
 - **Lanai:** [undefined shifts](#lanai-programs-from-another-backend) write a meaningless number instead of stopping the program.
 - **OpenRISC:** GCC gets the options for the optional instructions that our specification has (Q539). Each program starts with two instructions more, which set `r0` to 0. The library is an archive, and GNU ld may arrange sections in another way than LLD.
-- **Frame pointers:** Clang keeps them for our targets, `armv4t-none-elf` and `lanai`, but not for `riscv32`, and GCC keeps none at these levels. Use `--clang -fomit-frame-pointer` for a comparison without this difference.
 
 **What the numbers do not say:**
 

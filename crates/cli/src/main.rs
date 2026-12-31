@@ -87,7 +87,7 @@ const USAGE: &str = "usage: vb list\n       \
     [--only-required] [--for-trials]] <isa>...\n       \
     vb trial-rules <directory> <build> <library> --rules <directory> [--allow-hand-written] \
     [--allow-unproved] [--only-required] <isa>\n       \
-    vb compare-compilers <isa> [--clang <option>]... <name>=<directory with rules>...\n\
+    vb compare-compilers <isa> <name>=<directory with rules>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {

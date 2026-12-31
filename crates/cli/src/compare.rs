@@ -23,7 +23,9 @@ use isa_spec::machine::Machine;
 use model::TargetModel;
 use programs::{
     Output, compile_file, in_parallel, is_from_outside, library_files,
-    measure::{Comparison, LEVELS, List, Measure, Measured, Problem, Ratios, Rules},
+    measure::{
+        Comparison, LEVELS, List, Measure, Measured, OMIT_FRAME_POINTER, Problem, Ratios, Rules,
+    },
     stem,
 };
 
@@ -44,8 +46,6 @@ const MATURE: &str = "mature compiler";
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
-    /// Options for Clang, for all programs and library functions of all versions.
-    clang: Vec<String>,
     /// The name of each version, and the folder of its rules.
     versions: Vec<(String, PathBuf)>,
 }
@@ -59,14 +59,8 @@ struct Common {
 
 impl Options {
     pub fn parse(arguments: &[&str]) -> Result<Self, String> {
-        let (mut clang, mut versions) = (vec![], vec![]);
-        let mut arguments = arguments.iter();
-        while let Some(&argument) = arguments.next() {
-            if argument == "--clang" {
-                let option = arguments.next().ok_or("--clang needs an option")?;
-                clang.push((*option).to_owned());
-                continue;
-            }
+        let mut versions = vec![];
+        for argument in arguments {
             let version = argument.split_once('=');
             let is_right = |(name, folder): &(&str, &str)| {
                 !name.is_empty() && !name.starts_with('-') && !folder.is_empty()
@@ -81,7 +75,7 @@ impl Options {
         }
         match versions.is_empty() {
             true => Err("there are no rules to compare".into()),
-            false => Ok(Self { clang, versions }),
+            false => Ok(Self { versions }),
         }
     }
 
@@ -96,13 +90,9 @@ impl Options {
         let isa = &model.machine.name;
         // Before everything that takes long.
         let mature = Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?;
-        let clang = match self.clang.is_empty() {
-            true => "none".to_owned(),
-            false => self.clang.join(" "),
-        };
         let about = format!(
             "{isa}, our compiler from commit {}.\nMature compiler: {}.\nOptions for all \
-             versions besides the level: {clang}.\n",
+             versions besides the level: {OMIT_FRAME_POINTER}.\n",
             commit(),
             mature.description().map_err(Error::msg)?
         );
@@ -157,7 +147,7 @@ impl Options {
                 eprintln!("{name}: the function {function}: {error}");
             }
             let results = folder.join("ours.txt");
-            measured.push(self.measure(
+            measured.push(measure(
                 name,
                 &common,
                 (model.machine, &abi),
@@ -170,55 +160,51 @@ impl Options {
             .map_err(Error::msg)?;
         let results = folder.join("mature.txt");
         let simulated = (&mature.machine, &mature.abi);
-        measured.push(self.measure(MATURE, &common, simulated, rules, &results)?);
+        measured.push(measure(MATURE, &common, simulated, rules, &results)?);
 
         let names: Vec<_> = self.versions.iter().map(|(name, _)| &**name).collect();
         let table = report(&common.list, &names, &measured, &left_out).map_err(Error::msg)?;
         Ok(format!("{about}\n{table}"))
     }
+}
 
-    /// Compiles the library functions and all programs, and runs these. The numbers stay in the
-    /// file `results`, so that a second comparison does not run the same linked program again.
-    fn measure(
-        &self,
-        name: &str,
-        common: &Common,
-        (machine, abi): (&Machine, &Abi),
-        mut rules: Rules,
-        results: &Path,
-    ) -> Result<Measured> {
-        eprintln!("{name}: compiles and runs the programs");
-        rules.options.extend(self.clang.iter().cloned());
-        // Our compiler has made them already, but only without these options.
-        if rules.library.is_empty() || !self.clang.is_empty() {
-            rules.library = library(name, common, &rules)?;
-        }
-        let is_first = !results.exists();
-        let measure = Measure::new(machine, abi).map_err(Error::msg)?;
-        let (measure, problem) = measure.with_file(results).map_err(Error::msg)?;
-        if let Some(problem) = problem.filter(|_| !is_first) {
-            eprintln!("earlier results are not used: {problem}");
-        }
-        let measured = measure.measure(&common.list, &rules).map_err(Error::msg)?;
-        for (_, _, failure) in measured.failures() {
-            eprintln!("{name}: {}", failure.text);
-            // That a mature compiler does not end is only a reason to leave the program out.
-            if failure.problem == Problem::Stopped && name != MATURE {
-                bail!(
-                    "{name}: a time limit or something else stopped a program, so nothing counts"
-                );
-            }
-        }
-        eprintln!("{name}: {} s", measured.time.as_secs());
-        Ok(measured)
+/// Compiles the library functions and all programs, and runs these. The numbers stay in the
+/// file `results`, so that a second comparison does not run the same linked program again.
+fn measure(
+    name: &str,
+    common: &Common,
+    (machine, abi): (&Machine, &Abi),
+    mut rules: Rules,
+    results: &Path,
+) -> Result<Measured> {
+    eprintln!("{name}: compiles and runs the programs");
+    // Our compiler has made them already.
+    if rules.library.is_empty() {
+        rules.library = library(name, common, &rules)?;
     }
+    let is_first = !results.exists();
+    let measure = Measure::new(machine, abi).map_err(Error::msg)?;
+    let (measure, problem) = measure.with_file(results).map_err(Error::msg)?;
+    if let Some(problem) = problem.filter(|_| !is_first) {
+        eprintln!("earlier results are not used: {problem}");
+    }
+    let measured = measure.measure(&common.list, &rules).map_err(Error::msg)?;
+    for (_, _, failure) in measured.failures() {
+        eprintln!("{name}: {}", failure.text);
+        // That a mature compiler does not end is only a reason to leave the program out.
+        if failure.problem == Problem::Stopped && name != MATURE {
+            bail!("{name}: a time limit or something else stopped a program, so nothing counts");
+        }
+    }
+    eprintln!("{name}: {} s", measured.time.as_secs());
+    Ok(measured)
 }
 
 /// Compiles the functions that programs can call, as the tests of our compiler do.
 fn library(name: &str, common: &Common, rules: &Rules) -> Result<Vec<PathBuf>> {
     let functions = library_files(&common.source).map_err(Error::msg)?;
     let options = rules.options.iter().map(|option| &**option);
-    let options: Vec<_> = options.chain(["-O2"]).collect();
+    let options: Vec<_> = options.chain(["-O2", OMIT_FRAME_POINTER]).collect();
     let compiled = in_parallel(&functions, |file| {
         compile_file(&rules.tools, "library-", file, Output::Object, &options)
     });
@@ -347,14 +333,12 @@ mod tests {
 
     #[test]
     fn versions_have_names_and_folders() {
-        let parsed = Options::parse(&["--clang", "-a", "start=x/y", "after=z=1"]).unwrap();
+        let parsed = Options::parse(&["start=x/y", "after=z=1"]).unwrap();
         let version = |name: &str, folder: &str| (name.to_owned(), folder.into());
         let versions = vec![version("start", "x/y"), version("after", "z=1")];
-        let clang = vec!["-a".to_owned()];
-        assert_eq!(parsed, Options { clang, versions });
+        assert_eq!(parsed, Options { versions });
         for (wrong, error) in [
             (&[][..], "there are no rules to compare"),
-            (&["--clang"], "--clang needs an option"),
             (&["x"], "x is not <name>=<directory>"),
             (&["=x"], "=x is not <name>=<directory>"),
             (&["x="], "x= is not <name>=<directory>"),
