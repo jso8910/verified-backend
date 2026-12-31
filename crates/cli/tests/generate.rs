@@ -22,6 +22,8 @@ const ALLOW: [&str; 2] = ["--allow-hand-written", "--allow-unproved"];
 
 fn vb(arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    // So that a test can name what is in this folder with a relative path.
+    let command = command.current_dir(env!("CARGO_TARGET_TMPDIR"));
     command.args(arguments).output().unwrap()
 }
 
@@ -568,7 +570,10 @@ fn a_trial_needs_a_build_that_fits() {
     let last = generate("trial/final", &from).unwrap();
     let directory = place.join("target");
     let trial = || {
-        let places = [&directory, &build, &library].map(|path| path.to_str().unwrap());
+        // Relative, although the compiler starts in another folder.
+        let places = [&directory, &build, &library]
+            .map(|path| path.strip_prefix(env!("CARGO_TARGET_TMPDIR")).unwrap());
+        let places = places.map(|path| path.to_str().unwrap());
         run(&[&["trial-rules"], &places[..], &from, &["toymin"]].concat())
     };
     let refused = |reason: &str| {
@@ -587,7 +592,8 @@ fn a_trial_needs_a_build_that_fits() {
     // It gets the options of the build, without the names of its files.
     let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
                   [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
-                  while [ \"$1\" != -I ]; do shift; done\ncp \"$2/Rules.inc\" \"$4\"\n";
+                  while [ \"$1\" != -I ]; do shift; done\n\
+                  [ -f \"$5\" ] || exit 3\ncp \"$2/Rules.inc\" \"$4\"\n";
     let describe = |target: &Path| {
         let file = target.join("Rules.cpp").canonicalize().unwrap();
         let entry = serde_json::json!([{

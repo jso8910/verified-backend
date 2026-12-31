@@ -231,7 +231,9 @@ impl Compile {
     /// With the options of the build, so that both agree on the form of the table.
     fn library(&self, table: &str, directory: &Path, to: &Path) -> Result<(), String> {
         let explain = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
-        let to = std::path::absolute(to).map_err(|error| explain(to, error))?;
+        // The compiler starts in the folder of the build, not in ours.
+        let absolute = |path| std::path::absolute(path).map_err(|error| explain(path, error));
+        let (to, source) = (absolute(to)?, absolute(&directory.join("Trial/Library.cpp"))?);
         // Beside the result, so that it appears there at once and complete. A compiler
         // may still use an old one.
         let folder = to.with_added_extension(format!("{}.tmp", process::id()));
@@ -249,7 +251,7 @@ impl Compile {
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)
-                .arg(directory.join("Trial/Library.cpp"))
+                .arg(&source)
                 .current_dir(&self.directory)
                 .output()
                 .map_err(|error| format!("cannot start {program}: {error}"))?;
