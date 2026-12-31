@@ -4,7 +4,7 @@
 
 A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because `vb generate` refuses it.
 
-Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, all kinds are built, but nothing submits or stores them yet.
+Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, all kinds are built, but no `then` below a case.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -220,7 +220,7 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 
 ### Helper facts of an agent
 
-An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases), and [`then`](#steps-in-between). `prover::solve_in_steps` proves a rule with them, and `prover::decide_in_steps` also tries random inputs and asks about the stack pointer. [Stored proofs](#proofs-with-steps) can have steps. `submit_rule` does not take them yet.
+An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases), and [`then`](#steps-in-between). `prover::solve_in_steps` proves a rule with them, and `prover::decide_in_steps` also tries random inputs and asks about the stack pointer. [`submit_rule`](harnesses.md#steps-in-a-submission) takes them, and [stored proofs](#proofs-with-steps) have them.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -235,6 +235,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **A condition or statement** is true if its value is not 0. Every expression has a value: where an operation is undefined, it is the one that the evaluator calculates.
 - **A fact names only its variables,** which have 32 bits, and numbers.
 - **A use of the rule** can name the operands of the pattern and every value that an instruction writes, such as `$t` and `$dst`. That is the value right after the instruction. Memory and flags are refused.
+- **`use divide-unsigned X Y` and `use divide-signed X Y`** give the [built-in fact](#the-fact-about-division) for any 32-bit values, also inside a fact and with an unknown value. They count only for a divisor that is not 0. No fact of an agent can have these names. `rules::steps::BUILT_IN` has the names and texts, and `division.rs` the formula. A test proves that they are the same.
 
 **What is proved.** Each fact is proved by itself, for all values of its variables, in the order of the text. The solver gets its conditions and the facts that it uses, and nothing about the rule. Then the claim is made from the rule alone, as without steps. For each use, the solver also gets "if the conditions hold for these values, the statement holds".
 
@@ -516,7 +517,8 @@ remu 9e44… proved steps llm:2026-12-30-1
 - **If the rule has changed, `vb prove` tries its old steps on it** (recommended in Q443, not decided yet). The old answer never counts. The claim comes from the new rule alone, so old steps can help and never prove too much. If they do not fit any more, the answer is `error` with the reason, and they stay in the file.
 - **If the rule file has no rule with the old name any more,** `vb prove` prints the steps, and the new file does not have them. They do not go to a rule with another name.
 - **A person cannot give steps to `vb prove`** (Q442, not decided yet).
-- **Nothing writes such a proof yet** except the tests: `proofs::Steps::new` is for the harness, once `submit_rule` takes steps.
+- **Only the selection harness writes such proofs,** with `proofs::Steps::new`, for the rules that `submit_rule` proved with steps.
+- **`then` without `with` stays without it,** because the prover does not say which method worked. A repetition tries the same ones in the same order (Q466, not decided yet).
 - **An older version of the tool refuses the file,** because it does not know the word `steps`.
 
 #### What an answer depends on

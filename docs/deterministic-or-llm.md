@@ -33,7 +33,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 |---|---|---|---|
 | Which registers must differ | Deterministic, from the ISA specification | Yes | 1 |
 | Proof of every rule | Deterministic, with Z3 | No | 2 |
-| Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | No | 2, 4 |
+| Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | Partly: agents give [steps](harnesses.md#steps-in-a-submission), the second LLM is missing | 2, 4 |
 | Which rules are missing | Deterministic, with Z3 | Yes | 3 |
 | [Which operations an ISA can do](search.md) in one instruction | Deterministic, with Z3 | Yes | 3 |
 | Search for simple rules, and for larger patterns that one instruction does, before any LLM starts | Deterministic, with Z3 | Yes, for the selection harness | 4 |
