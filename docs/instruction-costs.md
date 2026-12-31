@@ -38,7 +38,7 @@ It would be far too slow to calculate everything again each time:
 - The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
 - A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
 
-There is no limit for the number of steps yet. Rules whose expressions double with each rewrite can take a minute.
+There is no limit for the number of steps yet, and what happens there is an open question (Q367). Two rewrites that each make the same operation larger, in different ways, took 51 s for one subtraction (30 December 2026). No test has such rules yet.
 
 ### RV32IM
 
