@@ -157,7 +157,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Nothing is open since 31 December 2026: Q402 to Q501 are answered ([section 4](#4-decisions)). The next question is Q502.
+Nothing is open since 31 December 2026: Q402 to Q505 are answered ([section 4](#4-decisions)). The number for Q503 still needs a look by the designer. The next question is Q506.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1232,6 +1232,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, in the morning, passed on by vb-advisor ("sure" to "Should I tell vb-build that you choose option a for Q497?"): Q497 a, [a larger budget after the end of an optimization](decisions.md#the-runner).
 - 31 December 2026, in the morning, passed on by vb-advisor ("I approve all of the above" to "Should I tell vb-build that both sentences are OK, and that you choose option a for Q498 and option a for both parts of Q499?"): the text of [the reports about areas](decisions.md#areas-of-the-optimization-harness) (Q470), Q498 a about [stored proofs](decisions.md#stored-proofs), and Q499 1a and 2a about [the limits for steps](decisions.md#steps-of-a-proof-in-a-submission).
 - 31 December 2026, in the morning, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for both parts of Q500 and both parts of Q501?"): Q500 1a and 2a about [checked rules for the next agent](decisions.md#the-runner), and Q501 1a and 2a about [the number of proofs at once](decisions.md#the-runner).
+- 31 December 2026, in the morning, passed on by vb-advisor ("all good" to "Should I tell vb-build that you choose option b for Q503 and option a for Q502, Q504 and Q505?"): Q502 a, Q503 b, Q504 a and Q505 a, [limits of the search by cost](decisions.md#choosing-by-the-cost-of-whole-expressions).
 - 31 December 2026, the exact words of the designer's own two messages about Q480 and Q458, which the line above on this day names:
   - "Q480 a: a fresh agent that does nothing else in this project, before or afterwards, may open crates/cli/tests/unseen.rs, and no other protected file. It may change only the place where the test looks for the compiled library, and run the test. If the cause is something else, or it would have to change what the test checks, it changes nothing and says only that. It names no details."
   - "Q458: 1a and 2a, with one search instead of two. Start the one run of stage 4 on ARM without a choice for larger patterns, and with 3,000 seconds for each pattern, so that it stops after its search. Write down the result of the search. If nothing is wrong with it, continue the same run and take all larger patterns. The rest is as in the other three runs: Haiku 5.5 at medium effort, at most 5 million weighted tokens, once, with the entries that the search leaves open. Analyse all of its output."
