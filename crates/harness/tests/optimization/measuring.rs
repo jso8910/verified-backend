@@ -1,57 +1,23 @@
-//! Submissions are measured with a stand-in for LLVM. Its linker takes one of a few small
-//! programs, depending on the rules that the compiler had, and the simulator really runs them.
+//! Submissions are measured with a stand-in for LLVM, as `common/measured.rs` says.
 use std::{sync::mpsc, time::Instant};
 
 use emit::trial::described_file;
-use harness::{
-    Measuring,
-    log::{ComparedRules, Measurement, ProgramProblem, ProgramResult},
-};
+use harness::log::{ComparedRules, Measurement, ProgramProblem, ProgramResult};
 use isa_spec::cost::CostTable;
-use programs::measure::{Arithmetic, Group, List, Program};
-use toy_isas::{
-    asm::{
-        Arg::Value as Number,
-        Item::{self, Inst},
-        Toy,
-    },
-    toymin,
-};
+use toy_isas::toymin;
 
 use super::*;
 
-#[path = "../common/compiler.rs"]
-#[allow(dead_code)]
-mod compiler;
-#[path = "../../../sim/tests/sim/elf.rs"]
-#[allow(dead_code)]
-mod elf;
-use compiler::{PROGRAM, StandIn};
-use elf::{EXIT, Elf};
+#[path = "../common/measured.rs"]
+mod measured;
+use measured::compiler::{PROGRAM, StandIn};
+pub use measured::{OTHERS, RUNS, program};
 
 /// Proved, and it needs an instruction that LLVM has to know first.
 const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
                       MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
 pub const SMALLER: &str =
     "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
-
-/// How many instructions the program runs, how many follow that never run, and its status.
-/// Three more end it.
-pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
-    let nop = || Inst("NOP", &[]);
-    let zero = [Number(13), Number(13), Number(13)];
-    let set = [Number(1), Number(13), Number(status)];
-    let exit = [Number(1), Number(EXIT.into()), Number(13)];
-    let mut items: Vec<Item> = (0..runs).map(|_| nop()).collect();
-    items.extend([Inst("XOR", &zero), Inst("ADDI", &set), Inst("SW", &exit)]);
-    items.extend((0..others).map(|_| nop()));
-    let toy = Toy::new(toymin::machine());
-    Elf::new(&toy, &toymin::abi(), &items).bytes()
-}
-
-/// The program with the accepted rules: 10 instructions and 4 that never run.
-pub const RUNS: usize = 7;
-pub const OTHERS: usize = 4;
 
 pub struct Test {
     model: Target,
@@ -61,52 +27,14 @@ pub struct Test {
 }
 
 impl Test {
-    /// Three programs, two of them in groups. Without areas, so that every rule is in scope.
+    /// Without areas, so that every rule is in scope.
     pub fn new(name: &str) -> Self {
         let model = model("toymin");
         let folder = base(&format!("measuring-{name}"));
-        let stand_in = StandIn::new(model, &folder.join("stand-in"));
-        stand_in.write("program", program(RUNS, OTHERS, 0));
-        stand_in.write("output", "");
-        fs::create_dir(stand_in.place.join("with")).unwrap();
-        for (rule, runs, others, status) in [
-            ("add_sub", RUNS - 5, OTHERS + 5, 0),
-            ("sub_add", RUNS + 2, OTHERS, 0),
-            ("double", RUNS - 1, OTHERS + 1, 0),
-            ("smaller", RUNS, 0, 0),
-            ("branch_same", RUNS - 3, OTHERS, 0),
-        ] {
-            stand_in.write(&format!("with/{rule}"), program(runs, others, status));
-        }
-        let source = folder.join("program.c");
-        fs::write(&source, "int main(void) { return 0; }\n").unwrap();
-        let program = |name: &str| Program {
-            name: name.into(),
-            files: vec![source.clone()],
-            clang: vec![],
-            linker: vec![],
-            expected: Ok(vec![]),
-            options: sim::Options::steps(1000),
-        };
-        let group = |name: &str, arithmetic| Group {
-            name: format!("{name} group"),
-            arithmetic,
-            programs: vec![program(name)],
-        };
-        let list = List {
-            groups: vec![
-                group("first", Arithmetic::Integer),
-                group("second", Arithmetic::FloatingPoint),
-            ],
-            others: vec![program("third")],
-        };
-        let measuring = Some(Measuring {
-            compiler: stand_in.compiler.clone(),
-            list,
-        });
+        let (stand_in, measuring) = measured::measuring(model, &folder);
         let options = Options {
             has_areas: false,
-            measuring,
+            measuring: Some(measuring),
             ..options()
         };
         Self {

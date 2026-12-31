@@ -964,9 +964,12 @@ name = "runner"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "isa-abi",
  "isa-riscv",
+ "isa-spec",
  "model",
  "nix",
+ "programs",
  "proofs",
  "prover",
  "rules",
@@ -976,6 +979,7 @@ dependencies = [
  "serde_json",
  "server",
  "signal-hook",
+ "sim",
  "toy-isas",
 ]
 

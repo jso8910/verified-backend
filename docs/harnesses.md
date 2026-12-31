@@ -657,7 +657,7 @@ Not built: `post` and `read_board`, which exist only with the message board.
 
 **What is trusted.** Nothing here can accept a rule. That agents hear nothing of the orchestrator's reasons depends on this code and on tests, and so do the limits.
 
-**How to test.** `cargo test -p harness --test optimization leading` plays the runner: every limit, all news, each end of a wait, and a log that is cut after each step. It searches all answers to an agent for secret words. `cargo test -p runner --test swarm optimizing` does it with `claude.sh` and real tools: two areas and one more, a refused and an allowed question, a smaller area, used-up limits, a used-up budget, a crash of each role, Ctrl-C, and a log that is cut after each step.
+**How to test.** `cargo test -p harness --test optimization leading` plays the runner: every limit, all news, each end of a wait, and a log that is cut after each step. It searches all answers to an agent for secret words. `cargo test -p runner --test swarm optimizing` does it with `claude.sh` and real tools: two areas and one more, a refused and an allowed question, a smaller area, used-up limits, a used-up budget, a crash of each role, Ctrl-C, and a log that is cut after each step. One such run has one round and measures nothing. The other one has two rounds, measurements with a stand-in for LLVM, and an orchestrator that is replaced, reminded and lost.
 
 **What is missing.** If the orchestrator works no more, the report has no last note. If the budget is raised after the report, the old report stays.
 

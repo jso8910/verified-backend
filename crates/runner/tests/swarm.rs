@@ -29,6 +29,8 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "../../harness/tests/common/measured.rs"]
+mod measured;
 #[path = "swarm/optimizing.rs"]
 mod optimizing;
 #[path = "swarm/places.rs"]
