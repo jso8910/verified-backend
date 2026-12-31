@@ -854,6 +854,8 @@ Decided on 29 December 2026.
   - In doubt, the larger row counts. Some tests read files such as [rules](rules.md) and those in `prompts/`, so the dependencies of the crates are not enough.
   - The complete `cargo test` runs on main once a day, and at the end of each phase. If it fails, that comes first.
   - A branch tests only the crates that it concerns, and `mc` on one ISA if a generated compiler changes. The rest runs once, on the joined version.
+  - **If one joined version contains another one, only the last one gets a complete test** (31 December 2026, passed on by vb-advisor).
+  - **Strict reviews stay for what counts as proved, the budget, and the hidden half** (the same). Everything else gets one short review. The designer has not been asked yet whether this also holds for changes of the generated compiler, so these stay strict.
 - **What the first small test with a real LLM needs goes first** (the same): the prover's corrections with the check of the stack pointer, those of [the 19 points](progress.md#a-review-of-main) that can give a wrong program, the first missing test, B2, B4 and B5. The rest of phase A goes on beside it, and nothing of it is dropped. The designer starts this test, and hears as soon as it could start, with a proposed budget.
 - **A faster simulator** (29 December 2026, Q182, passed on by vb-advisor). Each simulated instruction can get about 7 times faster, measured on a trial version. Not built.
   - **Part A comes first,** before everything that [the first small test](#order-of-the-work-and-long-tests) does not need: the first state is kept for all calls of single functions, and the machine is checked once. All results and cycles stay the same.
@@ -878,6 +880,7 @@ Decided on 29 December 2026.
 - **More agents until 3 January 2027, 18:00** (the same), because Claude's usage counts half until then. This holds only while there is independent work, and while at least 8 GB of memory are available on the designer's computer.
   - Until 31 December, 9:00: at most 5 write code, and 3 review. The limit of 70% of the week does not hold.
   - From then on: at most 4 write and 3 review, up to about 95% of the week (31 December 2026, the designer's own message; before that 90%).
+  - About 15 of these 95 points are kept for runs with an LLM (31 December 2026, passed on by vb-advisor).
   - After 3 January, 18:00, there is only small finishing work until the reset on 7 January, 9:00. Then the designer continues the work with Claude (31 December 2026, the same).
 
 ## The ISA that nobody used
@@ -1256,6 +1259,10 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
 - **Five parts of phase C may start beside phase B** (Q280 and Q327, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, [the areas](#areas-of-the-optimization-harness), and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The measurement waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
   - **Measuring a change is the sixth part** (Q378, 31 December 2026, passed on by vb-advisor), with a place for a writer that phase B does not need. Until the draw, its tests use only programs outside the benchmark, with an invented list of groups.
+  - **All other parts of phase C may start too** (31 December 2026, passed on by vb-advisor), as long as phase B does not need the place. The designer's goal: "it would be amazing if there was even Claude quota left over to run the full LLM experiments by the end of the weekend!"
+    - **First comes what the first optimization run needs:** accepting changes, the orchestrator and the runner, `vb run optimization`, the prompts and the attacks. The message board, the tool that shows where the time goes, and the measurement for `search_sequence` come later.
+    - **The practice run on OpenRISC with Haiku** does not wait for `combine` rules, or for choosing by the cost of whole expressions, because its results do not count. Like every run of phase C, it needs the designer's own message.
+    - All open questions about these parts are collected now, so that the designer can answer them together.
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
