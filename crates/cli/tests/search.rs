@@ -1088,10 +1088,12 @@ fn a_run_with_only_the_search() {
             .contains("has not started")
     );
     let report = search(&["--seconds", "3"]).unwrap();
-    assert!(
-        report.contains("1 taken, 0 left out. 1 candidates were not decided"),
-        "{report}"
-    );
+    for part in [
+        "one operation: 1 found for 288 patterns. 1 candidates were not decided",
+        "1 were taken and 0 left out",
+    ] {
+        assert!(report.contains(part), "{part}\n{report}");
+    }
     assert!(report.contains("- time out\n    select sub"), "{report}");
     assert_eq!(fs::read_to_string(run.join("report.txt")).unwrap(), report);
     let rules = folder.join("rules/toymin/first/toymin.rules");

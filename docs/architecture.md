@@ -29,7 +29,7 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
-| Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do, and larger patterns for one instruction. `vb run search` makes a run with only the rules for one operation. |
+| Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do, and larger patterns for one instruction. `vb run search` makes a run with only these rules. |
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Of proofs in steps, only helper facts |
 | Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. The proofs of the hand-written rules are beside their files. |

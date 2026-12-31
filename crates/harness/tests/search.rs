@@ -19,7 +19,7 @@ use rules::{
     work_list::{SearchState, State},
 };
 use search::{Compared, Found, Undecided, Unread};
-use serde_json::json;
+use serde_json::{Value, json};
 
 mod common;
 #[path = "common/saved.rs"]
@@ -169,6 +169,12 @@ fn checked(folder: &Path) -> SearchChecked {
     checked.unwrap()
 }
 
+/// How many rules are proved and how many candidates are undecided, for one operation and
+/// for larger patterns.
+fn numbers(searched: &Searched) -> [(usize, usize); 2] {
+    [searched.operations, searched.larger.unwrap()].map(|count| (count.proved, count.undecided))
+}
+
 /// The names of the rules, in their order.
 fn names(run: &Run) -> Vec<String> {
     let set = RuleSet::parse(run.model(), &run.rules().unwrap()).unwrap();
@@ -216,7 +222,7 @@ fn takes_the_proved_rules() {
         panic!("{lines:?}");
     };
     assert!(matches!(started.event, Event::Started { .. }));
-    assert!(matches!(&searched.event, Event::Searched(s) if (s.proved, s.undecided) == (4, 0)));
+    assert!(matches!(&searched.event, Event::Searched(s) if numbers(s) == [(4, 0), (0, 0)]));
     let Event::SearchChecked(checked) = &checked.event else {
         panic!("{checked:?}");
     };
@@ -384,7 +390,7 @@ fn a_timeout_adds_no_rule() {
     }
     let report = run.search_report().unwrap();
     assert!(report.contains("4 found for"), "{report}");
-    assert!(report.contains("0 taken, 4 left out"), "{report}");
+    assert!(report.contains("0 were taken and 4 left out"), "{report}");
     assert!(left_out.iter().all(|left| report.contains(&left.reason)));
 }
 
@@ -461,12 +467,14 @@ fn a_run_with_only_the_search_ends_with_a_report() {
     for part in [
         "Only single instructions and sequences of two were tried",
         "60 seconds for each candidate",
-        "4 taken, 0 left out",
+        "4 were taken and 0 left out",
         "- `or` (required, open): no rule applies. Nothing that was tried fits",
         "Found, but left out: none",
         "Not decided: none",
         "Not compared: none",
-        "0 rules found for 0 patterns",
+        "with one instruction: 0 found for 0 patterns",
+        "Larger patterns with a proved rule: none",
+        "Instructions without a larger pattern: none",
     ] {
         assert!(report.contains(part), "{part}\n{report}");
     }
@@ -483,20 +491,19 @@ fn a_run_with_only_the_search_ends_with_a_report() {
     assert_eq!(run.search_report().unwrap(), report);
 }
 
-/// The report must not say more than was tried, and a run takes no larger pattern.
+/// The report must not say more than was tried, also for larger patterns.
 #[test]
 fn the_report_says_what_was_not_tried() {
     let model = model("toymin");
     let folder = folder("search-gaps");
-    // Right, so only the run itself can leave it out.
-    let larger = "select lbu\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
+    let late = "select late\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
     let mut found = found(model, RULES);
     found.larger = vec![Compared {
         pattern: "(load8u (add $a #c))".into(),
-        proved: vec![larger.into()],
+        proved: vec![],
         undecided: vec![Undecided {
-            rule: larger.into(),
-            reason: "time".into(),
+            rule: late.into(),
+            reason: "too late".into(),
         }],
     }];
     found.unread = vec![Unread {
@@ -516,11 +523,11 @@ fn the_report_says_what_was_not_tried() {
     let [searched] = &searched(&folder)[..] else {
         panic!("the search is in the log once");
     };
-    assert_eq!((searched.proved, searched.undecided), (4, 0));
+    assert_eq!(numbers(searched), [(4, 0), (0, 1)]);
     let report = run.search_report().unwrap();
     for part in [
-        "4 found for",
-        "4 taken, 0 left out. 0 candidates were not decided",
+        "one operation: 4 found for",
+        "4 were taken and 0 left out",
         "- `or` (required, open): no rule applies. Not searched\n",
         "- `shl` (required, open): no rule applies. Nothing that was compared fits, but not \
          everything was compared\n",
@@ -529,8 +536,10 @@ fn the_report_says_what_was_not_tried() {
         "- Not searched for sequences, because the time was over: (or $a $b)\n",
         "- Not compared to the end: TRAP: it stops\n",
         "- Not compared to the end: ROT: more constants\n",
-        "one instruction: 1 rules found for 1 patterns",
-        "1 candidates were not decided, and 1 instructions could not be read",
+        "one instruction: 0 found for 1 patterns. 1 candidates were not decided",
+        "Not decided:\n- too late\n    select late\n",
+        "Instructions without a larger pattern:\n- Not read as a pattern, because it has no \
+         result: NOP\n",
     ] {
         assert!(report.contains(part), "{part}\n{report}");
     }
@@ -540,8 +549,169 @@ fn the_report_says_what_was_not_tried() {
     // Without the file, the report says that it does not know this.
     fs::remove_file(folder.join(RUN).join("search.json")).unwrap();
     let report = resume(model, &folder).search_report().unwrap();
-    assert!(report.contains("not decided or not compared"), "{report}");
+    assert!(
+        report.contains("not decided, not compared or not read"),
+        "{report}"
+    );
     assert!(!report.contains("Not compared:"), "{report}");
+}
+
+/// For toymin, with several operations each.
+const LBU: &str = "select lbu\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
+
+fn larger(pattern: &str, rule: &str) -> Compared {
+    Compared {
+        pattern: pattern.into(),
+        proved: vec![rule.into()],
+        undecided: vec![],
+    }
+}
+
+/// Q310. They go the same way as all others, and come last.
+#[test]
+fn takes_larger_patterns_too() {
+    let model = model("toymin");
+    let folder = folder("search-larger");
+    let mut found = found(model, RULES);
+    // Two rules cannot have one name, wherever they are.
+    let same_name = LBU.replace("select lbu", "select add");
+    found.larger = vec![
+        larger("(load8u (add $a #c))", LBU),
+        larger("(load8u (add $a #c))", &same_name),
+    ];
+    save(&folder, &found);
+    let run = start(model, &folder);
+    let state = || {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == "`load8u`");
+        entry.unwrap().state
+    };
+    assert_eq!(state(), State::Open);
+    run.finish_search(LIMIT, &folder.join("rules"), &versions(run.model()))
+        .unwrap();
+    // The compiler can use the larger pattern for every address.
+    assert_eq!(state(), State::Covered);
+    let expected: Vec<_> = NAMES.into_iter().chain(["lbu"]).collect();
+    assert_eq!(names(&run), expected);
+    let checked = checked(&folder);
+    assert_eq!(checked.questions.proofs.len(), 6);
+    let [left_out] = &checked.left_out[..] else {
+        panic!("{:?}", checked.left_out);
+    };
+    assert!(
+        left_out.reason.contains("has the same name"),
+        "{left_out:?}"
+    );
+    assert_eq!(numbers(&searched(&folder)[0]), [(4, 0), (2, 0)]);
+    let summary = run.search_summary().unwrap().unwrap();
+    assert_eq!((summary.found, summary.left_out), (6, 1));
+    let report = run.search_report().unwrap();
+    for part in [
+        "with one instruction: 2 found for 2 patterns",
+        "5 were taken and 1 left out",
+        "Larger patterns with a proved rule:\n- (load8u (add $a #c))\n",
+    ] {
+        assert!(report.contains(part), "{part}\n{report}");
+    }
+
+    // The run is proved again when it continues, also these.
+    drop(run);
+    let run = resume(model, &folder);
+    assert_eq!(names(&run), expected);
+}
+
+/// The only real search here, so it takes longer than all others together. The larger
+/// patterns must not make the compiler fail at an entry that another rule covers.
+#[test]
+fn a_real_search_covers_every_required_entry() {
+    let model = model("toyshort");
+    let folder = folder("search-real");
+    let run = start(model, &folder);
+    let missing = run.finish_search(LIMIT, &folder.join("rules"), &versions(run.model()));
+    assert_eq!(missing, Ok(vec![]));
+    let list = run.work_list().unwrap();
+    let required = list.entries.iter().filter(|entry| entry.is_required);
+    let states: Vec<_> = required.map(|entry| entry.state).collect();
+    assert_eq!(states, [State::Covered; 54]);
+    assert!(numbers(&searched(&folder)[0])[1].0 > 0);
+    let found = Found::read(
+        &fs::read_to_string(folder.join(RUN).join("search.json")).unwrap(),
+        "toyshort",
+    );
+    let found = found.unwrap().unwrap();
+    let left_out = checked(&folder).left_out;
+    let taken = names(&run);
+    for text in found.rules() {
+        let rule = &RuleSet::parse(model, text).unwrap().rules[0];
+        let is_taken = taken.contains(&rule.name);
+        assert!(is_taken || left_out.iter().any(|left| left.rule == text));
+    }
+}
+
+/// A wrong one ends the run, and one that is late is left out and named.
+#[test]
+fn larger_patterns_get_the_same_checks() {
+    let model = model("toymin");
+    let wrong = LBU.replace("imm=c ra", "imm=0 ra");
+    let folder = folder("search-larger-wrong");
+    let mut found = found(model, RULES);
+    found.larger = vec![larger("(load8u (add $a #c))", &wrong)];
+    save(&folder, &found);
+    let error = start(model, &folder).search(LIMIT).unwrap_err();
+    assert!(
+        error.starts_with("SERIOUS MISTAKE: the rule `lbu`"),
+        "{error}"
+    );
+
+    let folder = common::folder("search-larger-late");
+    found.larger = vec![larger("(load8u (add $a #c))", LBU)];
+    save(&folder, &found);
+    let run = Run::start(model, &folder, RUN, Settings::new(Duration::ZERO)).unwrap();
+    run.search(LIMIT).unwrap();
+    let left_out = checked(&folder).left_out;
+    assert_eq!(left_out.len(), 5);
+    assert_eq!(left_out[4].rule, LBU);
+    assert!(run.search_report().unwrap().contains("select lbu\n"));
+}
+
+/// A log from before a run took larger patterns must not look as if there were none.
+#[test]
+fn an_older_log_says_nothing_about_larger_patterns() {
+    let model = model("toymin");
+    let folder = folder("search-older");
+    let mut found = found(model, RULES);
+    save(&folder, &found);
+    let run = start(model, &folder);
+    run.search(LIMIT).unwrap();
+    drop(run);
+    let text = fs::read_to_string(log(&folder)).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let numbers = lines[1]["event"]["searched"].as_object_mut().unwrap();
+    // The other numbers have the same place as before.
+    assert_eq!(numbers["proved"], 4);
+    numbers.remove("larger").unwrap();
+    let write = |lines: &[Value]| {
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(log(&folder), lines).unwrap();
+    };
+    write(&lines);
+    let run = resume(model, &folder);
+    let report = run.search_report().unwrap();
+    assert!(report.contains("larger patterns: not known"), "{report}");
+    assert!(report.contains("one operation: 4 found"), "{report}");
+    drop(run);
+
+    // If its rules are not in the run yet, the result counts again, with a new line.
+    write(&lines[..2]);
+    found.larger = vec![larger("(load8u (add $a #c))", LBU)];
+    save(&folder, &found);
+    let run = resume(model, &folder);
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run).last().unwrap(), "lbu");
+    assert_eq!(searched(&folder).len(), 2);
 }
 
 /// Only what the decision names: a found rule was left out, certain numbers, no answer, and
@@ -630,10 +800,15 @@ fn an_optional_entry_whose_rule_was_left_out_is_for_agents() {
                    ADD rd=$dst ra=$and rb=$half\n";
     let mut settings = settings();
     settings.proof_limit = Duration::ZERO;
-    save(&folder, &found(model, &[RULES, average].join("\n")));
+    let mut found = found(model, &[RULES, average].join("\n"));
+    // A larger pattern is no reason, although this one is for `mul`.
+    let twice = "select twice_the_sum\n  (mul (add $a $b) 2)\n  ADD rd=$sum ra=$a rb=$b\n  \
+                 ADD rd=$dst ra=$sum rb=$sum\n";
+    found.larger = vec![larger("(mul (add $a $b) 2)", twice)];
+    save(&folder, &found);
     let run = Run::start(model, &folder, RUN, settings).unwrap();
     run.search(LIMIT).unwrap();
-    assert_eq!(checked(&folder).left_out.len(), 5);
+    assert_eq!(checked(&folder).left_out.len(), 6);
     let expected = BTreeSet::from(["`avgflooru`".to_owned()]);
     assert_eq!(run.optional_for_agents().unwrap(), expected);
 }
@@ -650,15 +825,11 @@ fn a_changed_file_gets_a_new_line() {
     drop(run);
     let all = fs::read_to_string(log(&folder)).unwrap();
     let until_searched: String = all.split_inclusive('\n').take(2).collect();
-    let mut value: serde_json::Value =
-        serde_json::from_str(until_searched.lines().last().unwrap()).unwrap();
+    let mut value: Value = serde_json::from_str(until_searched.lines().last().unwrap()).unwrap();
     let sub = found(model, RULES.split("\n\n").nth(1).unwrap());
     let same_numbers = Searched::new(&sub, "", None);
     let first = searched(&folder).remove(0);
-    assert_eq!(
-        (same_numbers.proved, same_numbers.patterns),
-        (first.proved, first.patterns)
-    );
+    assert_eq!(same_numbers.operations, first.operations);
     // An old log has no hash.
     let old = {
         value["event"]["searched"]
