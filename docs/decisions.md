@@ -1068,7 +1068,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 | What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
 | Written in | LLVM's `Combine.td` | Rule files |
 | Trust | Trusted and tested, not proved | Used only after a proof |
-| State | **Built** | **Only in a compiler for tests** |
+| State | **Built** | **Built** |
 
 **LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
 
