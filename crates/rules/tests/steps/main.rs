@@ -2,6 +2,7 @@
 mod built_in;
 #[path = "../common/mod.rs"]
 mod common;
+mod decide;
 mod examples;
 mod facts;
 mod text;

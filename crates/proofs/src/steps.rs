@@ -38,7 +38,8 @@ impl Steps {
         let text = proof.text(model);
         let (_, lines) = text.split_once('\n').expect("the first line has an end");
         let new = Self(lines.into());
-        // So two different proofs never have the same text.
+        // So two different proofs never have the same text. This is a second check: nobody knows
+        // a proof whose text means another one, so no test reaches this error.
         match new.proof(model, rule)? == proof {
             true => Ok(new),
             false => Err(format!(

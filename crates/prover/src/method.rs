@@ -100,9 +100,15 @@ impl Budget {
     /// Another solver gets every question, in place of both methods.
     #[cfg(test)]
     pub fn only(second: Second, limit: Duration) -> Self {
+        Self::with_second(Some(Method::WholeNumbers), second, limit)
+    }
+
+    /// Another solver gets what bits leave open.
+    #[cfg(test)]
+    pub fn with_second(method: Option<Method>, second: Second, limit: Duration) -> Self {
         Self {
             second,
-            ..Self::new(Some(Method::WholeNumbers), limit)
+            ..Self::new(method, limit)
         }
     }
 

@@ -270,10 +270,8 @@ mod tests {
             let ([rule], [steps]) = (&rules[..], &steps[..]) else {
                 panic!("one rule and its steps: {block}");
             };
-            let start = std::time::Instant::now();
             let limit = Duration::from_secs(60);
             let (decision, _) = decide_in_steps(&model, rule, steps, true, limit).unwrap();
-            println!("{}: {:?}", rule.name, start.elapsed());
             assert_eq!(decision.answer, Answer::Proved, "{}", rule.name);
         }
         for word in [
