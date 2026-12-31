@@ -1301,6 +1301,8 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, 16:35, the designer's own message: [the order for the first real runs](#the-first-real-runs-of-the-optimization-harness), on RV32IM, and under conditions on OpenRISC and ARM
 - 31 December 2026, recorded at 16:39, passed on by vb-advisor ("y" to "Should I tell vb-build that you choose option a for Q554?"): Q554 a, [estimated costs, and rules outside of an area](decisions.md#areas-of-the-optimization-harness)
 - 31 December 2026, recorded at 16:45, passed on by vb-advisor ("yes" to "Should I tell vb-build that all five texts are OK as written, and that it can settle similar short texts tonight on its own if they only explain your decisions?"): the five short answers for agents about Q547, Q549, Q552 to Q554 and `list_rules`. For tonight, the coordinator may settle similar short texts that only explain decisions. They go in the daily list.
+- 31 December 2026, recorded at 17:02, passed on by vb-advisor: [the run of cargo-mutants](decisions.md#one-full-run) may go on until all mistakes are tried, as long as it blocks no work and does not take all the compute on the server.
+- 31 December 2026, recorded at 17:02, passed on by vb-advisor ("extend until Jan 2"): the higher limits for the server hold until 2 January 2027, 18:00. The designer named only the day, so the hour is the same as before. Nothing else about these limits changes.
 
 ## 5. Merged pull requests
 

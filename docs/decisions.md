@@ -2100,8 +2100,9 @@ Decided on 30 December 2026, passed on by vb-advisor. The designer's reason: suc
 
 ### One full run
 
-Decided on 29 December 2026. Not run yet. All the files above are checked once with cargo-mutants, for at most 10 hours of running time.
+Decided on 29 December 2026. Started on 31 December 2026 at 16:51, in two background jobs on the server. All the files above are checked once with cargo-mutants.
 
+- **It may go on until all mistakes are tried** (31 December 2026, passed on by vb-advisor; before, at most 10 hours of running time). The designer's words: "we can allow the deliberate mistakes to run indefinitely as long as they don't block any work and they don't take all the compute on the server". So it stops for a while if other work has to wait because of it. The limits for the server stay as they are.
 - **It starts as soon as the prover is final,** which means reviewed and with all fixes in. It blocks nothing: no merge, no other work, and not the start of phase B. Only the first full run with an LLM waits for [its important part](#order-of-the-work-and-long-tests).
 - **Before it starts,** Claude lists the mistakes, times a few, and tells the designer how long all of them would take.
 - **It runs in the background,** with low priority, few jobs at once and the normal memory limits. It has a small fixed share of the computer, or is paused, so that it never blocks the queue for heavy jobs.
