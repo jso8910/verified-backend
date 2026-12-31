@@ -260,6 +260,8 @@ enum Item {
     },
     Area,
     AreaStays,
+    /// What it asked by itself gets no answer any more.
+    NobodyAnswers,
     // Only for the orchestrator.
     Question(u64),
     /// No agent works on it any more.
@@ -1355,7 +1357,10 @@ impl<'m> Optimization<'m> {
             text: arguments.text,
         };
         self.log(&mut state, happened)?;
-        Ok(Answer::Done(Done { is_done: true }))
+        Ok(match state.own.nobody_answers() {
+            Some(question) => Answer::NobodyAnswers(tools::NobodyAnswers { question }),
+            None => Answer::Done(Done { is_done: true }),
+        })
     }
 
     /// Everything that is wrong before a submission has a number is an error.
@@ -2296,11 +2301,16 @@ impl<'m> Work<'m> {
         }
     }
 
-    /// What the agent hears if a submission waits for the orchestrator, but none works any more.
-    /// The question stays open for the final report. Q468 is open: another answer goes here.
+    /// What an agent hears about each of its open questions if no orchestrator works any more.
+    /// They stay open for the final report. Q468 is open: another answer goes here.
+    fn nobody_answers(&self) -> Option<&'static str> {
+        self.lead.is_abandoned().then(|| text("nobody answers"))
+    }
+
+    /// This answer, if a submission waits for the orchestrator.
     fn lost_question(&self, call: u64) -> Option<&'static str> {
         let is_asking = matches!(self.submissions[&call].state, Progress::Asking { .. });
-        (is_asking && self.lead.is_abandoned()).then(|| text("nobody answers"))
+        self.nobody_answers().filter(|_| is_asking)
     }
 
     /// The oldest submission that can go on. At most `most` of each agent are proved at the
@@ -2410,6 +2420,7 @@ impl<'m> Work<'m> {
             }
             Item::Area => text("news area").into(),
             Item::AreaStays => text("news area stays").into(),
+            Item::NobodyAnswers => self.nobody_answers()?.into(),
             Item::AreaEnded { area, reason } => {
                 let area = quoted(std::slice::from_ref(area));
                 fill("news ended", &[("area", &area), ("reason", reason)])

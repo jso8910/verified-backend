@@ -512,6 +512,7 @@ pub enum Answer {
     AllNotes(AllNotes),
     Accept(Box<Accepted>),
     Done(Done),
+    NobodyAnswers(NobodyAnswers),
     RunOverview(Box<RunOverview>),
     LeaderNews(LeaderNews),
     RoundEnded(EndedRound),

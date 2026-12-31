@@ -1,9 +1,9 @@
 //! What the orchestrator and the agent of the final report do, and what the runner needs for
 //! it. The orchestrator starts no agent itself: the log says for which areas it wants one, and
 //! the runner looks there. So nothing is lost if the program stops in between.
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
-use super::{Item, Optimization, Work, quoted};
+use super::{Item, Optimization, Question, Work, quoted};
 use crate::{
     areas::{Area, Areas},
     log::{OptimizationEvent as Happened, RoundEndedBy, RunnerEvent},
@@ -158,7 +158,18 @@ impl Work<'_> {
                 reason,
             } => {
                 let place = (*round, *group);
-                self.lead.is_abandoned |= self.lead.outside.contains(&place);
+                if self.lead.outside.contains(&place) && !self.lead.is_abandoned {
+                    self.lead.is_abandoned = true;
+                    // The others are shown with their submissions.
+                    let asked = self.questions.values();
+                    let asked = asked.filter_map(|(_, question)| match question {
+                        Question::Asked { agent, .. } => Some(agent.clone()),
+                        Question::Rule { .. } => None,
+                    });
+                    for agent in asked.collect::<BTreeSet<_>>() {
+                        self.tell(&agent, line, Item::NobodyAnswers);
+                    }
+                }
                 let mut places = self.lead.places.iter();
                 let Some((_, name)) = places.find(|(other, _)| *other == place) else {
                     return;

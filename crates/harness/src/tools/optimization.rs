@@ -192,6 +192,12 @@ pub struct WriteReportArguments {
     pub text: String,
 }
 
+/// The answer of `ask_orchestrator` if no orchestrator works any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NobodyAnswers {
+    pub question: &'static str,
+}
+
 /// The state of an optimization, for the orchestrator and for the final report.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunOverview {

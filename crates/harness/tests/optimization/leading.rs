@@ -13,7 +13,7 @@ use super::{
     accepting::{accept_and_work, together},
     base, call, happened, lines, log,
     measuring::{OTHERS, RUNS, Test, finish},
-    model, note, options, resume, round_ends, show, start, submit, work,
+    model, news, note, options, resume, round_ends, show, start, submit, work,
 };
 
 const LEADING: Leading = Leading {
@@ -516,12 +516,20 @@ fn nobody_waits_for_an_orchestrator_that_is_gone() {
     note(&run, "a", "idea", "a note");
     let waits = submit(&run, "a", XOR_XOR, json!([])).unwrap();
     assert_eq!(waits.get("question"), None);
+    let large = json!({ "about": "area_too_large", "text": "why" });
+    let done = call(&run, "a", "ask_orchestrator", large.clone()).unwrap();
+    assert_eq!(done, json!({ "is_done": true }));
     end(&run, 9);
     let shown = show(&run, "a", 1);
     assert_eq!(shown["state"], "waits_for_orchestrator");
     let expected = "nobody can answer this question any more, so go on with other ideas";
     assert_eq!(shown["question"], expected);
-    assert_eq!(run.questions().unwrap().len(), 1);
+    // Also about what it asked by itself, before and after the end.
+    assert_eq!(shown["news"], json!([expected]));
+    let answer = call(&run, "b", "ask_orchestrator", large).unwrap();
+    assert_eq!(answer, json!({ "question": expected }));
+    assert_eq!(news(&run, "b"), [""; 0]);
+    assert_eq!(run.questions().unwrap().len(), 3);
 
     // The report does not take the areas for unfinished work of somebody.
     run.begin_report("r").unwrap();
