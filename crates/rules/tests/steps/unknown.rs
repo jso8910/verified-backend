@@ -5,17 +5,11 @@ use prover::{Answer, Method, NEVER};
 use rules::steps::{Proof, Step};
 
 use crate::{
-    MULHU, REMU, REMU_PROOF,
+    MULHU, MULHU_PROOF, REMU, REMU_PROOF,
     common::{LIMIT, toymin},
-    facts::MULHU_PROOF,
+    examples::{REMS, REMS_PROOF, division},
     is_unknown, is_wrong, or1k, prove, prove_changed, riscv,
 };
-
-/// The fact that [`REMU_PROOF`] proves and uses.
-fn division() -> &'static str {
-    let (fact, _) = REMU_PROOF.split_once("  use").unwrap();
-    fact.strip_prefix("proof remu\n").unwrap()
-}
 
 /// The answer for a rule named `r` on `toymin`, with that fact.
 #[track_caller]
@@ -65,38 +59,17 @@ fn a_product_in_halves_with_unknown_values() {
     }
 }
 
-/// In each case, the numbers without their signs are divided. The three other parts of the
-/// proof do not know this.
-pub const REMS_PROOF: &str = "  case (and (ges $a 0) (ges $b 0))
-    unknown $q (divu $a $b)
-    unknown $r (remu $a $b)
-    use division $a $b
-  case (and (ges $a 0) (lts $b 0))
-    unknown $q (divu $a (sub 0 $b))
-    unknown $r (remu $a (sub 0 $b))
-    use division $a (sub 0 $b)
-  case (and (lts $a 0) (ges $b 0))
-    unknown $q (divu (sub 0 $a) $b)
-    unknown $r (remu (sub 0 $a) $b)
-    use division (sub 0 $a) $b
-  case else
-    unknown $q (divu (sub 0 $a) (sub 0 $b))
-    unknown $r (remu (sub 0 $a) (sub 0 $b))
-    use division (sub 0 $a) (sub 0 $b)
-";
-
 /// The same for signed numbers, without the built-in fact.
 #[test]
 fn a_signed_remainder_in_cases() {
-    let rems = "(rems $a $b)\n (sub $a (mul (divs $a $b) $b))";
-    assert_eq!(with_division(rems, REMS_PROOF), Answer::Proved);
+    assert_eq!(with_division(REMS, REMS_PROOF), Answer::Proved);
     let wrong = "(rems $a $b)\n (sub $a (mul (divs $a $b) (and $b -2)))";
     is_wrong(&with_division(wrong, REMS_PROOF), "");
     // Every case must be shown. Without its fact, the last one is open.
     let end = "    use division (sub 0 $a) (sub 0 $b)\n";
     let proof = REMS_PROOF.strip_suffix(end).unwrap();
     let proof = format!("proof r\n{}{proof}", division());
-    let rule = format!("rewrite r\n {rems}");
+    let rule = format!("rewrite r\n {REMS}");
     let limit = Duration::from_secs(3);
     let result = prove_changed(toymin(), &rule, &proof, limit, |_| {}).unwrap();
     is_unknown(&result.answer, "it is not decided");

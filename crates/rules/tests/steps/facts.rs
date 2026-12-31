@@ -9,7 +9,7 @@ use rules::{
 };
 
 use crate::{
-    MULHU, REMU, REMU_PROOF,
+    MULHU, MULHU_PROOF, REMU, REMU_PROOF,
     common::{LIMIT, Target, toymin},
     is_unknown, is_wrong, or1k, prove, prove_changed, riscv,
 };
@@ -36,34 +36,6 @@ fn a_remainder_without_the_built_in_fact() {
     let (_, method) = ask(&other, Duration::from_secs(2));
     assert_eq!(method, Some(Method::WholeNumbers));
 }
-
-pub const MULHU_PROOF: &str = "proof mulhu
-  fact small $x $y
-    if (ltu $x 65536)
-    if (ltu $y 65536)
-    (leu (mul $x $y) 0xfffe0001)
-    with whole-numbers
-  fact upper $x $z
-    if (ltu $z 65536)
-    (eq (mulhu $x (shl $z 16))
-      (add (mul (shru $x 16) $z) (shru (mul (and $x 0xffff) $z) 16)))
-    with whole-numbers
-  fact low $x $z
-    (eq (and (mul $x $z) 0xffff) (and (mul (and $x 0xffff) $z) 0xffff))
-    with bits
-  fact join $x $p $q
-    if (ltu $p 65536)
-    if (ltu $q 65536)
-    (eq (mulhu $x (add (shl $p 16) $q))
-      (add (add (mulhu $x (shl $p 16)) (shru (mulhu $x (shl $q 16)) 16))
-        (shru (add (and (mul $x $p) 0xffff) (and (mulhu $x (shl $q 16)) 0xffff)) 16)))
-    with whole-numbers
-  use small $al $bh
-  use upper $a $bh
-  use upper $a $bl
-  use low $a $bh
-  use join $a $bh $bl
-";
 
 /// The upper half of a product from four products of 16 bits.
 #[test]

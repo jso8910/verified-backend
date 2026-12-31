@@ -6,8 +6,9 @@ use rules::steps::Step;
 
 use crate::{
     common::{LIMIT, Toy, toymin},
+    examples::{REMS, REMS_PROOF},
     is_unknown, is_wrong, prove, prove_changed, riscv,
-    unknown::{REMS_PROOF, with_division},
+    unknown::with_division,
 };
 
 /// Enough for each of these steps, and not for the rule without them.
@@ -348,13 +349,12 @@ fn a_method_that_does_not_know_an_operation() {
 /// Above the cases, a step counts for each of them.
 #[test]
 fn with_cases() {
-    let rule = "(rems $a $b)\n (sub $a (mul (divs $a $b) $b))";
     // For a divisor of 0, the pattern has no result.
     let [right, wrong] = ["(mul (divs $a $b) $b)", "(mul (divu $a $b) $b)"]
         .map(|product| format!("  then (sub $a {product})\n{REMS_PROOF}"));
-    assert_eq!(with_division(rule, &right), Answer::Proved);
+    assert_eq!(with_division(REMS, &right), Answer::Proved);
     let is_named = "the step from the pattern to `(sub $a (mul (divu $a $b) $b))` is wrong";
-    is_unknown(&with_division(rule, &wrong), is_named);
+    is_unknown(&with_division(REMS, &wrong), is_named);
 
     let absolute = "(select (lts $a 0) (sub 0 $a) $a)
  (sub (xor $a (shrs $a 31)) (shrs $a 31))";
