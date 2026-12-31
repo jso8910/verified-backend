@@ -798,7 +798,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 ##### Steps in a submission
 
-**State: built,** except for what [is missing](#times-and-methods-are-only-in-the-log). Three points are built as recommended, but are open questions for the designer: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
+**State: built,** except for what [is missing](#times-and-methods-are-only-in-the-log). The designer decided three points of it: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
 
 - **The argument `proofs`** has one `proof RULE` block for each rule that needs steps. A block for a rule that is not in the submission, two blocks for one rule, or a mistake in a block refuse the submission before anything is proved, and the answer names the line. Without the argument, nothing changes.
 - **A rule counts as proved only if the prover proved it with exactly these steps.** The log and [the file with the proofs](#the-file-with-the-proofs) have them. When a run continues or ends, each such rule is proved again with them.

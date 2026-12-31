@@ -357,6 +357,12 @@ fn ctrl_c_ends_waiting_for_news() {
     test.step(ORCHESTRATOR, 0, &waits);
     test.step(SUMS, 0, &working(100, 0));
     let mut runner = in_another_process(INTERRUPTED).spawn().unwrap();
+    // The start proves all rules again, and has no limit of its own. See
+    // `only_one_orchestrator_takes_over`.
+    while !test.log().contains("\"began\"") {
+        assert_eq!(runner.try_wait().unwrap(), None);
+        thread::sleep(Duration::from_millis(20));
+    }
     let is_waiting = || {
         let mut lines = test.lines().into_iter();
         let is_it = |line: Line| match line.event {
@@ -476,13 +482,18 @@ fn only_one_orchestrator_takes_over() {
         test.step(SUMS, 0, &[works, &*finished("done")].concat());
         test.step("round1-group4-agent1", 0, &write_report());
         let works_no_more = "the orchestrator works no more".to_string();
+        // The start proves all rules again. That can take longer than the limit of
+        // `wait_until` if other tests prove too, so it ends before the waiting begins.
+        let started = open(&test, base::options());
+        let interrupts = Interrupts::listen().unwrap();
         thread::scope(|scope| {
             // The first agent works until the second area is dropped.
             scope.spawn(|| {
                 wait_until(|| test.ends().contains(&works_no_more));
                 fs::write(test.steps().join("ended"), "").unwrap();
             });
-            assert_eq!(work(&test, &OPTIONS), Ok(Ok(())), "{name}");
+            let ended = optimize(&started, &test.settings, &OPTIONS, &interrupts);
+            assert_eq!(ended, Ok(Ok(())), "{name}");
         });
         let agents = [
             ORCHESTRATOR,

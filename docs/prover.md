@@ -357,7 +357,7 @@ The first step goes from the pattern to this value, the second from there to wha
 - **`with` below it** is for the step that ends at this value. The last step has no line of its own, and gets [the methods of the rule](#bits-first-then-whole-numbers).
 - **Steps count for every case** if there are cases. They stand above the first one.
 
-These four points are built as recommended, but are open questions for the designer: the order (Q445), cases (Q446), `with` (Q447), and [the time](#when-a-step-in-between-has-no-proof) (Q448).
+The designer [decided four points of it](decisions.md#steps-of-a-proof-in-a-submission): the order (Q445), cases (Q446), `with` (Q447), and [the time](#when-a-step-in-between-has-no-proof) (Q448).
 
 **What is refused,** with the line: `then` below a case (not built), `then` in a fact, a rule that stores 8 or 16 bits, and everything that a [use](#helper-facts-of-an-agent) cannot name either. Steps for a rule with another name are refused too.
 
@@ -527,12 +527,12 @@ remu 9e44… proved steps llm:2026-12-30-1
 - **Every fact says how it is proved.** If the agent chose nothing, that is the method that worked, and a repetition uses only this one. `steps` also stands for the answer about the stack pointer, which gets the same steps.
 - **The hash of the line covers the rule and all of its steps.** Each rule has all facts that it uses, so it can be repeated alone.
 - **`vb generate` also reads the steps.** It refuses them if they are not for this rule, have an unknown word or another notation, or if a fact does not say how it is proved. It does not prove them. If somebody writes a wrong fact and its hash by hand, only a repetition finds it.
-- **`vb prove` repeats the proof with the same steps.** If there is no proof this time, the line says so, as for every rule, and `vb generate` refuses the rule. The steps stay below the line, and the next `vb prove` tries them again (recommended in Q444, not decided yet).
-- **If the rule has changed, `vb prove` tries its old steps on it** (recommended in Q443, not decided yet). The old answer never counts. The claim comes from the new rule alone, so old steps can help and never prove too much. If they do not fit any more, the answer is `error` with the reason, and they stay in the file.
+- **`vb prove` repeats the proof with the same steps.** If there is no proof this time, the line says so, as for every rule, and `vb generate` refuses the rule. The steps stay below the line, and the next `vb prove` tries them again (Q444).
+- **If the rule has changed, `vb prove` tries its old steps on it** (Q443). The old answer never counts. The claim comes from the new rule alone, so old steps can help and never prove too much. If they do not fit any more, the answer is `error` with the reason, and they stay in the file.
 - **If the rule file has no rule with the old name any more,** `vb prove` prints the steps, and the new file does not have them. They do not go to a rule with another name.
-- **A person cannot give steps to `vb prove`** (Q442, not decided yet).
+- **A person cannot give steps to `vb prove`** (Q442).
 - **Only the selection harness writes such proofs,** with `proofs::Steps::new`, for the rules that `submit_rule` proved with steps.
-- **`then` without `with` stays without it,** because the prover does not say which method worked. A repetition tries the same ones in the same order (Q466, not decided yet).
+- **`then` without `with` stays without it,** because the prover does not say which method worked. A repetition tries the same ones in the same order (Q466).
 - **An older version of the tool refuses the file,** because it does not know the word `steps`.
 
 #### What an answer depends on
