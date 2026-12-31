@@ -4,13 +4,14 @@ use std::{fs, path::Path, time::Duration};
 
 use ::rules::{Action, Node, RuleSet, number::Constants};
 use model::TargetModel;
+use programs::suites::lists::Excuse;
 use programs::{programs, stem};
 
 use crate::{
     rules,
     run::{self, Test, compile_c, expected_output, run_all},
     test_rules,
-    tools::{ElfFile, Excuse, Tools},
+    tools::{ElfFile, Tools},
 };
 
 /// Both write the same operations better, so no number of steps may make a program wrong.

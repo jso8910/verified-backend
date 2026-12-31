@@ -13,9 +13,9 @@
 //!    changes the rules again.
 use std::{
     collections::BTreeSet,
-    fs::{self, File},
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    fs,
+    io::ErrorKind,
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -546,14 +546,7 @@ fn is_copy(rule: &Rule) -> bool {
 
 /// Writes a file completely or not at all, and it is on the disk afterwards.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
-    let new: PathBuf = path.with_extension("new");
-    let written = File::create(&new).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        // Otherwise, the name could be on the disk before the content.
-        file.sync_all()?;
-        fs::rename(&new, path)?;
-        File::open(path.parent().expect("it is in the folder of the run"))?.sync_all()
-    });
+    let written = programs::replace(path, text);
     written.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
