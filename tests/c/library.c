@@ -52,6 +52,7 @@ static void test_floating(void) {
         vb_f64_nl(floor(x));
         vb_f64_nl(sqrt(fabs(x)));
         vb_f64_nl(sqrt(fabs(x) * 1e-3));
+        vb_f32_nl(sqrtf((float)fabs(x) * 0.7f));
     }
     for (size_t i = 0; i < VB_ARRAY_LEN(numbers); i++) {
         double x = vb_in_f64(numbers[i]), y = vb_in_f64(numbers[(5 * i + 3) % 12]);

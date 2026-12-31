@@ -10,6 +10,7 @@ double fmax(double x, double y);
 double floor(double x);
 double pow(double x, double y);
 double sqrt(double x);
+float sqrtf(float x);
 double modf(double x, double *whole);
 float modff(float x, float *whole);
 double frexp(double x, int *exponent);
