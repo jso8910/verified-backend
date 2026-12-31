@@ -6,25 +6,14 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The unseen ISA: Q304 to Q306
+## Contradictions after a run continues: Q308
 
-These need an answer from the designer in the coordinator's chat. **Waits:** only the test that a compiler for a hidden ISA can be built and tested without showing anything. It must work before the last run of [step 5](next-steps.md#5-first-experiments), so there is time. The facts come from the report of the author of [#87](https://github.com/jso8910/verified-backend/pull/87), who read them in the code. Claude did not check them again.
+**Waits:** nothing yet. It should be built before the first full run with an LLM.
 
-All tests use an invented ISA, which is marked as unseen like the real one.
+**Q308: What happens if the prover gives two different answers about the stack pointer in one run?** Example: a run asks whether the result of a rule may be in the stack pointer, and the solver says "no", with an example. Then the run stops and continues, all rules are proved again, and the same prover says "yes". One answer must be wrong, so the prover has a mistake. Today nobody notices, and only the log has both answers. The same case is decided for [`vb prove`](decisions.md#stored-proofs) (`contradicted` in the file, Q214 and Q246), and a run already [ends for good](harnesses.md#the-search-runs-first) if a rule is wrong that was proved before. Source: the author of `run-proofs`, from `Rules::restore` in `crates/harness/src/proved.rs`. Claude checked the decisions, but not the code.
 
-**Q304: Which rules may the tests of a compiler for a marked ISA use?** Today the tool refuses rules for a marked ISA, because it is not decided where such rules are kept. But without rules, a compiler cannot select any instruction, so most tests cannot run.
+- **(a, recommended)** The run ends for good, as after the other contradictions in a run, and you hear about it. It is a small piece of its own, because the log must also say which version of the prover gave each answer.
+- **(b)** The run goes on. "No" stays, so the rule is used safely, and the file with the proofs says `contradicted`.
+- **(c)** Nothing is built in the run. The evaluation afterwards finds it in the log.
 
-- **(a, recommended)** Only the tests may read rules for a marked ISA: a few by hand, in a folder named `unseen-isa`. Everything else, such as `vb generate --rules`, still refuses them.
-- **(b)** Until the last run is prepared, only the tests without rules run: assembler, disassembler and object files. Then nobody has tried the rest before that run.
-
-**Q305: How do these tests get the invented ISA?** The list of unseen ISAs in the tool is empty, and the end-to-end tests read that list.
-
-- **(a, recommended)** A Cargo feature, off by default, adds a public toy ISA under another name. A normal `vb` does not contain it.
-- **(b)** A test program of its own, with its own list. It needs no feature, but a second entry point for the end-to-end tests.
-
-**Q306: Do files that CMake, Ninja, `llc` and `clang` write also need the warning?** It is [decided](decisions.md#the-warning) that every text file in the folder for the unseen ISA starts with the warning. But these programs write files themselves, such as `CMakeCache.txt`, and may not read them with another first line.
-
-- **(a, recommended)** No. The folder protects them, with a file at its top that has the warning. All files that our own code writes keep the warning.
-- **(b)** Yes. Then our scripts change these files after each build, which can break the next build.
-
-The next one is Q307.
+The next one is Q309.
