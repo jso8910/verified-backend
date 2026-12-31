@@ -262,4 +262,13 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** Submissions that wait for the orchestrator count for the two. This is the simplest, but an agent with two of them can submit nothing else, although it was decided that it can go on with other ideas meanwhile.
 - **(c)** A limit of its own for waiting submissions, for example 5. The other agents then wait for at most 5 instead of 30.
 
-The next one is Q427.
+## Continuing a run that was started for named entries: Q427
+
+**Waits:** the merge of one small correction (branch `before-counting-1`), not urgent.
+
+**Q427: Must `--continue` repeat `--entries`, if the run stopped before its first round?** A run can be started for named entries only, with `--entries`. If it stops before its first round and continues without them, nothing compares them with the log now, as a review of #95 found. After the first round, nobody has to repeat them, and a test checks that. With both options, a run never works on other entries than at its start.
+
+- **(a, recommended, also by the author)** Without `--entries`, the command refuses and names the entries in the log. Other settings work the same way, and it is easy to loosen later.
+- **(b)** It takes the names from the log, and refuses only other names. This is more convenient, and the same before and after the first round.
+
+The next one is Q428.
