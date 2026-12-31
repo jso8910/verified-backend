@@ -26,6 +26,9 @@ use super::run::{COMMAND, RULES, agent_settings, no_more, positive, raised_budge
 /// still open (Q402 and Q451).
 pub const VISIBLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/visible-half.txt");
 
+/// The folder that `vb` was built from. The build of LLVM uses its files.
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
 /// The source of the library functions of compiler-rt, in that of LLVM.
 const BUILTINS: &str = "compiler-rt/lib/builtins";
 
@@ -193,6 +196,7 @@ impl Options {
         machine_number: u16,
         visible: &[Group],
     ) -> Result<String, String> {
+        same_llvm(Path::new(ROOT))?;
         let logs = default_folder()?;
         // Before the programs, which take a while.
         log_of(&logs, &self.run)?;
@@ -328,6 +332,22 @@ fn programs_of(
     groups.retain(|group| !group.programs.is_empty());
     let others = next(usize::MAX);
     Ok((List { groups, others }, left_out))
+}
+
+/// LLVM is built from what is in the folder now, but the log has the version from when this
+/// program was built. Somebody can still change a file later, while this runs.
+fn same_llvm(root: &Path) -> Result<(), String> {
+    for (name, text) in LLVM {
+        let file = root.join(name);
+        let now = fs::read(&file).map_err(|error| at(&file, error))?;
+        if now != text.as_bytes() {
+            return Err(format!(
+                "{name} has changed since vb was built. Build vb again, so that the log names \
+                 the right version of LLVM"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Everything that can change a measurement, by its name. An optimization never continues with

@@ -541,6 +541,8 @@ If the prover now gives another answer than the log of `OTHER` has, nothing star
 
 **`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. If somebody has made the run again under the same name, for example, nothing starts.
 
+The hash of LLVM is from when `vb` was built, but LLVM is built from what is in the folder now. So the command refuses if one of these files has changed since then. **A change while the command runs is not noticed.**
+
 **Not decided yet:** the format of `tests/visible-half.txt` (Q451), what a rule from `OTHER` has as its origin (Q452), whether `--from` may use an optimization that ended normally (Q453), and what counts as the same compiler (Q454).
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.

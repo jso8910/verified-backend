@@ -307,3 +307,21 @@ fn starts_and_continues_up_to_the_agents() {
     let error = refused("run/a", "--continue");
     assert!(error.contains("the simulator"), "{error}");
 }
+
+#[test]
+fn an_old_program_does_not_build_a_newer_llvm() {
+    same_llvm(Path::new(ROOT)).unwrap();
+    let folder = common::folder("same-llvm");
+    for (name, text) in LLVM {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    same_llvm(&folder).unwrap();
+    for (name, text) in LLVM {
+        fs::write(folder.join(name), format!("{text}\n")).unwrap();
+        let error = same_llvm(&folder).unwrap_err();
+        assert!(error.starts_with(name), "{error}");
+        fs::write(folder.join(name), text).unwrap();
+    }
+}
