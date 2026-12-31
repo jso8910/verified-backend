@@ -306,6 +306,10 @@ There is no total at a level where a program failed
 
 No program belongs to a group, so there are no totals
 
+### without a group
+
+without a group
+
 ### nothing changed
 
 No compiled program changed, so this change makes no difference to them

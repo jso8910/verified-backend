@@ -311,8 +311,15 @@ fn a_failure_is_never_left_out() {
     assert_eq!(failed[1], too_long);
     // No total at any level, and the other numbers are still there.
     assert_eq!(measured["totals"], json!([]));
-    assert_eq!(measured["programs"][1]["cycles_at_O2"][1], Value::Null);
-    assert!(measured["programs"][1]["cycles_at_Os"][1].is_number());
+    // A failed program always has its numbers, and the unchanged one only its name (Q528).
+    let programs = &measured["programs"];
+    assert_eq!(programs.as_array().unwrap().len(), 2, "{programs}");
+    assert_eq!(programs[0]["program"], "second");
+    assert_eq!(programs[0]["cycles_at_O2"][1], Value::Null);
+    assert!(programs[0]["cycles_at_Os"][1].is_number());
+    assert_eq!(programs[1]["program"], "third");
+    let unchanged = json!({ "first group": ["first"] });
+    assert_eq!(measured["unchanged_programs"], unchanged);
     assert_eq!(
         test.compared()[0].wrong_results(),
         ["second at -O2 with the submission"]
@@ -320,7 +327,28 @@ fn a_failure_is_never_left_out() {
     // Unlike after `compile`, the run goes on.
     assert_eq!(run.wrong_program(), None);
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
-    assert_eq!(finish(&run, "a", 2)["measured"]["failed"], json!([]));
+    let shown = finish(&run, "a", 2);
+    let measured = &shown["measured"];
+    assert_eq!(measured["failed"], json!([]));
+    assert_eq!(measured["programs"].as_array().unwrap().len(), 3);
+    assert_eq!(measured["unchanged_programs"], Value::Null);
+}
+
+#[test]
+fn unchanged_programs_have_only_names() {
+    let test = Test::new("unchanged");
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured");
+    let measured = &shown["measured"];
+    assert_eq!(measured["programs"], json!([]));
+    let unchanged = json!({
+        "first group": ["first"], "second group": ["second"], "without a group": ["third"],
+    });
+    assert_eq!(measured["unchanged_programs"], unchanged);
+    // The log still has all numbers.
+    assert_eq!(test.compared()[0].programs.len(), 3);
 }
 
 #[test]

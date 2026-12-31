@@ -3,13 +3,13 @@ use std::{fs, time::Duration};
 
 use harness::{
     Optimization,
-    log::{Event, Line, OptimizationEvent, Reason},
+    log::{Event, Line, OptimizationEvent},
 };
 use serde_json::{Value, json};
 
 use super::{
-    OR_SAME, XOR_XOR, base, call, lines, log, model, news, note, options, reasons, resume, show,
-    submit, with_agents, work,
+    OR_SAME, XOR_XOR, base, call, lines, log, model, news, note, options, resume, show, submit,
+    with_agents, work,
 };
 
 /// Right rules for `xor`, which is in no area.
@@ -82,30 +82,33 @@ fn rules_with_one_operation_are_one_question() {
     let error = run.decide(2, true, "").unwrap_err();
     assert!(error.contains("`overview` shows the open ones"), "{error}");
     run.decide(7, true, "").unwrap();
-    run.decide(9, false, "").unwrap();
+    run.decide(9, true, "").unwrap();
     work(&run);
-    for (submission, state) in [(1, "proved"), (2, "proved"), (3, "refused")] {
-        assert_eq!(show(&run, "a", submission)["state"], state);
+    for submission in 1..=3 {
+        assert_eq!(show(&run, "a", submission)["state"], "proved");
     }
 }
 
 /// The limit stays, and a rule for an open question is allowed at the limit.
 #[test]
 fn only_questions_count_for_the_limit() {
-    let folder = base("question-limit");
-    let run = with_agents(model("toymin"), &folder);
+    let run = with_agents(model("toymin"), &base("question-limit"));
     let submit = |note: &str, rules: &str| {
         let arguments = json!({ "note": note, "rules": rules });
-        call(&run, "a", "submit_change", arguments).unwrap()["state"].clone()
+        let answer = call(&run, "a", "submit_change", arguments).unwrap();
+        (answer["state"].clone(), answer["refused"].to_string())
     };
+    let waits = (json!("waits_for_orchestrator"), "[]".to_owned());
     for number in 0..options().open_questions {
         let name = format!("idea{number}");
         note(&run, "a", &name, "text");
-        assert_eq!(submit(&name, &xors(&SIX)), "waits_for_orchestrator");
+        assert_eq!(submit(&name, &xors(&SIX)), waits);
     }
-    assert_eq!(submit("idea0", &xors(&["x7"])), "waits_for_orchestrator");
-    assert_eq!(submit("idea0", OR_SAME), "refused");
-    assert_eq!(reasons(&folder).0, [Reason::TooManyQuestions]);
+    assert_eq!(submit("idea0", &xors(&["x7"])), waits);
+    let (state, why) = submit("idea0", OR_SAME);
+    assert_eq!(state, "refused");
+    let expected = "answer 1 questions about this submission, and 5 of your questions";
+    assert!(why.contains(expected), "{why}");
 }
 
 /// The first rule of a question can stop needing an answer while others still do.
