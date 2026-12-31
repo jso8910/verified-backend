@@ -27,6 +27,8 @@ The order of these passes matters:
 3. **Branch relaxation**, LLVM's own pass, makes branches longer that do not reach their target. A long jump needs registers for the address. One must be a register that the jump can name. If the free ones are not enough, it borrows two: it saves those that are in use, and restores them before the target.
 
    **Too many long jumps to one target are an error.** Each such jump has a block of its own that restores the registers, right before the target. If many long jumps have the same target, these blocks together can be longer than a jump reaches. Then their own jumps to the target become long and would get such blocks too, and LLVM's pass would never end. So the compiler reports [an error](unsupported.md#c-features) at the first jump from such a block that needs one itself.
+
+   **Two equal jumps at the end of a block crash LLVM's pass if they do not reach their target.** LLVM's branch folding can add a second jump, and `analyzeBranch` in `Branches.cpp` deletes it. Machine code text that already has two such jumps still crashes, if it goes directly to branch relaxation.
 4. **Branches expand** into their instructions.
 5. **Delay slots** are filled, if the ISA has them. Only instructions from right before the jump go there. One that changes a register or flag that the jump reads, or that uses a register that the jump writes, stays where it is. OpenRISC's manual requires the first (section 6.3.1).
 6. **Printing** writes the instructions of calls, returns and jumps, and no-operations in free slots.
@@ -57,6 +59,7 @@ The ABI, the idioms that the model found, and all of this C++. It is tested, not
 | `distances` | Branches and loads of nearby words, close to the limit of their reach. On toyshort, also a branch whose rule needs a copy |
 | `words_after_jumps` | Words near the code that come right after a branch and a jump, with short reaches. A second jump there would hide the first one from branch relaxation |
 | `words_backwards` | A second load of the same word, near the longest distance that the backend uses backwards: the last one shares the word, and the next one gets a new word. Then the same around words before blocks with an alignment of 32 to 128 bytes |
+| `equal_jumps` | All functions of four blocks that end with jumps, and one that returns. LLVM's branch folding can add a second jump to a block, and no block may keep it |
 | `codegen_scaffolding`, `single_function` | That the simplest functions compile and run |
 
 ### Compilers that are wrong on purpose

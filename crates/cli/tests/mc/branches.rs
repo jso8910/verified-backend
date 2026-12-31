@@ -486,6 +486,40 @@ pub fn check_words_backwards(model: &TargetModel, tools: &Tools) {
     println!("{count} functions with words before an aligned block, {backward} bytes backwards");
 }
 
+/// LLVM's branch folding can add a second jump behind a jump, in blocks that it moves.
+/// If their target is out of reach, LLVM's branch relaxation crashes on two equal jumps.
+pub fn check_equal_jumps(model: &TargetModel, tools: &Tools) {
+    // All functions of four blocks that jump to any but the first, and one that returns.
+    // Four of the 256 got a second jump on toyflags, before the backend deleted it.
+    const JUMPS: u32 = 4;
+    let mut mir = Mir::new(model);
+    let filler = mir.filler.clone();
+    let count = JUMPS.pow(JUMPS);
+    for function in 0..count {
+        let blocks: Vec<_> = (0..=JUMPS)
+            .map(|block| {
+                let target = 1 + function / JUMPS.pow(block) % JUMPS;
+                let target = (block < JUMPS).then_some(target as usize);
+                (512, target, filler.repeat(block as usize % 3 + 1))
+            })
+            .collect();
+        mir.function(&format!("f{function}"), &blocks);
+    }
+    let input = tools.write("equal-jumps.mir", &mir.text);
+    // Fewer bytes than the alignment of the blocks.
+    let reach = format!("-{}-test-reach=256", model.names.triple);
+    for passes in ["branch-folder", "branch-folder,branch-relaxation"] {
+        let run = format!("-run-pass={passes}");
+        let run = tools.llc(&["-verify-machineinstrs", &reach, &run, "-o", "-"], &input);
+        run.succeeded();
+        assert_eq!(run.output.matches("\nname: ").count(), count as usize);
+        let lines: Vec<_> = run.output.lines().map(str::trim).collect();
+        let is_second = |pair: &&[&str]| pair.iter().all(|line| line.starts_with("JUMP "));
+        let second = lines.windows(2).filter(is_second);
+        assert_eq!(second.count(), 0, "{passes}: {}", run.output);
+    }
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_words(tools);
     if isa == "toyshort" {

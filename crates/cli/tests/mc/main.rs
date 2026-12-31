@@ -94,6 +94,7 @@ checks! {
     distances: |t| branches::check(t.isa, t.model, t.tools);
     words_after_jumps: |t| branches::check_words_after_jumps(t.model, t.tools);
     words_backwards: |t| branches::check_words_backwards(t.model, t.tools);
+    equal_jumps: |t| branches::check_equal_jumps(t.model, t.tools);
     opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);

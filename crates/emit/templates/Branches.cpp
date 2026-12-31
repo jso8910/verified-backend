@@ -29,13 +29,23 @@ bool @ID@InstrInfo::analyzeBranch(MachineBasicBlock &MBB,
                                   MachineBasicBlock *&FBB,
                                   SmallVectorImpl<MachineOperand> &Cond,
                                   bool AllowModify) const {
+  auto IsJump = [](const MachineInstr &MI) {
+    return MI.getOpcode() == JUMP && MI.getOperand(0).isMBB();
+  };
+  // Nothing runs after a jump. LLVM's branch folding can add a second jump to a
+  // block that already jumps to the next one, and leaves it to the target to
+  // delete it. With two jumps to a block out of reach, BranchRelaxation crashes.
+  if (AllowModify)
+    if (auto First = find_if(MBB.terminators(), IsJump); First != MBB.end())
+      MBB.erase(std::next(First), MBB.end());
+
   MachineInstr *Conditional = nullptr, *Jump = nullptr;
   for (MachineInstr &MI : MBB.terminators()) {
     if (MI.isDebugInstr())
       continue;
     if (Jump)
       return true;
-    if (MI.getOpcode() == JUMP && MI.getOperand(0).isMBB())
+    if (IsJump(MI))
       Jump = &MI;
     else if (MI.isConditionalBranch() && !Conditional)
       Conditional = &MI;
