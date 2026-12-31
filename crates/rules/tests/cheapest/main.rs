@@ -99,6 +99,18 @@ fn write_question(
     if is_huge || is_there || is_new || !expressions::is_seen(tree) {
         return;
     }
+    let expected = expressions::all_expected(compiler, tree, shared);
+    write_expected(file, compiler, tree, shared, expected);
+}
+
+/// The same with another answer than that of the work list.
+fn write_expected(
+    file: &Path,
+    compiler: &Compiler,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    expected: expressions::Expected,
+) {
     let model = compiler.model;
     let rules = compiler.rules_of_file().into_iter();
     let rules: Vec<_> = rules.map(|rule| rule.text(model)).collect();
@@ -106,7 +118,7 @@ fn write_question(
         expressions::instruction_costs(&model.machine),
         rules.join("\n"),
         expressions::function(tree, shared),
-        expressions::all_expected(compiler, tree, shared),
+        expected,
     );
     let line = serde_json::to_string(&asked).unwrap() + "\n";
     let mut file = fs::OpenOptions::new()
@@ -916,6 +928,110 @@ fn equal_constants_are_the_same_operand() {
         let chosen = chosen_with(model, rules, &tree, &[]);
         assert_eq!(chosen, found(&["constant", "constant", "sub", "add"], 4));
     });
+}
+
+/// Asks only the compiler, about an expression with more operations inside each other than it
+/// reads. `way` is the right answer with any limit of rewrites, see `expressions::costs`.
+///
+/// The work list always sees the whole expression. So `cargo test` only checks that the rules
+/// can be read, and `scripts/compare-costs.sh` checks the answer.
+fn ask_compiler(
+    costs: &[(&str, u16)],
+    rules: &str,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    way: &str,
+) {
+    assert!(!expressions::is_seen(tree));
+    with(costs, rules, |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        if let Some(file) = env::var_os("VB_ASKED") {
+            let expected = expressions::Expected::default().map(|_| way.to_owned());
+            write_expected(Path::new(&file), &compiler, tree, shared, expected);
+        }
+    });
+}
+
+const XOR: Operation = Operation::Binary(Binary::Xor);
+const AVERAGE: &str =
+    "select average\n(avgflooru $a $b)\nOR rd=$x ra=$a rb=$b\nOR rd=$dst ra=$x rb=$b\n\n";
+
+/// Subtracts three registers from an operation. The compiler reads four operations inside each
+/// other, so in an operand of the root, `first` has only registers as operands.
+fn far_inside(first: &Rc<Tree>) -> Rc<Tree> {
+    let registers = [1, 2, 3].map(|number| Rc::new(register(number)));
+    let all = registers.iter();
+    all.fold(first.clone(), |tree, register| {
+        node(SUB, &[&tree, register])
+    })
+}
+
+/// After `spread`, there are two averages. In one, the second operand is the register of $b, and
+/// in the other one that of $c. `twice` only fits the last one. The compiler took them for the
+/// same operation once: it chose a dearer way, or stopped because `twice` did not fit any more.
+#[test]
+fn two_equal_constants_are_in_different_registers() {
+    let twice = "select twice\n(avgflooru (xor #a (sub $b $c)) $c)\nORI rd=$dst ra=$b imm=a\n\n";
+    let [first, second] = [
+        "(avgflooru (xor #a (sub $b $c)) $u)",
+        "(avgflooru (xor $p (sub $b $c)) $v)",
+    ];
+    let numbers = [5, 5, 7, 7].map(|number| Rc::new(literal(number)));
+    let [five, other_five, seven, other_seven] = &numbers;
+    let difference = || node(SUB, &[five, other_five]);
+    let near = node(SUB, &[&node(SUB, &[seven, other_seven]), &difference()]);
+    let tree = node(XOR, &[&near, &far_inside(&difference())]);
+    for (a, b, way) in [
+        (
+            first,
+            second,
+            "15 0 28 0 twice constant sub xor average xor",
+        ),
+        (
+            second,
+            first,
+            "15 0 28 0 constant sub xor average twice xor",
+        ),
+    ] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $p #a) (sub $b $c)) \
+             (sub (sub (sub (sub $v $u) $x) $y) $z))\n(xor {a} {b})\n\n"
+        );
+        let rules = [CONSTANT, SUBTRACTION, EXCLUSIVE, AVERAGE, twice, &spread].concat();
+        ask_compiler(&[("SUB", 9)], &rules, &tree, &numbers[..2], way);
+    }
+}
+
+/// The compiler reads the same `and` at three places, and at the last one, $v, with registers as
+/// operands. So after `spread`, `inner` fits the second operand of one average and only the first
+/// one of the other. The compiler took both averages for the same operation once, and stopped
+/// because `inner` did not fit any more.
+#[test]
+fn an_operation_is_read_with_fewer_operands_further_inside() {
+    let inner = "select inner\n(avgflooru $x (and $b #c))\nANDI rd=$m ra=$b imm=c\n\
+                 ORI rd=$dst ra=$x imm=c\n\n";
+    let [first, second] = ["(avgflooru $s $t)", "(avgflooru $u $v)"];
+    let and = node(
+        Operation::Binary(Binary::And),
+        &[&Rc::new(register(0)), &Rc::new(literal(5))],
+    );
+    let near = node(SUB, &[&node(SUB, &[&and, &and]), &and]);
+    let tree = node(XOR, &[&near, &far_inside(&and)]);
+    for (a, b) in [(first, second), (second, first)] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $s $t) $u) (sub (sub (sub $v $x) $y) $z))\n\
+             (xor {a} {b})\n\n"
+        );
+        let rules = [CONSTANT, SUBTRACTION, EXCLUSIVE, AVERAGE, inner, &spread].concat();
+        let shared = std::slice::from_ref(&and);
+        ask_compiler(
+            &[("SUB", 9)],
+            &rules,
+            &tree,
+            shared,
+            "5 0 20 0 inner inner xor",
+        );
+    }
 }
 
 /// A constant can have other uses too, and an equal one can have none.

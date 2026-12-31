@@ -407,6 +407,8 @@ private:
   /// Whether the search is comparing ways. Nothing may be inserted then.
   bool IsSearching = false;
   unsigned NumPlanned = 0;
+  /// The planned ways of the next copies that `insert` adds.
+  ArrayRef<const Way *> Copies;
   bool MakesRegisters = true;
   bool IsExpanded = false;
   std::optional<LiveRegUnits> InUse;
