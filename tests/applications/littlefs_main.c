@@ -7,7 +7,7 @@
 #include <lfs.h>
 #include <stdlib.h>
 
-#define REPEATS 6
+#define REPEATS 7
 #define BLOCK 512
 #define BLOCKS 128
 #define CACHE 64

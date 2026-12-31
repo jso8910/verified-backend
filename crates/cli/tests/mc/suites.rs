@@ -673,7 +673,10 @@ pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
     let names = APPLICATIONS.map(|application| format!("{}_main", application.name));
     let written = c_files(&own);
     let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
-    assert_eq!(written, names, "a program in tests/applications has no entry");
+    assert_eq!(
+        written, names,
+        "a program in tests/applications has no entry"
+    );
     let programs = APPLICATIONS.map(|application| {
         let name = application.name;
         let root = repository("applications").join(application.repository);

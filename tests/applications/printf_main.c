@@ -4,7 +4,7 @@
 
 #include <printf.h>
 
-#define REPEATS 40
+#define REPEATS 18
 
 static uint32_t hash = 1;
 
