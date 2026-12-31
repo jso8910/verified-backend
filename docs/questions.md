@@ -522,4 +522,14 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** No, also not in a later round. The tool then asks for another name.
 - **(b)** Yes, in different rounds.
 
-The next one is Q464.
+## Names of programs in results: Q464
+
+**Waits:** nothing yet. It matters before the first optimization run (C9).
+
+**Q464: How do agents tell two programs with the same name apart?** In the results of a measurement, agents see the group and the name of each visible program. At least one group has two programs with the same name, from different suites. The numbers are right, because programs are compared by their place in the list. The agent that builds C9 found this on 31 December with a test that printed no names. The coordinator has not repeated it.
+
+- **(a, recommended)** Such a name gets its suite, as in `NAME (Embench)`, but only if a group has the name twice.
+- **(b)** Every program of the benchmark gets its suite. This is the same everywhere, but makes each answer longer.
+- **(c)** It stays as it is, and agents see the same name twice.
+
+The next one is Q465.
