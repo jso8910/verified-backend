@@ -89,6 +89,8 @@ fn each_option_becomes_its_setting() {
     let options = parse("r/faster", more).unwrap();
     assert!(options.is_continued);
     assert_eq!(options.numbers.raise_budget_to, Some(2000.0));
+    let optimizing = options.numbers.optimizing(StartingRules::WithSearch);
+    assert_eq!(optimizing.raise_budget_to, Some(2000.0));
     assert_eq!((options.unfinished, options.note_characters), (3, 21));
     assert_eq!(options.question_characters, 22);
     let options = parse("r/next", "--from r/faster").unwrap();
