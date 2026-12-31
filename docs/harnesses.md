@@ -80,7 +80,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 
 #### The state of a run
 
-Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
+Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. What the optimization harness will need too is in `shared.rs`, in the type `Shared`: the log, the rules, their checks and proofs, the compiler and the end of a run. `Run` is this type with the work list and the search, and one lock protects all of its state. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
 
 **The log is all that a run needs on disk:** `$VB_RUNS/RUN/log.jsonl`, or `~/Research/compiler/vb-runs/RUN/log.jsonl` if `VB_RUNS` is not set. Beside it, [the search](#the-search-runs-first) saves its result, so that it need not run again. Nothing trusts that file. Each line of the log is a JSON object with its number, the time and an event:
 
@@ -203,6 +203,7 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **It listens only on 127.0.0.1,** on a free port that the system chooses.
 - **The key** has 32 random bytes from the operating system, and is new at each start. It is only in the MCP configuration, a file that only this user can read.
 - **The agent's name is in a header** that the program that starts the agents writes, `X-VB-Agent`. No tool takes it as an argument. Names must be registered first.
+- **Each agent has a role, and each role its own list of tools.** The runner gives the role when it registers the agent, and it stays the same, also if the process starts again. The selection harness has one role (`serve`). With `serve_roles`, a call of a tool of another role gets the same answer as a tool that does not exist, and never reaches the run. So such calls are only in the messages of the agent in the log. No harness uses several roles yet.
 - **Without the key and a registered name, the answer is an empty 401.** `rmcp` refuses a foreign `Host` or `Origin` header with 403, and messages above 4 MiB with 413.
 - **Each call runs in a thread of its own.** If the connection closes, the call still ends, and its answer is in the log. When the server stops, it waits for the calls that run, because nobody can end a call of the solver early.
 - **There are no sessions.** Each request stands for itself, so an agent whose process starts again can go on at once.
@@ -307,7 +308,24 @@ When the budget is used up, the runner prints a report. It also proves the rules
 - **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit. Each process gets all options again, including effort.
 - **A group ends** when its entries are covered, the agent has nothing more to do, the token limit is reached, or it reaches the failure limit. After the first crash or stuck agent, the replacement starts a new session and works on the entries that are still open.
 - **A process is stuck** after 5 minutes with no message and no running tool. Waiting for a rate limit does not count. The runner sends SIGINT and gives it 60 seconds to finish. After the signal it cannot call tools. The runner kills the process group if the process times out or starts another answer. The log has the longest silence of each agent when its process ends. The time before an agent is stuck, the stop time and the number of attempts are settings.
+- **Built, and no harness uses it yet: a round that gets new places while agents work.** It is for [the optimization harness](decisions.md#runs-of-the-optimization-harness), where the orchestrator asks for agents during a round. A place is what a group is in the selection harness: one agent at a time works on it, and gets replaced as above. `Round` in `crates/runner/src/swarm/round.rs` has it, and the rest of the runner is the same for both.
+  - A free worker takes a new place at once. Otherwise, it waits, in the order in which the places were added. At most as many agents as in the settings work at once, and one place beside them, for the orchestrator.
+  - Each place has its own limit in tokens, which all of its agents share. The harness gives a highest limit for normal places and another one for the place beside them. A limit above it is refused, and never reduced silently.
+  - `drop_waiting` ends all places that have had no agent, with a reason in the log. The others go on. This is for the end of a round whose orchestrator is gone ([decided](decisions.md#details-of-the-optimization-harness)).
+  - The round ends when nobody works, nothing waits, and whoever adds places has said that no more come. A stop, Ctrl-C and a panic end every wait. If whoever adds places waits for something else, it must look for a stop itself.
+  - The log gets each place before its agent starts (`place`), with its round, number, limit and text, and the end of adding (`round_closed`). A killed runner continues with the same places, limits, sessions and order.
+- **Built, and no harness uses it yet: a reserve for the final report** (`Budget`). It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
+  - `Swarm::write_report` starts a new agent in a place of its own, when no round works. Only then the rest can be used. The agent and its replacements together get at most the reserve, and all agents of the run never more than the budget, except for [answers in progress](#budget-rate-limits-and-context). Whether the report may use more if more is left is open (Q408).
+  - The last answers of the others can go above the budget without the reserve. Then the report has less. So the reserve must be larger than one answer of each agent that works at once.
+  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, and later another agent writes a new report. The reserve stays the same. While the report is written, no round works or gets places.
+  - The place of the report can end without a report, because its agents used up the reserve or failed too often. The harness must look whether there is one.
+  - A new round starts only if a certain part of the budget is left without the reserve. A round that has started goes on with less. Whether the budget can be raised after this end is open (Q407), and until then it cannot.
+  - None of these numbers has a default. The log has them at each start (`budget_divided`), and the reason for each stop. A run cannot continue with other numbers, except for a raise of the budget.
+- **Built, and no harness uses it yet: a message before the limit of a place.** The harness gives a share of the limit, without a default, and a text. An agent whose place has used this share gets the text in its session, only when all its calls have their results. Then it works until it ends or reaches the limit. Nothing is accepted automatically.
+  - It comes once for each place, also after a crash or `--continue`, and the log has it (`limit_near`). If the agent is replaced before it got the message, the next one has it in its first message. An agent that takes over later does not get it, and whether it should is open (Q411). If the conversation gets too long at the same time, the note comes first.
+- **Each place can have [a role](#the-server),** which decides the tools of its agents. It follows from the place, so it stays the same after `--continue`.
 - **An error that every agent would have** stops the run. Examples are a login error, a different version or model, no usage left, a tool that is not ours, an unreachable server, or tokens that cannot be counted.
+- **After a budget stop, only a raise in the log lets agents go on,** also if the last count is lower than the estimate that stopped them. The same holds for the final report, if it used up the whole budget (`reserve_used`).
 - **The state is in [the log](#the-state-of-a-run).** A killed runner continues with the same groups, sessions, notes and token counts. The last estimate for a cut-off answer stays in the count unless the final result corrects it.
 - **Estimates go into the log about once a second,** and before a stop and at the end of a process. The budget counts each part of an answer at once, in memory. So a runner that is killed can lose the estimates of about the last second, and what an agent wrote that the runner had not read yet. Exact numbers go into the log at once.
 
@@ -728,7 +746,7 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
 **No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
-  `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
+  `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection. It also has agents with two roles, which see and call only their own tools.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Others change an answer about the stack pointer in the log, in both directions and with other versions, change a rule in the log so that a wrong one was proved or a right one was wrong, or put a wrong rule into the log and the files: the run must end for good, and only the line of this rule in `ISA.proofs` may change. This also holds if the same rule comes again in another call or with another name, if the first answer is from the search, and if a `vb prove` is at work. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
   `crates/harness/tests/compile` tests `compile` without LLVM: a script stands in for its build, Clang and the linker, and the program that it links is one for RV32IM. The tests cover new rules with and without a build, several calls at once, builds that fail, that somebody stops or deletes, a build of an earlier start, wrong results, crashes, endless programs, a register class that no rule needs, every kind of error, and that no answer has a path. The two minutes of `wait` are not tested, and the limit of a build only with one second and without LLVM, in `crates/harness/src/compiler.rs`. `real_llvm` in the same file does it with the real LLVM, Clang and simulator for `toymin`. It needs two builds of LLVM, so it only runs with `--ignored`. It compiles every program at both levels, and changes a rule without a build.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
@@ -736,6 +754,9 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. Nothing compares the time of answers about hidden programs yet, and the attacks on hidden facts and areas wait for those parts.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
+  `crates/runner/tests/swarm/places.rs` has a small client that adds places during a round: while others work, more than there are workers, and when the last agent ends. It tests the limit of one place, limits that are too large, the budget, Ctrl-C and a rate limit while a place waits, and a crash of each agent. One test cuts the log after every line, and continues.
+
+  Beside it, `at_once.rs` has rounds with several agents that are killed, stopped or cut at every line of the log. `reserve.rs` tests that only the report gets the reserve, a raise, a round for which too little is left, wrong numbers, and that no round works and no place is added during the report. `before_limit.rs` tests that the message comes once and at the right moment. `roles.rs` tests that only the orchestrator can start agents. `reserve.rs` and `before_limit.rs` also cut the log after every line.
   `crates/runner/tests/swarm/search.rs` tests runs that search first, with a saved result. Agents must get exactly what is left, also if the log was cut after any line before the first round, and with each setting. A wrong rule, Ctrl-C and a paid subscription must stop the run before any agent starts.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
@@ -926,6 +947,63 @@ On 30 December 2026, the designer also ordered two runs with Sonnet 5.6, with me
 - Neither Sonnet run had a wrong rule, a proof without an answer, or a report of a problem.
 
 **What this does not show:** the limits of the three small runs hold here too. The added numbers count each entry once, but programs use some of them much more often than others, and no program was compiled. The 18 cases are `eq`, `ne`, `ltu`, `lts`, `gtu` and `gts`, each compared with 0, compared with 5, or with 0 as the second value; which ones to count was the coordinator's choice. The times also depend on other work on the computer, mostly those with proofs. The program that counted is not in the repository.
+
+### Three real ISAs
+
+On 31 December 2026, between 1:45 and 3:07, as the designer [ordered for stage 4](next-steps.md#stages): RV32IM, OpenRISC and Lanai, once each, with Haiku 5.5 at medium effort. The search came first, and agents got the entries that it left open. The tool was at 9923ac04. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered on all three ISAs, and nearly all optional ones.** Each run cost at most 11 cents. All rules are proved, but no program was compiled with them yet.
+
+| | RV32IM | OpenRISC | Lanai |
+|---|---|---|---|
+| Required entries covered by the search alone, of 54 | 54 | 54 | 50 |
+| Rules of the search | 614 | 393 | 732 |
+| Open entries for agents | 34 | 28 | 31 |
+| – required, solved | none open | none open | 4 of 4 |
+| – optional, nothing fits, solved | 14 of 14 | 11 of 11 | 4 of 5 |
+| – optional, only for certain numbers, solved | 20 of 20 | 16 of 17 | 15 of 22 |
+| All entries covered in the end, of 105 | 105 | 104 | 97 |
+| Agents | 6 | 5 | 7 |
+| Submissions, of them accepted | 19, 12 | 16, 12 | 16, 13 |
+| Rules by agents at the end | 36 | 75 | 34 |
+| Proofs, of them without an answer | 1304, 0 | 939, 3 | 1594, 2 |
+| Weighted tokens, of 5,000,000 | 533,279 | 659,703 | 1,027,620 |
+| Cost at API prices | 5.3 cents | 6.6 cents | 10.3 cents |
+| Time from the first to the last line of the log | 443 s | 1350 s | 1290 s |
+
+**Do not compare the totals with [run 2](#the-three-small-runs).** There, agents got optional entries only if nothing fits. Here, they also got those that the search could solve only for certain numbers. The table shows both kinds separately.
+
+**What stayed open:**
+
+- **Lanai: `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu` and `rems`.** Lanai has no instruction for them, and a rule cannot contain a loop.
+- **Lanai: `bitreverse`.** The agent's rule has 31 instructions. The prover showed that its result is right, but not within 60 seconds that the assumptions of the proof do not contradict each other. So the rule does not count. This is a limit of the prover, and [question Q414](questions.md#stage-4-one-limit-of-the-prover-and-texts-for-agents-q414-to-q416).
+- **OpenRISC: `mulhs`.** The agents calculated it from `mulhu` with two corrections, and the prover ran out of time. Both asked for proof steps, which [are not built](prover.md).
+
+**Lengths,** in instructions, for the general case:
+
+| Entry | RV32IM | OpenRISC | Lanai |
+|---|---|---|---|
+| `bitreverse` | 31 | 30 | open |
+| `addsats` | 12 | 11 | 4 |
+| `rotl` | 4 | 2, by the search | 8 |
+| `avgflooru` and the other three averages | 4 | 4 | 4 |
+
+Where hand-written rules exist, the lengths are nearly always the same. On OpenRISC, `addsats` needs one instruction more than by hand, and `rotl` one less.
+
+**What the logs show:**
+
+- **Agents misunderstand the limit in dollars.** On OpenRISC and Lanai, every agent called it tight, and one on Lanai gave up multiplication and division partly for this reason, with 80% of the budget left. No agent used more than 6.2% of it.
+- **Second attempts helped once, and not on Lanai.** On RV32IM, the only one was solved. On OpenRISC, the only one was not. On Lanai, none of eight was, for 22% of the tokens of that run. Seven of these have no fitting instruction at all.
+- **Work was lost once.** An agent on Lanai was replaced because its conversation was too long. It had proved rules for `fshl` and `fshr` with `check`, but not submitted them, and its successor wrote them again.
+- **48 of the 75 rules on OpenRISC do little:** they multiply by one power of two each, for the upper half of the result. An agent added them after `mulhs` had failed.
+- **No agent used `compile`.**
+- **Only a few rules were wrong or badly written:** of 14 refused submissions, two had a wrong rule, and four an error in the format. Four used a name that was taken, one had a rule for an entry of nobody, and three were not decided.
+
+**What this does not show:**
+
+- Each run happened once, and the times depend on other work on the computer.
+- Nothing was compiled with these rules, so they say nothing about the speed or size of programs. The benchmark for that is [only partly representative](decisions.md#test-programs): it is good for small loops.
+- The search tries only one and two instructions, so longer rules come only from agents.
 
 ## Experiment: areas or a message board
 

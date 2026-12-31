@@ -100,8 +100,12 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
    - **(a, recommended)** If there is a way without a further register, the compiler takes the cheapest of those. This is always safe, and the work list can say the same.
    - **(b)** Only in functions without such a place. This saves a few cycles in rare cases, but the work list must then show both cases.
 2. **A `rewrite` whose result no rule can write for some constants,** although other rules cover the operation. Today, the set of rules is refused, because the compiler tries nothing else after a rewrite. With the search, it takes another way.
-   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and three checks are not needed any more.
+   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and two checks are not needed any more (`check_rewrite` and `is_rewrite_wrong`).
    - **(b)** The set of rules is refused as today, although the compiler would work.
+
+   **This also touches Q187,** decided on 30 December: [a submitted rewrite that surely leads back to itself](decisions.md#harnesses-for-the-llm) is refused at once. With the search, such a rewrite would do no harm any more.
+   - **(a, recommended)** Q187 stays, because such a rewrite is always useless, and the answer tells the agent so. One detail changes with the search: the rewrite is refused only if no other rule can write the operation. Until now, the order of the rules decided this.
+   - **(b)** Such a rewrite is no longer refused.
 3. **The finished compiler reaches the limit of steps** before it has found any way for the outermost operation. Decided is that it takes the best way so far, and stops only if there is none.
    - **(a, recommended)** It then follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile, and it still ends quickly.
    - **(b)** It stops with an error at once.
@@ -109,4 +113,64 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
    - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
    - **(b)** No second search. A set of rules that works today could then stop working.
 
-The next one is Q412.
+## Circles of rewrites without a rule, and growing constants: Q412, Q413
+
+**Waits:** merging the search by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (#112) and its C++ version (C1, branch `costs-3`), probably from the morning of 31 December. The second review of #112 found both, with examples that it ran. The coordinator read the examples and the code, but did not run them again.
+
+**Q412: May an operation in a circle of rewrites use the last resort of another operation in the same circle?** Decided is that each one takes its own (Q386). But then one more correct rewrite can remove the only way. In the example, `set` turns `a < b` into `a < b ? 1 : 0`, `unset` turns it back, and there are rules for `>=` and `xor`, but none for branches:
+
+| Expression | only `unset` | `set` and `unset` |
+|---|---|---|
+| `a < b` | costs 3 | costs 3 |
+| `a < b ? 1 : 0` | costs 3 | no way |
+
+With rules for branches, there is a way, but it can be dearer: in a random example, 24 instead of 18. The author found no such circle in the hand-written rules. The rules of an LLM can have one.
+
+- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. How to build it, and how much time it costs, is not known yet. The author of #112 looks into both.
+- **(b)** No, as now, and the documentation says so.
+
+**Q413: How does the limit of steps count constants that grow?** This is only about the tool, when it looks at all constants at once. If a rewrite names the same constant twice and follows itself, the expression of the constant doubles each time. In the review, 14 such rewrites inside each other took 23 s, and 20 did not end within 60 s. The limit of steps does not notice it, although Q367 wants a clear error. The search on main has the same growth, but is faster (2 s for 14).
+
+- **(a, recommended)** Each operation in a new constant counts as a step too. Then the entry stays undecided with a clear message, as with other long searches. The limit itself stays the same.
+- **(b)** A limit of its own for the size of a constant. That is one more number to choose.
+- **(c)** Leave it. Such rules are unlikely, and the time limit of the tool that asks ends the search.
+
+## Stage 4: one limit of the prover, and texts for agents: Q414 to Q416
+
+All three come from [the runs on three real ISAs](harnesses.md#three-real-isas). The coordinator read the logs of the runs and the code that is named here. **Waits:** nothing that is being built. The answers should come before the next runs with an LLM whose results count.
+
+**Q414: May an example show that the assumptions of a proof do not contradict each other?** The prover asks two things about a rule: is there an input with a wrong result, and can all assumptions be true at the same time? Without the second, a rule could count as proved only because no input is allowed. For `bitreverse` on Lanai, the first was answered with "no", but the second reached 60 seconds, twice (`whole.rs` in `crates/prover`, `claim.rs` in `isa-spec`). One input that fulfils all assumptions would answer it at once.
+
+- **(a, recommended)** If the solver runs out of time at the second question, the tool puts concrete inputs into the prover's own assumptions. If one makes all of them true, the second question is answered. The first question still needs the solver. This decides what counts as proved, so it gets the strict review. The random tester alone is not enough, because it uses other code for the choice of registers. How well inputs can be found is not checked yet.
+- **(b)** As now. Such long rules stay unproved, although nothing is wrong with them.
+
+**Q415: Are these changes of texts for agents OK?** Each one misled an agent or cost calls. If you agree, you see the exact wording of 2 to 7 before it is merged.
+
+1. **The limit in dollars** (`prompts/selection/agent.md`). Now: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it." New: "Claude Code may tell you a limit in dollars, such as $0.50. It is a safety net for the whole run, and one agent uses only a small part of it. So it is never a reason to skip a step, to give up an entry, or to accept a rule that could be better."
+2. **A constant such as `#32` or `0` in a replacement** is refused with "the pattern has no constant". The answer should also say how to write a plain number.
+3. **Names that the search has already used,** such as the most obvious one for an entry. Its rules should get a mark in their names, so that they never collide with an agent's.
+4. **Two sentences about the tool's own code** in the description of rules: the one about `Rule::text`, and the link about numbers inside names. Agents cannot use them, so they are left out of the prompts.
+5. **`find_instructions` should understand the names of operations in rules,** such as `mulhs` or `shl`. Agents asked for them on OpenRISC and Lanai, in vain.
+6. **The warning "it is never used"** should name the rule that always comes first.
+7. **"From -0x8000 to 0x7fff, but not all of them"** should say which numbers an operand allows.
+
+- **(a, recommended)** All seven.
+- **(b)** Only some of them. Please say which.
+
+**Q416: What happens with the work of an agent that stops?**
+
+1. **Rules that were proved with `check`, but not submitted.**
+   - **(a, recommended)** The agent that replaces it gets their texts. It still has to submit them, and they are proved as always.
+   - **(b)** As now: it gets only the note of the first agent.
+2. **A second attempt for an entry that an agent gave up.** On Lanai, eight of them solved nothing, for 22% of the tokens. On RV32IM, the only one was solved.
+   - **(a, recommended)** As now. The cost was 2 cents, and nobody can say for certain beforehand that an entry is impossible.
+   - **(b)** None if the first agent says that no instruction can do it.
+
+## Notes for an agent that takes over: Q417
+
+**Q417: Which notes does an agent get that takes over an area in the middle of a round?** [The table](harnesses.md#notes) says "all notes about the area". The new part of the optimization harness gives it only the notes of the agents that it follows. This is the same as long as each area has one agent. It differs only with the setting for several agents in one area. **Waits:** nothing, until that setting is used.
+
+- **(a, recommended)** Only the notes of the agents that it follows. Two agents in one area should have independent ideas, and other notes would mix them. The table then says this.
+- **(b)** All notes about the area, as the table says.
+
+The next one is Q418.
