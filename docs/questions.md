@@ -65,9 +65,9 @@ A review of the texts on 31 December found five more. The first four are being c
 - **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
 - **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
 
-## Two details of the budget: Q407 and Q408
+## Three details of the budget: Q407, Q408 and Q411
 
-Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and both are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
+Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and all are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
 
 **Q407: May you raise the budget of an optimization run that ended because too little was left for another round?** Decided is that [a run whose budget is used up can go on with a larger one](decisions.md#the-runner), if you say so. But an optimization run also ends earlier: it starts no round for which the rest is too small. The code allows a raise only after the budget is really used up.
 - **(a, recommended)** Yes, also then, because the budget is the reason for the end here too. It still needs your order each time.
@@ -76,6 +76,10 @@ Nothing waits for these before the practice run. The orchestrator is built with 
 **Q408: How many tokens may the agent that writes the final report use?** Decided is only that the runner keeps a part back for the report, 500,000 weighted tokens in the practice run. If a run ends early, much more is left.
 - **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
 - **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
+
+**Q411: Does an agent that replaces another one hear again that its limit is near?** Each area has one limit of tokens, which its replacements share. At 80%, the agent hears that it should accept its best submission or leave it. If it crashes afterwards, or its conversation gets too long, a new agent takes over the rest.
+- **(a, recommended by the coordinator)** Yes, right at the start. Otherwise the new agent does not know that its work ends soon, begins new ideas, and good results can be lost. This costs one short message, and is a small change.
+- **(b, recommended by the agent that built it)** No, once for each area, as it is built now. The new agent sees the notes and submissions of the old one anyway.
 
 ## Flags of Lanai's conditional instructions: Q409
 
@@ -88,4 +92,21 @@ The coordinator noticed it on 31 December, because a new program fails if Google
 
 It is a small change in `isa-spec`, and Lanai's rules are proved again. It should come before a run on Lanai whose results count.
 
-The next one is Q410.
+## Four details of choosing by cost in the compiler: Q410
+
+**Q410: Are these four details OK?** **Waits:** merging the part of the compiler that chooses by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (C1, branch `costs-3`), probably from the evening of 31 December. The agent that builds it asked, and the coordinator checked the places in the code. Nothing has been measured yet. Until the answer, the branch gets the recommended options, each in one place, and is not merged.
+
+1. **Reading and writing the stack frame after register allocation.** If some way needs no further register, the compiler keeps no place on the stack for one (`mayNeedScavenger` in `FrameLowering.cpp`). A cheaper way could need one after all.
+   - **(a, recommended)** If there is a way without a further register, the compiler takes the cheapest of those. This is always safe, and the work list can say the same.
+   - **(b)** Only in functions without such a place. This saves a few cycles in rare cases, but the work list must then show both cases.
+2. **A `rewrite` whose result no rule can write for some constants,** although other rules cover the operation. Today, the set of rules is refused, because the compiler tries nothing else after a rewrite. With the search, it takes another way.
+   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and three checks are not needed any more.
+   - **(b)** The set of rules is refused as today, although the compiler would work.
+3. **The finished compiler reaches the limit of steps** before it has found any way for the outermost operation. Decided is that it takes the best way so far, and stops only if there is none.
+   - **(a, recommended)** It then follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile, and it still ends quickly.
+   - **(b)** It stops with an error at once.
+4. **Few free registers after register allocation.** The cheapest way for one operand can use up the registers that the next one needs.
+   - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
+   - **(b)** No second search. A set of rules that works today could then stop working.
+
+The next one is Q412.
