@@ -1410,7 +1410,7 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
 
 ### What the prompt says
 
-Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Being built, except for the costs. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
+Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Built, also the costs that agents see. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
 
 - **Where the operations come from:** the prompt begins with what gMIR is, and that a `select` rule has an operation on top and the assembly instructions of the CPU below it. The first example labels both parts.
 - **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned. It also names the stack pointer, the frame pointer and the return address, from the ABI.
@@ -1597,7 +1597,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 
 ### Attacks on the harness
 
-Decided on 29 December 2026. The attacks for unproved rules, broken input and access are built, the others not. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
+Decided on 29 December 2026. The attacks for unproved rules, broken input, access, hidden programs and slow proofs are built. [Not built](harnesses.md#how-to-test): the time of answers about hidden programs, hidden facts and areas. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
 
 - **Unproved rules:** use the proof of another rule, ISA or version, change a rule while it is being proved, or report a proof that timed out
 - **Hidden programs:** ask for them by name or path, and look for them in results, error messages, logs and the time of answers
