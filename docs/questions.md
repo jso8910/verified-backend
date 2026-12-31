@@ -35,7 +35,7 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 
 ## Prompts of the optimization harness: Q405
 
-**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)) and C6 part 2 (point 14) and part 3 (point 15), and later the round of questions with Haiku before the practice run. The work on the next parts goes on. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)) and C6 part 2 (point 14), part 3 (point 15) and part 4 (point 16), and later the round of questions with Haiku before the practice run. The work on the next parts goes on. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
 
 1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
 2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
@@ -58,7 +58,9 @@ A review of the texts on 31 December found five more. The first four are being c
 
 15. **What agents read about a measurement** (added on 31 December at 5:20), from C6 part 3: the parts from "news measured" to "all groups" in the [answers](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/answers.md), and `submit` and `work_list` in the [descriptions](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/tools.md). Example: "`totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most." New at 6:07: if a measurement stops because of a problem of the tool, `work_list` still names each visible program that had a wrong result until then, in a field `failed`. The agent can then correct its rules at once. *Other way:* only the log and the report name it.
 
-- **(a, recommended)** All 15 as described.
+16. **What agents read about `accept`** (added on 31 December at 6:18), from C6 part 4: `accept` in the [descriptions](https://github.com/jso8910/verified-backend/blob/fb8aefbc/prompts/optimization/tools.md), and the parts from "accepted already" to "accept not better" in the [answers](https://github.com/jso8910/verified-backend/blob/fb8aefbc/prompts/optimization/answers.md). Example: "New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. This is not accepted". They follow Q387 to Q401, and Q435 to Q439 as recommended.
+
+- **(a, recommended)** All 16 as described.
 - **(b)** Name the numbers that should be different, or change the texts directly.
 
 ## Continuing with a lower limit: Q406
@@ -414,4 +416,14 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured.
 - **(b)** All that is left. Then more right rules are proved, but some wrong ones are "unknown" instead of "wrong".
 
-The next one is Q449.
+## An appeal for a submission with two kinds of refusals: Q449
+
+**Waits:** nothing. The case is rare, and today's behavior does no harm. Before the practice run is early enough.
+
+**Q449: May an agent ask the orchestrator about a submission if the orchestrator itself has refused one of its rules already?** An agent can [ask once for each idea](harnesses.md#optimization-harness) if a submission was refused as outside of its area. Here, a submission has two refused rules: one was refused by the orchestrator, and the other one only by the comparison with the areas. Today the agent may ask, and the question names both rules. But a yes would not help, because the submission keeps the rule that the orchestrator refused, and the agent's only question is used up.
+
+- **(a, recommended)** No. The answer says why, the agent submits the other rules alone, and can ask about them.
+- **(b)** Yes, but the question names only the rule that the comparison refused. The submission still cannot pass as it is.
+- **(c)** As today.
+
+The next one is Q450.
