@@ -415,7 +415,7 @@ fn a_breakdown_withholds_what_may_not_be_shown() {
 }
 
 /// Changes each line of a log.
-fn edited(log: &str, change: impl Fn(&mut Value)) -> String {
+pub fn edited(log: &str, change: impl Fn(&mut Value)) -> String {
     let lines = log.lines().map(|line| {
         let mut line: Value = serde_json::from_str(line).unwrap();
         change(&mut line);

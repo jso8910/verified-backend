@@ -375,16 +375,16 @@ impl<'a> Text<'a> {
             "- Rules that it found and left out: {}",
             checked.left_out.len()
         ));
+        for left_out in &checked.left_out {
+            let rule = self.quote(*line, &left_out.rule);
+            let reason = self.quote(*line, &left_out.reason);
+            self.say(&format!("  - {rule}: {reason}"));
+        }
         if checked.larger_left_out > 0 {
             self.say(&format!(
                 "- Rules for larger patterns that whoever ran it chose to leave out: {}",
                 checked.larger_left_out
             ));
-        }
-        for left_out in &checked.left_out {
-            let rule = self.quote(*line, &left_out.rule);
-            let reason = self.quote(*line, &left_out.reason);
-            self.say(&format!("  - {rule}: {reason}"));
         }
     }
 

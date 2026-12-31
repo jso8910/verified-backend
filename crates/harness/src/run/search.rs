@@ -177,8 +177,8 @@ impl<'m> Run<'m> {
                 return Err(format!(
                     "the search has found {larger} rules for larger patterns, and more than \
                      {most} are only taken if somebody chooses that. The run waits, and its \
-                     result is saved. Continue it with --larger-rules take or --larger-rules \
-                     leave-out"
+                     result is saved. Continue it with the same limits, and with --larger-rules \
+                     take or --larger-rules leave-out"
                 ));
             }
             LargerRules::UpTo(_) | LargerRules::Take => 0,
