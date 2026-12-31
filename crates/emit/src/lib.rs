@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ::rules::RuleSet;
+use ::rules::{Rule, RuleSet};
 use model::TargetModel;
 
 use crate::{description::Described, template::template};
@@ -44,11 +44,24 @@ pub fn emit(
     rule_set: Option<&RuleSet>,
     note: &str,
 ) -> Result<Files, String> {
+    emit_with_combines(model, machine_number, rule_set, &[], note)
+}
+
+/// Like [`emit`], but the compiler also has these `combine` rules. Nothing compares their
+/// costs yet, so it applies only those that the hidden option `-NAME-test-combines` names.
+/// Only for tests of the pass that applies them.
+pub fn emit_with_combines(
+    model: &TargetModel,
+    machine_number: u16,
+    rule_set: Option<&RuleSet>,
+    combines: &[Rule],
+    note: &str,
+) -> Result<Files, String> {
     let table = ("", "Rules.inc");
     let (mut files, rules, _) = emit_with(
         model,
         machine_number,
-        rule_set,
+        (rule_set, combines),
         note,
         table,
         &mut Described::default(),
@@ -62,7 +75,7 @@ pub fn emit(
 fn emit_with(
     model: &TargetModel,
     machine_number: u16,
-    rule_set: Option<&RuleSet>,
+    (rule_set, combines): (Option<&RuleSet>, &[Rule]),
     note: &str,
     table: (&str, &str),
     described: &mut Described,
@@ -72,7 +85,7 @@ fn emit_with(
     forms::emit(model, &mut files)?;
     relocations::emit(model, &mut files)?;
     let pseudos = description::emit(model, rule_set, described, &mut files)?;
-    let rules = rules::emit(model, rule_set, &pseudos, note, table, &mut files)?;
+    let rules = rules::emit(model, rule_set, combines, &pseudos, note, table, &mut files)?;
     clang::emit(model, &mut files)?;
     codegen::emit(model, &mut files)?;
     idioms::emit(model, &mut files)?;

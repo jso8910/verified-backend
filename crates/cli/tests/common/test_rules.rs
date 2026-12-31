@@ -59,6 +59,147 @@ select test_branch_register_ne
   BNE target=@l
 ";
 
+/// `combine` rules that are right.
+pub const RIGHT_COMBINES: &str = "
+combine select_to_mask
+  (select (ne $c 0) $a $b)
+  (xor $b (and (xor $a $b) (sub 0 (ne $c 0))))
+
+; Right, because the result of a shift by 32 or more is undefined. There it gives another
+; number than the instructions of the rule `shl`.
+combine other_shift
+  (xor (shl $a $b) (and $c $d))
+  (xor (xor (shl $a (xor $b (shru $b 5))) -1) (xor (and $c $d) -1))
+
+; These two lead back to each other.
+combine circle_forth
+  (xor $a $b)
+  (sub (or $a $b) (and $a $b))
+
+combine circle_back
+  (sub (or $a $b) (and $a $b))
+  (xor $a $b)
+
+combine growing
+  (and $a $b)
+  (and (and $a $b) $b)
+
+; LLVM's own rule makes an addition of it again.
+combine against_llvm
+  (add $a #c)
+  if c < 0 && c != -0x80000000
+  (sub $a #(0 - c))
+
+combine difference_for_branch
+  (branch (ne (xor $a $b) 0) @l)
+  (branch (ne $a $b) @l)
+
+; Right, because toyshort only loads words from addresses that are divisible by 4.
+combine aligned_load
+  (load32 $a)
+  (load32 (shl (shru $a 2) 2))
+
+combine stored_byte
+  (store8 $a (and $b 255))
+  (store8 $a $b)
+
+combine sign_after_load
+  (load16s $a)
+  (sext16 (load16u $a))
+
+combine saturating_by_0
+  (shlsatu $a 0)
+  $a
+
+; Applies to its own result without end, because any value counts as the value plus 0.
+combine join_offsets
+  (add (add $a #c) #d)
+  (add $a #(c + d))
+";
+
+/// `combine` rules that are wrong, so that the result shows where they apply, and with which
+/// values.
+const WRONG_COMBINES: &str = "
+combine wrong_order
+  (sub (xor $a $b) $c)
+  (add (xor $a $c) $b)
+
+combine wrong_twice
+  (add (xor $a $b) $a)
+  (sub $a $b)
+
+combine wrong_offset
+  (add $a 8)
+  (add $a 12)
+
+combine wrong_branch
+  (branch (eq $a $b) @l)
+  (branch (ltu $a $b) @l)
+
+combine wrong_load
+  (load32 (add $a 4))
+  (load32 $a)
+
+combine wrong_load8u
+  (load8u $a)
+  (load8s $a)
+
+combine wrong_load8s
+  (load8s $a)
+  (load8u $a)
+
+combine wrong_load16u
+  (load16u $a)
+  (load16s $a)
+
+combine wrong_load16s
+  (load16s $a)
+  (load16u $a)
+
+combine wrong_store32
+  (store32 $a (add $b 8))
+  (store32 $a $b)
+
+combine wrong_store16
+  (store16 $a (add $b 8))
+  (store16 $a $b)
+
+combine wrong_store8
+  (store8 $a (add $b 8))
+  (store8 $a $b)
+
+combine wrong_base
+  (xor (add $a 8) $b)
+  (xor $a $b)
+
+combine wrong_select
+  (sub (xor $a $b) $c)
+  (select (ltu $b $c) $a $b)
+
+combine wrong_sext8
+  (sub (xor $a $b) $c)
+  (sext8 $a)
+
+combine wrong_mask
+  (sub (add $a $b) $c)
+  (and (sub $a $c) 255)
+";
+
+/// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the
+/// result of a program is the number that the compiler calculates.
+const NUMBERS: [(&str, &str); 6] = [
+    ("c > 5 && c <= 0x7fffffff", "c + 1"),
+    ("c < 0", "c + 0x100000000"),
+    // This number needs more than 32 bits.
+    ("c + 1 > 0x7fffffff", "c * c"),
+    ("(1 << c) != 0", "c - 1"),
+    ("(c >> 1) * 2 == c", "~c >> 3"),
+    ("zext(c, 8) == 255", "sext(c, 4) * 0x123456789"),
+];
+
+/// The names of the rules for [`NUMBERS`] begin with this.
+pub const NUMBER: &str = "number_";
+
 /// Rules with conditions on constants inside an operand: pattern, condition and sum. LLVM
 /// adds such constants itself, so no program uses these. Each has a last instruction of
 /// its own, [`nested_mark`], so that a test sees which one the compiler took.
@@ -281,7 +422,28 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
     .unwrap()
 }
 
-/// All rules of this compiler, and queries for the calculations.
+/// The `combine` rules of this compiler, which has them only for tests of the pass. It
+/// applies those that the option `-vbtoyshort-test-combines` names.
+pub fn combines(model: &TargetModel) -> Vec<Rule> {
+    let numbers = NUMBERS
+        .iter()
+        .enumerate()
+        .map(|(index, (condition, number))| {
+            format!("combine {NUMBER}{index}\n  (xor $a #c)\n  if {condition}\n  #({number})\n\n")
+        });
+    let text = format!(
+        "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
+        numbers.collect::<String>()
+    );
+    let mut set = RuleSet::parse(model, &text).unwrap();
+    for rule in &set.rules {
+        rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
+    }
+    prover::mark_all(model, &mut set, Duration::from_secs(60)).expect("an answer for every rule");
+    set.rules
+}
+
+/// All other rules of this compiler, and queries for the calculations.
 pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     let mut set = base_rules(model);
     let index = set

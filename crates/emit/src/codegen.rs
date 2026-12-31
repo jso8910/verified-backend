@@ -24,6 +24,8 @@ pub fn emit(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         template!("CallLowering.cpp"),
         template!("CallLowering.h"),
         template!("Combiner.td"),
+        template!("Combines.cpp"),
+        template!("Combines.h"),
         template!("FrameLowering.cpp"),
         template!("FrameLowering.h"),
         template!("InstrInfo.cpp"),
