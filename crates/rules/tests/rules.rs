@@ -2581,6 +2581,13 @@ fn each_criterion_goes_before_the_next_one() {
             "select second\n(sub $a $b)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$u rn=$t rm=$b\n\
              ADD_R rd=$dst rn=$u rm=$b",
         ),
+        // Both need 4 cycles, no additional register, and 8 bytes of instructions.
+        (
+            "bytes with words near the code",
+            &format!("select first\n(sub $a $b)\n{multiply}"),
+            "select second\n(sub $a $b)\nLDR_I_PCREL rd=$t offset=pool(7)\n\
+             ADD_R rd=$dst rn=$a rm=$t",
+        ),
         (
             "flags",
             "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
@@ -2622,12 +2629,16 @@ fn additional_registers_are_those_at_the_same_time() {
         ("t=a+a; u=b+b; v=t+u; w=a+a; x=w+w; dst=v+x", 1),
         // The result is there already when `$t` is written.
         ("UMULL rdlo=$t rdhi=$dst rm=$a rs=$b", 1),
-        // `rd` must not be `rm`, but it can be `rs`.
+        // `rd` must not be `rm`, and LLVM keeps it apart from `rs` too.
         ("t=a+a; MUL rd=$dst rm=$t rs=$b", 1),
-        ("t=a+a; MUL rd=$dst rm=$b rs=$t", 0),
-        // `$v` can only take the place of `$t`, so `$t` must leave the result's to
-        // `$u`.
-        ("t=a+a; u=b+b; v=t+b; MUL rd=$dst rm=$v rs=$u", 1),
+        ("t=a+a; MUL rd=$dst rm=$b rs=$t", 1),
+        ("t=a+a; u=b+b; v=t+b; MUL rd=$dst rm=$v rs=$u", 2),
+        // Without a result in between, the pattern's operands are apart anyway.
+        ("MUL rd=$dst rm=$a rs=$b", 0),
+        // A value that nobody needs any more is free again after the multiplication.
+        ("t=a+a; MUL rd=$u rm=$b rs=$t; dst=u+b", 1),
+        // `MLA` only reads three operands, and the third one counts too.
+        ("t=a+a; MLA rd=$dst rm=$a rs=$b rn=$t", 1),
         // In a pseudo-instruction, LLVM reserves one for each value, except if the
         // result replaces it in the same operand.
         ("t=a+a; CMP_R rn=$t rm=$b; ADC_R rd=$dst rn=$t rm=$b", 1),

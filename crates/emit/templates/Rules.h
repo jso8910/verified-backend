@@ -163,6 +163,21 @@ struct RuleStep {
   ArrayRef<MCPhysReg> Unread;
 };
 
+/// The numbers that decide between several rules that fit. `RuleCost` in
+/// crates/rules/src/cost.rs calculates them and explains each one. The rules are
+/// in their order already, so nothing reads them here yet.
+struct RuleCost {
+  /// More is better. The others are better if they are less.
+  uint16_t Covered;
+  uint16_t Fixed;
+  /// 0 for a rewrite, like the numbers below: the cost of its result is not
+  /// known here.
+  uint32_t Cycles;
+  uint16_t Registers;
+  uint16_t Bytes;
+  uint16_t Flags;
+};
+
 /// A rule has a slot for each register that it does not fix: first those of the
 /// pattern, then the result, then values passed between instructions.
 struct Rule {
@@ -195,6 +210,7 @@ struct Rule {
   ArrayRef<ExprOp> Condition;
   ArrayRef<RuleStep> Steps;
   ArrayRef<PatternNode> Replacement;
+  RuleCost Cost;
 };
 
 /// Something to select instructions for.
