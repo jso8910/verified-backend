@@ -563,8 +563,20 @@ pub fn parse(complete: &[u8]) -> Result<Vec<Line>, String> {
     lines.collect()
 }
 
+/// A file that only one program at a time uses.
+struct Locked(File);
+
+impl Drop for Locked {
+    /// Closing the file is not enough: a process that another thread starts at this moment has
+    /// a copy of it until its program begins, and the lock would last as long as the copy.
+    fn drop(&mut self) {
+        // After an error, the lock ends with the last copy.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Log {
-    file: File,
+    file: Locked,
     next: u64,
     /// Nobody knows what is in the file after an error.
     is_broken: bool,
@@ -585,15 +597,16 @@ impl Log {
             .append(true)
             .create(true)
             .open(&path);
-        let mut file = options.map_err(explain)?;
+        let file = options.map_err(explain)?;
         file.try_lock().map_err(|error| {
             format!("{}: another program uses this run: {error}", path.display())
         })?;
+        let mut file = Locked(file);
         let mut bytes = vec![];
-        file.read_to_end(&mut bytes).map_err(explain)?;
+        file.0.read_to_end(&mut bytes).map_err(explain)?;
         let complete = complete(&bytes);
         if complete.len() < bytes.len() {
-            file.set_len(complete.len() as u64).map_err(explain)?;
+            file.0.set_len(complete.len() as u64).map_err(explain)?;
         }
         let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
@@ -632,9 +645,9 @@ impl Log {
         // Otherwise, nobody could continue the run. `serde_json` writes more than it reads.
         serde_json::from_str::<Line>(&text)
             .map_err(|error| format!("a line of the log could not be read again: {error}"))?;
-        let written = self.file.write_all(text.as_bytes());
+        let written = self.file.0.write_all(text.as_bytes());
         written
-            .and_then(|()| self.file.sync_data())
+            .and_then(|()| self.file.0.sync_data())
             .map_err(|error| {
                 self.is_broken = true;
                 format!("cannot write the log: {error}")
@@ -648,6 +661,22 @@ impl Log {
 mod tests {
     use super::*;
     use crate::common::folder;
+
+    /// A process that another thread starts has a copy of every open file until its program
+    /// begins. `try_clone` makes such a copy too, and this one stays.
+    #[test]
+    fn a_copy_of_the_open_file_does_not_keep_the_lock() {
+        let folder = folder("copied");
+        let (log, _) = Log::open(&folder).unwrap();
+        let copy = log.file.0.try_clone().unwrap();
+        assert!(Log::open(&folder).is_err());
+        drop(log);
+        let (log, _) = Log::open(&folder).unwrap();
+        // The copy has no power over the lock of the next one.
+        drop(copy);
+        assert!(Log::open(&folder).is_err());
+        drop(log);
+    }
 
     /// The other lines stay as they are, and more can follow.
     #[test]

@@ -162,17 +162,7 @@ impl Test {
     }
 
     fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
-        // Another test may start a process now, which has the open files of this one until
-        // its program starts. For that moment, somebody seems to use the log.
-        let start = Instant::now();
-        loop {
-            match self.job(|job| job.resume_with_budget(raise_to)) {
-                Err(error) if error.contains("another program uses") && start.elapsed() < LONG => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
+        self.job(|job| job.resume_with_budget(raise_to))
     }
 
     fn log(&self) -> String {

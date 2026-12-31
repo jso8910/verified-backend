@@ -94,7 +94,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
-- Only one program at a time can use a run. It locks the log.
+- Only one program at a time can use a run. It locks the log, and releases the lock when it closes the run. If the program is killed at the moment when it starts another one, the lock can last a little longer, until that one has begun. Then starting the run again gives an error, and nothing changes.
 - Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
