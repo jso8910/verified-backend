@@ -141,7 +141,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q304 to Q306](questions.md#the-unseen-isa-q304-to-q306) about tests for a hidden ISA, which are not urgent. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1124,6 +1124,7 @@ In the order in which the designer made them, since this work began:
   - Q295 to Q297: [more programs for the benchmark](decisions.md#more-programs-for-the-benchmark), the pairs 1, 2 and 4 first. Addition: why the newest version of micro-ecc does not compile.
   - Q298, Q299, Q301: [`combine` rules](decisions.md#combining-). Q300: [undefined operands](decisions.md#one-value-one-calculation), with an additional test for exactly the example.
 - 30 December 2026, passed on by vb-advisor ("both good"): Q302 a, [half of the time limit for checking the cases of a proof](decisions.md#proof-timeouts-), and Q303 a, [the states of the entries after the search in the log](decisions.md#the-breakdown-of-a-run).
+- 30 December 2026, the designer's own message: Q304 a, Q305 a and Q306 a, [tests of a compiler for a marked ISA, and which files need the warning](decisions.md#the-warning).
 
 ## 5. Merged pull requests
 
