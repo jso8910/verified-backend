@@ -26,7 +26,10 @@ use serde_json::{Value, json};
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "common/times.rs"]
+mod times;
 use common::{LIMIT, folder, model, versions};
+use times::time_in;
 
 const RUN: &str = "run";
 const NAME: &str = "faster";
@@ -138,9 +141,12 @@ fn with_agents(model: Target, folder: &Path) -> Optimization<'static> {
     run
 }
 
+/// No answer has a time (Q215).
 fn call(run: &Optimization, agent: &str, tool: &str, arguments: Value) -> Result<Value, String> {
-    let answer = run.call_json(agent, tool, &arguments)?;
-    Ok(serde_json::to_value(answer).unwrap())
+    let answer = run.call_json(agent, tool, &arguments);
+    let text = json!(answer).to_string();
+    assert_eq!(time_in(&text), None, "{tool} {arguments}: {text}");
+    Ok(json!(answer?))
 }
 
 fn note(run: &Optimization, agent: &str, name: &str, text: &str) {

@@ -3037,6 +3037,19 @@ fn no_agent_sees_a_time_or_a_method() {
             Ok(Answer::Function(_)) => "function",
             Ok(Answer::Building(_)) => "building",
             Ok(Answer::Report(_)) => "report",
+            // `optimization.rs` checks these.
+            Ok(
+                Answer::Submissions(_)
+                | Answer::Submission(_)
+                | Answer::WholeSubmission(_)
+                | Answer::Areas(_)
+                | Answer::Rules(_)
+                | Answer::Notes(_)
+                | Answer::Note(_)
+                | Answer::AllNotes(_)
+                | Answer::Done(_)
+                | Answer::WithNews(_),
+            ) => panic!("an answer of an optimization: {answer:?}"),
             Err(_) => "error",
         });
         let answer = json!(answer).to_string();
