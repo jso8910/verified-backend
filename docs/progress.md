@@ -160,7 +160,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q547 to Q551](questions.md) are open: what the optimization harness accepts in cases that no decision covers, and what Claude may do while the designer cannot be reached. The first real run waits for Q547 to Q550. Q402 to Q532 and Q534 to Q546 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q552.
+[Q547 to Q553](questions.md) are open: what the optimization harness accepts in cases that no decision covers, and what Claude may do while the designer cannot be reached. The first real run waits for all of them except Q551. Q402 to Q532 and Q534 to Q546 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q554.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

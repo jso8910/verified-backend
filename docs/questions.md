@@ -12,7 +12,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 [Decided](decisions.md#runs-of-the-optimization-harness) are the main rules: a new rule must be proved and cheaper by its costs, equal cost is not enough, and for a `select` rule some constants are enough. These cases are not covered clearly:
 
-1. **A new rule whose costs the tool does not know:** every `rewrite` rule, and a `select` rule if the search for costs reached its limit or the solver had no answer.
+1. **A new rule whose costs the tool does not know:** every `rewrite` rule, and a `select` rule if the solver had no answer. If the search for costs reached its limit, there is often an estimate: see [Q552](#q552-may-an-estimated-cost-decide-that-a-rule-is-accepted).
    - **a) (recommended) Refused,** and the answer says why. Nothing shows that it is cheaper. It is also refused today.
    - **b) Accepted.**
 2. **A new `select` rule for something that the other rules cannot write at all.** So there is no cost to compare with.
@@ -76,4 +76,28 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **a) (recommended) The first agent that works, by name.** It is built this way for now.
 - **b) The next new agent, at its start.**
 
-The next question is Q552.
+## Q552: may an estimated cost decide that a rule is accepted?
+
+**What waits:** the first real run, from about 18:00 on 31 December.
+
+This is only about a new rule that no visible program notices. If the search for the cost of the other rules reaches its limit, the answer is often an estimate that can be too high, and nothing marks it. Then a new rule can look cheaper than it is. The rule is still proved, so it can only be useless, and never wrong. [Q522](decisions.md#costs-before-the-proof) allows such a number to decide whether a rule is worth a proof or gets a warning, but not whether it is accepted.
+
+- **a) (recommended) Mark the estimate, and refuse the new rule** as one with an unknown cost (Q547, part 1, option a). A removal is refused already in this case, because a cost that is too high never speaks for it.
+- **b) Let the estimate count.** The documents then say so.
+
+**Checked by the reviewer with a test:** a new rule of the same cost is refused, but accepted if the search reaches its limit. How often this happens was not measured.
+
+## Q553: two rules that do the same, if no visible program notices them
+
+**What waits:** the first real run, from about 18:00 on 31 December.
+
+Both cases are accepted today, which the reviewer showed with tests. Neither gives wrong code: the rule set only gets larger.
+
+1. **Two new `select` rules of the same cost in one submission.** Each one is compared only with the old rules.
+   - **a) (recommended) Refused,** and the answer says that one of them is enough. This fits Q547, part 5, option a.
+   - **b) Accepted.**
+2. **A new `combine` rule that does exactly what an accepted one does,** with another name. The tool cannot compare two `combine` rules yet.
+   - **a) (recommended) Accepted for now,** and the documents name this gap. The compiler then uses only one of them.
+   - **b) The first run waits** until the tool can compare them.
+
+The next question is Q554.
