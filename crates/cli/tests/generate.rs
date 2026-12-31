@@ -4,6 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -630,20 +631,42 @@ fn refuses_rules_that_need_a_clean_copy() {
         run(&[&rules, &ALLOW[..], &["arm7tdmi"]].concat())
     };
     let without_copy = rules.replace(copy, "");
-    assert_eq!(generate("clean-copy", &rules), Ok(()));
-    assert_eq!(generate("clean-addition", &without_copy), Ok(()));
-
     let without_clean = without_copy.replace(add, &add.replace("ADD_I", "ADDS_I"));
     let without_clean = without_clean.replace(sub, &sub.replace("SUB_I", "SUBS_I"));
     // An addition that is never used for 0 cannot copy.
     let never_zero = |rules: &str, step| rules.replace(step, &format!("if c != 0\n  {step}"));
     let without_zero = never_zero(&never_zero(&without_copy, add), sub);
-    let file = write("no-clean-copy", &without_clean) + "/arm7tdmi.rules";
-    for error in [
-        generate("no-clean-copy", &without_clean),
-        run(&["check-rules", "arm7tdmi", &file]),
-        generate("no-addition-of-zero", &without_zero),
-    ] {
+    // LLVM never needs a copy there for the other rules, which is no reason to
+    // refuse them.
+    let others = without_clean
+        .split("\n\n")
+        .filter(|rule| !rule.contains(needs_copy));
+    let others = others.collect::<Vec<_>>().join("\n\n");
+    let check = |name: &str, rules: &str| {
+        let file = write(name, rules) + "/arm7tdmi.rules";
+        run(&["check-rules", "arm7tdmi", &file])
+    };
+
+    // Side by side, because each one takes long. So each needs a folder of its own.
+    let (accepted, refused) = thread::scope(|scope| {
+        let generate = |name, rules| scope.spawn(move || generate(name, rules));
+        let accepted = [
+            generate("clean-copy", &rules),
+            generate("clean-addition", &without_copy),
+            generate("no-need-for-a-copy", &others),
+        ];
+        let refused = [
+            generate("no-clean-copy", &without_clean),
+            scope.spawn(|| check("no-clean-copy-to-check", &without_clean)),
+            generate("no-addition-of-zero", &without_zero),
+        ];
+        (
+            accepted.map(|run| run.join().unwrap()),
+            refused.map(|run| run.join().unwrap()),
+        )
+    });
+    assert_eq!(accepted, [Ok(()), Ok(()), Ok(())]);
+    for error in refused {
         let error = error.unwrap_err();
         for part in [
             "`select_product`",
@@ -653,13 +676,6 @@ fn refuses_rules_that_need_a_clean_copy() {
             assert!(error.contains(part), "{error}");
         }
     }
-    // LLVM never needs a copy there for the other rules, which is no reason to
-    // refuse them.
-    let others = without_clean
-        .split("\n\n")
-        .filter(|rule| !rule.contains(needs_copy));
-    let others = others.collect::<Vec<_>>().join("\n\n");
-    assert_eq!(generate("no-need-for-a-copy", &others), Ok(()));
 }
 
 /// Rules that could be proved, but gave a wrong program. The first one loads its
