@@ -1,6 +1,6 @@
-//! What both sides of a `combine` rule cost.
+//! What both sides of a `combine` rule cost, and a selection rule beside the others.
 use rules::{
-    compiler::{Compiler, NoCosts, Sides},
+    compiler::{Compiler, NoCosts, NotCompared, Side, Sides},
     cost::Cost,
 };
 
@@ -14,7 +14,7 @@ const LONG_SHIFT: &str = "select long\n(shl $a #c)\nif c < 0 || c >= 4\n\
                           SRLI rd=$dst ra=$a shamt=c & 31\n\n";
 
 /// Calls the test with the costs of the only `combine` rule in this text.
-fn with_sides(text: &str, test: impl FnOnce(&Compiler, Result<Vec<Sides>, NoCosts>)) {
+fn with_sides(text: &str, test: impl FnOnce(&Compiler, Result<Vec<Sides>, NotCompared>)) {
     with(&COSTS, text, |model, rules| {
         let (rules, combines) = rules.clone().split_combines();
         let compiler = Compiler::new(model, &rules).unwrap();
@@ -26,7 +26,7 @@ fn with_sides(text: &str, test: impl FnOnce(&Compiler, Result<Vec<Sides>, NoCost
 }
 
 /// The cycles before and after, for each case.
-fn cycles_of(sides: Result<Vec<Sides>, NoCosts>) -> Vec<(Option<u32>, Option<u32>)> {
+fn cycles_of(sides: Result<Vec<Sides>, NotCompared>) -> Vec<(Option<u32>, Option<u32>)> {
     let cycles = |cost: Option<Cost>| cost.map(|cost| cost.cycles);
     let sides = sides.unwrap().into_iter();
     let mut found: Vec<_> = sides
@@ -134,13 +134,18 @@ fn every_kind_of_side_has_a_cost() {
 #[test]
 fn an_undecided_side_is_no_answer() {
     let endless = "(mul $a 0x40000000)";
-    for (pattern, replacement) in [(endless, "(shl $a $b)"), ("(shl $a $a)", endless)] {
+    for (pattern, replacement, wanted) in [
+        (endless, "(shl $a $b)", Side::Before),
+        ("(shl $a $a)", endless, Side::After),
+    ] {
         let replacement = replacement.replace("$b", "$a");
         let combine = format!("combine far\n{pattern}\n{replacement}\n\n");
         let shift = "select shift\n(shl $a $b)\nOR rd=$dst ra=$a rb=$b\n\n";
         let dear = QUARTER.replace("XOR rd=$dst ra=$a rb=$a", "SRLI rd=$dst ra=$a shamt=1");
         with_sides(&[&dear, ADDITION, shift, &combine].concat(), |_, sides| {
-            assert!(matches!(sides, Err(NoCosts::Undecided(_))), "{sides:?}");
+            let NotCompared { side, why } = sides.unwrap_err();
+            assert_eq!(side, Some(wanted));
+            assert!(matches!(why, NoCosts::Undecided(_)), "{why:?}");
         });
     }
 }
@@ -174,6 +179,50 @@ fn other_rules_have_no_sides() {
     with(&COSTS, PRODUCT, |model, rules| {
         let compiler = Compiler::new(model, rules).unwrap();
         let answer = compiler.compare_sides(&rules.rules[0]);
-        assert!(matches!(answer, Err(NoCosts::Failed(_))));
+        let NotCompared { side: None, why } = answer.unwrap_err() else {
+            panic!("neither side is the problem");
+        };
+        assert!(matches!(why, NoCosts::Failed(_)));
     });
+}
+
+/// A selection rule is never compared with itself.
+#[test]
+fn a_selection_rule_is_compared_with_the_others() {
+    // Two instructions for what two smaller rules do, and one of them with fewer cycles.
+    let slow = "select slow\n(add $a (shl $b #c))\nif c >= 0 && c < 32\n\
+                AND rd=$t ra=$b rb=$b\nADD rd=$dst ra=$a rb=$t\n\n";
+    let sides = |rules: &[&str], name: &str, wanted: &[(Option<u32>, u32, bool)]| {
+        with(&COSTS, &rules.concat(), |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let sides = compiler.compare_selection(name).unwrap();
+            let cycles = |cost: Cost| cost.cycles;
+            let found = sides.iter().map(|side| {
+                let after = side.after.map(cycles).unwrap();
+                (side.before.map(cycles), after, side.is_dearer())
+            });
+            let mut found: Vec<_> = found.collect();
+            found.sort();
+            assert_eq!(found, wanted, "{name}");
+        });
+    };
+    sides(
+        &[slow, ADDITION, SHORT_SHIFT],
+        "slow",
+        &[(None, 5, false), (Some(2), 5, true)],
+    );
+    sides(
+        &[slow, ADDITION, SHORT_SHIFT, LONG_SHIFT],
+        "slow",
+        &[(Some(2), 5, true), (Some(10), 5, false)],
+    );
+    sides(&[slow, ADDITION], "slow", &[(None, 5, false)]);
+    // The same cost is not more.
+    let again = ADDITION.replace("select add", "select again");
+    sides(&[ADDITION, &again], "again", &[(Some(1), 1, false)]);
+    // Only the bytes and the registers differ.
+    let long = "select long\n(add $a $b)\nXOR rd=$t ra=$a rb=$a\nADD rd=$dst ra=$t rb=$b\n\n";
+    let double = "select double\n(add $a $b)\nSRLI rd=$dst ra=$a shamt=0\n\n";
+    sides(&[long, double], "double", &[(Some(2), 9, true)]);
+    sides(&[long, double], "long", &[(Some(9), 2, false)]);
 }

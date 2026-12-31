@@ -39,7 +39,7 @@ struct Built {
 
 const BUILT: Built = Built {
     costs: false,
-    combine: false,
+    combine: true,
     time: false,
     switching_off: false,
 };
@@ -420,17 +420,17 @@ mod tests {
         let later = agent(ALL, StartingRules::WithSearch).unwrap();
         for (part, is_now) in [
             ("cannot compare the costs", true),
-            ("- `combine`: a kind of rule", true),
             ("- `time shares`", true),
             ("- `switch off`", true),
             ("waits without a proof", false),
-            ("`combine NAME`", false),
             ("**Rules that belong together:**", false),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
             assert_eq!(later.contains(part), !is_now, "{part}");
         }
         for text in [&now, &later] {
+            assert!(text.contains("`combine NAME`"));
+            assert!(!text.contains("- `combine`: a kind of rule"));
             assert!(!text.contains("\n\n\n"), "a part left an empty place");
             assert!(!text.contains("too_many_values"));
         }

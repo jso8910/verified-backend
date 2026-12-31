@@ -37,7 +37,7 @@ use crate::{
         Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, prove_longer,
         rules_after, set_of,
     },
-    review::{endless, missing, objections, review},
+    review::{endless, missing, objections, review, selection},
     shared::{
         AllSteps, COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting,
         folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of, shown_length,
@@ -51,6 +51,7 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
+    worthwhile::{ComparedSides, compare, is_rewrite},
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
@@ -122,6 +123,10 @@ pub struct Work<'m> {
     /// The proofs of this program, by submission. This does not follow from the log.
     proofs: BTreeMap<u64, Proofs<'m>>,
     lead: leading::Lead,
+    /// The rules of the submissions that wait because of their costs, with the answers about the
+    /// stack pointer. So nobody asks for these again whenever the accepted rules change. This
+    /// does not follow from the log.
+    marked: BTreeMap<u64, Vec<Marked<'m>>>,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
     /// The submissions that threads may work on, the next one first. The others of an agent
@@ -228,12 +233,19 @@ struct Submission {
     /// The last result that an answer has shown to its agent. A newer one must not be worse. If
     /// there was none when the agent wanted to accept it, the first result that got outdated.
     seen: Option<Measurement>,
-    /// Its agent has it from another one, by a take-over or from an earlier round. Then
-    /// `accept` is refused once if the agent has not seen the current numbers (Q479, Q493,
-    /// Q494).
-    is_from_another: bool,
+    /// Its agent has it from another one, by a take-over or from an earlier round (Q479, Q493,
+    /// Q494), or has asked for its measurement with `accept` (Q511). Then `accept` is refused
+    /// once if the agent has not seen the current numbers.
+    must_see: bool,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,
+    /// It has waited because of its costs. If it is proved afterwards, nobody measures it until
+    /// its agent asks for that with `accept` (Q399, Q511).
+    has_waited: bool,
+    /// The orchestrator does not know yet that it no longer waits.
+    is_waking: bool,
+    /// Its agent has asked for its first measurement with `accept`.
+    is_wanted: bool,
     /// Whether any program has proved its rules, also if it is checked again now.
     was_proved: bool,
     is_accepted: bool,
@@ -299,6 +311,8 @@ enum Item {
         reason: String,
     },
     Accepted(u64),
+    /// It waited because of its costs, and is proved now.
+    Worthwhile(u64),
 }
 
 /// What an agent hears that it did not ask for.
@@ -367,6 +381,7 @@ pub enum OldRuleChange {
 }
 
 impl<'m> Harness<'m> for Improvement<'m> {
+    const TAKES_COMBINES: bool = true;
     type Own = Work<'m>;
 
     fn own(model: &TargetModel, rules: &Rules) -> Result<Work<'m>, String> {
@@ -388,6 +403,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
             questions: BTreeMap::new(),
             asked: 0,
             proofs: BTreeMap::new(),
+            marked: BTreeMap::new(),
             lead: leading::Lead::default(),
             busy: BTreeMap::new(),
             queue: vec![],
@@ -1239,6 +1255,13 @@ impl<'m> Optimization<'m> {
             }
             _ => (vec![], Value::Array(vec![])),
         };
+        let not_worthwhile = match &submission.state {
+            Progress::Waiting { costs } => costs
+                .iter()
+                .filter_map(ComparedSides::why_it_waits)
+                .collect(),
+            _ => vec![],
+        };
         // Like the proof, it only counts after this program has proved the rules.
         let result = submission.measured.as_ref();
         let result = result.filter(|_| !state.own.is_proved_before(call));
@@ -1265,6 +1288,7 @@ impl<'m> Optimization<'m> {
             state: state.own.shown(call),
             question: state.own.lost_question(call),
             refused,
+            not_worthwhile,
             not_measured,
             failed,
             measured,
@@ -1672,7 +1696,7 @@ impl<'m> Optimization<'m> {
                 let why = fill("no result", &[("number", &number)]);
                 return Err(refuse((Reason::NotMeasured, why)));
             };
-            let is_unseen = submission.is_from_another && submission.seen != submission.measured;
+            let is_unseen = submission.must_see && submission.seen != submission.measured;
             let seen = match &submission.seen {
                 _ if is_unseen => None,
                 Some(Measurement::Compared(seen)) => Some(&seen.programs[..]),
@@ -1737,7 +1761,7 @@ impl<'m> Optimization<'m> {
         let submission = &own.submissions[&call];
         let measured = match &submission.measured {
             Some(Measurement::Compared(compared))
-                if (submission.seen.is_some() || submission.is_from_another)
+                if (submission.seen.is_some() || submission.must_see)
                     && own.shows_numbers(call)
                     && own.is_new_result(call) =>
             {
@@ -1778,6 +1802,9 @@ impl<'m> Optimization<'m> {
         if !own.measures {
             return about(Reason::NotMeasured, "not measured yet");
         }
+        if matches!(submission.state, Progress::Waiting { .. }) {
+            return about(Reason::NotWorthwhile, "accept not worthwhile");
+        }
         if let Progress::Refused { refused, why, .. } = &submission.state {
             let why = why.join(". Also, ");
             let reason = refused.first().copied().unwrap_or(Reason::ToolFailed);
@@ -1795,6 +1822,21 @@ impl<'m> Optimization<'m> {
         if submission.had_wrong_result {
             let why = fill("accept wrong result", &[("number", &number)]);
             return Ok(Some(Next::Refuse(call, (Reason::ProgramFailed, why))));
+        }
+        // Only this starts the measurement of one that has waited because of its costs.
+        if submission.has_waited && submission.measured.is_none() {
+            let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
+            if count >= most {
+                let error = fill("too many", &[("count", &count), ("most", &most)]);
+                return Err((Reason::TooMany, error));
+            }
+            let happened = Happened::MeasurementWanted { submission: call };
+            let failed = |why| (Reason::ToolFailed, why);
+            self.log(&mut state, happened).map_err(failed)?;
+            return Ok(None);
+        }
+        if submission.is_wanted && submission.measured.is_none() {
+            return Ok(None);
         }
         // The agent decides because of a result, so it must have one.
         if submission.measured.is_none() && submission.seen.is_none() {
@@ -1957,7 +1999,7 @@ impl<'m> Optimization<'m> {
     /// Everything before the proofs.
     fn check_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
         // The answers do not depend on the other rules, so they are asked for only once.
-        let mut marked = None;
+        let mut marked = self.locked()?.own.marked.get(&call).cloned();
         loop {
             let (submission, rules, list, decisions, checked_for) = {
                 let state = self.locked()?;
@@ -1994,7 +2036,18 @@ impl<'m> Optimization<'m> {
                 Ok(()) => to,
                 Err(why) => refusal([why]),
             };
-            self.moved(&mut state, call, to, questions)?;
+            match (&to, &marked) {
+                (Progress::Waiting { .. }, Some(marked)) => {
+                    state.own.marked.insert(call, marked.clone());
+                }
+                _ => {
+                    state.own.marked.remove(&call);
+                }
+            }
+            // If it still waits for the same reason, there is nothing to say.
+            if state.own.submissions[&call].state != to {
+                self.moved(&mut state, call, to, questions)?;
+            }
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
             }
@@ -2094,7 +2147,8 @@ impl<'m> Optimization<'m> {
             let (after, reason) = review(self.model, &all)?;
             let new = set_of(marked).rules;
             let number_of = |name: &str| rules.number_of(name);
-            let mut reasons = endless(self.model, &set_of(&all), &new, number_of)?;
+            let set = set_of(&selection(&all));
+            let mut reasons = endless(self.model, &set, &new, number_of)?;
             // An agent may leave an optional entry open again.
             let counts = |entry: &rules::work_list::Entry| entry.is_required || entry.is_error();
             reasons.extend(objections(list, (&after, reason), counts));
@@ -2104,8 +2158,19 @@ impl<'m> Optimization<'m> {
         if !reasons.is_empty() {
             return Ok(refusal(reasons));
         }
-        // Comparing costs (unit 9 of phase A) belongs here. A rule that is not worthwhile then
-        // waits, and nobody asks the orchestrator about it.
+        // A rule that is not worthwhile waits, and nobody asks the orchestrator about it. The
+        // submission's own selection rules count as accepted. `rewrite` rules are not compared yet.
+        let all = preview(rules.marked(), &removed, marked.clone());
+        let all = all.expect("the same worked before");
+        let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
+        let costs = match compare(self.model, &set_of(&selection(&all)), &own) {
+            Ok(costs) => costs.into_iter().filter(|c| !c.is_worthwhile()),
+            Err(why) => return Ok(refusal([why])),
+        };
+        let costs: Vec<_> = costs.collect();
+        if !costs.is_empty() {
+            return Ok(Progress::Waiting { costs });
+        }
         let asked = decisions.iter().enumerate().flat_map(|(edit, decision)| {
             let parts = match decision {
                 Decision::Ask(parts) => &parts[..],
@@ -2117,7 +2182,7 @@ impl<'m> Optimization<'m> {
         Ok(match parts.is_empty() {
             false => Progress::Asking { parts },
             true => Progress::Checked {
-                are_costs_compared: false,
+                are_costs_compared: new.iter().all(|(_, rule)| !is_rewrite(rule)),
                 areas: decisions.to_vec(),
             },
         })
@@ -2452,7 +2517,9 @@ impl<'m> Work<'m> {
             let is_unfinished = match submission.state {
                 Progress::Checking | Progress::Checked { .. } | Progress::Proving => true,
                 Progress::Proved { .. } => submission.end(self.measures).is_none(),
-                Progress::Asking { .. } | Progress::Refused { .. } => false,
+                Progress::Asking { .. } | Progress::Waiting { .. } | Progress::Refused { .. } => {
+                    false
+                }
             };
             submission.agent == agent && is_unfinished && !submission.is_over
         });
@@ -2472,6 +2539,7 @@ impl<'m> Work<'m> {
         match submission.state {
             Progress::Checking => SubmissionState::BeingChecked,
             Progress::Asking { .. } => SubmissionState::WaitsForOrchestrator,
+            Progress::Waiting { .. } => SubmissionState::NotWorthwhileYet,
             Progress::Checked { .. } => SubmissionState::WaitsForProof,
             Progress::Proving => SubmissionState::BeingProved,
             Progress::Proved { .. } if self.is_proved_before(call) => SubmissionState::BeingProved,
@@ -2506,7 +2574,9 @@ impl<'m> Work<'m> {
                 Progress::Proved { .. } => {
                     self.is_proved_before(call) || submission.end(self.measures).is_none()
                 }
-                Progress::Asking { .. } | Progress::Refused { .. } => false,
+                Progress::Asking { .. } | Progress::Waiting { .. } | Progress::Refused { .. } => {
+                    false
+                }
             })
     }
 
@@ -2560,13 +2630,26 @@ impl<'m> Work<'m> {
                 // Another submission was accepted in the meantime, or the areas have changed.
                 Progress::Proved { .. } if submission.checked_for != now => Stage::Check,
                 Progress::Proved { .. } if can_measure => Stage::Measure,
-                Progress::Proved { .. } | Progress::Asking { .. } | Progress::Refused { .. } => {
-                    return None;
-                }
+                Progress::Proved { .. }
+                | Progress::Asking { .. }
+                | Progress::Waiting { .. }
+                | Progress::Refused { .. } => return None,
             };
             Some((*call, stage))
         };
-        let (call, stage) = self.queue.iter().find_map(next)?;
+        // Those that wait because of their costs come last, so nobody waits for them. They are
+        // looked at again after each change of the rules, and after a restart.
+        let may_wake = || {
+            let mut calls = self.submissions.iter();
+            let found = calls.find(|(call, submission)| {
+                matches!(submission.state, Progress::Waiting { .. })
+                    && submission.checked_for != now
+                    && self.going_on(**call).is_some()
+                    && !self.busy.contains_key(call)
+            });
+            found.map(|(call, _)| (*call, Stage::Check))
+        };
+        let (call, stage) = self.queue.iter().find_map(next).or_else(may_wake)?;
         self.busy.insert(call, stage);
         Some((call, stage))
     }
@@ -2609,7 +2692,9 @@ impl<'m> Work<'m> {
         let number = |submission: &u64| self.submissions[submission].number;
         Some(News::Text(match item {
             Item::Ended(submission) => {
-                let what = match self.submissions[submission].end(self.measures)? {
+                let own = &self.submissions[submission];
+                let what = match own.end(self.measures)? {
+                    SubmissionState::Proved if own.has_waited && self.measures => "news worthwhile",
                     SubmissionState::Proved => "news proved",
                     SubmissionState::Measured => "news measured",
                     SubmissionState::NotMeasured => "news not measured",
@@ -2647,7 +2732,11 @@ impl<'m> Work<'m> {
                 let area = quoted(std::slice::from_ref(area));
                 fill("news ended", &[("area", &area), ("reason", reason)])
             }
-            Item::Accepted(call) => {
+            Item::Accepted(call) | Item::Worthwhile(call) => {
+                let what = match item {
+                    Item::Accepted(_) => "news accepted",
+                    _ => "news other worthwhile",
+                };
                 let Submission { agent, area, .. } = &self.submissions[call];
                 let agent = quoted(std::slice::from_ref(agent));
                 let area = quoted(std::slice::from_ref(area));
@@ -2656,7 +2745,7 @@ impl<'m> Work<'m> {
                     ("agent", &agent),
                     ("area", &area),
                 ];
-                fill("news accepted", &values)
+                fill(what, &values)
             }
             Item::Question(question) => {
                 return Some(News::Question(Box::new(self.question(model, *question)?)));
@@ -2979,9 +3068,12 @@ impl<'m> Work<'m> {
                             || matches!(submission.state, Progress::Asking { .. });
                     }
                     submission.is_over = true;
+                    // One that waits because of its costs is kept too.
                     if !matches!(
                         submission.state,
-                        Progress::Proved { .. } | Progress::Refused { .. }
+                        Progress::Proved { .. }
+                            | Progress::Waiting { .. }
+                            | Progress::Refused { .. }
                     ) {
                         let why = text("round ended");
                         submission.state = refusal([(Reason::Ended, why.into())]);
@@ -3031,8 +3123,11 @@ impl<'m> Work<'m> {
                     checked_for: None,
                     measured: None,
                     seen: None,
-                    is_from_another: false,
+                    must_see: false,
                     had_wrong_result: false,
+                    has_waited: false,
+                    is_waking: false,
+                    is_wanted: false,
                     was_proved: false,
                     is_accepted: false,
                     is_over: false,
@@ -3067,6 +3162,13 @@ impl<'m> Work<'m> {
                     // A newer one than the agent saw does not count.
                     let old = submission.measured.take();
                     submission.seen = submission.seen.take().or(old);
+                }
+            }
+            Happened::MeasurementWanted { submission } => {
+                if let Some(submission) = self.submissions.get_mut(submission) {
+                    submission.has_waited = false;
+                    submission.must_see = true;
+                    submission.is_wanted = true;
                 }
             }
             Happened::Shown { call, submission } => {
@@ -3153,7 +3255,7 @@ impl<'m> Work<'m> {
             };
             // `accept` was refused, and has shown the numbers.
             if telling.result.is_some() && telling.end.is_some() {
-                submission.is_from_another = false;
+                submission.must_see = false;
             }
             submission.seen = telling.result.or(submission.seen.take());
             if let Some(line) = telling.end {
@@ -3186,7 +3288,7 @@ impl<'m> Work<'m> {
         for submission in self.submissions.values_mut() {
             if submission.agent == old {
                 submission.agent = new.into();
-                submission.is_from_another = true;
+                submission.must_see = true;
                 // Without a result now, `accept` waits for the next one because of `seen`. It
                 // is an older one, so it never counts as the current one.
                 if submission.measured.is_some() {
@@ -3241,6 +3343,15 @@ impl<'m> Work<'m> {
         };
         let before = mem::replace(&mut submission.state, to.clone());
         submission.was_proved |= matches!(to, Progress::Proved { .. });
+        match to {
+            Progress::Waiting { .. } => {
+                (submission.has_waited, submission.is_waking) = (true, true)
+            }
+            Progress::Refused { .. } => submission.is_waking = false,
+            _ => {}
+        }
+        let is_awake =
+            matches!(to, Progress::Proved { .. }) && mem::take(&mut submission.is_waking);
         let (submission, agent) = (&*submission, submission.agent.clone());
         let is_new_end = match to {
             // After its proof, the measurement comes first.
@@ -3273,11 +3384,17 @@ impl<'m> Work<'m> {
                 }
                 false
             }
-            Progress::Checking | Progress::Checked { .. } | Progress::Proving => false,
+            Progress::Checking
+            | Progress::Waiting { .. }
+            | Progress::Checked { .. }
+            | Progress::Proving => false,
         };
         // The answer to the call says it, if the agent still waits for that.
         if is_new_end && !self.calls.contains_key(&call) {
             self.tell(&agent, line, Item::Ended(call));
+        }
+        if is_awake {
+            self.tell_orchestrator(line, Item::Worthwhile(call));
         }
     }
 
@@ -3346,7 +3463,7 @@ impl Submission {
         self.area = area.into();
         self.number = number;
         self.seen = None;
-        self.is_from_another = true;
+        self.must_see = true;
         self.checked_for = None;
         self.is_over = false;
         self.was_asking = false;
@@ -3361,6 +3478,7 @@ impl Submission {
             _ if self.is_accepted => Some(SubmissionState::Accepted),
             (Progress::Refused { .. }, _) => Some(SubmissionState::Refused),
             (Progress::Proved { .. }, _) if !measures => Some(SubmissionState::Proved),
+            (Progress::Proved { .. }, None) if self.has_waited => Some(SubmissionState::Proved),
             (Progress::Proved { .. }, Some(measured)) => Some(match measured {
                 Measurement::Compared(_) => SubmissionState::Measured,
                 Measurement::NotBuilt | Measurement::ToolFailed { .. } => {

@@ -514,12 +514,13 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 1. Read the rules and the note. The submission keeps a copy of the note, and of the rules that it replaces or removes.
 2. Look at the [areas](#areas). Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
-3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
-4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
-5. Measure it, [as below](#measuring-a-submission).
-6. If its author wants it, [accept it](#accepting-a-submission).
+3. Compare the costs of its `combine` rules, [as below](#waiting-because-of-costs). If one is not cheaper, or nobody knows, the submission waits without a proof.
+4. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed steps 2 and 3, and each part gets its own answer.
+5. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
+6. Measure it, [as below](#measuring-a-submission).
+7. If its author wants it, [accept it](#accepting-a-submission).
 
-`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). After a restart, the common queue is made again in the order in which the submissions arrived.
+`submit_change` returns after step 3. If the areas or the rules change during a step, steps 2 and 3 are repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). After a restart, the common queue is made again in the order in which the submissions arrived.
 
 **What the orchestrator gets at once** is limited, so that no agent can fill its context (Q425). Both numbers are settings:
 
@@ -527,6 +528,21 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **All news of one answer have at most 100,000 characters together,** as in `work_list` (`shown_characters`). The rest comes with the next call, and `has_more` says so. `heard` in the log then names the last question that arrived, because one line can ask several.
 - **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
 - **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
+
+##### Waiting because of costs
+
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted.
+
+- **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
+- **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
+- **A `select` rule** waits only if it costs more than the other rules for all of its constants, in [the order between selection rules](decisions.md#choosing-by-the-cost-of-whole-expressions). At the same cost it goes on. `rewrite` rules are not compared.
+- **A side without a cost** is nothing to compare with: the rules cannot write it, the cost has more than 32 bits, or the search reached its limit. The submission waits, and the answer says which side it is.
+- **Nothing is proved while it waits,** and no answer calls it proved. Its state is `not_worthwhile_yet`, and `not_worthwhile` says why for each such rule.
+- **It is looked at again** after each change of the accepted rules, and once after a restart, when a thread has nothing else to do. The log only gets a line if the answer is another one.
+- **If it becomes worthwhile,** it goes through all later steps like any other, so it is proved then. It is not measured by itself. Its agent and the orchestrator hear it. `accept` then starts the measurement, waits at most two minutes, and is refused once with the numbers, because the agent has not seen any.
+- **It does not count as unfinished,** and nobody waits for it. Other agents hear nothing of it.
+
+`crates/harness/src/worthwhile.rs` has the comparison, and says nothing about whether a rule is right. **How to test:** `cargo test -p harness --test optimization waiting`.
 
 ##### Measuring a submission
 
@@ -595,8 +611,9 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `waiting` with the costs, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
+| `measurement_wanted` | `accept` was called for a submission that has waited because of its costs and is proved now, so it is measured. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
 | `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
 | `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
@@ -612,7 +629,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 
 **News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed.
 
-**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing the costs of `rewrite` rules, so each answer to a submission says that they are not compared. A line that switches off a rule of LLVM is refused with a clear error.
 
 #### Tools of the optimization harness
 

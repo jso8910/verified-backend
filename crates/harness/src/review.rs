@@ -13,6 +13,7 @@ use crate::{
     log::Reason,
     proved::{Marked, set_of},
     tools::EntryChange,
+    worthwhile::is_combine,
 };
 
 /// The work list, and why the generator refuses the rules, if it does.
@@ -29,6 +30,9 @@ pub fn review(
     model: &TargetModel,
     rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
+    // A `combine` rule covers nothing. What the generator says about them is missing here until
+    // it can apply them. The compiler of a measurement gets all rules and refuses them.
+    let rules = &selection(rules)[..];
     let set = set_of(rules);
     let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
     let reason = ask_generator(model, &set, &mut list);
@@ -49,6 +53,12 @@ pub fn review(
         ));
     }
     Ok((list, reason))
+}
+
+/// The rules that choose instructions, so without the `combine` rules.
+pub fn selection<'m>(rules: &[Marked<'m>]) -> Vec<Marked<'m>> {
+    let selection = rules.iter().filter(|marked| !is_combine(marked.rule()));
+    selection.cloned().collect()
 }
 
 /// Agents read why the generator refuses the rules. Today, its check asks the solver nothing,
@@ -115,7 +125,7 @@ pub fn endless(
     // Without a new one, no cycle is the fault of this change.
     let is_rewrite = |rule: &Rule| match rule.action {
         Action::Rewrite(_) => true,
-        // A run refuses `combine` rules before this.
+        // They write nothing by themselves, so no rewrite leads through them.
         Action::Select(_) | Action::Combine(_) => false,
     };
     if !new.iter().any(is_rewrite) {

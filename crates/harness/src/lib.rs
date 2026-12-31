@@ -50,6 +50,7 @@ mod texts;
 #[path = "../tests/common/times.rs"]
 mod times;
 pub mod tools;
+mod worthwhile;
 
 pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};

@@ -79,6 +79,7 @@ struct Submission {
 }
 
 impl<'m> Harness<'m> for Selection {
+    const TAKES_COMBINES: bool = false;
     type Own = Entries;
 
     fn own(model: &TargetModel, rules: &Rules) -> Result<Entries, String> {

@@ -37,6 +37,8 @@ mod leading;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
+#[path = "optimization/waiting.rs"]
+mod waiting;
 use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
@@ -268,12 +270,6 @@ fn a_submission_that_cannot_be_read_gets_no_number() {
     for (rules, replaces, reason, expected) in [
         ("", json!([]), Reason::Format, "no rules to add"),
         ("select", json!([]), Reason::Format, ""),
-        (
-            "combine c\n  (add $a 0)\n  $a",
-            json!([]),
-            Reason::Format,
-            "`combine`",
-        ),
         (
             "switch off (add _ _)",
             json!([]),

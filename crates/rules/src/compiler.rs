@@ -36,7 +36,7 @@ pub use crate::paths::{Path, everything};
 pub use cheapest::{Case, MAX_DEPTH, NoCosts};
 use cheapest::{Chosen, Program, Search, Searched};
 pub use used::Used;
-pub use worthwhile::Sides;
+pub use worthwhile::{NotCompared, Side, Sides};
 
 use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,

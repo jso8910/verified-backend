@@ -1,28 +1,86 @@
-//! What a `combine` rule saves. It only says what both sides cost. Who asks decides what to
-//! do with a rule that saves nothing.
+//! What a rule saves. It only says what the instructions cost with it and without it. Who asks
+//! decides what to do with a rule that saves nothing.
 use std::rc::Rc;
 
 use super::{
-    Compiler, Match, NoCosts, Path, Register, Tree, everything, extract, own_constants,
-    replacement_of, unknowns,
+    Compiler, Match, NoCosts, Path, Prepared, Register, Tree, everything, extract, name,
+    own_constants, replacement_of, unknowns,
 };
-use crate::{Action, Node, Rule, cost::Cost};
+use crate::{Action, Node, Rule, cost::Cost, number::Constants};
 
-/// Constants for which each side of a `combine` rule costs the same.
+/// Constants for which the costs without a rule and with it are always the same two.
 #[derive(Clone, Debug)]
 pub struct Sides {
     pub path: Path,
-    /// None if the rules cannot write what the rule replaces.
+    /// What the other rules need for the pattern. None if they cannot write it.
     pub before: Option<Cost>,
-    /// None if they cannot write what it puts there.
+    /// What the selection rule needs, or the other rules for what a `combine` rule puts there.
+    /// None if they cannot write that.
     pub after: Option<Cost>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+/// Why the two sides of a rule cannot be compared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotCompared {
+    /// The side whose cost has no answer. None if the rule itself is the problem.
+    pub side: Option<Side>,
+    pub why: NoCosts,
+}
+
+impl NotCompared {
+    fn failed(error: String) -> Self {
+        Self {
+            side: None,
+            why: NoCosts::Failed(error),
+        }
+    }
+
+    fn at(side: Side) -> impl Fn(NoCosts) -> Self {
+        move |why| Self {
+            side: Some(side),
+            why,
+        }
+    }
+}
+
 impl Sides {
-    /// None if one of the sides has no cost, so there is nothing to compare.
+    /// Whether the step of a `combine` rule is worthwhile. None if one of the sides has no
+    /// cost, so there is nothing to compare.
     pub fn is_cheaper(&self) -> Option<bool> {
         Some(self.after?.is_cheaper_step(self.before?))
     }
+
+    /// Whether a selection rule costs more than the others, in the order in which the compiler
+    /// chooses. It does not if they cannot write its pattern.
+    pub fn is_dearer(&self) -> bool {
+        self.before.is_some_and(|before| self.after > Some(before))
+    }
+
+    /// Some of these constants, by their names in this rule.
+    pub fn constants(&self, rule: &Rule) -> Constants {
+        let names = constants_of(rule).into_iter().enumerate();
+        let example = self.path.example();
+        names
+            .map(|(index, own)| (own, example[&name(index)]))
+            .collect()
+    }
+}
+
+/// In the order in which the program of the rule numbers them.
+fn constants_of(rule: &Rule) -> Vec<String> {
+    let mut constants = vec![];
+    rule.pattern.visit(&mut |node| {
+        if let Node::Constant(name) = node {
+            constants.push(name.clone());
+        }
+    });
+    constants
 }
 
 impl Compiler<'_> {
@@ -32,17 +90,12 @@ impl Compiler<'_> {
     ///
     /// The rule must have passed [`Rule::check`]. All rules of this compiler count. No other
     /// `combine` rule does, because a compiler has none.
-    pub fn compare_sides(&self, combine: &Rule) -> Result<Vec<Sides>, NoCosts> {
+    pub fn compare_sides(&self, combine: &Rule) -> Result<Vec<Sides>, NotCompared> {
         let Action::Combine(replacement) = &combine.action else {
             let error = format!("`{}` is not a `combine` rule", combine.name);
-            return Err(NoCosts::Failed(error));
+            return Err(NotCompared::failed(error));
         };
-        let mut constants = vec![];
-        combine.pattern.visit(&mut |node| {
-            if let Node::Constant(name) = node {
-                constants.push(name.clone());
-            }
-        });
+        let constants = constants_of(combine);
         let slots = combine.slots().names.into_iter().enumerate();
         let values = slots.map(|(slot, name)| {
             let register = Register::Virtual(slot as u32);
@@ -53,18 +106,20 @@ impl Compiler<'_> {
             constants: own_constants(&constants),
             conditions: vec![],
         };
-        let side = |node| replacement_of(node, &found).map_err(NoCosts::Failed);
+        let side = |node| replacement_of(node, &found).map_err(NotCompared::failed);
         let (before, after) = (side(&combine.pattern)?, side(replacement)?);
 
         let applies = self.split_by_combine(combine, &found, constants.len());
-        let Some(path) = applies.map_err(NoCosts::Failed)? else {
+        let Some(path) = applies.map_err(NotCompared::failed)? else {
             return Ok(vec![]);
         };
         let is_used = vec![true; self.rules.len()];
         let mut sides = vec![];
-        for old in self.costs(&is_used, &before, &[], None, path)? {
+        let old = self.costs(&is_used, &before, &[], None, path);
+        for old in old.map_err(NotCompared::at(Side::Before))? {
             // Only for the constants of this case, so that both costs belong together.
-            for new in self.costs(&is_used, &after, &[], None, old.path)? {
+            let new = self.costs(&is_used, &after, &[], None, old.path);
+            for new in new.map_err(NotCompared::at(Side::After))? {
                 sides.push(Sides {
                     path: new.path,
                     before: old.cost,
@@ -73,6 +128,31 @@ impl Compiler<'_> {
             }
         }
         Ok(sides)
+    }
+
+    /// What a selection rule of this compiler costs, and what the cheapest instructions for
+    /// its pattern cost without it, by cases like [`Self::compare_sides`].
+    pub fn compare_selection(&self, name: &str) -> Result<Vec<Sides>, NotCompared> {
+        let mut rules = self.rules.iter();
+        let own = rules.position(|own| own.rule.name == name && !own.rule.steps().is_empty());
+        let Some(index) = own else {
+            let error = format!("no `select` rule has the name `{name}`");
+            return Err(NotCompared::failed(error));
+        };
+        let (tree, path) = self.own_program(index).map_err(NotCompared::failed)?;
+        let Some(path) = path else {
+            return Ok(vec![]);
+        };
+        let is_used: Vec<_> = (0..self.rules.len()).map(|other| other != index).collect();
+        let Prepared { rule, cost, .. } = &self.rules[index];
+        let old = self.costs(&is_used, &Rc::new(tree), &[], rule.into, path);
+        let old = old.map_err(NotCompared::at(Side::Before))?;
+        let sides = old.into_iter().map(|old| Sides {
+            path: old.path,
+            before: old.cost,
+            after: Some(cost.cost),
+        });
+        Ok(sides.collect())
     }
 
     /// The constants for which a `combine` rule applies, if there are any.

@@ -23,6 +23,7 @@ use crate::{
     areas::{Area, Decision, Part},
     proved::{Change, NotProved},
     tools::{Call, Note},
+    worthwhile::ComparedSides,
 };
 
 /// The name of the file in the folder of a run.
@@ -298,6 +299,11 @@ pub enum OptimizationEvent {
         submission: u64,
         has_new_rules: bool,
     },
+    /// It has waited because of its costs and is proved now, and its agent has called `accept`. So
+    /// it is measured (Q511).
+    MeasurementWanted {
+        submission: u64,
+    },
     /// The answer to this call shows the newest result of a submission, and its agent may not
     /// know it yet. It only counts together with the line of the answer.
     Shown {
@@ -389,6 +395,13 @@ pub enum Progress {
     /// It waits for the orchestrator, for these parts of its edits.
     Asking {
         parts: Vec<(usize, Part)>,
+    },
+    /// It passed all checks, but at least one of its rules is not worth a proof with the
+    /// accepted rules, or nobody knows. **Nothing is proved.** It is looked at again whenever
+    /// the accepted rules change.
+    Waiting {
+        /// Those that are not cheaper.
+        costs: Vec<ComparedSides>,
     },
     /// Everything except the proofs is right.
     Checked {
@@ -1073,6 +1086,8 @@ pub enum Reason {
     NotBuilt,
     /// The submission is accepted already.
     AcceptedAlready,
+    /// The submission waits because of its costs.
+    NotWorthwhile,
     /// The submission has no result yet, or nobody can measure it.
     NotMeasured,
     /// A program failed in its measurement.

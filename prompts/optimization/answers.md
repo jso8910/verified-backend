@@ -105,9 +105,69 @@ the list of this area is still the same. First take entries out of it with `chan
 
 the run stopped before this area was finished
 
+### not cheaper
+
+{{rule}} waits without a proof, because it is not cheaper with the accepted rules and the `select` and `rewrite` rules of this submission. {{costs}}
+
+### partly cheaper
+
+{{rule}} waits without a proof, because it is cheaper only for some of its constants. Cheaper, for example: {{cheaper}}. Not cheaper, for example: {{others}}. You can submit it again with a condition that allows only constants for which it is cheaper
+
+### no cost
+
+{{rule}} waits without a proof, because the rules cannot write each side for all of its constants, so there is nothing to compare. {{costs}}
+
+### price
+
+{{cycles}} cycles and {{bytes}} bytes
+
+### no price
+
+no way to write it
+
+### both prices
+
+Pattern: {{before}}, replacement: {{after}}
+
+### prices for constants
+
+{{constants}}: {{costs}}
+
+### undecided costs
+
+{{rule}} waits without a proof, because the tool does not know {{side}}: {{why}}
+
+### pattern unknown
+
+the cost of the pattern without this rule
+
+### replacement unknown
+
+the cost of the replacement
+
+### constants unknown
+
+for which constants it applies
+
+### dearer select
+
+{{rule}} waits without a proof, because the other rules already do the same for less, for all of its constants. {{costs}}
+
+### prices with a select
+
+Other rules: {{before}}. This rule: {{after}}
+
+### price of a select
+
+{{cycles}} cycles, {{registers}} additional registers, {{bytes}} bytes and {{flags}} changed flags
+
+### accept not worthwhile
+
+Submission {{number}} waits, because the tool cannot say that its rules are cheaper with the accepted rules. Nothing of it is proved now. `work_list` with this number shows why
+
 ### no costs
 
-The costs of the rules are not compared yet
+The tool does not compare the costs of `rewrite` rules yet
 
 ### no uses
 
@@ -212,7 +272,7 @@ Other changes were accepted, and with them, the result of this submission is wor
 
 ### accept not seen
 
-Another agent has made this submission, and you have not seen its current result, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
+You have not seen the current result of this submission, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
 
 ### accept not noticed
 
@@ -225,6 +285,10 @@ New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with t
 ### news proved
 
 submission {{number}} is proved
+
+### news worthwhile
+
+submission {{number}} waited because of its costs. Its rules are worthwhile with the accepted rules now, and are proved. It is not measured. If you want the change, call `accept`, which measures it first
 
 ### news measured
 
@@ -337,6 +401,10 @@ the run stops. Stop here
 ### news ended
 
 The agent of the area {{area}} has ended: {{reason}}
+
+### news other worthwhile
+
+Submission {{number}} of {{agent}}, in the area {{area}}, waited because of its costs. Its rules are worthwhile now, and are proved, but not measured
 
 ### news accepted
 

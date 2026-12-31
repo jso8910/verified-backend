@@ -669,7 +669,7 @@ fn a_submission_of_another_agent_needs_a_look() {
 }
 
 /// With an orchestrator `o`, and the agents `a` for `sums` and `b` for `differences`.
-fn start_with_areas(name: &str) -> (Test, Optimization<'static>) {
+pub fn start_with_areas(name: &str) -> (Test, Optimization<'static>) {
     let mut test = Test::new(name);
     test.options.has_areas = true;
     let run = test.try_start().unwrap();
