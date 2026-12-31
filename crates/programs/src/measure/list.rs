@@ -3,8 +3,8 @@ use std::{fs, path::PathBuf};
 
 use sim::Options;
 
-use super::{Cost, Measure, Run, hash_of};
-use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, link};
+use super::{Cost, Failure, Measure, Problem, Run, hash_of};
+use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, is_from_outside, link};
 
 /// The optimization levels: the first is for speed and the second for size.
 pub const LEVELS: [&str; 2] = ["-O2", "-Os"];
@@ -48,11 +48,11 @@ pub struct Linked {
 
 /// One program at one level, or why there is no linked file. Each error names the program
 /// and the level.
-pub type Outcome = Result<Linked, String>;
+pub type Outcome = Result<Linked, Failure>;
 
 impl Linked {
     /// The size and the cost, or why the run failed.
-    pub fn numbers(&self) -> Result<(usize, Cost), &str> {
+    pub fn numbers(&self) -> Result<(usize, Cost), &Failure> {
         match &self.run.cost {
             Ok(cost) => Ok((self.size, *cost)),
             Err(error) => Err(error),
@@ -74,12 +74,16 @@ impl Measure<'_> {
     }
 
     fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
-        let named = |error| format!("{} at {level}: {error}", program.name);
+        let named = |failure: Failure| Failure {
+            text: format!("{} at {level}: {}", program.name, failure.text),
+            ..failure
+        };
         let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
         let mut run = self.run(&file, program.options, Some(&program.expected));
         // No ratio is possible with 0.
         if run.cost.as_ref().is_ok_and(|cost| cost.cycles == 0) || size == 0 {
-            run.cost = run.cost.and(Err("the size or the cycles are 0".to_owned()));
+            let error = Failure::new(Problem::NoNumbers, "the size or the cycles are 0");
+            run.cost = run.cost.and(Err(error));
         }
         run.cost = run.cost.map_err(named);
         Ok(Linked { hash, size, run })
@@ -92,7 +96,16 @@ fn built(
     index: usize,
     level: &str,
     rules: &Rules,
-) -> Result<(String, usize, Vec<u8>), String> {
+) -> Result<(String, usize, Vec<u8>), Failure> {
+    let failed = |what: &'static str| {
+        move |error: String| {
+            let problem = match is_from_outside(&error) {
+                true => Problem::Stopped,
+                false => Problem::NotBuilt,
+            };
+            Failure::new(problem, format!("{what}{error}"))
+        }
+    };
     // Programs and their files can have the same names.
     let prefix = format!("{index}{level}-");
     let options = rules.options.iter().chain(&program.clang);
@@ -101,12 +114,13 @@ fn built(
     for (number, file) in program.files.iter().enumerate() {
         let prefix = format!("{prefix}{number}-");
         let compiled = compile_file(&rules.tools, &prefix, file, Output::Object, &options);
-        objects.push(compiled.map_err(|errors| format!("Clang: {errors}"))?.0);
+        objects.push(compiled.map_err(failed("Clang: "))?.0);
     }
     let options: Vec<_> = program.linker.iter().map(|option| &**option).collect();
     let name = format!("{prefix}linked");
     let path = link(&rules.tools, &name, &objects, &rules.library, &options);
-    let path = path.map_err(|errors| format!("linker: {errors}"))?;
-    let file = fs::read(&path).map_err(|error| at(&path, error))?;
-    Ok((hash_of(&[&file]), ElfFile::read(&path)?.text.len(), file))
+    let path = path.map_err(failed("linker: "))?;
+    let file = fs::read(&path).map_err(|error| failed("")(at(&path, error)))?;
+    let size = ElfFile::read(&path).map_err(failed(""))?.text.len();
+    Ok((hash_of(&[&file]), size, file))
 }

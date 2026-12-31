@@ -28,7 +28,7 @@ pub mod unseen;
 pub use assembly::functions;
 pub use elf::ElfFile;
 pub use measure::Arithmetic;
-pub use tools::{Run, Tools, limited, output_of, prevent_core_dumps, run_limited};
+pub use tools::{Run, Tools, is_from_outside, limited, output_of, prevent_core_dumps, run_limited};
 
 pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
 
