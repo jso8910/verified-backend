@@ -30,6 +30,14 @@
 - [Embench](https://github.com/embench/embench-iot), GPL-3.0-or-later, by Embecosm, the University of Bristol and others. The tests download and run it, and this repository contains none of it. Claude wrote the board's functions in [tests/embench](../tests/embench).
 - [GCC's torture tests](https://gcc.gnu.org), GPL-3.0-or-later, by the GCC developers, in the copy of [LLVM's test suite](https://github.com/llvm/llvm-test-suite), whose own list of tests that Clang cannot run also helped to find reasons. The tests download and run them, and this repository contains none of them.
 - [TACLeBench](https://github.com/tacle/tacle-bench), by Heiko Falk and others, with [a license for each program](#licenses-of-taclebench). The tests download and run it, and this repository contains none of it. Claude wrote the files in [tests/tacle-bench](../tests/tacle-bench) that print results.
+- Six libraries by others, which the tests download and run with small programs that Claude wrote, in [tests/applications](../tests/applications). This repository contains none of them. The licenses were read in the files themselves:
+  - [littlefs](https://github.com/littlefs-project/littlefs), BSD 3-clause, by the littlefs authors and Arm Limited
+  - [lwIP](https://github.com/lwip-tcpip/lwip), BSD 3-clause, by the Swedish Institute of Computer Science and others. Its header `ppp_impl.h`, by Marc Boucher and Global Election Systems Inc., allows every use if the notice stays. `memp_std.h` has no notice of its own, so that of the whole library holds.
+  - [jsmn](https://github.com/zserge/jsmn), MIT, by Serge Zaitsev
+  - [printf](https://github.com/mpaland/printf), MIT, by Marco Paland
+  - [micro-ecc](https://github.com/kmackay/micro-ecc), BSD 2-clause, by Kenneth MacKay
+  - [Monocypher](https://github.com/LoupVaillant/Monocypher), BSD 2-clause or CC0, by Loup Vaillant, Michael Savage and Fabio Scotoni
+- The test vectors in these programs come from [RFC 6979](https://www.rfc-editor.org/rfc/rfc6979), by Thomas Pornin, and [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), by Yoav Nir and Adam Langley.
 - Claude wrote the small C library in [tests/libc](../tests/libc) for these programs.
 - [QEMU](https://www.qemu.org), GPL-2.0, runs test programs if it is installed. It is an independent check of the ISA specifications.
 - [TrueBit's Lanai interpreter](https://github.com/TrueBitProject/lanai), revision af91efbfb38880c0d5a93918ff66ad6a3cefb51b, no license. It ran once, only locally, [to compare single instructions](trust.md#lanai-forms-that-are-not-checked-independently), and was removed again. None of its code is in our repositories. Which description of Lanai its authors used is not known.

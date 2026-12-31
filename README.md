@@ -81,7 +81,7 @@ Nothing in a generated target is proved yet. `scripts/e2e.sh ISA mc` builds LLVM
 - **Assembler, disassembler and linker:** random instructions and values, compared with the ISA's syntax table and the ABI's relocations, and with an independent assembler if there is one. Hand-written cases are in [tests/asm](tests/asm).
 - **Calls:** random C calls, compared with the ABI.
 - **Instruction selection and stack frames:** random functions in LLVM's languages, run in a simulator.
-- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture) and [TACLeBench](tests/tacle-bench) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
+- **C programs:** [small programs](tests/c), one for each topic, [GCC's torture tests](tests/gcc-torture), [TACLeBench](tests/tacle-bench) and [libraries of real devices](tests/applications) at four optimization levels, and [Embench](tests/embench) at two. They run in the simulator, and for RV32IM, OpenRISC and ARM also in QEMU.
 
 The simulator uses the same ISA specification as the generator. It finds mistakes in the generator, but not in the specification. QEMU can find both.
 

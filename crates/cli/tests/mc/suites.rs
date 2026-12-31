@@ -575,3 +575,120 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         &programs,
     );
 }
+
+/// Where the C files of an application by others are, and the options that it needs.
+struct Application {
+    /// Our file in `tests/applications` is `NAME_main.c`.
+    name: &'static str,
+    /// The folder of `scripts/fetch-programs.sh`, and in it the one with the headers.
+    repository: &'static str,
+    headers: &'static str,
+    /// From the folder of the repository.
+    files: &'static [&'static str],
+    options: &'static [&'static str],
+}
+
+const APPLICATIONS: [Application; 6] = [
+    Application {
+        name: "jsmn",
+        repository: "jsmn",
+        headers: "",
+        files: &[],
+        options: &[],
+    },
+    Application {
+        name: "littlefs",
+        repository: "littlefs",
+        headers: "",
+        files: &["lfs.c", "lfs_util.c"],
+        options: &[
+            "-DLFS_NO_MALLOC",
+            "-DLFS_NO_DEBUG",
+            "-DLFS_NO_WARN",
+            "-DLFS_NO_ERROR",
+        ],
+    },
+    Application {
+        name: "lwip",
+        repository: "lwip",
+        headers: "src/include",
+        files: &[
+            "src/core/def.c",
+            "src/core/inet_chksum.c",
+            "src/core/init.c",
+            "src/core/ip.c",
+            "src/core/mem.c",
+            "src/core/memp.c",
+            "src/core/netif.c",
+            "src/core/pbuf.c",
+            "src/core/tcp.c",
+            "src/core/tcp_in.c",
+            "src/core/tcp_out.c",
+            "src/core/timeouts.c",
+            "src/core/udp.c",
+            "src/core/ipv4/icmp.c",
+            "src/core/ipv4/ip4.c",
+            "src/core/ipv4/ip4_addr.c",
+            "src/core/ipv4/ip4_frag.c",
+        ],
+        options: &[],
+    },
+    Application {
+        name: "micro-ecc",
+        repository: "micro-ecc",
+        headers: "",
+        files: &["uECC.c"],
+        // No inline assembly, words of 32 bits, and only the curve P-256.
+        options: &[
+            "-DuECC_PLATFORM=0",
+            "-DuECC_WORD_SIZE=4",
+            "-DuECC_SUPPORTS_secp160r1=0",
+            "-DuECC_SUPPORTS_secp192r1=0",
+            "-DuECC_SUPPORTS_secp224r1=0",
+            "-DuECC_SUPPORTS_secp256k1=0",
+            "-DuECC_SUPPORT_COMPRESSED_POINT=0",
+        ],
+    },
+    Application {
+        name: "monocypher",
+        repository: "monocypher",
+        headers: "src",
+        files: &["src/monocypher.c"],
+        options: &[],
+    },
+    Application {
+        name: "printf",
+        repository: "printf",
+        headers: "",
+        files: &["printf.c"],
+        options: &["-DPRINTF_DISABLE_SUPPORT_FLOAT"],
+    },
+];
+
+/// Runs libraries that real devices use, each with a small program of our own in
+/// `tests/applications`. What it prints is compared with this machine. Those with
+/// cryptography also compare their results with official test vectors.
+pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/applications");
+    let names = APPLICATIONS.map(|application| format!("{}_main", application.name));
+    let written = c_files(&own);
+    let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
+    assert_eq!(written, names, "a program in tests/applications has no entry");
+    let programs = APPLICATIONS.map(|application| {
+        let name = application.name;
+        let root = repository("applications").join(application.repository);
+        let mut files = vec![own.join(format!("{name}_main.c"))];
+        files.extend(application.files.iter().map(|file| root.join(file)));
+        // Configuration files, if the library needs any.
+        let headers = [root.join(application.headers), own.join(name)];
+        let headers = headers.iter().map(|path| format!("-I{}", path.display()));
+        let options = application.options.iter().map(|option| option.to_string());
+        Program {
+            name: name.to_owned(),
+            files,
+            options: headers.chain(options).collect(),
+            prints_result: true,
+        }
+    });
+    check(isa, model, tools, "Applications", &[], "", &programs);
+}
