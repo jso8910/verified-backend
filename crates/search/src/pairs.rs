@@ -939,11 +939,31 @@ pub fn pairs(
     time: Duration,
     progress: &Progress,
 ) -> Result<Pairs, String> {
-    let mut result = Pairs {
-        candidates: vec![vec![]; patterns.len()],
-        ..Pairs::default()
-    };
-    for (shape, mut patterns) in by_shape(patterns) {
+    let mut result = Pairs::new(patterns.len());
+    for (shape, patterns) in by_shape(patterns) {
+        result.add(model, shape, patterns, limits, time, progress)?;
+    }
+    Ok(result)
+}
+
+impl Pairs {
+    pub fn new(patterns: usize) -> Self {
+        Self {
+            candidates: vec![vec![]; patterns],
+            ..Self::default()
+        }
+    }
+
+    /// Like [`pairs`], for the patterns of one shape. Each has its number.
+    pub fn add(
+        &mut self,
+        model: &TargetModel,
+        shape: Shape,
+        mut patterns: Vec<(usize, &Pattern)>,
+        limits: &[u32],
+        time: Duration,
+        progress: &Progress,
+    ) -> Result<(), String> {
         patterns.retain(|(index, _)| limits[*index] > 0);
         // All parts of a shape share the time.
         let deadline = Instant::now().checked_add(time);
@@ -953,24 +973,24 @@ pub fn pairs(
                 "{shape}, 2 instruction(s): begins. {} patterns",
                 patterns.len()
             ));
-            let slowest = one_shape(model, shape, patterns, limits, deadline, &mut result)?;
+            let slowest = one_shape(model, shape, patterns, limits, deadline, self)?;
             let is_over = patterns
                 .iter()
-                .any(|(index, _)| result.not_searched.contains(index));
+                .any(|(index, _)| self.not_searched.contains(index));
             let candidates = patterns
                 .iter()
-                .map(|(index, _)| result.candidates[*index].len());
+                .map(|(index, _)| self.candidates[*index].len());
             progress.say(format_args!(
                 "{shape}, 2 instruction(s): pairs end after {:.1} s, {} candidates. {slowest}",
                 start.elapsed().as_secs_f64(),
                 candidates.sum::<usize>()
             ));
-            let looked = result.looked.entry(shape).or_default();
+            let looked = self.looked.entry(shape).or_default();
             looked.time += start.elapsed();
             looked.is_over |= is_over;
         }
+        Ok(())
     }
-    Ok(result)
 }
 
 /// Also says where the time went.

@@ -20,8 +20,8 @@ use crate::{
     candidates,
     constant::single_constants,
     judge::{Group, Judged, judge, judge_and_say},
-    pairs::{Pairs, pairs},
-    pattern::{Pattern, patterns},
+    pairs::Pairs,
+    pattern::{Pattern, by_shape, patterns},
     progress::{Decisions, Progress},
     reading::{Read, read},
 };
@@ -291,7 +291,7 @@ pub fn find_and_measure(
     let groups: Vec<_> = groups.collect();
     progress.say("candidates with one instruction: end, and decisions begin");
     let no_pairs = HashMap::new();
-    let decisions = Decisions::new(progress, 1, patterns, &no_pairs);
+    let decisions = Decisions::new(progress, 1, model, patterns, &no_pairs);
     let end = |index: usize, judged: &Judged| {
         decisions.end(index, groups[index].candidates.len(), judged);
     };
@@ -309,30 +309,40 @@ pub fn find_and_measure(
         })
     });
     let limits = limits.collect::<Result<Vec<_>, String>>()?;
-    let start = Instant::now();
-    works.pairs = pairs(model, patterns, &limits, SHAPE_LIMIT, progress)?;
-    works.looking[1] = start.elapsed();
+    works.pairs = Pairs::new(patterns.len());
+    let mut judged = vec![Judged::default(); patterns.len()];
+    // Each shape is decided before the next one, so that its candidates are freed.
+    for (shape, same) in by_shape(patterns) {
+        let start = Instant::now();
+        let numbers: Vec<_> = same.iter().map(|(index, _)| *index).collect();
+        let pairs = &mut works.pairs;
+        pairs.add(model, shape, same, &limits, SHAPE_LIMIT, progress)?;
+        works.looking[1] += start.elapsed();
+        let both = numbers.iter().map(|index| Group {
+            proved: single[*index].proved.clone(),
+            candidates: mem::take(&mut works.pairs.candidates[*index]),
+        });
+        let both: Vec<_> = both.collect();
+        let decisions = Decisions::new(progress, 2, model, patterns, &works.pairs.looked);
+        let end = |place: usize, judged: &Judged| {
+            decisions.end(numbers[place], both[place].candidates.len(), judged);
+        };
+        let of_shape = judge_and_say(model, &both, limit, threads, &end)?;
+        for ((index, group), of_pattern) in numbers.iter().zip(&both).zip(of_shape) {
+            works.patterns[*index].candidates = group.candidates.len();
+            judged[*index] = of_pattern;
+        }
+    }
     let never_applied = works
         .pairs
         .effort
         .iter()
         .map(|(_, effort)| effort.never_applied);
     let never_applied = never_applied.sum();
-    let candidates = mem::take(&mut works.pairs.candidates).into_iter();
-    let both = candidates.zip(&single).map(|(candidates, single)| Group {
-        proved: single.proved.clone(),
-        candidates,
-    });
-    let both: Vec<_> = both.collect();
-    let decisions = Decisions::new(progress, 2, patterns, &works.pairs.looked);
-    let end = |index: usize, judged: &Judged| {
-        decisions.end(index, both[index].candidates.len(), judged);
-    };
-    let mut judged = judge_and_say(model, &both, limit, threads, &end)?;
     let of_constants = constants.undecided;
     for (index, (all, single)) in judged.iter_mut().zip(single).enumerate() {
         works.patterns[index] = Work {
-            candidates: groups[index].candidates.len() + both[index].candidates.len(),
+            candidates: groups[index].candidates.len() + works.patterns[index].candidates,
             questions: single.questions + all.questions,
             time: single.time + all.time,
         };

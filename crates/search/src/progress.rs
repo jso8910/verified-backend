@@ -1,11 +1,13 @@
 //! Says what the search does while it runs, so that a long one can be understood
 //! before it ends.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::Display,
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+use model::TargetModel;
 
 use crate::{
     judge::Judged,
@@ -58,6 +60,7 @@ pub(crate) struct Decisions<'a> {
     progress: &'a Progress<'a>,
     /// How many instructions the candidates have.
     instructions: usize,
+    model: &'a TargetModel<'a>,
     patterns: &'a [Pattern],
     looked: &'a HashMap<Shape, Looked>,
     open: Mutex<HashMap<Shape, Open>>,
@@ -70,6 +73,8 @@ struct Open {
     candidates: usize,
     questions: usize,
     undecided: usize,
+    /// Those with undecided candidates, by their numbers, with how many.
+    undecided_patterns: BTreeMap<usize, usize>,
     time: Duration,
 }
 
@@ -77,6 +82,7 @@ impl<'a> Decisions<'a> {
     pub fn new(
         progress: &'a Progress<'a>,
         instructions: usize,
+        model: &'a TargetModel<'a>,
         patterns: &'a [Pattern],
         looked: &'a HashMap<Shape, Looked>,
     ) -> Self {
@@ -91,6 +97,7 @@ impl<'a> Decisions<'a> {
         Self {
             progress,
             instructions,
+            model,
             patterns,
             looked,
             open: Mutex::new(open.collect()),
@@ -106,6 +113,10 @@ impl<'a> Decisions<'a> {
         open.candidates += candidates;
         open.questions += judged.questions;
         open.undecided += judged.undecided.len();
+        if !judged.undecided.is_empty() {
+            open.undecided_patterns
+                .insert(pattern, judged.undecided.len());
+        }
         open.time += judged.time;
         if open.left > 0 {
             return;
@@ -130,5 +141,13 @@ impl<'a> Decisions<'a> {
                 ""
             },
         ));
+        // Here and not only at the end, so that they are known if the search is stopped.
+        for (pattern, count) in &open.undecided_patterns {
+            let pattern = self.patterns[*pattern].node.text(self.model);
+            self.progress.say(format_args!(
+                "{shape}, {} instruction(s): {count} undecided for {pattern}",
+                self.instructions
+            ));
+        }
     }
 }
