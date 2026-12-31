@@ -607,12 +607,19 @@ fn nobody_waits_for_an_orchestrator_that_is_gone() {
     assert_eq!(run.questions().unwrap().len(), 3);
 
     // At the limit for open questions, no text says that an answer will come (Q425).
-    for number in 3..=options().open_questions {
-        let rule = XOR_XOR.replace("xor_xor", &format!("xor_{number}"));
-        let answer = submit(&run, "a", &rule, json!([])).unwrap();
+    // Each needs its own note, because rules of one idea can share a question (Q523).
+    let submit_new = |number: usize| {
+        let name = format!("idea{number}");
+        note(&run, "a", &name, "a note");
+        let arguments = json!({ "note": name, "rules": XOR_XOR });
+        call(&run, "a", "submit_change", arguments).unwrap()
+    };
+    let most = options().open_questions;
+    for number in 3..=most {
+        let answer = submit_new(number);
         assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
     }
-    let answer = submit(&run, "a", XOR_XOR, json!([])).unwrap();
+    let answer = submit_new(most + 1);
     assert_eq!(answer["state"], "refused", "{answer}");
     assert_eq!(answer["refused"], json!([expected]));
     let answer = submit(&run, "a", DOUBLE, json!([])).unwrap();
