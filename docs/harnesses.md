@@ -1305,7 +1305,37 @@ On 31 December 2026, from 9:07 to 10:08, as the designer ordered (Q458). The run
 - **46 candidates are undecided,** all because a proof reached its 60 seconds: 39 for `mul` by a constant, and 7 for `mins`, `maxs`, `minu`, `maxu`, `abds` and `abdu` with a constant. Each of these patterns has other rules that are proved. With 600 seconds for each pattern, [389 were undecided](search.md#sequences-of-two).
 - No pattern was left out because of time. For `(eq $a #c)`, some instructions were tried with only four constants, which is a fixed limit of the search.
 
-The search found nothing wrong with itself, so the run continues with all larger patterns and with agents.
+The search found nothing wrong with itself, so the run continued with all larger patterns and with agents.
+
+### ARM: the result of the agents
+
+The same run, from 10:15 to 10:46, with Haiku 5.5 at medium effort. The tool was at 9300ae3c. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered, and 44 of 51 optional ones.** The search alone had covered all required ones. All 3,033 rules are proved, but no program was compiled with them yet.
+
+| | ARM7TDMI |
+|---|---|
+| Open entries for agents, all optional | 24 |
+| – solved | 17 |
+| Agents | 10 |
+| Submissions, of them accepted | 23, 22 |
+| Rules by agents | 150 |
+| Proofs, of them without an answer | 6,088, 0 |
+| Weighted tokens, of 5,000,000 | 1,683,555 |
+| Cost at API prices | 16.8 cents |
+| Time, without the pause after the search | 5,538 s |
+
+- **Still open: `divu`, `divs`, `remu`, `rems`, `ctlznz`, `ctls` and `bitreverse`.** ARM7TDMI has no instruction for division, and a rule cannot contain a loop. The other three are possible: on OpenRISC, an agent wrote `bitreverse` with 30 instructions. Here, the agents mostly thought of rewrites, which cannot name values in between, or called the sequence too long.
+- **Lengths** in instructions, for any registers: `avgfloors` and `avgceils` 3, `shlsatu` 4, `fshl`, `fshr`, `addsats`, `subsats` and `bswap` 5, `cmps` and `cmpu` 6, `shlsats` 7, `ctpop` 15, `ctlz` 24.
+- **125 of the 150 rules are for one number each,** such as a division by 4. For `fshl` and `fshr`, 62 of them came before the general rule, and they need 2 instructions instead of 5. The 63 for `divu` and `remu` have no effect, because no rule covers any registers there.
+- **It cost more than the other three runs, probably because of long answers.** `find_instructions` often answered with 14,000 to 57,000 characters on ARM, and `work_list` with 24,000 to 31,000. Five of the ten agents were replaced because their conversation was too long, the first after 27 seconds.
+- **Second attempts solved 3 of 10 entries,** for 10% of the tokens: `bfxu`, `bfxs` and `cttznz`.
+- **Work was lost once again:** an agent had proved a rule for `ctpop` with `check`, but its successor got no text of it and wrote it again.
+- **One proof came near its limit:** `ctpop` took 41 and 45 of 60 seconds.
+- **Agents again called the limit in dollars tight,** and one gave up `remu` partly for this reason, with most of the budget left.
+- **Three submissions took 54 to 83 seconds, although their proofs took one second.** The reason is not known. The computer was short of memory during a part of this time, because of another test. No proof was lost.
+
+[What the other three runs do not show](#three-real-isas) holds here too.
 
 ## Experiment: areas or a message board
 
