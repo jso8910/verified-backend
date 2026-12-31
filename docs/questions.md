@@ -16,4 +16,14 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** The run goes on. "No" stays, so the rule is used safely, and the file with the proofs says `contradicted`.
 - **(c)** Nothing is built in the run. The evaluation afterwards finds it in the log.
 
-The next one is Q309.
+## Register classes and the trial compiler: Q309
+
+**Waits:** the last piece of [the trial compiler](decisions.md#harnesses-for-the-llm) (#76), and so its first use in a run.
+
+**Q309: What does `vb trial-rules` do if the new rules need a register class that the trial compiler was not built with?** The trial compiler reads rules from a small library, so that LLVM is not built again. But rules can also add a register class, for example "all registers that both instructions can use". The final compiler then has this class, and the trial compiler does not. The review showed with `llvm-tblgen` that an extra class can change LLVM's table for counting how many registers are in use. That could change which registers LLVM chooses, and so the measured cycles. It did not show that the code of a program really changes. The programs would still be correct. In all sets of rules that were compared, on all eight ISAs, both compilers have the same classes. Source: the review of #76, point 3. Claude has read it, but not repeated it.
+
+- **(a, recommended)** It stops and says that LLVM must be built again, as it already does for a new pseudo-instruction. With the rules of today this would never happen, as far as the reviewer could calculate.
+- **(b)** Nothing changes, and the documentation names the possible difference.
+- **(c)** It goes on, and the comparison of the two compilers also gets a set of rules with such a class. It then shows whether the code differs, but only for this set.
+
+The next one is Q310.
