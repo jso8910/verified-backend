@@ -55,7 +55,7 @@ pub struct Test {
     model: Target,
     pub folder: PathBuf,
     pub stand_in: StandIn,
-    options: Options,
+    pub options: Options,
 }
 
 impl Test {
@@ -115,7 +115,7 @@ impl Test {
         }
     }
 
-    fn try_start(&self) -> Result<Optimization<'static>, String> {
+    pub fn try_start(&self) -> Result<Optimization<'static>, String> {
         try_start(self.model, &self.folder, (RUN, NAME), self.options.clone())
     }
 

@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so is [measuring a change](#measuring-a-change). They are not connected: nothing measures or accepts a submission yet, and no command, server or runner uses them. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. No command, server or runner uses them yet, and an optimization cannot be finished. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -473,7 +473,7 @@ A third option, that agents hear about conflicts and send each other messages, i
 
 #### Areas
 
-Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses it. Only remembering the author of an accepted rule waits for `accept`. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
+Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses it. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.
@@ -495,7 +495,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 #### The state of an optimization
 
-**State: built, without accepting.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
+**State: built, without writing the final rules.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
 
 **Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. Answers of the prover about other rules in the log of the run are not compared: if a rule was wrong there and is proved here, nobody notices the contradiction.
 
@@ -508,12 +508,13 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
 4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
 5. Measure it, [as below](#measuring-a-submission).
+6. If its author wants it, [accept it](#accepting-a-submission).
 
 `submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
 
 ##### Measuring a submission
 
-**What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Nothing is accepted here.
+**What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Only [`accept`](#accepting-a-submission) changes the rules.
 
 **How it works:**
 
@@ -523,7 +524,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **At most one submission is measured at a time,** the oldest first, and never while the state is locked. Until it has a result, it counts as unfinished.
 - **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
 - **The author sees** the failures first, then the means, every program with both numbers, and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
-- **If a library function compiles with the accepted rules and not with the submission,** only the log has it, in `broken_functions`. Nothing follows from it yet, which is [an open question](questions.md) (Q439).
+- **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission).
 - **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
 - **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. Whether the tool then tries again by itself is [an open question](questions.md) (Q422). Today it does not, and the author can submit the change again.
 - **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
@@ -531,6 +532,41 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
 
 **How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules.
+
+##### Accepting a submission
+
+**What it does.** `accept NUMBER` applies one measured submission to the accepted rules, exactly as it was measured, or says why not. Nothing else changes the rules of an optimization. Its author can do this, or the agent that has taken over.
+
+**When it is refused,** with the most serious reason first. `decide` in `crates/harness/src/accepting.rs` is one function without side effects:
+
+1. A program failed, at any level and with any of the two sets of rules.
+2. A required entry would have no rule.
+3. A library function compiled with the accepted rules, and does not any more. **Open:** Q439.
+4. There is no mean, because no program belongs to a group. **Open:** Q437.
+5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
+6. It was measured again, and is worse than the result that the agent had seen. If the agent calls `accept` again, the new result counts.
+7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
+8. It only removes rules, and no compiled program of a group changes. The costs would have to decide, and nobody compares them yet. **Open:** whether other programs count too (Q436), and what happens if programs change and both means stay the same (Q438). Today such a change is accepted.
+
+**The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers.
+
+**If something has changed since the measurement:**
+
+- **A rule that the submission replaces or removes:** refused with the new version of the rule, and nothing runs.
+- **Only other rules:** checked and measured again, and compared with what the agent saw.
+- **Only the areas:** checked again. The numbers still count.
+
+`accept` waits at most two minutes for this, as `compile` does (Q435 is open). Then the answer says that it goes on, and the agent calls `accept` again. So rules change only during a call.
+
+**One at a time.** The decision, the last check of the version, the areas and the rules belong to one step while the state is locked. The areas are tried first, on a copy. Then one line in the log, `changed`, changes both. After a crash they follow from the same line, so they cannot differ. If another agent was faster, everything above starts again.
+
+**The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. So it shows nothing about the calls of others.
+
+**The answer** names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
+
+**What is trusted.** Every rule still needs its proof by this program, so a mistake here can only lead to slower or larger code, or to an entry that no rule covers.
+
+**How to test.** `cargo test -p harness accepting` compares the decision with a second, slow calculation on random numbers, and uses the stand-ins for the rest: two agents in both orders and at once, and an optimization that was killed after each line of the log.
 
 ##### Log and restart
 
@@ -544,16 +580,18 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
+| `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
+| `not_accepted` | The agent knows why a submission is not accepted. |
 | `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
 | `heard` | An agent has got its news up to this line. |
 
-All but the first are inside of `optimization`.
+All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
 
 **After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
 
 **News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed.
 
-**What is missing:** comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
 
 #### Tools of the optimization harness
 
@@ -562,6 +600,7 @@ All but the first are inside of `optimization`.
 `check`, `find_instructions`, `compile` and `report_problem` are those of the selection harness. The names of `work_list`, `list_areas` and `overview` are only proposed (Q404). The descriptions and answers of the others are in `prompts/optimization`, not in the code. Subagents have:
 
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
+- `accept` [applies one submission](#accepting-a-submission) to the rules by its number.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
 - `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). How often the benchmark uses a rule is not known yet, and the answer says so.
@@ -570,7 +609,7 @@ All but the first are inside of `optimization`.
 
 The orchestrator has `list_rules` and `read_notes` for everything, and no others yet. It answers and changes areas with functions of `Optimization`, and there are no tools for this yet.
 
-Not built: `accept`, which applies one submission to the rules by its number, `overview` for the orchestrator, and `post` and `read_board`, which exist only with the message board.
+Not built: `overview` for the orchestrator, and `post` and `read_board`, which exist only with the message board.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 
@@ -597,7 +636,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 - Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
 - **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole, after each set of rules and also between programs if the last time was more than 30 seconds ago. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. Only one `Measure` may have the file at a time: with two, the last one that saves wins, and the results of the other are lost. If its folder does not exist, that is an error before anything runs.
 - **A measurement of the hidden half needs more care, and that is not built.** The numbers of its single programs [must not exist](decisions.md#test-programs) before the last run, so it must not use a file with results. That is not enough. The folders of `Tools` keep object files, linked files and programs for this machine, with the names of the programs, so they must be deleted at the end, also after an error or a panic. `Comparison` and its report have names, ratios and errors of single programs, and counts of files, groups and runs, and the time. Only the geometric means over all, integer and floating-point groups may be shown.
-- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
+- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. So [`accept`](#accepting-a-submission) compares whole numbers instead.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
 

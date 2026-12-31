@@ -149,7 +149,7 @@ fn a_bad_result_is_refused() {
     assert_eq!(finish(&run, "a", 6)["state"], "not_measured");
     test.stand_in.remove("killed");
     let error = accept(&run, "a", 6).unwrap_err();
-    assert!(error.contains("no result"), "{error}");
+    assert!(error.contains("has no measurement"), "{error}");
     assert_eq!(reasons(&test.folder).0, [Reason::NotMeasured]);
     // It was refused before it had a result.
     submit(&run, "b", WRONG, json!([])).unwrap();
@@ -270,6 +270,82 @@ fn two_changes_of_the_same_rule() {
     assert_eq!(test.compared().len(), count);
     assert_eq!(news(&run, "b"), [""; 0]);
     assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
+}
+
+/// The agent that takes over can accept the submissions of the old one.
+#[test]
+fn another_agent_accepts() {
+    let test = Test::new("taken-over");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    run.take_over("a", "c").unwrap();
+    let error = accept(&run, "a", 1).unwrap_err();
+    assert!(error.contains("another agent has taken over"), "{error}");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+
+    // Both replace the new rule. Then there is none left for the second one.
+    let double = id(&run, "c", "double");
+    measured(&run, "b", ADD_SUB, json!([double]));
+    measured(&run, "c", "", json!([double]));
+    measured(&run, "c", OR_SAME, json!([]));
+    assert_eq!(accept(&run, "b", 1).unwrap()["is_accepted"], true);
+    let error = accept(&run, "c", 2).unwrap_err();
+    assert!(error.contains("no accepted rule named `double`"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NoSuchRule]);
+
+    // Measuring something again counts as unfinished, as everything that is measured.
+    for name in ["one", "two"] {
+        let rule = XOR_XOR.replace("xor_xor", name);
+        submit(&run, "c", &rule, json!([])).unwrap();
+    }
+    let error = accept(&run, "c", 3).unwrap_err();
+    assert!(error.contains("at most 2"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::TooMany]);
+    assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 2));
+}
+
+/// Whoever wrote an accepted rule that fits no list may change it, also after a restart. So the
+/// areas know every accepted rule, and only those.
+#[test]
+fn the_areas_know_who_wrote_an_accepted_rule() {
+    let mut test = Test::new("authors");
+    test.options.has_areas = true;
+    let run = test.try_start().unwrap();
+    let areas = [("sums", "(add _ _)"), ("differences", "(sub _ _)")];
+    run.change_areas(areas.map(|(name, entry)| area(name, &[entry])).into())
+        .unwrap();
+    run.begin("o", None).unwrap();
+    for (agent, area) in [("a", "sums"), ("b", "differences")] {
+        run.begin(agent, Some(area)).unwrap();
+        note(&run, agent, "idea", "text");
+    }
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    run.decide(questions(&run)[0].question, true, "").unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    drop(run);
+
+    let run = test.resume();
+    let double = json!([{ "name": "double", "number": 1 }]);
+    let other = submit(&run, "b", "", double.clone()).unwrap();
+    assert_eq!(other["state"], "waits_for_orchestrator", "{other}");
+    let author = submit(&run, "a", "", double).unwrap();
+    assert_eq!(author["state"], "waits_for_proof", "{author}");
+}
+
+/// A wrong list of programs must not lead to changes that nobody has compared (Q437 is open).
+#[test]
+fn without_groups_nothing_is_accepted() {
+    let mut test = Test::new("no-groups");
+    let list = &mut test.options.measuring.as_mut().unwrap().list;
+    let groups = std::mem::take(&mut list.groups).into_iter();
+    list.others.extend(groups.flat_map(|group| group.programs));
+    let run = test.start();
+    measured(&run, "a", ADD_SUB, json!([]));
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NoMean]);
+    assert_eq!(accepted(&test.folder), (vec![], 0));
 }
 
 #[test]

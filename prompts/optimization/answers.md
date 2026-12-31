@@ -147,7 +147,7 @@ submission {number} is refused: {why}
 
 ### accept goes on
 
-Other changes were accepted, so this submission is being measured again. It is not accepted yet. Wait for it with `work_list`, look at the new result, and call `accept` again
+This submission is not accepted yet. It is being checked, proved or measured again, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
 
 ### accept failed program
 
