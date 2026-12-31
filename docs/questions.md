@@ -42,6 +42,16 @@ At its end, a run writes `ISA.rules` and `ISA.proofs`, so that `vb generate` can
 - **(b)** Both files are removed. This is simpler and stricter, because a mistake in the prover could also concern the other rules. But then it can't be seen in the folder which rule it was, only in the log.
 - **(c)** The files stay, and only the evaluation of a run notices it. Then `vb generate` accepts a rule that may be wrong.
 
+## More fixed numbers in the search: Q318
+
+**Waits:** nothing yet. It is best answered before runs whose results count, because it changes what the search leaves open.
+
+For a fixed number in an instruction, the search tries every value of a field with up to 5 bits. For larger fields, it tries only numbers that are [one group of ones or its inverse](search.md#candidates). Lanai shifts right with a negative distance in a field of 16 bits. -16 is tried, so `sext16` was found, but -24 is not, so [`sext8` stays open](harnesses.md#the-run-with-only-the-search), although two instructions are enough. Claude checked this in the result of the run and in the documentation of the search. No other public ISA that was searched has this gap for a required entry. A new ISA could have it.
+
+**Q318: Which fixed numbers does the search try in larger fields?**
+- **(a, recommended)** Also all numbers from -31 to 31, on every ISA, because they can be distances or sizes. The time is measured on all ISAs first. If a search takes more than a quarter longer, Claude asks again.
+- **(b)** As today. An agent then has to find such a rule. For `sext8`, a rewrite with two shifts is enough.
+
 ## Additional register classes in the trial compiler: Q315
 
 **Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
@@ -52,4 +62,4 @@ At its end, a run writes `ISA.rules` and `ISA.proofs`, so that `vb generate` can
 - **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
 - **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
 
-The next one is Q318.
+The next one is Q319.
