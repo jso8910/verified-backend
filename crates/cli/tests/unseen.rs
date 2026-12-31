@@ -8,6 +8,7 @@ mod fixture;
 mod vb;
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs,
     os::unix::{
@@ -71,10 +72,10 @@ fn main() -> ExitCode {
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
                 Ok(0) => {}
                 Ok(count) => println!(
-                    "NOT CHECKED: Git leaves out all {count} files of docs/unseen-isa in this \
+                    "NOT CHECKED: Git leaves out {count} files for the unseen ISA in this \
                      sparse checkout, so nothing checked their warnings."
                 ),
-                Err(problem) => panic!("docs/unseen-isa: {problem}"),
+                Err(problem) => panic!("files for the unseen ISA: {problem}"),
             }
             normal_searches();
             ExitCode::SUCCESS
@@ -240,41 +241,47 @@ fn detail(args: &[&str], passed: bool, expected: &[&str]) {
     );
 }
 
-const TRACKED: &str = "docs/unseen-isa";
+/// Every folder for the unseen ISA, wherever it is.
+const PROTECTED: &str = ":(top,glob)**/unseen-isa/**";
+/// The made-up ISA of these tests. Its warning has another name.
+const MADE_UP: &str = "crates/cli/tests/unseen-isa";
 
-/// Checks the warnings of all files in the folder `TRACKED` of a repository, and that
-/// no file of Git's index is missing. Returns how many files Git leaves out because of
-/// a sparse checkout: all or none. Errors only name files.
+/// Checks the warnings of all files in the folders `unseen-isa` of a repository, and that
+/// no file of Git's index is missing. Returns how many files Git leaves out because of a
+/// sparse checkout: all or none of a folder. **Errors only have a number,** because
+/// everybody sees them, and names of files are details too.
 fn check_tracked(repository: &Path, names: &[&str]) -> Result<usize, String> {
-    let index = git(repository, &["ls-files", "-t", "-z", "--", TRACKED]);
-    let files: Vec<_> = index
-        .split_terminator('\0')
-        .map(|line| line.split_once(' ').unwrap())
-        .collect();
-    let left_out = files.iter().filter(|(tag, _)| *tag == "S").count();
-    if files.is_empty() {
-        return Err("Git has no files there".into());
+    let index = git(repository, &["ls-files", "-t", "-z", "--", PROTECTED]);
+    // For each folder, whether Git leaves out a file, and the file.
+    let mut folders = BTreeMap::<&str, Vec<(bool, &str)>>::new();
+    for line in index.split_terminator('\0') {
+        let (tag, file) = line.split_once(' ').unwrap();
+        // Git gives paths from the root, so the first folder with this name is the top.
+        let start = format!("/{file}").find("/unseen-isa/").unwrap();
+        let folder = &file[..start + "unseen-isa".len()];
+        folders.entry(folder).or_default().push((tag == "S", file));
     }
-    if left_out != 0 && left_out != files.len() {
-        return Err("Git leaves out only some of the files".into());
+    if folders.is_empty() {
+        return Err("Git has none".into());
     }
-    let mut bad = unseen::files_without_warning(&repository.join(TRACKED), names);
-    if left_out == 0 {
-        let paths = files.iter().map(|(_, file)| repository.join(file));
-        bad.extend(paths.filter(|path| !path.is_file()));
+    let (mut all_left_out, mut bad) = (0, 0);
+    for (folder, files) in folders {
+        let left_out = files.iter().filter(|(is_left_out, _)| *is_left_out).count();
+        if left_out != 0 && left_out != files.len() {
+            return Err("Git leaves out only some files of a folder".into());
+        }
+        let made_up = [TARGETS[0].warning_name];
+        let names = if folder == MADE_UP { &made_up } else { names };
+        bad += unseen::files_without_warning(&repository.join(folder), names).len();
+        if left_out == 0 {
+            let missing = |(_, file): &&(bool, &str)| !repository.join(file).is_file();
+            bad += files.iter().filter(missing).count();
+        }
+        all_left_out += left_out;
     }
-    let bad: Vec<_> = bad
-        .iter()
-        .map(|path| {
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-        })
-        .collect();
-    if bad.is_empty() {
-        Ok(left_out)
-    } else {
-        Err(format!("missing, or without a warning: {}", bad.join(", ")))
+    match bad {
+        0 => Ok(all_left_out),
+        _ => Err(format!("{bad} are missing or have no warning")),
     }
 }
 
@@ -283,7 +290,7 @@ fn tracked_files() {
     let scratch = scratch("repository");
     let names = [TARGETS[0].warning_name];
     let check = || check_tracked(&scratch, &names);
-    let folder = scratch.join(TRACKED);
+    let folder = scratch.join("docs/unseen-isa");
     let (one, two) = (folder.join("one.md"), folder.join("two.md"));
     let text = format!("> {}\n", unseen::warning(names[0]));
     fs::create_dir_all(&folder).unwrap();
@@ -295,10 +302,32 @@ fn tracked_files() {
     git(&scratch, &["add", "."]);
     assert!(check() == Ok(0), "a normal checkout");
 
+    // The whole message, so it has no name, no folder and no text of a file.
+    let counts = |count: usize| {
+        let expected = format!("{count} are missing or have no warning");
+        check().is_err_and(|error| error == expected)
+    };
     fs::write(&one, "no warning\n").unwrap();
-    assert!(check().is_err_and(|e| e.ends_with(": one.md")), "warning");
+    assert!(counts(1), "a file without a warning");
+    fs::write(&two, "no warning\n").unwrap();
+    assert!(counts(2), "two files without a warning");
+    fs::write(&two, &text).unwrap();
     fs::remove_file(&one).unwrap();
-    assert!(check().is_err_and(|e| e.ends_with(": one.md")), "one file");
+    assert!(counts(1), "a missing file");
+    fs::write(&one, &text).unwrap();
+
+    // Other folders with this name count too, and folders inside them.
+    let nested = scratch.join("crates/new/unseen-isa/src/unseen-isa");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("deep.rs"), "// no warning\n").unwrap();
+    git(&scratch, &["add", "."]);
+    assert!(counts(1), "a folder in another place");
+    fs::write(nested.join("deep.rs"), text.replacen('>', "//", 1)).unwrap();
+    assert!(check() == Ok(0), "the other folder has its warning");
+    fs::write(nested.join("new.rs"), "// no warning\n").unwrap();
+    assert!(counts(1), "a file that Git does not know yet");
+    fs::remove_file(nested.join("new.rs")).unwrap();
+    git(&scratch, &["add", "."]);
     fs::remove_dir_all(&folder).unwrap();
     assert!(check().is_err(), "a missing folder without sparse checkout");
     git(&scratch, &["checkout-index", "--all", "--index"]);
@@ -349,15 +378,16 @@ fn git(repository: &Path, arguments: &[&str]) -> String {
     command.args(arguments).current_dir(repository);
     let output = command.output().unwrap();
     assert!(output.status.success(), "git {} failed", arguments[0]);
-    String::from_utf8(output.stdout).unwrap()
+    // The error of `from_utf8` would show the names of protected files.
+    let text = String::from_utf8(output.stdout).ok();
+    text.expect("the answer of git is not UTF-8")
 }
 
 /// Git must not print the content of protected files. This prints no paths.
 fn git_attributes() {
-    let pattern = ":(top,glob)**/unseen-isa/**";
     let files = git(
         &repository(),
-        &["ls-files", "-z", "--cached", "--others", "--", pattern],
+        &["ls-files", "-z", "--cached", "--others", "--", PROTECTED],
     );
     let mut files: Vec<_> = files.split_terminator('\0').collect();
     assert!(!files.is_empty(), "git does not list the made-up files");
