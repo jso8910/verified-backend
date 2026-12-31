@@ -55,7 +55,7 @@ If a rule is proved, others for the same pattern are only tried if they apply to
 - The proof that uses up the time goes on until its own limit. No new one starts after it.
 - Random inputs still sort out wrong candidates afterwards. The others are undecided, with this limit as the reason.
 - A run can change it with `--pattern-seconds`. `vb find-operations` and `vb work-list` always use 10 minutes.
-- Known gap: complete larger patterns with their [cases](#larger-patterns) are tried in a second round. A pattern that was in the first round too would get the time again.
+- Complete larger patterns with their [cases](#larger-patterns) are tried in a second round. If a pattern was in the first round too, its time there counts.
 
 A candidate that the solver does not decide in time is neither right nor wrong. Only the prover's limit counts here. The setting `--question-seconds` is for other questions: about the target, where an unanswered one is an error that ends the search, and about the rules of a work list. So the output counts these and names each with its operation, as comments. The work list and the saved result name them too, also if another instruction does the operation. An instruction is not named if it was not tried, because a better one had already been proved.
 
@@ -245,6 +245,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
+  - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second
   - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
   - reads larger patterns on three toy ISAs, and compares all of them with a list. On ARM, it proves eight of them.

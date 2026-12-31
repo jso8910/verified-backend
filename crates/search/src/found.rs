@@ -181,25 +181,41 @@ pub fn find_larger(
     model: &TargetModel,
     limits: impl Into<Limits>,
 ) -> Result<(Vec<Compared>, Vec<Unread>), String> {
-    let limits = limits.into();
+    prove_larger(model, read(model, &patterns())?, limits.into())
+}
+
+fn prove_larger(
+    model: &TargetModel,
+    read: Read,
+    limits: Limits,
+) -> Result<(Vec<Compared>, Vec<Unread>), String> {
     let Read {
         patterns,
         with_cases,
         mut unread,
-    } = read(model, &patterns())?;
+    } = read;
     let mut texts = Texts::new(model);
     let mut larger = vec![];
     let mut wrong = vec![];
     // Instructions with their operands, for patterns with a proved rule.
     let mut used: Vec<Action> = vec![];
+    // One instruction can have a pattern in the first round, and another one the same
+    // pattern in the second. All of its proofs together have one limit.
+    let mut times = HashMap::new();
+    let key = |rule: &Rule| (rule.into, rule.pattern.text(model));
     for mut patterns in [patterns, with_cases] {
         for rules in &mut patterns {
             rules.retain(|rule| !used.contains(&rule.action));
         }
         patterns.retain(|rules| !rules.is_empty());
-        let groups: Vec<_> = patterns.into_iter().map(Group::new).collect();
+        let groups = patterns.into_iter().map(|rules| Group {
+            used: times.get(&key(&rules[0])).copied().unwrap_or_default(),
+            ..Group::new(rules)
+        });
+        let groups: Vec<_> = groups.collect();
         let judged = judge(model, &groups, limits, threads())?;
         for (group, judged) in groups.into_iter().zip(judged) {
+            times.insert(key(&group.candidates[0]), judged.used);
             // If one instruction is proved for a pattern, the complete patterns of the
             // others are only tried if they were wrong for this one. So a rule can be
             // missing: an instruction that was not tried or not decided can be wrong
@@ -685,5 +701,45 @@ impl fmt::Display for Found {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rules::RuleSet;
+    use toy_isas::toymin;
+
+    use super::*;
+
+    /// Q311: a pattern that is in both rounds gets the time only once.
+    #[test]
+    fn both_rounds_of_larger_patterns_share_a_limit() {
+        let (machine, abi) = (toymin::machine(), toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = |operation: &str, number: u32| {
+            let text = format!(
+                "select it\n ({operation} $a #c)\n if c == {number}\n {}I rd=$dst ra=$a imm={number}",
+                operation.to_uppercase()
+            );
+            RuleSet::parse(&model, &text).unwrap().rules.remove(0)
+        };
+        let counts = |pattern: Duration| {
+            let read = Read {
+                patterns: vec![vec![rule("add", 16)]],
+                // The same pattern with another number, and another pattern.
+                with_cases: vec![vec![rule("add", 17)], vec![rule("xor", 17)]],
+                unread: vec![],
+            };
+            let limits = Limits {
+                pattern,
+                ..crate::LIMIT.into()
+            };
+            let (larger, _) = prove_larger(&model, read, limits).unwrap();
+            let counts = larger.iter().map(|c| (c.proved.len(), c.undecided.len()));
+            counts.collect::<Vec<_>>()
+        };
+        assert_eq!(counts(crate::PATTERN_LIMIT), [(1, 0), (1, 0), (1, 0)]);
+        // The first proof of each pattern uses all of its time.
+        assert_eq!(counts(Duration::from_nanos(1)), [(1, 0), (0, 1), (1, 0)]);
     }
 }
