@@ -283,6 +283,8 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
 - **Every `wrong` and every `not-sp` is stored at once,** also if it contradicts nothing (30 December 2026, Q265, passed on by vb-advisor). Otherwise it is lost if the program is killed, and nobody notices the contradiction if the rule is proved later. Not built.
 - **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
 - **If the prover contradicts itself about the stack pointer inside a run, the run ends for good,** and the designer hears about it (30 December 2026, Q308, passed on by vb-advisor). This can happen if a run continues and proves its rules again. The log says which version of the prover gave each answer. Not built. It comes before the first full run with an LLM.
+  - **"Not supported" and later "yes" is no contradiction** (30 December 2026, Q319, passed on by vb-advisor). Only a "no" with an example that the prover found counts. The log gets a field for this, and an older log without it ends the run, to be safe. Not built.
+- **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Not built. It is built together with Q308.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover
@@ -470,6 +472,8 @@ The default timeout must be generous enough that ordinary rules do not hit it. C
 2. Split the proof into cases.
 3. Run other solvers beside Z3.
 4. Test every input, when there are few enough for that to be complete.
+
+**Whether a proof ends in time can depend on the memory in use** (30 December 2026, Q322, passed on by vb-advisor): [the prover's page](prover.md#answers-and-records) says why. This stays as it is for now. It is measured how many answers change for the hand-written rules and those of the search when memory is held. If any does, the designer is asked again, with numbers for a process for each rule and for a fixed order of Z3's steps.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
 
@@ -692,6 +696,14 @@ Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Not built. [C
 
 A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
 
+**Details** (Q333 to Q338, 30 December 2026, passed on by vb-advisor):
+
+- **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
+- **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+- **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
+- **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
+- **A `select` or a comparison without a rule of its own stays a last resort,** and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
+
 - **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
 - **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
 - **No run waits for this change,** although it changes which rules the compiler takes. If it is merged after a run, the programs of that run are compiled and measured again with the same rules before anything is compared, as [after a corrected mistake](#order-of-the-work-and-long-tests).
@@ -775,6 +787,12 @@ Decided on 29 December 2026. Built.
 
 Decided on 29 December 2026.
 
+- **Speed of work is a high priority, together with correctness and quality** (30 December 2026, passed on by vb-advisor). The designer's words: "can we make it explicit that, in addition to quality and correctness, speed of work is also a high priority?" What this means is chosen by Claude:
+  - Nobody weakens a proof, a check or a needed test to be faster.
+  - But nobody does what neither the task, a merge nor a decision needs: no test that passed on the same code, no complete test where the affected ones are enough, no additional measurement, no polishing.
+  - Nobody waits idle: they hand over, or go on with an independent part.
+  - If a rule or a step costs much time and protects little, the agent that sees it says so. Claude collects this for the designer, with a proposal.
+
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
   - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
   - The plan and the questions for phase B are written now, and no longer while the last tests of phase A run.
@@ -805,6 +823,25 @@ Decided on 29 December 2026.
   - **Light** are B3a, B3b, B4, B5, B6, B8, B10, B11 and the rest of B2: `cargo test` of the crates that changed and those that use them, a run with the scripted client, and one review with medium effort. `mc` runs only if the script finds that a generated compiler changed. Small findings of a review go on a list for later, and do not hold up the merge.
   - **Three points stay strict in the light parts too, with deliberate mistakes:** the budget and its limits, that the hidden half of the benchmark and the unseen ISA stay secret, and that a run keeps its log and can go on after a stop.
   - B7, the attacks on the harness, stays as planned.
+- **A shorter way to [the three small runs](next-steps.md#stages)** (30 December 2026, passed on by vb-advisor). The designer's words: "I want to get as much done as possible by the third (but not compromising quality)".
+  - The run with Haiku without the search is prepared first, alone. The other two use `toymin`, and do not wait for ARM.
+  - None of the three waits for `compile`. This is an exception to Q266 for these three runs only.
+  - Changes to the harness get one review, and only the tests of the crates that they affect. Missing additional tests can come later. Rules without a proof still never get in, and the budget limits must work.
+  - The prover, the rule check and the generated compiler keep their tests and reviews. Each run needs the designer's own message.
+  - **What the three runs are** (Q323, 30 December 2026, the designer's own message: "Q323 a. Start run 1 as soon as everything it needs is merged. Start runs 2 and 3 as soon as #97 is merged too."): their ISAs, entries and budgets are in [the stages](next-steps.md#stages). This allows each of them once.
+- **Tests that fit the change** (30 December 2026, passed on by vb-advisor). The designer's words: "we are running too many unnecessary tests. it's like a bureaucracy", and "also we don't need to run complete tests on everything! incremental tests are often fine". So a joined version does not always need the complete `cargo test` before the merge. How this is done is chosen by Claude:
+
+  | What changed | Before the merge |
+  |---|---|
+  | Harness, server, runner, prompts | The tests of these crates, and those of `cli` that call them. No `mc` |
+  | The search | The tests of `search` and `harness`, and `cargo test -p cli --test search`. No `mc` |
+  | `emit` or its templates | The tests of `emit`, `cargo test -p cli --test generate`, and `mc` as far as the change can affect it |
+  | Prover, rule check, random tester, `isa-spec`, or what many crates use | The complete `cargo test`, and everything that checks the prover |
+  | Only tests or documentation | The changed tests |
+
+  - In doubt, the larger row counts. Some tests read files such as [rules](rules.md) and those in `prompts/`, so the dependencies of the crates are not enough.
+  - The complete `cargo test` runs on main once a day, and at the end of each phase. If it fails, that comes first.
+  - A branch tests only the crates that it concerns, and `mc` on one ISA if a generated compiler changes. The rest runs once, on the joined version.
 - **What the first small test with a real LLM needs goes first** (the same): the prover's corrections with the check of the stack pointer, those of [the 19 points](progress.md#a-review-of-main) that can give a wrong program, the first missing test, B2, B4 and B5. The rest of phase A goes on beside it, and nothing of it is dropped. The designer starts this test, and hears as soon as it could start, with a proposed budget.
 - **A faster simulator** (29 December 2026, Q182, passed on by vb-advisor). Each simulated instruction can get about 7 times faster, measured on a trial version. Not built.
   - **Part A comes first,** before everything that [the first small test](#order-of-the-work-and-long-tests) does not need: the first state is kept for all calls of single functions, and the machine is checked once. All results and cycles stay the same.
@@ -915,6 +952,8 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
 | 30 December 2026, reported at 16:18 | The coordinator, and once the agent for the benchmark list | The script that checks links in the documentation opened every Markdown file under `docs/`, also in the protected folder. The coordinator ran it before each push of documentation. It would have printed file names and links only for a broken link, and it printed "links ok" when the agent ran it. The agent noticed it in the source of the script, and the script leaves the folder out since then. | No |
 | 30 December 2026, reported at about 19:15 | The reviewer of the protection (#85 and #87) | The output of a test on the server says how many protected files it leaves out, so the reviewer saw this number. It saw no name and no contents. The test is being corrected, so that it does not print the number. | No |
+| 30 December 2026, reported at about 20:47 | The reviewer of the proofs that a run writes (#91) | An error of Cargo printed the name of one file from the folder with the tests of the protection, because its copy of the repository left this folder out. It opened neither the file nor the folder, and saw no contents. | No |
+| 30 December 2026, reported at 21:17 | The agent for unknown values in proofs (#96) | A search for a file of Z3 by its name went over the whole disk, and did not leave out the protected folders, nor the folder for the hidden half of the benchmark, which had not been chosen yet. It says that the search printed one path, in another project, and nothing from these folders. | No |
 
 ## Stand-in rules †
 
@@ -1134,6 +1173,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
   - The description has everything that LLVM knows about such an instruction today: also the registers that the rule reads, loads, stores, other effects, and whether it is a branch (30 December 2026, Q231, passed on by vb-advisor).
   - The file for a trial is a small library, compiled from the same generated table as the final compiler (30 December 2026, Q232, passed on by vb-advisor).
   - If the rules need a register class that the trial compiler was not built with, `vb trial-rules` stops and says that LLVM must be built again, as for a new pseudo-instruction (30 December 2026, Q309, passed on by vb-advisor). An additional class could change which registers LLVM chooses, and so the measured cycles. [Built](generator.md#a-compiler-for-trials).
+  - If the trial compiler has a register class that the present rules do not need, `vb trial-rules` accepts this, and warns that the cycles may differ from the final compiler (30 December 2026, Q315, passed on by vb-advisor). This happens after a rule was removed. The final measurements use the final compiler. Not built.
 - **Prompts** are text files in `prompts/`.
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
@@ -1175,7 +1215,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
-- **Four parts of phase C may start beside phase B** (Q280, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The last one waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
+- **Five parts of phase C may start beside phase B** (Q280 and Q327, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, [the areas](#areas-of-the-optimization-harness), and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The measurement waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
@@ -1259,9 +1299,17 @@ Decided on 29 December 2026. Not built.
 Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built.
 
 - **A run takes every rule that the search finds and proves, also for larger patterns** (changed on 30 December 2026, Q310, passed on by vb-advisor). Until then, larger patterns were only counted. The change is not built. The reason: with them, five of six ISAs have rules for all required entries, and an LLM is not paid for rules that are found already. **On ARM, the designer is asked again** before a run takes them: there are [2,106 of them](search.md#larger-patterns-and-sequences), and checking many rules together is slow. All of them are proved a second time. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. A crash or another error of the tool gets two more tries too (Q279, 30 December 2026). So a rare crash does not change the rules either, and one that always comes back does not block the run. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
+  - **If there are very many, the run stops after the search** (30 December 2026, Q321, passed on by vb-advisor). The limit is a setting, 200 at first. The run says how many there are, and waits for an option: take them, or leave them out. Not built.
 - **`vb run search ISA RUN`** is the run with only the search. It ends for good, and writes its rules and a report, which is also in `report.txt` beside the log. `--continue` goes on after a stop. `--seconds` is the limit of the solver for one rule, in the search and in the proofs, for now 60 without the option (Q274). A later run with agents searches again itself.
 - **An open optional entry gets an agent** if an instruction does the same only for certain numbers, if the solver did not decide about one in time, or if a found rule was left out. A larger pattern is not enough.
+  - "Only for certain numbers" also holds for a sequence of two instructions (30 December 2026, Q316.2, passed on by vb-advisor, as the next three points).
+  - If the time of the search was over, the entry gets an agent, because that never means "nothing fits". If only some candidates could not be compared, it gets none (Q316.3). Not built.
+  - **The three small runs are an exception:** agents get the open required entries, and the optional ones for which nothing fits, named with `--entries`. Exactly there, an LLM could find something longer. The rule above is looked at again after these runs (Q316.1).
+  - **An optional entry also gets an agent if the time was over for only one of its forms,** and the report names that form (Q326, 30 December 2026, passed on by vb-advisor). Not built: the tool looks only at the first form.
+  - Without the search, only the optional entries get an agent for which the compiler would fail, as before (Q316.4).
+- **In a field with more than 5 bits, the search also tries all numbers from -31 to 31,** on every ISA, because they can be distances or sizes (30 December 2026, Q318, passed on by vb-advisor). So Lanai's `sext8` can be found, which needs a shift by -24. The time is measured on all ISAs first. If a search takes more than a quarter longer, the designer is asked again. Not built.
 - **All proofs of one pattern together get 10 minutes,** as a setting (30 December 2026, Q311, passed on by vb-advisor). What this stops is listed as undecided. In [the run with only the search](harnesses.md#the-run-with-only-the-search), it would have changed nothing. Not built.
+  - **The solver's times for all proofs of the pattern are added up** (30 December 2026, Q320, passed on by vb-advisor). Waiting between them does not count. The proof that runs when the time is over goes on until its own limit, and no new one starts.
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
@@ -1270,7 +1318,7 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
 
 **A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
 
-1. After the run with only the search, an agent tries it on exactly the entries that are left open, with fixed seeds and a time limit, and without an LLM.
+1. After the run with only the search, an agent tries it on exactly the entries that are left open, required and optional, with fixed seeds and a time limit, and without an LLM. It also tries to make a few existing sequences cheaper, and starts from the one that works (30 December 2026, passed on by vb-advisor).
 2. The designer then decides from the numbers whether it goes into the search, into `search_sequence`, only into phase C, or nowhere.
 
 No run with an LLM waits for it, and it starts only when a writer's place is free. If it gets into the tool, it is off by default, and reports show three results separately: only the search, the search with it, and with an LLM. If it finds nothing, that never counts as "nothing fits".
@@ -1407,6 +1455,12 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - A rule belongs to an entry if its left side fits it, also with swapped operands where the order does not matter.
 - An entry is more specific if everything that fits it fits the other one too. If two entries overlap otherwise, the server names a pattern that fits both, and accepts the lists once an entry for exactly this common part exists.
 - It is the same for `select` and `combine` rules, so an agent can submit both together.
+- **An entry only has operations, `_` and `#_`** (Q328, the same day). The server refuses anything else with a clear error. In a rule, a number fits `#_`, and a symbol only `_`.
+- **A comparison also fits the swapped one with swapped operands** (Q329): a rule for `(gtu $b $a)` fits `(ltu _ _)`.
+- **An area may have an empty list** (Q332), for an agent that works on larger patterns. It asks the orchestrator for each idea. The orchestrator's instructions warn about general entries such as `(add _ _)`.
+- **Rules move to another agent only through the lists** (Q331). If an agent crashes, its rules that fit no list go to the agent that takes over its area.
+
+**All agents can read the lists of all areas,** always as they are now (30 December 2026, passed on by vb-advisor). The designer's words: "the areas of the other agents have to be accessible to the agents". This changes the first version, in which the lists were hidden. How it is done is chosen by Claude: a tool shows the entries, and says for a pattern whether it is in the agent's own area, in another one or in none. It shows no names of agents, and no descriptions, because these can contain ideas.
 
 **Who decides whether a rule is in scope:**
 
@@ -1418,7 +1472,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
-- **The agent only hears "in scope" or "outside of your area":** no reason, no name of another area, and not whether somebody tried it. The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
+- **For a rule, the agent only hears "in scope" or "outside of your area":** no reason of the orchestrator, no name of another area, and not whether somebody tried it. The lists themselves [are visible](#areas-of-the-optimization-harness). The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
@@ -1432,6 +1486,8 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 - This only holds for adding a rule. Replacing or removing rules of another area is still refused.
 - Once accepted, the added rule belongs to the area that its operation belongs to. Its author can no longer change it alone.
+  - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor).
+- A rule that the orchestrator allowed counts as inside the area, so it can also bring a needed rule with it (Q330.2, the same day).
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 
 **These restrictions are a trial, and not final.** They may turn out to be too complicated, or make the results worse.

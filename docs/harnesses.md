@@ -393,7 +393,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves rules to another agent by changing them. All agents can read the lists of all areas. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
@@ -684,7 +684,7 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 
 ### The run with only the search
 
-On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Other work ran on the computer, so the times are too long.
+On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Lanai ran later, with main at 0bc896d4, because its search did not end with the older tool. Other work ran on the computer, so the times are too long.
 
 | ISA | Rules | Required entries | Optional entries | Without an answer | Time | Of it, second proofs and choice |
 |---|---|---|---|---|---|---|
@@ -694,14 +694,16 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 | toyflags | 402 | 50 | 0 | 0 | 137 s | 44 s |
 | RV32IM | 599 | 50 | 17 | 0 | 295 s | 83 s |
 | OpenRISC | 381 | 50 | 23 | 8 | 593 s | 33 s |
+| Lanai | 710 | 46 | 24 | 0 | 987 s | 619 s |
 
-- **Every rule was proved twice, and none was wrong.** All six runs ended normally, and each log is complete.
+- **Every rule was proved twice, and none was wrong.** All seven runs ended normally, and each log is complete.
 - **What stays open:** mostly storing and loading near the stack pointer and the frame pointer. On toyshort, also copies and additions with the stack pointer, and the return address. On toymin, also loading signed bytes and half-words, for which no one or two instructions fit. Nothing with three instructions was tried.
-- **Rules for these entries were found, but not taken.** [Larger patterns](search.md#larger-patterns) are only counted. With them, five ISAs would have all 54 required entries, and toymin 48. So later runs [take them](decisions.md#the-search-inside-a-run) (not built).
+- **Rules for these entries were found, but not taken.** [Larger patterns](search.md#larger-patterns) are only counted. With them, five ISAs would have all 54 required entries, Lanai 50, and toymin 48. So later runs [take them](decisions.md#the-search-inside-a-run) (not built).
+- **On Lanai, four more stay open:** `shl`, `shru` and `shrs` by any register, and `sext8`. The shifts need a mask first, because Lanai's distances above 31 are not defined, so two instructions are not enough. `sext8` would need only two, a shift left by 24 and one right. But Lanai shifts right with a negative distance, and the search did not try -24. It [will](decisions.md#the-search-inside-a-run).
 - **Without an answer:** on OpenRISC, multiplying by certain constants with `MULI` and one addition or similar. On toymin, one rule for addresses, which the tool cannot prove for its relocations.
-- **Two rules were left out,** both on toymixed. They need a copy of a register that no rule makes. The answer is right, but finding these two took most of the 502 seconds.
+- **13 rules were left out,** 2 on toymixed and 11 on Lanai. They need a copy of a register that no rule makes. The answer is right, but finding the two on toymixed took most of the 502 seconds.
 - **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
-- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried. They were not compared.
+- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried, and about 30 million on Lanai. They were not compared. On Lanai, 154 instructions could not be read as a larger pattern, because they can read a flag without a known value (73), jump, but not to a label (71), or have other reasons.
 
 What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
 
