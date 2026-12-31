@@ -135,7 +135,7 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 **Only a compiler for tests has such rules,** and only those apply that [a hidden option](testing.md#random-mixes-of-rules) names. What is missing:
 
-- choosing by cost. A rule applies wherever it fits, in the order of the file.
+- choosing by cost. A rule applies wherever it fits, in the order of the file. It can even apply to its own result without end: `(add (add $a #c) #d)` to `(add $a #(c + d))` fits every `a + 5`, because any value counts as the value plus 0. The limit of steps ends this and the program stays right, but the function has no steps left for other rules. The comparison of costs must stop it, because the result is neither cheaper nor smaller.
 - a check that the legalizer allows the new operations.
 
 What differs from selection:
@@ -169,7 +169,7 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, a missing flag fails the first loop already: the division's own flags are marked as dead, so LLVM moves it before the check. |
-| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, rules that lead back to each other or to LLVM's, the limit of steps, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
+| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, that new operations have no flags, rules that lead back to each other, to LLVM's or to themselves, the limit of steps, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
 | `answers_about_combines` | That the prover proves the right ones of these rules, and finds an example against each wrong one. Only toyshort has such rules. |
 | `numbers_of_combines` | That the compiler calculates the conditions and constants of `combine` rules like `crates/rules`, at the borders of 32 bits and with larger numbers. Only toyshort has such rules. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |

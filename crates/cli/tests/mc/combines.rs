@@ -247,6 +247,11 @@ struct Function {
     result: fn(u32, u32, u32) -> u32,
 }
 
+/// The text of a function with three numbers.
+fn source(name: &str, body: &str) -> String {
+    format!("define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {body}\n}}\n")
+}
+
 /// Whether the wrong rules of [`test_rules`] change exactly the results that they should.
 /// The rules calculate something else than the function, so each result shows whether a rule
 /// applied, and with which values.
@@ -363,6 +368,45 @@ const FUNCTIONS: &[(&str, Function)] = &[
             result: |_, _, _| 8,
         },
     ),
+    // The same in the address of a load. Otherwise this would return %a.
+    (
+        "stack_load",
+        Function {
+            body: "%m = alloca [2 x i32]\n %q = getelementptr i8, ptr %m, i32 4\n \
+               store volatile i32 %a, ptr %m\n store volatile i32 %b, ptr %q\n \
+               %r = load volatile i32, ptr %q\n ret i32 %r",
+            rules: &["wrong_load"],
+            result: |_, b, _| b,
+        },
+    ),
+    // The arguments make the condition true and false.
+    (
+        "new_select",
+        Function {
+            body: "%x = xor i32 %a, %b\n %r = sub i32 %x, %c\n ret i32 %r",
+            rules: &["wrong_select"],
+            result: |a, b, c| if b < c { a } else { b },
+        },
+    ),
+    (
+        "new_sext8",
+        Function {
+            body: "%x = xor i32 %a, %b\n %r = sub i32 %x, %c\n ret i32 %r",
+            rules: &["wrong_sext8"],
+            result: |a, _, _| a as i8 as u32,
+        },
+    ),
+    // Nothing overflows here, but the new subtraction does. If it had `nuw` too, LLVM would
+    // conclude that its result has only 4 bits, and leave out the `and` of the rule.
+    (
+        "flags",
+        Function {
+            body: "%s = and i32 %a, 15\n %t = or i32 %b, 64\n %d = and i32 %c, 63\n \
+               %x = add nuw i32 %s, %t\n %r = sub nuw i32 %x, %d\n ret i32 %r",
+            rules: &["wrong_mask"],
+            result: |a, _, c| (a & 15).wrapping_sub(c & 63) & 255,
+        },
+    ),
     // LLVM may choose any number for an undefined value, and another one for each use.
     // `select` does not choose it here, so the result is defined. Without `G_FREEZE`, it
     // would be wrong, because `other_shift` changes only one use.
@@ -443,7 +487,22 @@ const FUNCTIONS: &[(&str, Function)] = &[
             result: |a, _, _| a.wrapping_sub(5),
         },
     ),
+    // The new addition is the same as the replaced one, and must not be calculated from it.
+    (
+        "own_result",
+        Function {
+            body: "%r = add i32 %a, 5\n ret i32 %r",
+            rules: &["join_offsets"],
+            result: |a, _, _| a.wrapping_add(5),
+        },
+    ),
 ];
+
+/// The one of [`FUNCTIONS`] with this name.
+fn function(name: &str) -> &'static Function {
+    let (_, function) = FUNCTIONS.iter().find(|(other, _)| *other == name).unwrap();
+    function
+}
 
 /// Memory for [`ACCESSES`], and two pointers into it. No other file uses it, but LLVM reads
 /// each function alone, so it does not know the values.
@@ -601,10 +660,7 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
             "" => "",
             _ => "%n = and i32 %c, 1\n %p = getelementptr [2 x i32], ptr @words, i32 %n\n",
         };
-        let source = format!(
-            "{memory}define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {pointer}{}\n}}\n",
-            function.body
-        );
+        let source = memory.to_owned() + &*source(name, &format!("{pointer}{}", function.body));
         let rules = apply(model, function.rules, MANY_STEPS);
         let options = ["-O2", "-verify-machineinstrs"].into_iter();
         let options: Vec<_> = options.chain(rules.iter().map(String::as_str)).collect();
@@ -631,6 +687,7 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     check_freezes(model, tools);
+    check_flags(model, tools);
     check_ends(model, tools);
     check_saturating(model, tools);
     check_volatile(model, tools);
@@ -660,8 +717,7 @@ fn check_freezes(model: &TargetModel, tools: &Tools) {
         ("each_once", order, "wrong_order", 1, 0),
         ("one_twice", twice, "growing", 1, 1),
     ] {
-        let source = format!("define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {body}\n}}\n");
-        let input = tools.write(&format!("freeze-{name}.ll"), &source);
+        let input = tools.write(&format!("freeze-{name}.ll"), &source(name, &body));
         let options = apply(model, &[rule], steps);
         let output = after_pass(model, tools, &input, &options);
         assert_eq!(
@@ -672,7 +728,17 @@ fn check_freezes(model: &TargetModel, tools: &Tools) {
     }
 }
 
-/// Rules that lead back to each other, also together with LLVM's, reach the limit, and the
+/// New operations have no flags, because a proof says nothing about them.
+fn check_flags(model: &TargetModel, tools: &Tools) {
+    let function = function("flags");
+    let input = tools.write("flags.ll", &source("flags", function.body));
+    for (rules, expected) in [(&[][..], 2), (function.rules, 0)] {
+        let output = after_pass(model, tools, &input, &apply(model, rules, MANY_STEPS));
+        assert_eq!(output.matches("nuw G_").count(), expected, "{output}");
+    }
+}
+
+/// Rules that lead back to each other or to themselves, also together with LLVM's, reach the limit, and the
 /// error names the last ones.
 fn check_ends(model: &TargetModel, tools: &Tools) {
     for (name, named) in [
@@ -684,17 +750,14 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
             ][..],
         ),
         ("growing", &["G_AND by the rule growing"]),
+        ("own_result", &["G_ADD by the rule join_offsets"]),
         (
             "against_llvm",
             &["G_ADD by the rule against_llvm", "G_SUB by LLVM's rule "],
         ),
     ] {
-        let (_, function) = FUNCTIONS.iter().find(|(other, _)| *other == name).unwrap();
-        let source = format!(
-            "define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {}\n}}\n",
-            function.body
-        );
-        let input = tools.write(&format!("ends-{name}.ll"), &source);
+        let function = function(name);
+        let input = tools.write(&format!("ends-{name}.ll"), &source(name, function.body));
         let mut options = apply(model, function.rules, MANY_STEPS);
         options.push(format!(
             "-{}-test-PostLegalizer-steps-error",

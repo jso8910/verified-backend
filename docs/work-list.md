@@ -24,7 +24,7 @@ The same search can go further, which is not built. The meaning of a single inst
 
 Not solved: an instruction that adds with a carry passes a flag from one operation to the next. Rules can pass flags only between their own instructions.
 
-A [`combine` rule](rules.md#combine-rules) covers nothing, because no compiler applies it yet. `vb work-list` and `vb check-rules` name each one on stderr, and make the list from the other rules.
+A [`combine` rule](rules.md#combine-rules) covers nothing, because only a compiler for tests applies it yet. `vb work-list` and `vb check-rules` name each one on stderr, and make the list from the other rules.
 
 An entry can need several rules. The hand-written RV32IM rules use three for constants. It can also need a `rewrite` instead, if the ISA has no such instruction.
 

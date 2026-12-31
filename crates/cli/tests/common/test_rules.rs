@@ -110,6 +110,11 @@ combine sign_after_load
 combine saturating_by_0
   (shlsatu $a 0)
   $a
+
+; Applies to its own result without end, because any value counts as the value plus 0.
+combine join_offsets
+  (add (add $a #c) #d)
+  (add $a #(c + d))
 ";
 
 /// `combine` rules that are wrong, so that the result shows where they apply, and with which
@@ -166,6 +171,18 @@ combine wrong_store8
 combine wrong_base
   (xor (add $a 8) $b)
   (xor $a $b)
+
+combine wrong_select
+  (sub (xor $a $b) $c)
+  (select (ltu $b $c) $a $b)
+
+combine wrong_sext8
+  (sub (xor $a $b) $c)
+  (sext8 $a)
+
+combine wrong_mask
+  (sub (add $a $b) $c)
+  (and (sub $a $c) 255)
 ";
 
 /// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the
@@ -406,7 +423,7 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
 }
 
 /// The `combine` rules of this compiler, which has them only for tests of the pass. It
-/// applies those that the option `-toyshort-test-combines` names.
+/// applies those that the option `-vbtoyshort-test-combines` names.
 pub fn combines(model: &TargetModel) -> Vec<Rule> {
     let numbers = NUMBERS
         .iter()
