@@ -28,19 +28,19 @@ use crate::{
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
     log::{
-        Asked, BrokenFunction, ComparedRules, DecidedAbout, Event, Limit, Line, Log, Measurement,
-        Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
-        Questions, Reason, RoundEndedBy, StartRule, Version,
+        Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Limit, Line, Log,
+        Measurement, Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure,
+        ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
-        Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, prove_longer,
-        rules_after, set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove,
+        prove_longer, rules_after, set_of,
     },
     review::{endless, missing, objections, review},
     shared::{
         COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of,
-        log_of, no_longer_than, not_again, proofs_in, reason_of,
+        log_of, no_longer_than, not_again, proofs_in, reason_of, with_files,
     },
     texts::{answer as text, fill},
     tools::{
@@ -484,17 +484,23 @@ fn read_run(isa: &str, folder: &Path, run: &str) -> Result<(Log, Vec<Line>), Str
     Ok((log, lines))
 }
 
-/// The same for a stopped optimization of this run.
-fn read_stopped(
-    isa: &str,
-    folder: &Path,
-    (run, name): (&str, &str),
-) -> Result<(Log, Vec<Line>), String> {
+/// The log of an optimization that no other program has open, and its lines.
+fn open_stopped(runs: &Path, (run, name): (&str, &str)) -> Result<(Log, Vec<Line>), String> {
+    let folder = folder_in(runs, run, name)?;
     // Otherwise, opening the log would make the folder.
     if !folder.exists() {
         return Err(format!("the run {run} has no optimization {name}"));
     }
-    let (log, lines) = Log::open(folder)?;
+    Log::open(&folder)
+}
+
+/// The same as [`read_run`] for a stopped optimization of this run.
+fn read_stopped(
+    isa: &str,
+    runs: &Path,
+    (run, name): (&str, &str),
+) -> Result<(Log, Vec<Line>), String> {
+    let (log, lines) = open_stopped(runs, (run, name))?;
     started(lines.first().map(|line| &line.event), isa, (run, name))?;
     not_contradicted(&lines)?;
     let mut events = lines.iter().map(|line| &line.event);
@@ -546,6 +552,54 @@ fn start_rules(
     rules.collect()
 }
 
+/// Writes contradictions that `base.from` has into the logs that these rules are from, and
+/// into the proofs of the run (Q317). Otherwise, the next start from there would know nothing.
+/// Returns what was not possible, to follow the reason.
+fn tell_origins(
+    model: &TargetModel,
+    base: &Base,
+    (of_run, proofs): (&mut Log, &Path),
+    rules: &[StartRule],
+    all: &[Contradiction],
+) -> String {
+    let mut origins: BTreeMap<Option<&str>, Vec<Contradiction>> = BTreeMap::new();
+    for why in all {
+        // Every rule is one of them. If not, the run hears of it.
+        let rule = rules.iter().find(|rule| rule.text == why.rule);
+        let origin = rule.and_then(|rule| rule.optimization.as_deref());
+        origins.entry(origin).or_default().push(Contradiction {
+            reason: format!(
+                "Found at a start from the optimization {}, whose log has the lines that this \
+                 names: {}",
+                base.from.unwrap_or_default(),
+                why.reason
+            ),
+            // The number of a line in another log.
+            earlier: None,
+            ..why.clone()
+        });
+    }
+    let mut told = String::new();
+    for (origin, all) in origins {
+        let event = Event::Contradicted(all.clone());
+        let written = match origin {
+            None => {
+                told = with_files(model, told, &all, Some(proofs));
+                of_run.append(event)
+            }
+            // Its log gets the line of the caller.
+            Some(name) if Some(name) == base.from => continue,
+            Some(name) => {
+                open_stopped(base.runs, (base.run, name)).and_then(|(mut log, _)| log.append(event))
+            }
+        };
+        if let Err(error) = written {
+            told += &format!(". Also, {error}");
+        }
+    }
+    told
+}
+
 /// The rules that an optimization starts with, proved again.
 fn start_from<'m>(
     model: &'m TargetModel<'m>,
@@ -561,14 +615,10 @@ fn start_from<'m>(
     // can continue the run.
     let mut of_run = read_run(isa, &folder_of(runs, run)?, run)?;
     let mut stopped = match from {
-        Some(name) => Some(read_stopped(
-            isa,
-            &folder_in(runs, run, name)?,
-            (run, name),
-        )?),
+        Some(name) => Some(read_stopped(isa, runs, (run, name))?),
         None => None,
     };
-    let (log, lines) = stopped.as_mut().unwrap_or(&mut of_run);
+    let (_, lines) = stopped.as_ref().unwrap_or(&of_run);
     let mut first = Optimizes {
         isa: isa.clone(),
         run: run.into(),
@@ -595,11 +645,19 @@ fn start_from<'m>(
         event: Event::Optimizes(Box::new(first.clone())),
     };
     let answers = Answers::read(model, lines);
-    let (rules, questions) = Rules::restore(model, &[line], &answers, settings).map_err(|why| {
+    let restored = Rules::restore(model, &[line], &answers, settings);
+    let (rules, questions) = restored.map_err(|why| {
+        let proofs = proofs_in(&files_of(base.finished, isa, run), isa);
+        let Some((log, _)) = &mut stopped else {
+            return not_again(model, &mut of_run.0, Some(&proofs), why);
+        };
+        // First where the rules are from. After the line in this log, nobody gets here again.
+        let mut told = String::new();
+        if let NotAgain::Wrong(all) = &why {
+            told = tell_origins(model, base, (&mut of_run.0, &proofs), &first.rules, all);
+        }
         // An optimization has no such file yet.
-        let proofs = from.is_none();
-        let proofs = proofs.then(|| proofs_in(&files_of(base.finished, isa, run), isa));
-        not_again(model, log, proofs.as_deref(), why)
+        not_again(model, log, None, why) + told.as_str()
     })?;
     let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);

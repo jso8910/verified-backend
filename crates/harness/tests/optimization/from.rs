@@ -151,3 +151,103 @@ fn starts_only_from_a_right_and_stopped_one() {
     // The same name works once nothing is wrong.
     drop(try_after(&test, NAME, "next").unwrap());
 }
+
+/// Copies the files of the finished run, and gives the one with the proofs.
+fn copy_files(test: &Test) -> PathBuf {
+    let files = Path::new("rules/toymin").join(RUN);
+    let to = test.folder.join(&files);
+    fs::create_dir_all(&to).unwrap();
+    for file in fs::read_dir(finished_run().join(&files)).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+    to.join("toymin.proofs")
+}
+
+/// Changes the first answer of the prover in this log.
+fn say_the_opposite(log: &Path) {
+    let old = fs::read_to_string(log).unwrap();
+    let new = old.replacen(r#""answer":"proved""#, r#""answer":"wrong""#, 1);
+    assert_ne!(old, new);
+    fs::write(log, new).unwrap();
+}
+
+/// The rules in the contradictions of a log.
+fn contradicted(log: &Path) -> Vec<String> {
+    let text = fs::read_to_string(log).unwrap();
+    let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    let all = lines.filter_map(|line: Line| match line.event {
+        Event::Contradicted(all) => Some(all),
+        _ => None,
+    });
+    all.flatten().map(|why| why.rule).collect()
+}
+
+/// Q317: whoever finds it, the run must know it.
+#[test]
+fn the_run_hears_of_a_contradiction() {
+    for from in [None, Some(NAME)] {
+        let test = Test::new(&format!("from-contradicted-{}", from.is_some()));
+        let proofs = copy_files(&test);
+        let of_run = test.folder.join(RUN).join("log.jsonl");
+        let start = |name| match from {
+            Some(from) => try_after(&test, from, name),
+            None => {
+                let names = (RUN, name);
+                try_start(model("toymin"), &test.folder, names, test.options.clone())
+            }
+        };
+        if from.is_some() {
+            drop(test.start());
+        }
+        let changed = from.map_or(of_run.clone(), |name| log_of(&test.folder, name));
+        say_the_opposite(&changed);
+        let error = start("next").map(|_| ()).unwrap_err();
+        assert!(!error.contains("Also"), "{error}");
+        let rules = contradicted(&changed);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(contradicted(&of_run), rules);
+        let text = fs::read_to_string(&proofs).unwrap();
+        assert_eq!(text.matches("wrong contradicted").count(), 1, "{text}");
+        // So nobody starts from it any more.
+        let names = (RUN, "fresh");
+        let fresh = try_start(model("toymin"), &test.folder, names, test.options.clone());
+        assert!(fresh.is_err());
+    }
+}
+
+/// The rule is from an optimization before the one that is the start.
+#[test]
+fn an_earlier_optimization_hears_of_a_contradiction() {
+    let test = Test::new("from-contradicted-earlier");
+    let run = test.start();
+    measured(&run, "a", DOUBLE, json!([]));
+    accept(&run, "a", 1).unwrap();
+    drop(run);
+    drop(try_after(&test, NAME, "next").unwrap());
+    let next = log_of(&test.folder, "next");
+    let lines = fs::read_to_string(&next).unwrap();
+    let mut lines: Vec<Value> = lines
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let proofs = lines[0]["event"]["optimizes"]["proofs"].as_array_mut();
+    let mut proofs = proofs.unwrap().iter_mut();
+    let double = proofs.find(|proof| proof["text"].as_str().unwrap().contains("select double\n"));
+    double.unwrap()["answer"] = "wrong".into();
+    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+    fs::write(&next, lines.join("\n") + "\n").unwrap();
+
+    error_after(&test, "next", "third");
+    let rules = contradicted(&next);
+    assert!(
+        rules.len() == 1 && rules[0].starts_with("select double\n"),
+        "{rules:?}"
+    );
+    assert_eq!(contradicted(&log_of(&test.folder, NAME)), rules);
+    // The run never had this rule.
+    assert_eq!(
+        contradicted(&test.folder.join(RUN).join("log.jsonl")),
+        [""; 0]
+    );
+}
