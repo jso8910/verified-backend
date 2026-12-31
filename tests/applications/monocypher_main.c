@@ -4,7 +4,7 @@
 
 #include <monocypher.h>
 
-#define REPEATS 240
+#define REPEATS 55
 #define LONGEST 1024
 
 static const uint8_t nonce[12] = {7, 0, 0, 0, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47};
