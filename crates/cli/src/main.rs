@@ -422,7 +422,11 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
     let list = work_list(model, &rules, &combines)?;
     problems.extend(list.refused.clone());
     problems.extend(missing(&list));
-    for warning in &list.warnings {
+    let without_effect = rules.check_combines(&combines).unwrap_or_else(|error| {
+        problems.push(error);
+        vec![]
+    });
+    for warning in list.warnings.iter().chain(&without_effect) {
         eprintln!("{warning}");
     }
     for (inputs, name) in &passed {

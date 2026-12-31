@@ -59,9 +59,9 @@ Nothing may use or skip a `combine` rule silently:
 
 | Who reads the file | What happens to a `combine` rule |
 |---|---|
-| `vb check-rules` | Random inputs test it. It covers nothing in the work list, and a line on stderr names it. |
+| `vb check-rules` | Random inputs test it. It covers nothing in the work list, and a line on stderr names it. The error and the warning above come here too. |
 | `vb prove` | It is proved and [stored](prover.md#stored-proofs) like a `rewrite`. |
-| `vb work-list` | It covers nothing, and a line on stderr names it. A selection rule for an operation that only its replacement has counts as used. |
+| `vb work-list` | It covers nothing, and a line on stderr names it. A selection rule for an operation that only its replacement has counts as used. The error above does not come here, because the list is also for rules that are not complete yet. |
 | `vb generate`, `crates/emit` | The compiler has it. `--only-required` leaves it out, because no entry of the work list requires it. |
 | Everything about selecting instructions, such as the order and the cost of rules | An error names it. |
 | The selection harness | A submission with one is refused. A log with one does not continue. |

@@ -111,7 +111,8 @@ fn a_generated_compiler_has_one() {
 }
 
 /// The legalizer has replaced an operation without a selection rule before `combine` rules
-/// apply. So the compiler cannot select one that such a rule makes.
+/// apply. So the compiler cannot select one that such a rule makes. `vb check-rules`
+/// says so too.
 #[test]
 fn only_with_operations_that_the_compiler_has() {
     let hand_written = ["--allow-hand-written", "--allow-unproved"];
@@ -120,12 +121,19 @@ fn only_with_operations_that_the_compiler_has() {
     let (messages, table) = generate("replaced-result", &file, &hand_written);
     let error = "the rule `product`: its replacement has `mul`, which no selection rule covers";
     assert!(table.is_none() && messages.contains(error), "{messages}");
+    let check = || run(&["check-rules", "toymin", file.to_str().unwrap()]);
+    let (_, messages, is_done) = check();
+    assert!(!is_done && messages.contains(error), "{messages}");
 
     // A rule that looks for one does no harm.
     fs::write(&file, format!("{}\n{FIVE}", complete())).unwrap();
     let (messages, table) = generate("replaced-pattern", &file, &hand_written);
     let warning = "toymin: the rule `five`: it has no effect. LLVM replaces `mul`";
     assert!(table.is_some() && messages.contains(warning), "{messages}");
+    let (_, messages, is_done) = check();
+    assert!(is_done, "{messages}");
+    let warning = warning.trim_start_matches("toymin: ");
+    assert!(messages.contains(warning), "{messages}");
 
     // A `rewrite` is enough for both.
     let sign = "combine sign\n  (shrs (shl $a 24) 24)\n  (sext8 $a)\n";
