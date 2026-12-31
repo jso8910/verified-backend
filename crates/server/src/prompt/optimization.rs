@@ -17,13 +17,6 @@ macro_rules! text {
     };
 }
 
-/// As in `super`, whose macro has another path.
-macro_rules! shared {
-    ($name:literal) => {
-        include_str!(concat!("../../../../prompts/shared/", $name, ".md")).trim_end()
-    };
-}
-
 /// The names of three tools are open (Q404). They are only here, and the texts use these
 /// placeholders.
 const OPEN_NAMES: [(&str, &str); 3] = [
@@ -41,13 +34,24 @@ struct Built {
     combine: bool,
     /// Showing which share of the time a rule or a pattern takes.
     time: bool,
+    /// Switching off a rule of LLVM.
+    switching_off: bool,
 }
 
 const BUILT: Built = Built {
     costs: false,
     combine: false,
     time: false,
+    switching_off: false,
 };
+
+/// Where the rules at the start of a run come from. The one who starts the agents knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartingRules {
+    /// From a run that searched before its agents started.
+    WithSearch,
+    WithoutSearch,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -92,20 +96,6 @@ impl Role {
         }
     }
 
-    fn system(self, built: Built) -> Result<String, String> {
-        match self {
-            Self::Agent => agent(built),
-            Self::Orchestrator => filled(
-                text!("orchestrator"),
-                &[
-                    ("lists", text!("lists").trim_end()),
-                    ("operations", &operations()?),
-                ],
-            ),
-            Self::Reporter => filled(text!("report"), &[]),
-        }
-    }
-
     /// The descriptions of the tools that exist. `work_list` is left out, because it will
     /// show something else than in the selection harness.
     fn descriptions(self) -> Result<String, String> {
@@ -122,9 +112,9 @@ impl Role {
         ))
     }
 
-    fn prompt(self, first_message: String) -> Result<Prompt, String> {
+    fn prompt(self, system: String, first_message: String) -> Result<Prompt, String> {
         Ok(Prompt {
-            system: self.system(BUILT)?,
+            system,
             first_message,
             tools: self.descriptions()?,
         })
@@ -161,7 +151,12 @@ pub struct Before<'a> {
     pub ideas: &'a [Idea],
 }
 
-pub fn agent_prompt(model: &TargetModel, area: &Area, before: Before) -> Result<Prompt, String> {
+pub fn agent_prompt(
+    model: &TargetModel,
+    rules: StartingRules,
+    area: &Area,
+    before: Before,
+) -> Result<Prompt, String> {
     let mut text = String::new();
     if before.is_taken_over {
         text += &filled(text!("agent-handover"), &[])?;
@@ -176,12 +171,14 @@ pub fn agent_prompt(model: &TargetModel, area: &Area, before: Before) -> Result<
         "list": area.entries,
     });
     let values = [("area", &*pretty(&area)?), ("before", &text)];
-    Role::Agent.prompt(first_message(model, text!("agent-start"), &values)?)
+    let first = first_message(model, text!("agent-start"), &values)?;
+    Role::Agent.prompt(agent(BUILT, rules)?, first)
 }
 
 /// `is_taken_over` says whether another orchestrator led the run before.
 pub fn orchestrator_prompt(
     model: &TargetModel,
+    rules: StartingRules,
     limits: Limits,
     is_taken_over: bool,
     note: Option<&str>,
@@ -198,13 +195,15 @@ pub fn orchestrator_prompt(
         ("limit", &limits.limit.to_string()),
         ("before", &before),
     ];
-    Role::Orchestrator.prompt(first_message(model, text!("orchestrator-start"), &values)?)
+    let first = first_message(model, text!("orchestrator-start"), &values)?;
+    Role::Orchestrator.prompt(orchestrator(rules)?, first)
 }
 
 /// For the agent that writes the final report, with the last note of the orchestrator.
 pub fn report_prompt(model: &TargetModel, note: Option<&str>) -> Result<Prompt, String> {
     let values = [("before", &*short_note(note)?)];
-    Role::Reporter.prompt(first_message(model, text!("report-start"), &values)?)
+    let first = first_message(model, text!("report-start"), &values)?;
+    Role::Reporter.prompt(reporter()?, first)
 }
 
 /// Asks an agent or the orchestrator for a short note, before another one takes its place.
@@ -229,7 +228,7 @@ pub fn before_limit() -> Result<String, String> {
 
 /// Everything that all roles can get, for people who read the texts. The data that only a
 /// run has comes from `prompts/optimization/example.json`.
-pub fn all_prompts(model: &TargetModel) -> Result<String, String> {
+pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Example {
@@ -241,15 +240,15 @@ pub fn all_prompts(model: &TargetModel) -> Result<String, String> {
     let example = include_str!("../../../../prompts/optimization/example.json");
     let example: Example = serde_json::from_str(example).map_err(|error| error.to_string())?;
     let note = Some(&*example.note);
-    let new = agent_prompt(model, &example.area, Before::default())?;
+    let new = agent_prompt(model, rules, &example.area, Before::default())?;
     let before = Before {
         is_taken_over: true,
         note,
         ideas: &example.ideas,
     };
-    let taken_over = agent_prompt(model, &example.area, before)?;
-    let first = orchestrator_prompt(model, example.settings, false, None)?;
-    let second = orchestrator_prompt(model, example.settings, true, note)?;
+    let taken_over = agent_prompt(model, rules, &example.area, before)?;
+    let first = orchestrator_prompt(model, rules, example.settings, false, None)?;
+    let second = orchestrator_prompt(model, rules, example.settings, true, note)?;
     let mut text = String::new();
     let parts = [
         ("Agent", new.to_string()),
@@ -280,8 +279,34 @@ pub fn all_prompts(model: &TargetModel) -> Result<String, String> {
     Ok(text)
 }
 
-fn agent(built: Built) -> Result<String, String> {
-    let part = |name| section(text!("parts"), name);
+fn part(name: &str) -> Result<&'static str, String> {
+    section(text!("parts"), name)
+}
+
+fn orchestrator(rules: StartingRules) -> Result<String, String> {
+    let search = match rules {
+        StartingRules::WithSearch => format!(" {}", part("with the search, orchestrator")?),
+        StartingRules::WithoutSearch => String::new(),
+    };
+    filled(
+        text!("orchestrator"),
+        &[
+            ("lists", text!("lists").trim_end()),
+            ("operations", &operations()?),
+            ("search", &search),
+        ],
+    )
+}
+
+fn reporter() -> Result<String, String> {
+    filled(text!("report"), &[])
+}
+
+fn agent(built: Built, rules: StartingRules) -> Result<String, String> {
+    let search = match rules {
+        StartingRules::WithSearch => "with the search",
+        StartingRules::WithoutSearch => "without the search",
+    };
     let (costs, unnoticed, together) = if built.costs {
         let together = format!("{}\n", part("with costs, together")?);
         ("with costs", "with costs, unnoticed", together)
@@ -295,6 +320,9 @@ fn agent(built: Built) -> Result<String, String> {
     if !built.time {
         missing.push(part("without time")?);
     }
+    if !built.switching_off {
+        missing.push(part("without switching off")?);
+    }
     let combine = match built.combine {
         true => format!("\n{}\n", part("with combine")?),
         false => String::new(),
@@ -306,6 +334,7 @@ fn agent(built: Built) -> Result<String, String> {
         &[
             ("introduction", shared!("introduction")),
             ("prover", shared!("prover")),
+            ("search", part(search)?),
             ("unnoticed", part(unnoticed)?),
             ("costs", part(costs)?),
             ("lists", text!("lists").trim_end()),
@@ -334,6 +363,8 @@ fn filled(template: &str, values: &[(&str, &str)]) -> Result<String, String> {
     let common = [
         ("limit in dollars", shared!("limit-in-dollars")),
         ("data", shared!("data")),
+        ("later messages", text!("later-messages").trim_end()),
+        ("how to read rules", text!("read-rules").trim_end()),
     ];
     fill(template, &[values, &common, &OPEN_NAMES].concat())
 }
@@ -362,7 +393,23 @@ mod tests {
         costs: true,
         combine: true,
         time: true,
+        switching_off: true,
     };
+
+    const BOTH: [StartingRules; 2] = [StartingRules::WithSearch, StartingRules::WithoutSearch];
+
+    /// Every system prompt that this role can get, now or when everything is built.
+    fn systems(role: Role) -> Vec<String> {
+        let all = match role {
+            Role::Agent => {
+                let agent = |built| BOTH.map(|rules| agent(built, rules));
+                [agent(BUILT), agent(ALL)].concat()
+            }
+            Role::Orchestrator => BOTH.map(orchestrator).into(),
+            Role::Reporter => vec![reporter()],
+        };
+        all.into_iter().collect::<Result<_, _>>().unwrap()
+    }
 
     fn with_model(name: &str, test: impl Fn(&TargetModel)) {
         let mut all = toy_isas::all().into_iter();
@@ -388,9 +435,8 @@ mod tests {
         let all: BTreeSet<_> = all.into_iter().chain(selection).collect();
         for role in ROLES {
             let own: BTreeSet<_> = role.tools().into_iter().collect();
-            for built in [BUILT, ALL] {
+            for system in systems(role) {
                 // Without the blocks, whose three backticks would change what is quoted.
-                let system = role.system(built).unwrap();
                 let system: String = system.split("```").step_by(2).collect();
                 let named: BTreeSet<_> = quoted(&system).intersection(&all).copied().collect();
                 assert_eq!(named, own, "{role:?}");
@@ -420,12 +466,13 @@ mod tests {
 
     #[test]
     fn agents_hear_only_about_what_is_built() {
-        let now = agent(BUILT).unwrap();
-        let later = agent(ALL).unwrap();
+        let now = agent(BUILT, StartingRules::WithSearch).unwrap();
+        let later = agent(ALL, StartingRules::WithSearch).unwrap();
         for (part, is_now) in [
             ("cannot compare the costs", true),
             ("- `combine`: a kind of rule", true),
             ("- `time shares`", true),
+            ("- `switch off`", true),
             ("waits without a proof", false),
             ("`combine NAME`", false),
             ("**Rules that belong together:**", false),
@@ -439,16 +486,35 @@ mod tests {
         }
     }
 
+    /// A run whose first rules do not come from the search must not hear that they do.
+    #[test]
+    fn agents_hear_about_the_search_only_if_it_ran() {
+        let [with, without] = BOTH.map(|rules| {
+            let agent = agent(BUILT, rules).unwrap();
+            [agent, orchestrator(rules).unwrap()]
+        });
+        for text in with {
+            assert!(text.contains("from a search that tries"));
+        }
+        assert!(without[0].contains("No search has looked"));
+        for text in without {
+            assert!(!text.contains("from a search"));
+            assert!(!text.contains("it cannot find"));
+        }
+    }
+
     #[test]
     fn everything_is_filled_in() {
         with_model("toymin", |model| {
-            let all = all_prompts(model).unwrap();
-            assert!(!all.contains("{{"));
-            assert!(all.contains("The ISA is `toymin`."));
-            assert!(all.contains("at most 8 can start in one round"));
+            for rules in BOTH {
+                let all = all_prompts(model, rules).unwrap();
+                assert!(!all.contains("{{"));
+                assert!(all.contains("The ISA is `toymin`."));
+                assert!(all.contains("at most 8 can start in one round"));
+            }
         });
         with_model(EXAMPLES, |model| {
-            let error = all_prompts(model).unwrap_err();
+            let error = all_prompts(model, StartingRules::WithSearch).unwrap_err();
             assert!(error.contains("must not see them"), "{error}");
         });
     }
@@ -471,12 +537,14 @@ mod tests {
                 note: Some(bad),
                 ideas: &ideas,
             };
-            let first = agent_prompt(model, &area, before).unwrap().first_message;
+            let rules = StartingRules::WithSearch;
+            let first = agent_prompt(model, rules, &area, before);
+            let first = first.unwrap().first_message;
             // Only the ends of our own three blocks begin a line.
             assert_eq!(first.matches("\n```").count(), 6);
             assert_eq!(first.matches("{{isa}}").count(), 3);
             assert!(first.contains("\"(mul _ #_)\""));
-            let new = agent_prompt(model, &area, Before::default()).unwrap();
+            let new = agent_prompt(model, rules, &area, Before::default()).unwrap();
             assert!(!new.first_message.contains("Another agent"));
         });
     }

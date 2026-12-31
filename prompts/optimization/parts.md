@@ -1,4 +1,16 @@
-Parts of the instructions for agents. `crates/server/src/prompt/optimization.rs` puts them in. If there are two, one is for "with" something that is built, and one for "without" it, until then. This line and the headings are not in the instructions.
+Parts of the instructions for agents, and one for the orchestrator. `crates/server/src/prompt/optimization.rs` puts them in. If there are two, one is for "with" something that is built, and one for "without" it, until then. For the search, whoever starts the agents says whether the rules at the start of the run come from it. This line and the headings are not in the instructions.
+
+### with the search
+
+Rules can come from a search that tries short sequences of instructions for each operation. Those are probably good already. Look above all for what it cannot find: rules whose left side has several operations, and those that need several instructions.
+
+### without the search
+
+No search has looked for the fastest rules, so also look at the rules for single operations. Is there a shorter or faster way to do the same? Then look for rules whose left side has several operations.
+
+### with the search, orchestrator
+
+The rules for single operations come from a search that tries short sequences of instructions, and it does not find these.
 
 ### with costs
 
@@ -51,6 +63,10 @@ Use it for operations that have rules already, where other operations are better
 ### without time
 
 - `time shares`: a tool that shows which share of the cycles of the benchmark a rule or a pattern takes.
+
+### without switching off
+
+- `switch off`: you switch off one of LLVM's own rules for combining operations, if it makes programs worse.
 
 ### which frame rules
 

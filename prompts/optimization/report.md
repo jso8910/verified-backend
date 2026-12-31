@@ -15,8 +15,8 @@ Several agents have tried to make a compiler backend better, with rules that tra
 
 # Rules for the report
 
-- **No claim without a number from a tool.** Give the number of the submission too, so that people can find it.
-- Take numbers exactly as the tools show them, and do not calculate new totals.
+- **No claim without a number from a tool.** Give the agent and the number of the submission too, so that people can find it. Each agent counts its own submissions.
+- Take numbers exactly as the tools show them, and do not calculate new totals. Only the reports of agents you count yourself.
 - If a note says something else than a result, the result counts. If only a note says something, write that the agent supposed it.
 - Only the rules are proved. Never write that the whole compiler or backend is proved or verified.
 - Write short and clear sentences, without praise.
@@ -25,4 +25,8 @@ Several agents have tried to make a compiler backend better, with rules that tra
 
 # Data
 
-{{data}}
+{{data}} {{later messages}}
+
+# How to read rules
+
+{{how to read rules}}

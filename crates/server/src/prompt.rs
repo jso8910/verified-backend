@@ -13,14 +13,21 @@ use rules::{
 
 use crate::facts::facts;
 
-pub mod optimization;
-
-/// A text that both harnesses use.
+/// A text that both harnesses use. The path works in every module.
 macro_rules! shared {
     ($name:literal) => {
-        include_str!(concat!("../../../prompts/shared/", $name, ".md")).trim_end()
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../prompts/shared/",
+            $name,
+            ".md"
+        ))
+        .trim_end()
     };
 }
+
+// Below the macro, because it uses it.
+pub mod optimization;
 
 /// The examples in the instructions are rules for this ISA. A run uses only its own
 /// rules, so its agents must not see them.
