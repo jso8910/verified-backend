@@ -41,11 +41,11 @@ public:
                              Instruction *I = nullptr) const override;
 
   bool isLegalAddImmediate(int64_t Value) const override {
-    return @ID@::contains(@ID@::AddedNumbers, Value);
+    return @ID@::processor::contains(@ID@::processor::AddedNumbers, Value);
   }
 
   bool isLegalICmpImmediate(int64_t Value) const override {
-    return @ID@::contains(@ID@::ComparedNumbers, Value);
+    return @ID@::processor::contains(@ID@::processor::ComparedNumbers, Value);
   }
 
   bool useSoftFloat() const override { return true; }

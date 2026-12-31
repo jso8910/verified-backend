@@ -10,7 +10,7 @@
 #include "llvm/Support/MathExtras.h"
 #include <cstdint>
 
-namespace llvm::@ID@ {
+namespace llvm::@ID@::processor {
 
 /// First, First + Step and so on up to Last.
 struct Numbers {
@@ -27,7 +27,6 @@ struct Addresses {
   uint32_t Shifts, SubtractedShifts;
 };
 
-namespace detail {
 @ARRAYS@
 
 /// Of 1, 2 and 4 bytes.
@@ -35,7 +34,6 @@ constexpr Addresses Loads[] = {
     @LOADS@};
 constexpr Addresses Stores[] = {
     @STORES@};
-} // namespace detail
 
 /// What one instruction can add to a register, also by subtracting.
 constexpr ArrayRef<Numbers> AddedNumbers = @ADDED@;
@@ -55,7 +53,7 @@ inline bool contains(ArrayRef<Numbers> All, int64_t Value) {
 inline bool isLegalAddress(bool IsStore, unsigned Bytes, bool HasBase,
                            int64_t Scale, int64_t Offset) {
   const Addresses &Known =
-      (IsStore ? detail::Stores : detail::Loads)[Log2_32(Bytes)];
+      (IsStore ? Stores : Loads)[Log2_32(Bytes)];
   if (!HasBase && Scale > 0) {
     // One of the registers is the base.
     HasBase = true;
@@ -71,6 +69,6 @@ inline bool isLegalAddress(bool IsStore, unsigned Bytes, bool HasBase,
          1;
 }
 
-} // namespace llvm::@ID@
+} // namespace llvm::@ID@::processor
 
 #endif

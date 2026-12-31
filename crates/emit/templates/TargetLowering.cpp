@@ -20,8 +20,8 @@ bool @ID@TargetLowering::isLegalAddressingMode(const DataLayout &DL,
   bool ForLoad = !I || !isa<StoreInst>(I), ForStore = !I || !isa<LoadInst>(I);
   auto IsLegal = [&](unsigned Bytes, uint64_t Start) {
     auto IsLegalFor = [&](bool IsStore) {
-      return isLegalAddress(IsStore, Bytes, AM.HasBaseReg, AM.Scale,
-                            AM.BaseOffs + int64_t(Start));
+      return processor::isLegalAddress(IsStore, Bytes, AM.HasBaseReg, AM.Scale,
+                                       AM.BaseOffs + int64_t(Start));
     };
     return (!ForLoad || IsLegalFor(false)) && (!ForStore || IsLegalFor(true));
   };

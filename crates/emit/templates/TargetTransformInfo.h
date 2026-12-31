@@ -27,7 +27,7 @@ public:
 
   unsigned getNumberOfRegisters(unsigned ClassID) const override {
     bool IsVector = ClassID == getRegisterClassForType(/*Vector=*/true);
-    return IsVector ? 0 : @ID@::AllocatableRegisters;
+    return IsVector ? 0 : @ID@::processor::AllocatableRegisters;
   }
 
   /// Chooses the loop with the fewest instructions, and only then the one with the
