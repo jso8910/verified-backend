@@ -541,7 +541,7 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
 
-**What is missing:** the report does not say yet that a result after `--from` does not count.
+**What is missing:** the agents. After its start, the command stops with an error that says so.
 
 ##### Measuring a submission
 
@@ -627,6 +627,29 @@ All but the first are inside of `optimization`. An accepted submission has the l
 **News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed.
 
 **What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+
+##### The report of an optimization
+
+**What it does.** `OptimizationReport` in `crates/runner/src/report/optimization.rs` reads a log and says for people what the optimization did, wherever the log ends. **No command calls it yet.**
+
+**What it has,** in this order:
+
+- What makes the result worthless: wrong results of programs, contradictions, and a start with `--from`, because such a result does not count in comparisons
+- Each program with cycles and bytes at both levels, at the start and at the end, and the geometric means of the change
+- Each submission: accepted, refused, not accepted before its round ended, or waiting, with the reason and the line that has its rules
+- What is left
+- [What the areas cost](decisions.md#areas-of-the-optimization-harness)
+- The weighted tokens of each agent and of the orchestrator
+- All reports of agents, the last note of the orchestrator and the final report
+
+**How it works:**
+
+- The log has no numbers of the start by themselves. They come from the first comparison before the rules changed. Without one, the report has no numbers.
+- Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
+- An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
+- **A fact that is not in the log is called "not in the log",** never zero. Today this holds for rules that were allowed only because another one needed them. The tokens for decisions alone are not counted (**open:** Q469), and complaints about areas have no kind of their own (**open:** Q470).
+
+**It is not for `docs/runs/` or for agents:** it has numbers of single programs and texts of agents that nobody has checked.
 
 #### Tools of the optimization harness
 
