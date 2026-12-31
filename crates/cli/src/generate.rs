@@ -71,7 +71,8 @@ pub fn generate_for_trials(
 
 /// Compiles the rules of an ISA as a library for the compiler for trials in LLVM's build
 /// directory `build`, which was built from the targets in `directory`. Prints what the
-/// library says about its rules.
+/// library says about its rules, and a warning if the final compiler has fewer register
+/// classes.
 pub fn trial_rules(
     scope: &Scope<'_>,
     [directory, build, library]: [&str; 3],
@@ -88,6 +89,9 @@ pub fn trial_rules(
         let outcome = outcome.map_err(Error::msg)?;
         if let trial::Outcome::Library(_) = outcome {
             eprint!("{note}");
+            if let Some(warning) = target.warning() {
+                eprintln!("{isa}: warning: {warning}");
+            }
         }
         Ok(outcome)
     })

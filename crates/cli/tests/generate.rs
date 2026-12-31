@@ -858,6 +858,22 @@ fn a_trial_needs_a_build_that_fits() {
     let note = note.strip_suffix(")note\"\n").unwrap();
     assert!(note.contains("HAND-WRITTEN: "), "{note}");
     assert!(messages.contains(note), "{messages}");
+
+    // LLVM was built with a register class that no rule needs, as after a rule is removed.
+    const WARNING: &str = "toymin: warning: the cycles may differ from the final compiler";
+    assert!(!messages.contains(WARNING), "{messages}");
+    let path = target.join("Trial/Described.json");
+    let mut described: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
+    let register = described["classes"][0][0].clone();
+    let classes = described["classes"].as_array_mut().unwrap();
+    classes.push(serde_json::json!([register]));
+    fs::write(&path, described.to_string()).unwrap();
+    generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
+    fs::write(&object, read(&target.join("Trial/RuleTable.h"))).unwrap();
+    let (is_done, messages) = trial(rules, &ALLOW);
+    assert!(is_done && messages.contains(WARNING), "{messages}");
+    assert!(library.exists());
+
     let left = fs::read_dir(&place).unwrap().count();
     assert_eq!(left, 4, "the build, both targets and the library");
 
