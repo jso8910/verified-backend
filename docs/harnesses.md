@@ -430,7 +430,7 @@ A `combine` rule must make the program cheaper (decided on 28 December 2026), or
 So the answer depends on the selection rules, and changes with them. A proof does not, so it is never repeated for this reason:
 
 - **A rule that costs too much is kept, not thrown away.** It waits, and [is only proved when it becomes worthwhile](decisions.md#costs-before-the-proof) (changed on 29 December 2026).
-- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
+- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server will switch it off and say so. This is planned, and is built [after the first run on RV32IM](decisions.md#runs-of-the-optimization-harness). It can happen too when nothing is removed, because a new selection rule can make the left side cheaper.
 - **Agents must not guess.** Their instructions say: submit every rule that could be cheaper with some set of selection rules, even if it is not with the current ones. Only then does the server know it. Agents use their own idea of costs only to choose what to try.
 
 **This no longer guarantees that combining ends.** Take an ISA where a shift costs 2, an addition 1, and an instruction that shifts and adds 1. Both rules make their left side cheaper:
@@ -509,7 +509,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again, those with [steps](#steps-in-a-submission) with the same steps, which its log has too. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. New answers of the prover are also compared with those in the log of the run about the rules that the run has at its end, [see below](#starting-an-optimization). About its other rules they are not: if one was wrong there and is proved here, nobody notices the contradiction.
 
-**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
+**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, except [those that wait because of their costs](#waiting-because-of-costs). The next agents see none of the notes, except those of ideas that they get.
 
 **A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
 
@@ -532,7 +532,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted. So the instructions for agents do not offer them yet (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted. So the instructions for agents do not offer them yet (`BUILT` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
@@ -544,6 +544,10 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **A problem of the tool does not refuse it** when it is looked at again, and neither do too many open questions. It keeps waiting, and `not_worthwhile` says why (`held` in the log). In the second case, it is looked at again after each answer of the orchestrator. If no orchestrator works any more, `not_worthwhile` says that instead. If it needs more questions than an agent may have at all, or no longer fits the rules or areas, it is refused.
 - **If it becomes worthwhile,** it goes through all later steps like any other, so it is proved then. It is not measured by itself. Its agent and the orchestrator hear it. `accept` then starts the measurement, waits at most two minutes, and is refused once with the numbers, because the agent has not seen any.
 - **It does not count as unfinished,** and nobody waits for it. Other agents hear nothing of it.
+- **After the end of its round, it still waits,** and is looked at again in the same way, also in later rounds. If it becomes worthwhile then:
+  - It is proved, but asks nobody about its scope, because its author's area has ended.
+  - The agent whose area has all of its rules gets it, with its note and results, under a number of its own. If nobody works on this area at that moment, the next agent that starts there gets it. The log says who got it at once (`heir` in `moved`).
+  - As for all ideas that are left over (Q467, Q546), nobody gets it if a rule was wrong, if another version of the idea was accepted, or if its rules do not all fit the area.
 
 `crates/harness/src/worthwhile.rs` has the comparison, and says nothing about whether a rule is right. **How to test:** `cargo test -p harness --test optimization waiting`.
 

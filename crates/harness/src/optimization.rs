@@ -34,7 +34,7 @@ use crate::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
     },
     log::{
-        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Held,
+        self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Heir, Held,
         Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes,
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule,
         Version,
@@ -271,6 +271,8 @@ struct Submission {
     is_over: bool,
     /// It still waited for the orchestrator then.
     was_asking: bool,
+    /// It has waited because of its costs until after its round, and is proved now.
+    became_worthwhile_alone: bool,
     /// If its agent has it from an earlier round: who had it first.
     first_agent: Option<String>,
 }
@@ -310,6 +312,8 @@ enum Item {
     Ended(u64),
     /// It waits because of its costs, and the call that submitted it did not say so.
     Waits(u64),
+    /// It is from an agent of an earlier round, has just become worthwhile, and is its own now.
+    Handed(u64),
     Decided {
         submission: u64,
         rules: Vec<String>,
@@ -1465,7 +1469,7 @@ impl<'m> Optimization<'m> {
     }
 
     /// Ends the work of all agents except the orchestrator. What is not proved by then is
-    /// refused.
+    /// refused, except submissions that wait because of their costs.
     pub fn end_round(&self) -> Result<(), String> {
         let mut state = self.going_on()?;
         let by = RoundEndedBy::Runner;
@@ -2621,6 +2625,7 @@ impl<'m> Optimization<'m> {
     ) -> Result<(), String> {
         let happened = Happened::Moved {
             submission,
+            heir: state.own.heir_of(self.model, submission, &to),
             to,
             questions: mem::take(questions),
         };
@@ -3127,7 +3132,8 @@ impl<'m> Work<'m> {
         let submission = self.submissions.get(&call)?;
         let is_refused = matches!(submission.state, Progress::Refused { .. });
         let is_ready = is_refused || submission.is_accepted;
-        (!is_ready && !submission.is_over).then_some(submission)
+        let is_left = submission.is_over && !submission.goes_on_alone();
+        (!is_ready && !is_left).then_some(submission)
     }
 
     /// Whether the last checks and the result of a submission belong to these accepted rules,
@@ -3371,6 +3377,10 @@ impl<'m> Work<'m> {
     /// What the areas say now. A rule that is worthwhile only together with a new one outside of
     /// the area does not count as needing it, because nobody compares that yet.
     fn decisions(&self, model: &TargetModel, call: u64) -> Vec<Decision> {
+        // Its area has ended. The lists decide who gets it, see `heir_of`.
+        if self.submissions[&call].is_over {
+            return vec![];
+        }
         self.submissions[&call].judged(|submission| {
             let checked = self.areas.check(model, submission);
             let is_worthwhile = |_: &Rule, _: &[&Rule]| Ok::<_, std::convert::Infallible>(true);
@@ -3389,7 +3399,7 @@ impl<'m> Work<'m> {
             .into_iter()
             .flat_map(|agent| agent.news.iter().filter(|new| place(new) > agent.given));
         let news = news.take_while(|(_, item)| match item {
-            Item::Ended(call) => !self.is_proved_before(*call),
+            Item::Ended(call) | Item::Handed(call) => !self.is_proved_before(*call),
             _ => true,
         });
         // An answer says it already.
@@ -3426,6 +3436,14 @@ impl<'m> Work<'m> {
                     "news waits",
                     &[("number", &number(submission)), ("why", &why)],
                 )
+            }
+            Item::Handed(submission) => {
+                let own = &self.submissions[submission];
+                let is_new = own.end(self.measures) == Some(SubmissionState::Proved);
+                if !is_new {
+                    return None;
+                }
+                fill("news handed", &[("number", &number(submission))])
             }
             Item::Decided {
                 submission,
@@ -3907,13 +3925,13 @@ impl<'m> Work<'m> {
                             || matches!(submission.state, Progress::Asking { .. });
                     }
                     submission.is_over = true;
-                    // One that waits because of its costs is kept too.
-                    if !matches!(
-                        submission.state,
-                        Progress::Proved { .. }
-                            | Progress::Waiting { .. }
-                            | Progress::Refused { .. }
-                    ) {
+                    // One that waits because of its costs, or did a moment ago, goes on.
+                    if !submission.goes_on_alone()
+                        && !matches!(
+                            submission.state,
+                            Progress::Proved { .. } | Progress::Refused { .. }
+                        )
+                    {
                         let why = text("round ended");
                         submission.state = refusal([(Reason::Ended, why.into())]);
                     }
@@ -3977,6 +3995,7 @@ impl<'m> Work<'m> {
                     is_accepted: false,
                     is_over: false,
                     was_asking: false,
+                    became_worthwhile_alone: false,
                     first_agent: None,
                 };
                 self.submissions.insert(*call, submission);
@@ -3984,12 +4003,16 @@ impl<'m> Work<'m> {
             Happened::Moved {
                 submission: call,
                 to,
+                heir,
                 questions,
             } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
                     submission.add_facts(model, &questions.proofs);
                 }
                 self.moved(model, line, *call, to);
+                if let Some(heir) = heir {
+                    self.inherit(line, *call, heir);
+                }
                 // Now, because an answer can come before a thread looks for work again.
                 self.leave_queue();
             }
@@ -4173,26 +4196,59 @@ impl<'m> Work<'m> {
     }
 
     /// What agents of earlier rounds left that belongs to this area now: submissions with a
-    /// result, and those that still waited for the orchestrator. Not if another version of the
-    /// idea is accepted, or if a program had a wrong result (Q467).
+    /// result, those that still waited for the orchestrator (Q467), and those that became
+    /// worthwhile when no agent had their area.
     fn ideas_for(&self, model: &TargetModel, agent: &str, area: &str) -> Vec<u64> {
-        let accepted = self.submissions.values().filter(|idea| idea.is_accepted);
-        let accepted: BTreeSet<_> = accepted.map(|idea| &idea.idea).collect();
-        let is_for = |(_, left): &(&u64, &Submission)| {
-            let has_result = matches!(left.state, Progress::Proved { .. })
-                && matches!(left.measured, Some(Measurement::Compared(_)));
-            let is_left = left.is_over && (has_result || left.was_asking);
-            if !is_left || left.had_wrong_result || accepted.contains(&left.idea) {
-                return false;
-            }
-            let mut mine = (*left).clone();
-            mine.hand_over(agent, area, 0);
-            let decisions = mine.judged(|submission| self.areas.check(model, submission));
-            let is_in = |decision: &Decision| decision.heard() == Some(Heard::InScope);
-            decisions.iter().all(is_in)
-        };
-        let ideas = self.submissions.iter().filter(is_for);
+        let ideas = self.submissions.iter().filter(|(_, left)| {
+            let is_proved = matches!(left.state, Progress::Proved { .. });
+            let has_result = is_proved && matches!(left.measured, Some(Measurement::Compared(_)));
+            let is_idea = has_result || left.was_asking || left.became_worthwhile_alone;
+            is_idea && self.can_inherit(model, left, agent, area)
+        });
         ideas.map(|(call, _)| *call).collect()
+    }
+
+    /// Whether an agent of a later round can get what is left of a submission. Not if another
+    /// version of the idea is accepted, or if a program had a wrong result (Q467).
+    fn can_inherit(&self, model: &TargetModel, left: &Submission, agent: &str, area: &str) -> bool {
+        let mut accepted = self.submissions.values().filter(|idea| idea.is_accepted);
+        if !left.is_over || left.had_wrong_result || accepted.any(|idea| idea.idea == left.idea) {
+            return false;
+        }
+        let mut mine = left.clone();
+        mine.hand_over(agent, area, 0);
+        let decisions = mine.judged(|submission| self.areas.check(model, submission));
+        let is_in = |decision: &Decision| decision.heard() == Some(Heard::InScope);
+        decisions.iter().all(is_in)
+    }
+
+    /// Who gets a submission of an earlier round that has waited because of its costs and is
+    /// proved now: the agent that works on its area. If there is none, a later one gets it from
+    /// [`Self::ideas_for`].
+    fn heir_of(&self, model: &TargetModel, call: u64, to: &Progress) -> Option<Heir> {
+        let left = &self.submissions[&call];
+        if !matches!(to, Progress::Proved { .. }) || !left.goes_on_alone() {
+            return None;
+        }
+        self.agents.iter().find_map(|(name, agent)| {
+            let area = agent.area.as_deref().filter(|_| agent.gone.is_none())?;
+            let is_heir = self.can_inherit(model, left, name, area);
+            is_heir.then(|| Heir {
+                agent: name.clone(),
+                number: agent.submissions + 1,
+            })
+        })
+    }
+
+    fn inherit(&mut self, line: u64, call: u64, heir: &Heir) {
+        let agent = self.agents.get_mut(&heir.agent);
+        let agent = agent.expect("it worked when this line was written");
+        agent.submissions = heir.number;
+        let area = agent.area.clone().unwrap_or_default();
+        if let Some(submission) = self.submissions.get_mut(&call) {
+            submission.hand_over(&heir.agent, &area, heir.number);
+        }
+        self.tell(&heir.agent, line, Item::Handed(call));
     }
 
     fn moved(&mut self, model: &TargetModel, line: u64, call: u64, to: &Progress) {
@@ -4218,6 +4274,7 @@ impl<'m> Work<'m> {
             }
             _ => false,
         };
+        submission.became_worthwhile_alone |= is_awake && submission.is_over;
         let (submission, agent) = (&*submission, submission.agent.clone());
         let is_new_end = match to {
             // After its proof, the measurement comes first.
@@ -4381,6 +4438,19 @@ impl Submission {
         }
     }
 
+    /// Whether the tool still works on it although its round is over: it waits because of its
+    /// costs, or has just stopped waiting and is not proved yet.
+    fn goes_on_alone(&self) -> bool {
+        let is_worked_on = matches!(
+            self.state,
+            Progress::Waiting { .. }
+                | Progress::Checking
+                | Progress::Checked { .. }
+                | Progress::Proving
+        );
+        self.is_over && self.is_waking && is_worked_on
+    }
+
     /// It goes on with an agent of a later round, which has not seen its result yet.
     fn hand_over(&mut self, agent: &str, area: &str, number: u64) {
         let before = mem::replace(&mut self.agent, agent.into());
@@ -4392,6 +4462,7 @@ impl Submission {
         self.checked_for = None;
         self.is_over = false;
         self.was_asking = false;
+        self.became_worthwhile_alone = false;
         if matches!(self.state, Progress::Refused { .. }) {
             self.state = Progress::Checking;
         }

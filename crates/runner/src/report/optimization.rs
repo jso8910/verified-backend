@@ -371,8 +371,17 @@ impl<'a> OptimizationReport<'a> {
                 };
                 self.submissions.insert(*call, submission);
             }
-            Happened::Moved { submission, to, .. } => {
+            Happened::Moved {
+                submission,
+                to,
+                heir,
+                ..
+            } => {
                 let submission = self.submissions.get_mut(submission).ok_or(unknown)?;
+                if let Some(heir) = heir {
+                    (submission.owner, submission.number) = (&heir.agent, heir.number);
+                    submission.is_over = false;
+                }
                 submission.state = to;
                 match to {
                     State::Asking { .. } => {

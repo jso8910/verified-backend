@@ -879,6 +879,7 @@ fn continues_wherever_it_was_killed() {
                 submission,
                 to: Progress::Proved { .. },
                 questions,
+                ..
             }) = event
             {
                 let Call::SubmitChange(arguments) = calls[submission] else {

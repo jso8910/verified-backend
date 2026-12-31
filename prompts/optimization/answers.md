@@ -319,6 +319,10 @@ submission {{number}} waits. Nothing of it is proved. {{why}}
 
 submission {{number}} waited because of its costs. With the accepted rules now, it does not have to wait any more, and its rules are proved. It is not measured. If you want the change, call `accept`, which measures it first
 
+### news handed
+
+submission {{number}} is an idea that is left from an agent that has stopped. It is yours now, because it belongs to your area. It waited because of its costs. With the accepted rules now, it does not have to wait any more, and its rules are proved. It is not measured. `work_list` with this number shows the rules and the note that explains the idea. You can accept, improve or leave it. `accept` measures it first
+
 ### news measured
 
 submission {{number}} is measured. `work_list` shows the result

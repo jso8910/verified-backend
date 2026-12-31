@@ -297,6 +297,9 @@ pub enum OptimizationEvent {
     Moved {
         submission: u64,
         to: Progress,
+        /// Who gets it now, if it became worthwhile after its round and is proved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heir: Option<Heir>,
         #[serde(flatten)]
         questions: Questions,
     },
@@ -357,6 +360,13 @@ pub enum OptimizationEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<u64>,
     },
+}
+
+/// The agent that gets a submission of an earlier round, and the number that it has there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heir {
+    pub agent: String,
+    pub number: u64,
 }
 
 /// A rule at one moment.

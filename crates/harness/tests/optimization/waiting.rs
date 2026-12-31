@@ -1,8 +1,9 @@
 //! Submissions that wait because their rules are not cheaper, or because nobody knows.
-use harness::log::Progress;
+use harness::{Idea, Leading, log::Progress};
 
 use super::{
     accepting::{accept, accept_and_work, start_with_areas, together},
+    leading::{LEADING, end, place, wanted},
     measuring::{OTHERS, RUNS, Test, finish},
     *,
 };
@@ -15,6 +16,9 @@ const SUMS: &str = "combine sums\n  (add (add $a #c) #d)\n  (add $a #(c + d))";
 const SWAPPED: &str = "combine swapped\n  (add $a $b)\n  (add $b $a)";
 /// Wrong for almost all values, so the random inputs find it.
 const FALSE: &str = "combine false\n  (sub $a $b)\n  (sub $b $a)";
+
+/// Wrong, so it is refused at once.
+const WRONG_SUB: &str = "select wrong\n  (sub (add $a $b) $b)\n  MOV rd=$dst ra=$b";
 
 /// How often the log says that a submission waits.
 fn waits(folder: &Path) -> usize {
@@ -327,4 +331,149 @@ fn accept_measures_a_rule_that_has_waited() {
     assert_eq!(answer["is_accepted"], true, "{answer}");
     assert_eq!(test.compared().len(), 3);
     assert_eq!(id(&run, "b", "four")["number"], 3);
+}
+
+/// Enough for the tests with three rounds.
+const ROUNDS: Leading = Leading {
+    rounds: 3,
+    agents_in_a_round: 4,
+    ..LEADING
+};
+
+/// Agents `a` and `b` for `add` and `sub`. The submission of `b` waits, then their round ends.
+/// It becomes worthwhile with `add_sub`.
+fn after_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
+    let mut test = Test::new(name);
+    test.options.has_areas = true;
+    together(&test, "add_sub", RUNS - 5, OTHERS);
+    let run = test.try_start().unwrap();
+    run.lead_with(ROUNDS);
+    run.budget_is(37, true);
+    run.begin("o", None).unwrap();
+    begin_area(&run, 0, "sums", "(add _ _)", "a");
+    begin_area(&run, 1, "differences", "(sub _ _)", "b");
+    note(&run, "b", "idea", "why it helps");
+    let answer = submit(&run, "b", rules, json!([])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    news(&run, "o");
+    (test, run)
+}
+
+fn begin_area(run: &Optimization, group: usize, area: &str, entry: &str, agent: &str) {
+    call(run, "o", "start_agent", wanted(area, &[entry])).unwrap();
+    place(run, group, area, agent);
+    note(run, agent, "idea", "text");
+}
+
+/// The state of the first submission of `b`, whoever has it now.
+fn state_of_the_idea(run: &Optimization) -> Value {
+    let all = call(run, "o", "overview", json!({})).unwrap();
+    let all = all["submissions"].as_array().unwrap();
+    let is_it = |one: &&Value| one["agent"] == "b" || one["first_agent"] == "b";
+    all.iter().find(is_it).unwrap()["state"].clone()
+}
+
+/// The agent that works on its area gets it when it becomes worthwhile, and not before.
+#[test]
+fn a_submission_that_waits_goes_on_after_its_round() {
+    let (test, run) = after_a_round("after-its-round", REGROUPED);
+    for (group, area, entry, agent) in [
+        (2, "more", "(add _ _)", "c"),
+        (3, "others", "(sub _ _)", "d"),
+        (4, "shifts", "(shl _ _)", "e"),
+    ] {
+        begin_area(&run, group, area, entry, agent);
+    }
+    // So the idea is the second submission of `d`.
+    submit(&run, "d", WRONG_SUB, json!([])).unwrap();
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "not_worthwhile_yet");
+    assert_eq!(run.ideas("d").unwrap(), []);
+    assert!(!news(&run, "d").concat().contains("idea"));
+
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept_and_work(&run, "c", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    // `work_list` shows the submission too, and does not replace the message. Then the program
+    // is killed before the agent goes on.
+    let shown = show(&run, "d", 2);
+    assert_eq!(shown["state"], "proved", "{shown}");
+    assert_eq!(shown["note"]["text"], "why it helps", "{shown}");
+    assert!(shown["rules"].as_str().unwrap().contains("regrouped"));
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    run.process_stopped("d").unwrap();
+    work(&run);
+    let handed = |news: Vec<String>| {
+        let is_it = |text: &&String| text.contains("submission 2 is an idea that is left");
+        news.iter().filter(is_it).count()
+    };
+    assert_eq!(handed(news(&run, "d")), 1);
+    assert_eq!(handed(news(&run, "d")), 0);
+    for other in ["c", "e"] {
+        assert!(!news(&run, other).concat().contains("idea"), "{other}");
+    }
+    let heard = news(&run, "o").concat();
+    assert!(heard.contains("waited because of its costs"), "{heard}");
+    let next = submit(&run, "d", WRONG_SUB, json!([])).unwrap();
+    assert_eq!(next["submission"], 3, "{next}");
+}
+
+/// If nobody works on its area then, the next agent of the area gets it at its start.
+#[test]
+fn an_idea_that_became_worthwhile_waits_for_an_agent() {
+    let (test, run) = after_a_round("without-an-agent", REGROUPED);
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    // Its round ends between the check and the proof.
+    assert!(run.work().unwrap());
+    assert_eq!(state_of_the_idea(&run), "waits_for_proof");
+    end(&run, 2);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    let heard = news(&run, "o").concat();
+    assert!(heard.contains("Submission 1 of `b`"), "{heard}");
+    drop(run);
+    let run = test.resume();
+    run.lead_with(ROUNDS);
+    run.budget_is(37, true);
+    begin_area(&run, 3, "again", "(add _ _)", "d");
+    begin_area(&run, 4, "others", "(sub _ _)", "e");
+    assert_eq!(run.ideas("d").unwrap(), []);
+    let expected = [Idea {
+        submission: 1,
+        note: "why it helps".into(),
+    }];
+    assert_eq!(run.ideas("e").unwrap(), expected);
+    work(&run);
+    assert_eq!(show(&run, "e", 1)["state"], "proved");
+}
+
+/// It would only keep an agent busy with rules that it may not submit.
+#[test]
+fn an_idea_with_a_rule_of_another_area_goes_to_nobody() {
+    let both = format!("{REGROUPED}\n\n{DOUBLE}");
+    let (_test, run) = after_a_round("two-areas", &both);
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    begin_area(&run, 3, "others", "(sub _ _)", "d");
+    submit(&run, "c", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "c", 1)["state"], "measured");
+    assert_eq!(accept(&run, "c", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    for agent in ["c", "d"] {
+        assert_eq!(run.ideas(agent).unwrap(), []);
+        assert!(!news(&run, agent).concat().contains("idea"), "{agent}");
+    }
 }
