@@ -795,8 +795,9 @@ impl Contradiction {
         }
     }
 
-    /// Says where the first answer is, and which version of the prover gave each one.
-    pub fn against(mut self, earlier: Earlier) -> Self {
+    /// Says where the first answer is, and which version of the prover gave each one. `run`
+    /// has the log with this line, if it is another log.
+    pub fn against(mut self, earlier: Earlier, run: Option<&str>) -> Self {
         let now = self.prover.clone().unwrap_or_else(Versions::current);
         let versions = match &earlier.prover {
             Some(before) if *before == now => {
@@ -812,10 +813,11 @@ impl Contradiction {
             ),
         };
         self.reason += &format!(
-            ". The earlier answer is in line {} of the log. {versions}",
-            earlier.line + 1
+            ". The earlier answer is in line {} of the log{}. {versions}",
+            earlier.line + 1,
+            run.map_or(String::new(), |run| format!(" of the run {run}"))
         );
-        self.earlier = Some(earlier);
+        self.earlier = run.is_none().then_some(earlier);
         self
     }
 }

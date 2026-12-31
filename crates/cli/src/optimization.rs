@@ -185,7 +185,10 @@ impl Options {
         // Whatever refuses afterwards, the run must know of a contradiction.
         let names = (&*self.run, &*self.name);
         let logs = default_folder()?;
-        Optimization::tell_run(model, &logs, names, Path::new(RULES), self.is_continued)?;
+        let rules = Path::new(RULES);
+        for problem in Optimization::tell_run(model, &logs, names, rules, self.is_continued)? {
+            eprintln!("{problem}");
+        }
         let visible = visible()?;
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {

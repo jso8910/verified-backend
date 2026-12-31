@@ -310,7 +310,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let isa = &model.machine.name;
         let folder = folder_of(folder, name)?;
         let may_continue = |lines: &[Line]| match lines.first().map(|line| &line.event) {
-            Some(Event::Started { isa: started, .. }) if started == isa => Ok(()),
+            Some(Event::Started { isa: started, .. }) if started == isa => Ok(Answers::default()),
             Some(Event::Started { isa: other, .. }) => {
                 Err(format!("the run {name} is for {other}, not {isa}"))
             }
@@ -330,14 +330,15 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     }
 
     /// The same for the run in this folder, if `may_continue` has no reason against the lines
-    /// of its log. Nothing is written before that. `tell_others` is [`Harness::tell_others`].
+    /// of its log. Nothing is written before that. It gives the answers in other logs that new
+    /// ones are also compared with. `tell_others` is [`Harness::tell_others`].
     pub(crate) fn open_again_if(
         model: &'m TargetModel<'m>,
         folder: PathBuf,
         name: &str,
         finished: &Path,
         settings: Settings,
-        may_continue: impl FnOnce(&[Line]) -> Result<(), String>,
+        may_continue: impl FnOnce(&[Line]) -> Result<Answers, String>,
         tell_others: impl FnOnce(&[Contradiction]) -> Vec<String>,
     ) -> Result<(Self, Unanswered), String> {
         if !folder.exists() {
@@ -345,7 +346,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
         let (mut log, lines) = Log::open(&folder)?;
         let isa = &model.machine.name;
-        may_continue(&lines)?;
+        let others = may_continue(&lines)?;
         let mut events = lines.iter().map(|line| &line.event);
         let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
         let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
@@ -360,6 +361,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             ));
         }
         let mut answers = Answers::read(model, &lines);
+        answers.extend(others);
         let rules = Rules::restore(model, &lines, &answers, &settings);
         let (rules, questions) = rules.map_err(|why| {
             let found = why.contradictions().to_vec();

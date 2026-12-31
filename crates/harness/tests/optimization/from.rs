@@ -1,7 +1,9 @@
 //! An optimization that starts with the rules that a stopped one has accepted.
 use std::{
     env,
+    fs::Permissions,
     io::{Read, Write},
+    os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
 };
 
@@ -178,6 +180,56 @@ fn say_the_opposite(log: &Path) {
     fs::write(log, new).unwrap();
 }
 
+/// Changes each "proved" about the rule with this text in this log.
+fn say_wrong(log: &Path, rule: &str) {
+    fn change(value: &mut Value, rule: &str, count: &mut usize) {
+        if value["text"] == rule && value["answer"] == "proved" {
+            value["answer"] = "wrong".into();
+            *count += 1;
+        }
+        match value {
+            Value::Array(all) => all.iter_mut().for_each(|one| change(one, rule, count)),
+            Value::Object(all) => all.values_mut().for_each(|one| change(one, rule, count)),
+            _ => {}
+        }
+    }
+    let lines = fs::read_to_string(log).unwrap();
+    let lines = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    let mut lines: Vec<Value> = lines.collect();
+    let mut count = 0;
+    lines
+        .iter_mut()
+        .for_each(|line| change(line, rule, &mut count));
+    assert!(count > 0, "{}", log.display());
+    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+    fs::write(log, lines.join("\n") + "\n").unwrap();
+}
+
+/// The text of a rule that an optimization starts with.
+fn text_of(first: &Optimizes, name: &str) -> String {
+    let start = format!("select {name}\n");
+    let mut rules = first.rules.iter();
+    let rule = rules.find(|rule| rule.text.starts_with(&start));
+    rule.unwrap_or_else(|| panic!("no {name}")).text.clone()
+}
+
+/// As if somebody had found two answers about each of these rules.
+fn add_contradictions(log: &Path, rules: &[&str]) {
+    let old = fs::read_to_string(log).unwrap();
+    let all = rules.iter().map(|rule| -> Contradiction {
+        serde_json::from_value(json!({ "rule": rule, "reason": "two answers" })).unwrap()
+    });
+    let line = Line {
+        number: old.lines().count() as u64,
+        milliseconds: 0,
+        event: Event::Contradicted(all.collect()),
+    };
+    let line = serde_json::to_string(&line).unwrap();
+    fs::write(log, format!("{old}{line}\n")).unwrap();
+}
+
 /// The rules in the contradictions of a log.
 fn contradicted(log: &Path) -> Vec<String> {
     let text = fs::read_to_string(log).unwrap();
@@ -232,17 +284,33 @@ fn an_earlier_optimization_hears_of_a_contradiction() {
     drop(run);
     drop(try_after(&test, NAME, "next").unwrap());
     let next = log_of(&test.folder, "next");
-    let lines = fs::read_to_string(&next).unwrap();
-    let mut lines: Vec<Value> = lines
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let proofs = lines[0]["event"]["optimizes"]["proofs"].as_array_mut();
-    let mut proofs = proofs.unwrap().iter_mut();
-    let double = proofs.find(|proof| proof["text"].as_str().unwrap().contains("select double\n"));
-    double.unwrap()["answer"] = "wrong".into();
-    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
-    fs::write(&next, lines.join("\n") + "\n").unwrap();
+    say_wrong(&next, &text_of(&first_line(&test.folder, "next"), "double"));
+
+    // The log that must hear of it is locked. This is no reason against a start from RUN, but
+    // whoever starts it hears of it.
+    let tell = || {
+        let finished = test.folder.join("rules");
+        Optimization::tell_run(model("toymin"), &test.folder, (RUN, "x"), &finished, false)
+    };
+    let before = fs::read_to_string(&next).unwrap();
+    add_contradictions(
+        &next,
+        &[&text_of(&first_line(&test.folder, "next"), "double")],
+    );
+    let lock = Log::open(&test.folder.join(RUN).join(NAME)).unwrap();
+    let problems = tell().unwrap();
+    let [problem] = &problems[..] else {
+        panic!("{problems:?}");
+    };
+    for part in [
+        &*format!("the optimization {NAME} does not know this yet"),
+        "What to do next",
+        "This also writes what is missing",
+    ] {
+        assert!(problem.contains(part), "{problem}");
+    }
+    drop(lock);
+    fs::write(&next, before).unwrap();
 
     error_after(&test, "next", "third");
     let rules = contradicted(&next);
@@ -256,6 +324,80 @@ fn an_earlier_optimization_hears_of_a_contradiction() {
         contradicted(&test.folder.join(RUN).join("log.jsonl")),
         [""; 0]
     );
+}
+
+/// NAME has replaced the rule `add` of RUN, so an optimization that starts from there does not
+/// have it. An agent submits it again, and gets another answer than RUN.
+#[test]
+fn the_run_hears_of_another_answer_about_a_rule_that_was_replaced() {
+    for case in ["at a start", "at --continue", "only in the log"] {
+        let test = Test::new(&format!("contradicted-{}", case.replace(' ', "-")));
+        let proofs = copy_files(&test);
+        let run = test.start();
+        let add = text_of(&first_line(&test.folder, NAME), "add");
+        let swapped = "select swapped\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+        together(&test, "swapped", FASTER.0, FASTER.1);
+        measured(&run, "a", swapped, json!([id(&run, "a", "add")]));
+        accept(&run, "a", 1).unwrap();
+        drop(run);
+        let of_run = test.folder.join(RUN).join("log.jsonl");
+        // The answer now is right, so the one before must be wrong. NAME has the same one, or
+        // the start would find it already.
+        let change_run = || {
+            say_wrong(&of_run, &add);
+            say_wrong(&log_of(&test.folder, NAME), &add);
+        };
+        if case == "at a start" {
+            change_run();
+        }
+        let mut next = try_after(&test, NAME, "next").unwrap();
+        assert!(!next.rules().unwrap().contains("select add\n"));
+        next.begin("a", Some("all")).unwrap();
+        note(&next, "a", "idea", "text");
+        if case == "at --continue" {
+            drop(next);
+            change_run();
+            let names = (RUN, "next");
+            next = try_resume(model("toymin"), &test.folder, names, test.options.clone()).unwrap();
+        }
+        // The name does not count.
+        let again = add.replacen("select add\n", "select again\n", 1);
+        let old = json!([id(&next, "a", "swapped")]);
+        let own = log_of(&test.folder, "next");
+        if case == "only in the log" {
+            measured(&next, "a", &again, old);
+            drop(next);
+            // The program was killed before it wrote the contradiction.
+            say_wrong(&own, &again);
+        } else {
+            submit(&next, "a", &again, old).unwrap();
+            let error = loop {
+                match next.work() {
+                    Ok(is_done) => assert!(is_done, "{case}"),
+                    Err(error) => break error,
+                }
+            };
+            for part in ["`again` contradict", " of the log of the run run. The same"] {
+                assert!(error.contains(part), "{case}: {error}");
+            }
+            assert_eq!(contradicted(&own), [&*again], "{case}");
+            assert_eq!(contradicted(&of_run), [&*add], "{case}");
+        }
+        let new = || {
+            let names = (RUN, "new");
+            try_start(model("toymin"), &test.folder, names, test.options.clone())
+        };
+        // Everything is written once.
+        for _ in 0..2 {
+            let error = new().map(|_| ()).unwrap_err();
+            assert!(error.contains("SERIOUS MISTAKE"), "{case}: {error}");
+            assert!(!error.contains("Also"), "{case}: {error}");
+            assert_eq!(contradicted(&own), [&*again], "{case}");
+            assert_eq!(contradicted(&of_run), [&*add], "{case}");
+            let text = fs::read_to_string(&proofs).unwrap();
+            assert_eq!(text.matches("wrong contradicted").count(), 1, "{text}");
+        }
+    }
 }
 
 /// The run is made again under the same name with another rule, or a rule is from nowhere.
@@ -384,29 +526,8 @@ fn the_next_start_completes_what_a_stop_has_left_out() {
         log_of(&test.folder, NAME),
     ];
     let first = first_line(&test.folder, "next");
-    let text = |name: &str| {
-        let start = format!("select {name}\n");
-        let rule = first
-            .rules
-            .iter()
-            .find(|rule| rule.text.starts_with(&start));
-        rule.unwrap().text.clone()
-    };
-    let (add, double) = (text("add"), text("double"));
-    let old = fs::read_to_string(&own).unwrap();
-    let all = [&add, &double].map(|rule| -> Contradiction {
-        serde_json::from_value(json!({ "rule": rule, "reason": "two answers" })).unwrap()
-    });
-    let line = Line {
-        number: old.lines().count() as u64,
-        milliseconds: 0,
-        event: Event::Contradicted(all.to_vec()),
-    };
-    fs::write(
-        &own,
-        format!("{old}{}\n", serde_json::to_string(&line).unwrap()),
-    )
-    .unwrap();
+    let (add, double) = (text_of(&first, "add"), text_of(&first, "double"));
+    add_contradictions(&own, &[&add, &double]);
     // The tool can have been corrected since.
     let versions = &mut test.options.versions;
     versions.insert("the compiler".into(), "new".into());
@@ -473,7 +594,8 @@ fn no_optimization_continues_after_the_run_was_contradicted() {
         try_resume(model("toymin"), &test.folder, names, test.options.clone()).map(|_| ())
     };
     resume().unwrap();
-    say_the_opposite(&of_run);
+    // The own log has nothing against its rules.
+    add_contradictions(&of_run, &[&text_of(&first_line(&test.folder, NAME), "add")]);
     let names = (RUN, "new");
     let new = try_start(model("toymin"), &test.folder, names, test.options.clone());
     let why = new.map(|_| ()).unwrap_err();
@@ -507,4 +629,41 @@ fn no_start_beside_a_damaged_log() {
         start(name).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(fs::read_to_string(&log).unwrap(), left);
     }
+}
+
+/// Nobody knows what is in it either.
+#[test]
+fn no_start_beside_a_folder_that_nobody_may_open() {
+    let test = Test::new("contradicted-no-permission");
+    drop(test.start());
+    let folder = test.folder.join(RUN).join(NAME);
+    let allow = |mode| fs::set_permissions(&folder, Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let new = try_start(
+        model("toymin"),
+        &test.folder,
+        (RUN, "new"),
+        test.options.clone(),
+    );
+    // So that the folder can be removed.
+    allow(0o700);
+    let error = new.map(|_| ()).unwrap_err();
+    let place = format!("{}: ", log_of(&test.folder, NAME).display());
+    for part in ["nobody knows whether", &*place] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+/// Nobody can read the rules with another ISA, so this says nothing about a contradiction.
+#[test]
+fn another_isa_is_no_contradiction() {
+    let test = Test::new("contradicted-isa");
+    drop(test.start());
+    let (other, options) = (model("toyflags"), || test.options.clone());
+    let new = try_start(other, &test.folder, (RUN, "new"), options());
+    let error = new.map(|_| ()).unwrap_err();
+    assert_eq!(error, format!("the run {RUN} is for toymin, not toyflags"));
+    let old = try_resume(other, &test.folder, (RUN, NAME), options());
+    let error = old.map(|_| ()).unwrap_err();
+    assert_eq!(error, format!("{NAME} is for toymin, not toyflags"));
 }
