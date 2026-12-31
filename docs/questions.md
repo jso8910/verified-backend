@@ -33,4 +33,28 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 - **(a, recommended)** For 1, `work_list` with the number of a submission: it already shows the agent's area and results. For 2, a new tool `list_areas`, with an optional pattern. For 3, one new tool `overview`. This adds only two tools, and each description stays short.
 - **(b)** For 1, a new tool `show_submission`. For 2, a part of `work_list`. For 3, one tool for each kind. Each tool then does only one thing, but every agent pays for more descriptions in each call.
 
-The next one is Q405.
+## Prompts of the optimization harness: Q405
+
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)), and later the round of questions with Haiku before the practice run. Nothing else waits. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
+
+1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
+2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
+3. **When an agent ends:** when it has no idea left that is likely to help. *Other way:* it goes on until its limit, which uses the whole budget, but probably for weaker ideas.
+4. **"Do not try small variations without a reason."** This saves tokens and measurements. It could also stop a trial that would have helped.
+5. **Agents hear where the search is weak:** patterns with several operations, and rules with several instructions.
+6. **The orchestrator hears the normal limit of an area in tokens,** because it may give an agent less. It also hears that agents don't know their limits, and that it must not mention them.
+7. **Not in the drafts yet: the orchestrator also gets `report_problem` and `find_instructions`.** Then it can say what does not work, and see what the CPU can do before it divides the areas. *Other way:* neither, which makes each of its calls a little shorter.
+8. **Not in the drafts yet: `accept` gets a field for the reason** that an agent must give if a single program gets clearly slower. The reason is decided, but no tool has a place for it. *Other way:* the reason goes into the agent's note.
+
+- **(a, recommended)** All eight as described.
+- **(b)** Name the numbers that should be different, or change the texts directly.
+
+## Continuing with a lower limit: Q406
+
+**Q406: If an optimization run continues with a lower limit for each area, what holds for areas that were already started?** **Waits:** piece 3 of the orchestrator (C8), probably from the morning of 31 December. The reviewer of [the first piece](harnesses.md#optimization-harness) found that nothing decides this. The coordinator checked it in the code of both harnesses.
+
+- **(a, recommended)** They keep the limit that they got, which is in the log. Only new areas get the new one. So no agent loses its limit in the middle of an experiment. The budget of the whole run still holds for everything. It is built like this now.
+- **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
+- **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
+
+The next one is Q407.
