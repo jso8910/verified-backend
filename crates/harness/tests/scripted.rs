@@ -29,8 +29,11 @@ mod common;
 mod compile;
 #[path = "common/compiler.rs"]
 mod compiler;
+#[path = "../../rules/tests/steps/examples.rs"]
+mod examples;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+mod in_steps;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within, versions};
