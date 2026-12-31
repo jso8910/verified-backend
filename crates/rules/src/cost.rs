@@ -1,6 +1,6 @@
 //! What a rule costs: the numbers that decide which of several correct rules the compiler
 //! takes, and their order.
-use std::{cmp::Reverse, ops::Add};
+use std::cmp::Reverse;
 
 use isa_spec::{
     evaluator::{Fault, PreparedInstruction, ReadState},
@@ -22,29 +22,30 @@ use crate::{
 };
 
 /// What instructions cost. This is the only place that says how these numbers are added and
-/// compared: field by field, and the least one is best.
+/// compared: field by field, and the least one is best. All have 32 bits. The compiler does not
+/// add costs yet. When it does, it needs the same width, so that both refuse the same sums.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cost {
     /// See [`Rule::cost`].
     pub cycles: u32,
     /// See [`Registers::additional`].
-    pub registers: usize,
+    pub registers: u32,
     /// See [`Rule::bytes_with_words`].
-    pub bytes: usize,
+    pub bytes: u32,
     /// How many flags change. A flag is a register with one bit.
-    pub flags: usize,
+    pub flags: u32,
 }
 
-impl Add for Cost {
-    type Output = Self;
-
-    fn add(self, other: Self) -> Self {
-        Self {
-            cycles: self.cycles + other.cycles,
-            registers: self.registers + other.registers,
-            bytes: self.bytes + other.bytes,
-            flags: self.flags + other.flags,
-        }
+impl Cost {
+    /// None if one of the numbers is too large. Without this check, the sum could be small
+    /// and win.
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        Some(Self {
+            cycles: self.cycles.checked_add(other.cycles)?,
+            registers: self.registers.checked_add(other.registers)?,
+            bytes: self.bytes.checked_add(other.bytes)?,
+            flags: self.flags.checked_add(other.flags)?,
+        })
     }
 }
 
@@ -76,13 +77,13 @@ pub struct WayCost {
 
 impl RuleCost {
     /// The way that starts with this rule, if everything else that it needs costs this much:
-    /// its operands, or the result of a rewrite.
-    pub fn with(&self, others: Cost) -> WayCost {
-        WayCost {
-            cost: self.cost + others,
+    /// its operands, or the result of a rewrite. None if the sum is too large.
+    pub fn with(&self, others: Cost) -> Option<WayCost> {
+        Some(WayCost {
+            cost: self.cost.checked_add(others)?,
             covered: self.covered,
             fixed: self.fixed,
-        }
+        })
     }
 }
 

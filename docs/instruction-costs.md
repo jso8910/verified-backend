@@ -29,16 +29,21 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 `crates/rules/src/compiler/cheapest.rs` tries every rule for an operation. The values that a rule needs are written in the cheapest way too, and the cheapest of all these ways wins, [in the decided order](decisions.md#choosing-by-the-cost-of-whole-expressions). `RuleCost::with` in `cost.rs` is the only place that has this order. Which rules match and what they need comes from the same functions as [the work list](work-list.md#how-it-is-decided).
 
 - **Unknown constants:** the answer is a list of cases with a cost for each. Each case has some of the constants, and together they have all. So the costs of two expressions can be compared for every constant: ask about the second one for each case of the first.
-- **Values with other uses** cost nothing for whoever only uses them. The caller says which parts of the expression these are.
+- **Values with other uses** cost nothing for whoever only uses them. This includes constants and symbols. The caller says which parts of the expression these are.
+- **A value in a register** costs nothing either. Only if the result must be in a certain register, it needs a copy.
+- **`x + 0`** is only left out if the compiler made the addition itself, as for the offset of a load. An addition in the program needs a rule, because the compiler does not leave it out either.
+- **A `select` or a comparison without a rule** takes its last resort, a branch and a copy. First, `by_rules` finds out for which constants rules can write the operation when nothing is around it. For those, only rules count, even if they cannot be used here because they lead back to something around the operation. So the cost does not depend on where the search starts. If two such operations only lead to each other, [each takes its own last resort](decisions.md#choosing-by-the-cost-of-whole-expressions).
 - **No cost at all** is the answer if the rules cannot write the expression. That is also so if every way leads back to itself, or needs more than 20 rewrites inside each other.
+- **No answer** is something else: `Compiler::costs` returns an error, and `Compiler::failure` has it too. This happens after 1,000,000 steps, or if a cost does not fit into 32 bits. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried.
 
 It would be far too slow to calculate everything again each time:
 
 - A rule is skipped if it alone already costs more than the best way so far. Rules that cost less are tried first.
 - The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
 - A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
+- The list of the rules used shares its parts, so an expression that becomes millions of instructions needs little memory.
 
-There is no limit for the number of steps yet, and what happens there is an open question (Q367). Two rewrites that each make the same operation larger, in different ways, took 51 s for one subtraction (30 December 2026). No test has such rules yet.
+Rewrites that make an operation larger in several ways reach the limit of steps. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
 
 ### RV32IM
 

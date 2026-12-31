@@ -1,6 +1,7 @@
 //! Writes an expression in every possible way, one by one. This is slow and has no cleverness
 //! at all. It shares no code with the search in `crates/rules/src/compiler/cheapest.rs`, so
-//! both only agree if both are right.
+//! both only agree if both are right. What the compiler does is an assumption of both, so this
+//! needs tests of its own.
 //!
 //! It knows only what these tests need: all constants have a value, every rule can name every
 //! register, and no way needs a branch.
@@ -23,6 +24,23 @@ pub struct EveryWay<'a> {
     rules: Vec<(&'a Rule, Cost)>,
 }
 
+/// What is known about the program.
+struct Program<'a> {
+    /// The address of each part of the expression. The compiler has made everything else.
+    parts: BTreeSet<*const Tree>,
+    /// Parts that something else uses too.
+    shared: &'a [Rc<Tree>],
+}
+
+fn add_parts(tree: &Rc<Tree>, parts: &mut BTreeSet<*const Tree>) {
+    parts.insert(Rc::as_ptr(tree));
+    if let Tree::Operation(_, operands) = &**tree {
+        operands
+            .iter()
+            .for_each(|operand| add_parts(operand, parts));
+    }
+}
+
 /// What the names of a pattern stand for.
 #[derive(Clone, Default)]
 struct Names {
@@ -39,7 +57,10 @@ fn number(tree: &Tree) -> Option<i64> {
 
 /// Every sum of one cost of each set.
 fn sums(a: &BTreeSet<Cost>, b: &BTreeSet<Cost>) -> BTreeSet<Cost> {
-    a.iter().flat_map(|a| b.iter().map(|b| *a + *b)).collect()
+    let sum = |a: &Cost, b: &Cost| a.checked_add(*b).expect("it is small");
+    a.iter()
+        .flat_map(|a| b.iter().map(move |b| sum(a, b)))
+        .collect()
 }
 
 impl<'a> EveryWay<'a> {
@@ -56,7 +77,13 @@ impl<'a> EveryWay<'a> {
     /// The costs of all ways with at most this many rewrites inside each other. Ways that
     /// go in circles are among them.
     pub fn costs(&self, tree: &Rc<Tree>, shared: &[Rc<Tree>], rewrites: usize) -> BTreeSet<Cost> {
-        let is_free = shared.iter().any(|part| Rc::ptr_eq(part, tree));
+        let mut parts = BTreeSet::new();
+        add_parts(tree, &mut parts);
+        self.ways(tree, &Program { parts, shared }, rewrites)
+    }
+
+    fn ways(&self, tree: &Rc<Tree>, program: &Program, rewrites: usize) -> BTreeSet<Cost> {
+        let is_free = program.shared.iter().any(|part| Rc::ptr_eq(part, tree));
         let (operation, operands) = match &**tree {
             Tree::Value(_) => return [Cost::default()].into(),
             _ if is_free => return [Cost::default()].into(),
@@ -71,7 +98,7 @@ impl<'a> EveryWay<'a> {
             if *wanted != operation {
                 continue;
             }
-            for names in self.operands(operation, patterns, &operands, Names::default()) {
+            for names in self.operands(operation, patterns, &operands, program, Names::default()) {
                 if !rule.applies(self.model, &names.constants).unwrap() {
                     continue;
                 }
@@ -80,14 +107,14 @@ impl<'a> EveryWay<'a> {
                     // Each name is one register, however often it is used.
                     Action::Select(_) => {
                         let values = names.registers.values();
-                        let costs = values.map(|value| self.costs(value, shared, rewrites));
+                        let costs = values.map(|value| self.ways(value, program, rewrites));
                         costs.fold(start, |all, costs| sums(&all, &costs))
                     }
                     Action::Rewrite(_) if rewrites == 0 => continue,
                     Action::Rewrite(result) => {
-                        let (names, first) = self.calculate_first(names, result, shared, rewrites);
+                        let (names, first) = self.calculate_first(names, result, program, rewrites);
                         let result = replace(result, &names);
-                        sums(&first, &self.costs(&result, shared, rewrites - 1))
+                        sums(&first, &self.ways(&result, program, rewrites - 1))
                     }
                     Action::Combine(_) => unreachable!("no test has such a rule"),
                 });
@@ -101,7 +128,7 @@ impl<'a> EveryWay<'a> {
         &self,
         mut names: Names,
         result: &Node,
-        shared: &[Rc<Tree>],
+        program: &Program,
         rewrites: usize,
     ) -> (Names, BTreeSet<Cost>) {
         let mut uses = BTreeMap::<String, usize>::new();
@@ -113,7 +140,7 @@ impl<'a> EveryWay<'a> {
         let mut costs = BTreeSet::from([Cost::default()]);
         for (name, value) in &mut names.registers {
             if uses.get(name) > Some(&1) && matches!(**value, Tree::Operation(..)) {
-                costs = sums(&costs, &self.costs(value, shared, rewrites - 1));
+                costs = sums(&costs, &self.ways(value, program, rewrites - 1));
                 // No other register has this number.
                 let number = 1_000_000 + Rc::as_ptr(value).addr() as u32 % 1_000_000_000;
                 *value = Rc::new(Tree::Value(rules::compiler::Register::Virtual(number)));
@@ -127,6 +154,7 @@ impl<'a> EveryWay<'a> {
         operation: Operation,
         patterns: &[Node],
         operands: &[Rc<Tree>],
+        program: &Program,
         names: Names,
     ) -> Vec<Names> {
         let in_order = |operands: &[&Rc<Tree>]| {
@@ -134,7 +162,7 @@ impl<'a> EveryWay<'a> {
             for (pattern, operand) in patterns.iter().zip(operands) {
                 let next = all.into_iter();
                 all = next
-                    .flat_map(|names| self.node(pattern, operand, names))
+                    .flat_map(|names| self.node(pattern, operand, program, names))
                     .collect();
             }
             all
@@ -146,28 +174,36 @@ impl<'a> EveryWay<'a> {
         found
     }
 
-    fn node(&self, pattern: &Node, tree: &Rc<Tree>, mut names: Names) -> Vec<Names> {
+    fn node(
+        &self,
+        pattern: &Node,
+        tree: &Rc<Tree>,
+        program: &Program,
+        mut names: Names,
+    ) -> Vec<Names> {
         let add = Operation::Binary(Binary::Add);
         match (pattern, &**tree) {
             (Node::Operation(wanted, patterns), Tree::Operation(operation, operands))
                 if wanted == operation =>
             {
-                return self.operands(*operation, patterns, operands, names);
+                return self.operands(*operation, patterns, operands, program, names);
             }
             // Nothing is added.
             (Node::Operation(wanted, patterns), _)
                 if *wanted == add && matches!(patterns[1], Node::Constant(_)) =>
             {
                 let zero = Rc::new(Tree::Constant(Number::Literal(0)));
-                let mut all = self.node(&patterns[0], tree, names);
+                let mut all = self.node(&patterns[0], tree, program, names);
                 all = all
                     .into_iter()
-                    .flat_map(|names| self.node(&patterns[1], &zero, names))
+                    .flat_map(|names| self.node(&patterns[1], &zero, program, names))
                     .collect();
                 return all;
             }
             (Node::Register(name), _) => {
+                // An addition of the program has a register, and is calculated.
                 let value = match &**tree {
+                    _ if program.parts.contains(&Rc::as_ptr(tree)) => tree,
                     Tree::Operation(operation, operands)
                         if *operation == add && number(&operands[1]) == Some(0) =>
                     {

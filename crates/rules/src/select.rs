@@ -151,15 +151,17 @@ impl Rule {
             Action::Select(_) => false,
             Action::Rewrite(_) | Action::Combine(_) => true,
         };
+        let number =
+            |count: usize| u32::try_from(count).map_err(|_| "it costs too much".to_string());
         Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
             is_rewrite,
             cost: Cost {
                 cycles: self.cost_with(model, decoder)?,
-                registers: Registers::new(model, self)?.additional(model, self)?,
-                bytes: self.bytes_with_words(model),
-                flags: flags.count(),
+                registers: number(Registers::new(model, self)?.additional(model, self)?)?,
+                bytes: number(self.bytes_with_words(model))?,
+                flags: number(flags.count())?,
             },
         })
     }
