@@ -6,12 +6,13 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use ::rules::RuleSet;
 use model::TargetModel;
+use programs::{limited, output_of};
 use serde::Deserialize;
 use source_hash::Hash;
 
@@ -19,6 +20,9 @@ use crate::{Files, description::Described, emit_with, rules::shared_opcode, temp
 
 /// What [`Described`] a target was written with, inside its directory.
 const DESCRIBED: &str = "Trial/Described.json";
+
+/// The time limit for compiling a library, which takes a few seconds.
+const SECONDS: u32 = 120;
 
 /// LLVM's source and how it is built.
 const LLVM: [&str; 3] = [
@@ -272,18 +276,22 @@ impl Compile {
             let [program, options @ ..] = &self.command[..] else {
                 return Err("the build has an empty command".into());
             };
-            let output = Command::new(program)
+            let mut command = limited(Path::new(program), SECONDS);
+            command
                 .args(options)
                 .args(["-shared", "-fuse-ld=lld", "-I"])
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)
                 .arg(&source)
-                .current_dir(&self.directory)
-                .output()
-                .map_err(|error| format!("cannot start {program}: {error}"))?;
+                .current_dir(&self.directory);
+            let output = output_of(&mut command, SECONDS)?;
             if !output.status.success() {
                 let text = String::from_utf8_lossy(&output.stderr);
+                // `prlimit` ends with these if there is no such program.
+                if let Some(126 | 127) = output.status.code() {
+                    return Err(format!("cannot start {program}: {text}"));
+                }
                 return Err(format!("cannot compile the rules:\n{text}"));
             }
             fs::rename(&new, &to).map_err(|error| explain(&to, error))

@@ -22,6 +22,12 @@ pub fn run_limited<A: AsRef<OsStr>>(
     arguments: impl IntoIterator<Item = A>,
     seconds: u32,
 ) -> Result<Output, String> {
+    output_of(limited(program, seconds).args(arguments), seconds)
+}
+
+/// The command for a program with the limits of [`run_limited`], for a caller that adds
+/// more than arguments. [`output_of`] runs it.
+pub fn limited(program: &Path, seconds: u32) -> Command {
     let mut command = Command::new("timeout");
     // Finding the names for LLVM's stack traces takes longer than all the rest.
     command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
@@ -32,7 +38,11 @@ pub fn run_limited<A: AsRef<OsStr>>(
         "--core=0",
     ]);
     command.arg(format!("--data={MEMORY}")).arg(program);
-    command.args(arguments);
+    command
+}
+
+/// Runs a command from [`limited`] with this time limit.
+pub fn output_of(command: &mut Command, seconds: u32) -> Result<Output, String> {
     let output = command.output().map_err(|error| error.to_string())?;
     // `timeout` ends with this status only if the time is over.
     match output.status.code() {
