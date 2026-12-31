@@ -2,9 +2,12 @@
 //
 // The generator writes this file twice, for before and after the legalizer.
 
+#include "MCTargetDesc/InternalError.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "Subtarget.h"
 #include "TargetMachine.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/Combiner.h"
 #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
@@ -15,9 +18,14 @@
 #include "llvm/CodeGen/MachineDominators.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/PassRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
+#include <deque>
+#include <string>
 
 #define GET_GICOMBINER_DEPS
 #include "@ID@Gen@STAGE@Combiner.inc"
@@ -33,11 +41,43 @@ namespace {
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_TYPES
 
+// The hidden options for tests. See docs/testing.md.
+cl::opt<unsigned>
+    MaxSteps("@NAME@-test-@STAGE@-steps", cl::Hidden,
+             cl::desc("How many rules this pass applies in each function"));
+cl::opt<bool> FailsAtLimit("@NAME@-test-@STAGE@-steps-error", cl::Hidden,
+                           cl::desc("Stop the compiler at that limit"));
+
+/// How many of the last rules the error at the limit names.
+constexpr unsigned NamedSteps = 8;
+
+/// Remembers the last rule that LLVM's code asked for. It asks right before it
+/// compares a rule, so after a step this is the rule that was applied.
+class AskedRules {
+  const @ID@@STAGE@CombinerImplRuleConfig &Config;
+  mutable unsigned Last = 0;
+
+public:
+  explicit AskedRules(const @ID@@STAGE@CombinerImplRuleConfig &Config)
+      : Config(Config) {}
+
+  bool isRuleEnabled(unsigned Rule) const {
+    Last = Rule;
+    return Config.isRuleEnabled(Rule);
+  }
+
+  unsigned last() const { return Last; }
+};
+
 class @ID@@STAGE@CombinerImpl : public Combiner {
   // TableGen's code uses these names.
   const CombinerHelper Helper;
-  const @ID@@STAGE@CombinerImplRuleConfig &RuleConfig;
+  const AskedRules RuleConfig;
   const @ID@Subtarget &STI;
+
+  // The base class wants a constant function, but steps have to be counted.
+  mutable unsigned Steps = 0;
+  mutable std::deque<std::string> LastSteps;
 
 public:
   @ID@@STAGE@CombinerImpl(MachineFunction &MF, CombinerInfo &CInfo,
@@ -47,9 +87,13 @@ public:
 
   static const char *getName() { return "@ID@@STAGE@Combiner"; }
 
+  /// Applies one rule to I, if one fits and the limit is not reached.
   bool tryCombineAll(MachineInstr &I) const override;
 
 private:
+  /// The same with LLVM's rules and without the limit. TableGen writes it.
+  bool tryLLVMRules(MachineInstr &I) const;
+
 #define GET_GICOMBINER_CLASS_MEMBERS
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CLASS_MEMBERS
@@ -71,6 +115,45 @@ private:
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CONSTRUCTOR_INITS
 {
+}
+
+bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
+  // LLVM's rule shift_of_shifted_logic_chain is wrong for shifts that saturate.
+  // TODO: Remove this exception with an LLVM that has the correction,
+  // https://github.com/llvm/llvm-project/pull/241191. The 23.x releases do not.
+  if (I.getOpcode() == TargetOpcode::G_USHLSAT ||
+      I.getOpcode() == TargetOpcode::G_SSHLSAT)
+    return false;
+  // LLVM looks again at all that a rule changed, without a limit of its own. So
+  // rules that lead back to each other would never end. After the limit the
+  // function stays as it is, which means the same. But selection refuses dead
+  // copies of undefined vectors. They stay if the limit before the legalizer
+  // comes before all such copies are gone, and each can need a step: see
+  // `known_error` in crates/cli/tests/mc/combines.rs.
+  if (MaxSteps.getNumOccurrences() && Steps >= MaxSteps) {
+    if (FailsAtLimit)
+      @ID@::internalError("the @STAGE@ combiner reached its limit of " +
+                              Twine(MaxSteps) +
+                              " steps. The last rules were: " +
+                              join(LastSteps, ", "),
+                          MF.getName());
+    return false;
+  }
+  // The step can delete I.
+  StringRef Operation =
+      MF.getSubtarget().getInstrInfo()->getName(I.getOpcode());
+  if (!tryLLVMRules(I))
+    return false;
+  ++Steps;
+  if (FailsAtLimit) {
+    // LLVM keeps the names of its rules only in comments of the file that
+    // TableGen writes, beside these numbers.
+    LastSteps.push_back(
+        (Operation + " by LLVM's rule " + Twine(RuleConfig.last())).str());
+    if (LastSteps.size() > NamedSteps)
+      LastSteps.pop_front();
+  }
+  return true;
 }
 
 class @ID@@STAGE@Combiner : public MachineFunctionPass {

@@ -53,7 +53,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No. The tool can test and prove them, but no harness takes them and no compiler applies them. | 6 |
 | Areas for the agents, and when to stop early | **LLM**, the orchestrator | No | 6 |
-| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | No | 6 |
+| Whether a rule is in its agent's [area](decisions.md#areas-of-the-optimization-harness) | Deterministic if it fits a list, otherwise **LLM**, the orchestrator | [The deterministic part](harnesses.md#areas), but no run uses it yet | 6 |
 | Reports of problems and complaints, and their summary | **LLM**. A report changes nothing by itself. | The tool that takes them, for the selection harness. Not the summary. | 4, 6 |
 | Costs, benchmarks and conflicts between agents | Deterministic | No | 6 |
 | Which measured submission to accept | **LLM**. Only proved ones can be accepted. | No | 6 |

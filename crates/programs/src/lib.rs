@@ -34,6 +34,10 @@ const LIBC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/libc");
 /// some call instructions do not reach past them.
 pub const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
+/// Makes the linker leave out functions that nobody calls, for the programs of the
+/// benchmark. Then their size counts only code that can run.
+pub const ONLY_USED: &str = "--gc-sections";
+
 /// A folder that is not in git: the one that `variable` names, or else `usual` beside the
 /// others.
 pub fn outside(variable: &str, usual: &str) -> Result<PathBuf, String> {

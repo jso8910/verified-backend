@@ -5,10 +5,12 @@
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
+//! - [`areas`] says which agent may change a rule. No run uses it yet.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
 mod answers;
+pub mod areas;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;

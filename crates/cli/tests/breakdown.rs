@@ -109,6 +109,18 @@ fn a_breakdown_has_nothing_about_hidden_programs_or_an_unseen_isa() {
     }
 }
 
+/// The suite of the libraries for devices has a name that nobody writes by accident.
+#[test]
+fn an_ordinary_word_is_not_the_name_of_a_suite() {
+    let reports = ["slow in most applications", "slow in the device libraries"];
+    let folder = run_with("ordinary-word", &reports.map(str::to_owned));
+    let (text, is_done) = breakdown(&folder, &["run"]);
+    assert!(is_done);
+    assert!(text.contains(reports[0]), "{text}");
+    assert!(!text.contains(reports[1]), "{text}");
+    assert_eq!(text.matches("(withheld, see line ").count(), 1, "{text}");
+}
+
 /// The text is in every place of a log where an agent, a program or an option can put it.
 #[test]
 fn a_program_is_named_in_no_part_of_a_breakdown() {
