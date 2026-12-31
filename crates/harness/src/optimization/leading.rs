@@ -73,6 +73,10 @@ pub(super) struct Lead {
     wanted: Vec<Wanted>,
     /// The places of the runner that belong to them.
     places: Vec<((usize, usize), String)>,
+    /// The places of the runner for an orchestrator.
+    outside: Vec<(usize, usize)>,
+    /// One of them has ended, so no other orchestrator comes.
+    is_abandoned: bool,
     /// The rounds that have ended.
     rounds: usize,
     /// The note, if the run has ended.
@@ -83,6 +87,11 @@ pub(super) struct Lead {
 }
 
 impl Lead {
+    /// Whether the orchestrator works no more, although agents still can.
+    pub(super) fn is_abandoned(&self) -> bool {
+        self.is_abandoned
+    }
+
     /// The areas of this round that still need an agent, or have one.
     fn working(&self) -> Vec<String> {
         let working = self.wanted.iter().filter(|area| area.has_ended.is_none());
@@ -126,12 +135,19 @@ impl Work<'_> {
                 is_report: false,
                 ..
             } => self.lead.places.push(((*round, *group), text.clone())),
+            RunnerEvent::Place {
+                round,
+                group,
+                is_outside: true,
+                ..
+            } => self.lead.outside.push((*round, *group)),
             RunnerEvent::GroupEnded {
                 round,
                 group,
                 reason,
             } => {
                 let place = (*round, *group);
+                self.lead.is_abandoned |= self.lead.outside.contains(&place);
                 let mut places = self.lead.places.iter();
                 let Some((_, name)) = places.find(|(other, _)| *other == place) else {
                     return;
@@ -446,6 +462,7 @@ impl<'m> Optimization<'m> {
                     submission: one.number,
                     note: one.note.name.clone(),
                     state: own.shown(*call),
+                    question: None,
                 },
                 totals: match own.compared(*call) {
                     Some(compared) => measuring::shown(compared).totals,

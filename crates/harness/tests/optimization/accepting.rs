@@ -22,7 +22,7 @@ fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u6
 }
 
 /// The same while another thread does the work on the submissions.
-fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
@@ -44,7 +44,7 @@ fn accepted(folder: &Path) -> (Vec<String>, usize) {
 }
 
 /// What the stand-in makes if a program has both rules.
-fn together(test: &Test, rules: &str, runs: usize, others: usize) {
+pub fn together(test: &Test, rules: &str, runs: usize, others: usize) {
     let program = program(runs, others, 0);
     test.stand_in.write(&format!("with/{rules}"), program);
 }

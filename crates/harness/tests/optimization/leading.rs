@@ -3,14 +3,17 @@
 use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
 use harness::{
-    Job, Leading, Optimization,
+    Idea, Job, Leading, Optimization,
     log::{Event, OptimizationEvent, RunnerEvent},
 };
 use serde_json::{Value, json};
 
 use super::{
-    SUB_ADD, Target, XOR_XOR, base, call, happened, lines, log, model, note, options, resume,
-    start, submit, work,
+    ADD_SUB, DOUBLE, SUB_ADD, Target, XOR_XOR,
+    accepting::{accept_and_work, together},
+    base, call, happened, lines, log,
+    measuring::{OTHERS, RUNS, Test, finish},
+    model, note, options, resume, show, start, submit, work,
 };
 
 const LEADING: Leading = Leading {
@@ -406,4 +409,109 @@ fn leading_continues_wherever_it_was_killed() {
         let ended = call(&run, "o", "end_run", json!({ "note": "again" }));
         assert_eq!(ended.is_ok(), !is_over && !is_working, "{count}: {ended:?}");
     }
+}
+
+/// What waited for the orchestrator goes to the agent of a fitting area in the next round, with
+/// its note, and with nothing else.
+#[test]
+fn a_waiting_idea_goes_to_the_next_round() {
+    let model = model("toymin");
+    let (run, folder) = begin(model, "waiting-idea");
+    two_agents(&run);
+    note(&run, "a", "idea", "the note of a");
+    note(&run, "a", "other", "a secret note");
+    let waits = submit(&run, "a", XOR_XOR, json!([])).unwrap();
+    assert_eq!(waits["state"], "waits_for_orchestrator");
+    // Without a result, and nobody was asked about it.
+    submit(&run, "a", SUB_ADD, json!([])).unwrap();
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+
+    for (group, name, list, agent) in [(2, "more", "(shl _ _)", "c"), (3, "xors", "(xor _ _)", "d")]
+    {
+        call(&run, "o", "start_agent", wanted(name, &[list])).unwrap();
+        place(&run, group, name, agent);
+    }
+    assert_eq!(run.ideas("c").unwrap(), []);
+    let expected = [Idea {
+        submission: 1,
+        note: "the note of a".into(),
+    }];
+    assert_eq!(run.ideas("d").unwrap(), expected);
+    drop(run);
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    assert_eq!(run.ideas("d").unwrap(), expected);
+    run.take_over("d", "e").unwrap();
+    assert_eq!(run.ideas("e").unwrap(), expected);
+    work(&run);
+    assert_eq!(show(&run, "e", 1)["state"], "proved");
+    // For another version, it writes a note of its own.
+    note(&run, "e", "idea", "the note of e");
+    let next = submit(&run, "e", XOR_XOR, json!([])).unwrap();
+    assert_eq!(next["submission"], 2, "{next}");
+    assert!(!json!(lines(&folder).last()).to_string().contains("secret"));
+}
+
+/// The same for a measured one, but never for an accepted one.
+#[test]
+fn a_measured_idea_goes_to_the_next_round() {
+    let mut test = Test::new("measured-idea");
+    test.options.has_areas = true;
+    for both in ["add_sub+double", "double+add_sub"] {
+        together(&test, both, RUNS - 6, OTHERS + 6);
+    }
+    let run = test.try_start().unwrap();
+    run.lead_with(LEADING);
+    run.budget_is(37, true);
+    run.begin("o", None).unwrap();
+    two_agents(&run);
+    for (agent, rule) in [("a", ADD_SUB), ("b", DOUBLE)] {
+        note(&run, agent, "idea", "text");
+        submit(&run, agent, rule, json!([])).unwrap();
+        assert_eq!(finish(&run, agent, 1)["state"], "measured");
+    }
+    assert_eq!(accept_and_work(&run, "a", 1).unwrap()["is_accepted"], true);
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    for (group, name, list, agent) in [
+        (2, "more", ["(add _ _)", "(sub _ _)"], "c"),
+        (3, "again", ["(shl _ _)", "(shl _ #_)"], "d"),
+    ] {
+        call(&run, "o", "start_agent", wanted(name, &list)).unwrap();
+        place(&run, group, name, agent);
+    }
+    assert_eq!(run.ideas("c").unwrap(), []);
+    assert_eq!(run.ideas("d").unwrap().len(), 1);
+    // The rules have changed since, so `accept` measures it again.
+    assert_eq!(finish(&run, "d", 1)["state"], "measured");
+    assert_eq!(accept_and_work(&run, "d", 1).unwrap()["is_accepted"], true);
+    assert_eq!(run.ideas("d").unwrap(), []);
+}
+
+/// Then a question has no answer, and nobody waits for one. It stays open for the report.
+#[test]
+fn nobody_waits_for_an_orchestrator_that_is_gone() {
+    let (run, _) = begin(model("toymin"), "leader-gone");
+    let outside = RunnerEvent::Place {
+        round: 0,
+        group: 9,
+        limit: 400.0,
+        text: String::new(),
+        is_outside: true,
+        is_report: false,
+    };
+    run.record_runner(outside).unwrap();
+    two_agents(&run);
+    note(&run, "a", "idea", "a note");
+    let waits = submit(&run, "a", XOR_XOR, json!([])).unwrap();
+    assert_eq!(waits.get("question"), None);
+    end(&run, 9);
+    let shown = show(&run, "a", 1);
+    assert_eq!(shown["state"], "waits_for_orchestrator");
+    let expected = "nobody can answer this question any more, so go on with other ideas";
+    assert_eq!(shown["question"], expected);
+    assert_eq!(run.questions().unwrap().len(), 1);
 }

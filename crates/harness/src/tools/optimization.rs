@@ -433,12 +433,18 @@ pub struct SubmissionLine {
     pub submission: u64,
     pub note: String,
     pub state: SubmissionState,
+    /// See [`SubmissionDetails::question`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SubmissionDetails {
     pub submission: u64,
     pub state: SubmissionState,
+    /// If it waits for the orchestrator, but none works any more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<&'static str>,
     /// Why it is refused, or empty.
     pub refused: Vec<String>,
     /// Why it is not measured, although it is proved.

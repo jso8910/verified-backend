@@ -637,6 +637,8 @@ Not built: `post` and `read_board`, which exist only with the message board.
 - **After the orchestrator has ended the run,** or if it works no more, areas without an agent are dropped, and agents that work finish. Then another agent writes the report. It also does this if the budget without the reserve is used up.
 - **No news is lost.** The log says which news have arrived: those of an answer after which the agent made another call. All others come again after a crash, for the next process and for the next orchestrator. An open question comes to each new orchestrator.
 - **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.
+- **Ideas of a round that is over go to a later agent.** When an agent begins, it gets the submissions of earlier rounds that its area contains and that nobody else has: those with a result, and those that still waited for the orchestrator. It gets each with its note, and with numbers of its own. It can accept them itself, so nothing is accepted automatically. A submission stays for the report if a program had a wrong result, or if another version of the idea is accepted. Which ideas these are is [an open question](questions.md) (Q467), and the choice is in `ideas_for`.
+- **If no orchestrator works any more,** `submissions` tells an agent that nobody can answer its question, and waits for none. The question stays open for the report (Q468, also open).
 - **No call waits for ever.** `wait_for_news` ends when there is news, when nobody works, and when the run stops, also by Ctrl-C. It also ends when the process of its agent has stopped or another orchestrator takes over.
 - **Submissions are checked, proved and measured** by as many threads as agents can work at once.
 
@@ -644,7 +646,7 @@ Not built: `post` and `read_board`, which exist only with the message board.
 
 **How to test.** `cargo test -p harness --test optimization leading` plays the runner: every limit, all news, each end of a wait, and a log that is cut after each step. It searches all answers to an agent for secret words. `cargo test -p runner --test swarm optimizing` does it with `claude.sh` and real tools: two areas and one more, a refused and an allowed question, a smaller area, used-up limits, a used-up budget, a crash of each role, Ctrl-C, and a log that is cut after each step.
 
-**What is missing.** Ideas of agents that have stopped do not reach later ones. If the orchestrator works no more, nobody answers the questions of agents that still work, and the report has no last note. If the budget is raised after the report, the old report stays.
+**What is missing.** If the orchestrator works no more, the report has no last note. If the budget is raised after the report, the old report stays.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 

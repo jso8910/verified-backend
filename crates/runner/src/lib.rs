@@ -36,7 +36,7 @@ pub mod breakdown;
 pub mod models;
 mod optimize;
 mod progress;
-mod report;
+pub mod report;
 mod swarm;
 mod usage;
 

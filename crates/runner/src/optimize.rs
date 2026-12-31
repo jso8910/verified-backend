@@ -288,6 +288,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
 
     fn prompt(
         &self,
+        agent: &str,
         job: harness::Job,
         is_taken_over: bool,
         note: Option<&str>,
@@ -302,8 +303,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                 let before = Before {
                     is_taken_over,
                     note,
-                    // Nobody collects the ideas of agents that have stopped yet.
-                    ideas: &[],
+                    ideas: &self.run.ideas(agent)?,
                 };
                 optimization::agent_prompt(model, starting, &wanted.area, before)
             }
@@ -318,7 +318,10 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
             }
             harness::Job::Report => {
                 let last = self.run.last_note()?;
-                optimization::report_prompt(model, note.or(last.as_deref()))
+                // The other one is from an agent that has begun the report.
+                let notes: Vec<_> = last.as_deref().into_iter().chain(note).collect();
+                let notes = (!notes.is_empty()).then(|| notes.join("\n\n"));
+                optimization::report_prompt(model, notes.as_deref())
             }
         }
     }
@@ -364,7 +367,7 @@ impl Work for Team<'_, '_, '_> {
     ) -> Result<Prompt, Stop> {
         let job = self.job(place, text);
         let is_taken_over = self.begin(agent, job).map_err(Stop::Run)?;
-        self.prompt(job, is_taken_over, note)
+        self.prompt(agent, job, is_taken_over, note)
             .map_err(Stop::Everyone)
     }
 
