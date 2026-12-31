@@ -250,6 +250,8 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(b)** Only the 100,000 characters at once. This is less code, but one agent can still use up the budget over time.
 - **(c)** No limit. Only the agent's own limit of tokens stops it.
 
+One submission can also ask many questions: 50 rules gave 50 questions, each with the whole note, together 508,332 characters. With (a), a submission with more questions than allowed is refused, and the agent splits it.
+
 With (a), an agent can still ask again under a new name after each no. I would look at this in the practice run first, because a limit for each round could also stop honest work.
 
 ## One agent can get many submissions ahead of the others: Q426
@@ -302,4 +304,19 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes, for all accepted rules. The shares describe the current compiler, and not what somebody tried. An agent for larger patterns must know which single operations take time.
 - **(b)** Only for rules in its own area, with one number for all others together.
 
-The next one is Q433.
+## Two more findings about the optimization harness: Q433, Q434
+
+**Waits:** nothing now, like Q424 to Q426. The reviewer of the attacks found both, with tests on `toymin`.
+
+**Q433: Do others see the comments inside an accepted rule?** All agents and the orchestrator see accepted rules through `list_rules`, with the comments that their author wrote inside them. Decided is that only the rule and its cost are visible, without the notes. So a comment is a way to tell all agents something, although there is no message board. The [experiment](harnesses.md#experiment-areas-or-a-message-board) compares exactly this.
+
+- **(a, recommended)** Others get the rule without its comments. The author and the final rule file keep them, so people can still read why a rule exists.
+- **(b)** Comments stay visible. They can help others to understand a rule, but then the experiment compares less clearly.
+- **(c)** Submissions with comments are refused. Then the final file has none either.
+
+**Q434: Does a yes to replacing a rule also allow removing it?** If an agent wants to replace or remove another author's rule that fits no list, the orchestrator decides once for each idea and old rule (Q350). It sees the old rule, but not which of the two the agent wants. In the test, it allowed a replacement, and the agent then removed the rule without a new one.
+
+- **(a, recommended)** The question says which of the two it is, and a yes to a replacement does not allow a removal. That costs one more question in rare cases.
+- **(b)** Leave it: one yes for both, but the question says so. A removal still needs a measurement that is not worse.
+
+The next one is Q435.
