@@ -21,7 +21,8 @@ impl fmt::Display for Steps {
 
 impl Steps {
     /// The steps of a proof that has worked, with the `facts` of [`prover::decide_in_steps`].
-    /// A fact for which nobody chose a method gets the one that has worked.
+    /// A fact for which nobody chose a method gets the one that has worked. A step in between
+    /// without one stays so: it gets the methods of the rule, and so does its repetition.
     pub fn new(
         model: &TargetModel,
         rule: &Rule,
@@ -47,9 +48,14 @@ impl Steps {
         }
     }
 
+    /// Reads lines that [`Self::new`] has written for this rule, as [`Self::proof`] does.
+    pub fn read(model: &TargetModel, rule: &Rule, lines: &str) -> Result<steps::Proof, String> {
+        Self(lines.into()).proof(model, rule)
+    }
+
     /// Reads them. It is an error if they are not as [`Self::new`] writes them for this rule.
     /// The lines in an error count from the line of the rule.
-    pub(crate) fn proof(&self, model: &TargetModel, rule: &Rule) -> Result<steps::Proof, String> {
+    pub fn proof(&self, model: &TargetModel, rule: &Rule) -> Result<steps::Proof, String> {
         let text = format!("proof {}\n{}", rule.name, self.0);
         let read = || {
             let mut proofs = steps::proofs(model, &text)?;

@@ -105,6 +105,41 @@ pub struct Use {
     pub values: Vec<Node>,
 }
 
+/// A fact that belongs to the prover. A step can use it like one of the agent, for other
+/// values than those that the prover adds by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltIn {
+    /// No fact of an agent can have it.
+    pub name: &'static str,
+    /// How an agent would write it, below its name. The prover has its own expression, and a
+    /// test there shows that this is what it says.
+    pub text: &'static str,
+    /// One sentence for agents.
+    pub purpose: &'static str,
+}
+
+impl BuiltIn {
+    /// How many variables each of them has.
+    const VARIABLES: usize = 2;
+}
+
+pub const BUILT_IN: [BuiltIn; 2] = [
+    BuiltIn {
+        name: "divide-unsigned",
+        text: "$x $y
+  if (ne $y 0)
+  (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))",
+        purpose: "The law about an unsigned division and its remainder.",
+    },
+    BuiltIn {
+        name: "divide-signed",
+        text: "$x $y
+  if (ne $y 0)
+  (eq $x (add (mul (divs $x $y) $y) (rems $x $y)))",
+        purpose: "The law about a signed division and its remainder.",
+    },
+];
+
 /// A number without constants of the rule must be one of these, with or without a sign.
 const NUMBERS: RangeInclusive<i64> = i32::MIN as i64..=u32::MAX as i64;
 
@@ -328,6 +363,11 @@ fn fact(
 ) -> Result<Fact, String> {
     let (name, variables) = read(model, "fact", header, |parser| {
         word(parser)?;
+        if let Some(BuiltIn { name, .. }) = built_in(parser) {
+            return Err(format!(
+                "`{name}` is a built-in fact. Give yours another name"
+            ));
+        }
         let name = word(parser)?;
         if earlier.iter().any(|fact| fact.name == name) {
             return Err(format!("two facts are named {name}"));
@@ -417,12 +457,26 @@ fn choose(method: &mut Option<Method>, parser: &mut Parser) -> Result<(), String
     Ok(())
 }
 
+/// What is left after a name such as `whole-numbers`, which is several words for the reader.
+fn after<'t>(tokens: &'t [Token], name: &str) -> Option<&'t [Token]> {
+    let words = parse::lines(name).expect("these are words");
+    tokens.strip_prefix(&words[0].1[..])
+}
+
+/// Reads the name of a built-in fact, if there is one.
+fn built_in(parser: &mut Parser) -> Option<BuiltIn> {
+    let mut known = BUILT_IN.into_iter();
+    known.find(|fact| match after(parser.tokens, fact.name) {
+        Some(rest) => {
+            parser.tokens = rest;
+            true
+        }
+        None => false,
+    })
+}
+
 fn chosen(parser: &mut Parser) -> Result<Method, String> {
-    // `whole-numbers` is three words for the reader.
-    let is = |wanted: &str| {
-        let words = parse::lines(wanted).expect("these are words");
-        words[0].1 == parser.tokens
-    };
+    let is = |word| after(parser.tokens, word).is_some_and(<[_]>::is_empty);
     let found = Method::WORDS.iter().find(|(_, word)| is(word));
     let (method, _) = found.ok_or_else(|| parser.unexpected("only `bits` or `whole-numbers`"))?;
     parser.tokens = &[];
@@ -431,17 +485,20 @@ fn chosen(parser: &mut Parser) -> Result<Method, String> {
 
 /// What comes after `use`. `earlier` has the facts that it can name, and `by` who uses it.
 fn used(parser: &mut Parser, earlier: &[Fact], by: &str) -> Result<Use, String> {
-    let name = word(parser)?;
+    let own = built_in(parser);
+    let name = own.map_or_else(|| word(parser), |fact| Ok(fact.name.into()))?;
     let mut values = vec![];
     while !parser.tokens.is_empty() {
         values.push(expression(parser)?);
     }
     let known = earlier.iter().find(|fact| fact.name == name);
-    let known = known.ok_or_else(|| match name == by {
+    let known = known.map(|fact| fact.variables.len());
+    let wanted = known.or(own.map(|_| BuiltIn::VARIABLES));
+    let wanted = wanted.ok_or_else(|| match name == by {
         true => format!("the fact `{name}` cannot use itself"),
         false => format!("there is no fact `{name}` above this line"),
     })?;
-    let (wanted, found) = (known.variables.len(), values.len());
+    let found = values.len();
     match wanted == found {
         true => Ok(Use { fact: name, values }),
         false => Err(format!(
@@ -496,6 +553,18 @@ fn about_all_values(node: &Node, variables: &[String]) -> Result<(), String> {
 }
 
 impl Proof {
+    /// Whether a step or a fact uses one of [`BUILT_IN`].
+    pub fn uses_built_in(&self) -> bool {
+        let in_cases = self.cases.iter().flat_map(|case| &case.steps);
+        let steps = self.steps.iter().chain(in_cases);
+        let steps = steps.filter_map(|step| match step {
+            Step::Use(used) => Some(used),
+            Step::Unknown { .. } | Step::Then { .. } => None,
+        });
+        let mut uses = steps.chain(self.facts.iter().flat_map(|fact| &fact.uses));
+        uses.any(|used| BUILT_IN.iter().any(|fact| fact.name == used.fact))
+    }
+
     /// Whether it is for this rule, and every name in it means something there.
     pub fn check(&self, model: &TargetModel, rule: &Rule) -> Result<(), String> {
         if self.rule != rule.name {

@@ -252,8 +252,27 @@ pub fn ask(
     })
 }
 
+/// Like [`ask`], with the steps of an agent, as in [`solve_in_steps`]. Also returns the times
+/// of the facts, with their names.
+pub fn ask_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<(Asked, Vec<(String, Times)>), String> {
+    let mut facts = vec![];
+    let asked = ask_with(model, rule, about, || {
+        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        facts = result.facts;
+        Ok((result.answer, result.times))
+    })?;
+    Ok((asked, facts))
+}
+
 /// What the random inputs showed, and the answer with the times of the solver.
-type Asked = (Result<test::Inputs, test::Failure>, Answer, Times);
+pub type Asked = (Result<test::Inputs, test::Failure>, Answer, Times);
 
 fn ask_with(
     model: &TargetModel,
@@ -383,7 +402,8 @@ pub struct InSteps {
 /// also in cases and with unknown values.
 /// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
 ///
-/// `has_built_in_fact` is `false` to leave out the built-in fact about division.
+/// `has_built_in_fact` is `false` to leave out the built-in fact about division. Then no step
+/// can use one either.
 ///
 /// Steps that do not fit the rule are an error.
 pub fn solve_in_steps(
@@ -396,6 +416,9 @@ pub fn solve_in_steps(
 ) -> Result<InSteps, String> {
     check(model, rule)?;
     proof.check(model, rule)?;
+    if !has_built_in_fact && proof.uses_built_in() {
+        return Err("a step uses a built-in fact, but they are switched off".into());
+    }
     let (proved, facts) = steps::prove(model, proof, limit);
     let (answer, times) = match proved {
         Err(Failure::Unknown(open)) => (Answer::Unknown(open), Times::default()),
@@ -494,6 +517,21 @@ pub fn stack_pointer(
 ) -> Result<Option<(Answer, Times)>, String> {
     stack_pointer_with(model, rule, || {
         solve_with(model, rule, About::StackPointer, method, limit)
+    })
+}
+
+/// The same with the steps of an agent, as in [`solve_in_steps`].
+pub fn stack_pointer_in_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    proof: &Proof,
+    has_built_in_fact: bool,
+    limit: Duration,
+) -> Result<Option<(Answer, Times)>, String> {
+    let about = About::StackPointer;
+    stack_pointer_with(model, rule, || {
+        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        Ok((result.answer, result.times))
     })
 }
 

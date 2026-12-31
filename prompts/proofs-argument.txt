@@ -1,0 +1,1 @@
+Steps that help the prover, for rules in `rules` that it does not prove alone: a block `proof RULE` for each. The instructions describe the form.

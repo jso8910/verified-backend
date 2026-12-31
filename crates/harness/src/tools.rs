@@ -309,6 +309,9 @@ pub struct SubmitRuleArguments {
     /// of any other rule.
     #[serde(default)]
     pub replaces: Vec<RuleId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = include_str!("../../../prompts/proofs-argument.txt"))]
+    pub proofs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -460,6 +463,9 @@ pub struct CurrentRule {
 pub struct Attempt {
     pub rules: String,
     pub replaces: Vec<RuleId>,
+    /// The steps, or that there are some that this agent cannot see.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<String>,
     /// The answer. Without this and an error, it is still being checked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<Value>,

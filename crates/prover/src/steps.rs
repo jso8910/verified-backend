@@ -24,7 +24,7 @@ use rules::{
 };
 
 use crate::{
-    Open,
+    Open, division,
     method::{Budget, Times},
     question::{Failure, implies, open},
 };
@@ -138,12 +138,16 @@ impl Proved<'_> {
         known: &[(Node, Expr)],
         sequence: &mut Sequence,
     ) -> Result<Expr, Failure> {
-        // The reader has refused all others.
-        let fact = self.0.iter().find(|fact| fact.name == used.fact);
-        let fact = fact.ok_or_else(|| format!("the fact `{}` is not proved", used.fact))?;
         let values = used.values.iter();
         let values = values.map(|node| value(node, known, sequence));
         let values: Vec<_> = values.collect::<Result<_, _>>()?;
+        let have_32_bits = values.iter().all(|value| value.expr_width() == Some(32));
+        if have_32_bits && let Some(fact) = division::named(&used.fact, &values) {
+            return Ok(fact.always());
+        }
+        // The reader has refused all others.
+        let fact = self.0.iter().find(|fact| fact.name == used.fact);
+        let fact = fact.ok_or_else(|| format!("the fact `{}` is not proved", used.fact))?;
         let known = named(fact, &values)?;
         let conditions = truths(&fact.conditions, &known, sequence)?;
         let statement = truth(&fact.statement, &known, sequence)?;

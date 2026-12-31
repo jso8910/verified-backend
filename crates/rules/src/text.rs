@@ -85,12 +85,16 @@ impl Proof {
         for fact in facts {
             fact.write(model, &mut lines);
         }
-        steps.iter().for_each(|step| step.write(model, "  ", &mut lines));
+        steps
+            .iter()
+            .for_each(|step| step.write(model, "  ", &mut lines));
         for Case { condition, steps } in cases {
             let condition = condition.as_ref();
             let condition = condition.map_or_else(|| "else".into(), |node| node.text(model));
             lines.push(format!("  case {condition}"));
-            steps.iter().for_each(|step| step.write(model, "    ", &mut lines));
+            steps
+                .iter()
+                .for_each(|step| step.write(model, "    ", &mut lines));
         }
         lines.join("\n") + "\n"
     }
