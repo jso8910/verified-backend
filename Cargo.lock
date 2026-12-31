@@ -947,6 +947,7 @@ dependencies = [
  "prover",
  "rules",
  "rustix",
+ "search",
  "serde",
  "serde_json",
  "server",
