@@ -399,7 +399,7 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(a, recommended)** Keep the rules that complete searches proved, and still name the pattern as not searched. Whether the time runs out depends on how busy the computer is, but a proved rule stays right.
 - **(b)** Leave it. The result for such a pattern is then easy to explain: nothing. But a slow computer loses good rules.
 
-## Stored proofs with steps: Q442 to Q444 and Q474
+## Stored proofs: Q442 to Q444, Q474 and Q482
 
 **Waits:** the merge of stored proofs with [steps](harnesses.md#intermediate-steps) (branch `stored-steps`). Q443 and Q444 are built with (a), each in a commit of its own, so an answer (a) changes nothing. For Q442, nothing is built: until the answer, `vb prove` only repeats steps that are in the file already. In all options, an old proof never counts for a changed rule. If a rule was renamed or removed, `vb prove` prints its steps, so that they are not lost without a word.
 
@@ -425,6 +425,11 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(a, recommended)** Before it stops, `vb prove` also stores for each other rule that its old proof is forgotten, if the repeated proof gave no proof. It stores no new proofs.
 - **(b)** It stores the answers of all other rules, also new proofs.
 - **(c)** It stays as it is.
+
+**Q482: What does `vb prove` do if somebody replaced only the file with the proofs meanwhile?** By [Q382](decisions.md#stored-proofs), it saves nothing if somebody replaced the rule file since it began. That is built on the branch `joint-b9`. But git and rsync replace only files that differ. If only `ISA.proofs` is replaced while `vb prove` works, it saves over the new file, also over a mark of a contradiction in it. Then a rule about which the prover has contradicted itself can count as proved again. A run and `vb prove` can't do this to each other, because both take the lock. The strict reviewer of this change found it on 31 December, and a test of the branch shows it. **Waits:** nothing. The merge doesn't need the answer.
+
+- **(a, recommended)** Before each save, `vb prove` also compares the file with the text that it read or saved last. If it differs, it saves nothing and fails, as for the rule file.
+- **(b)** It stays as it is, and the docs name this gap beside the other one.
 
 ## A step in between, `then`: Q445 to Q448
 
@@ -653,4 +658,4 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q482.
+The next one is Q483.
