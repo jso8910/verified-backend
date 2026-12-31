@@ -3,7 +3,7 @@
 //! rounded, and never decide.
 use std::{cmp::Ordering, ops::Rem};
 
-use crate::log::{BrokenFunction, ComparedProgram, ProgramResult};
+use crate::log::{BrokenFunction, ComparedProgram, ProgramProblem, ProgramResult};
 
 /// The index of `-O2` in [`ComparedProgram::levels`]. The cycles count there.
 const SPEED: usize = 0;
@@ -22,14 +22,20 @@ pub struct Case<'a> {
     pub missing: &'a [String],
     /// The library functions that only compile with the accepted rules.
     pub lost_functions: &'a [BrokenFunction],
+    /// The library functions at the limit of combining steps, with the submission.
+    pub limited_functions: &'a [BrokenFunction],
     /// If other rules have changed since the agent wanted to accept it: the result that it saw
     /// then.
     pub seen: Option<&'a [ComparedProgram]>,
+    /// If no program notices it: whether the costs allow it.
+    pub is_right_by_costs: bool,
 }
 
 /// Why a submission is not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum No {
+    /// The compiler reached its limit of combining steps, for a program or a library function.
+    StepLimit,
     /// A program failed, at any level and with any of the two sets of rules.
     Failed,
     /// A required entry would have no rule.
@@ -45,8 +51,7 @@ pub enum No {
     Larger,
     /// It is good enough, but not as good as what the agent saw.
     WorseThanSeen,
-    /// No program notices that rules are removed. The costs would have to say
-    /// whether that is right, and nobody can compare them yet.
+    /// No program notices it, and the costs do not allow it either.
     NotNoticed,
     /// New rules without fewer cycles, and without fewer bytes at the same cycles.
     NotBetter,
@@ -54,6 +59,11 @@ pub enum No {
 
 /// Whether a submission may change the accepted rules. The most serious reason comes first.
 pub fn decide(case: &Case) -> Result<(), No> {
+    // Before other failures, because it tells the agent what to do. A wrong result comes
+    // before this function.
+    if reaches_limit(case.programs) || !case.limited_functions.is_empty() {
+        return Err(No::StepLimit);
+    }
     if has_failure(case.programs) {
         return Err(No::Failed);
     }
@@ -80,11 +90,11 @@ pub fn decide(case: &Case) -> Result<(), No> {
             return Err(No::WorseThanSeen);
         }
     }
-    if !case.programs.iter().any(is_noticed) {
-        return Err(match case.has_new {
-            true => No::NotBetter,
-            false => No::NotNoticed,
-        });
+    if is_unnoticed(case.programs) {
+        return match case.is_right_by_costs {
+            true => Ok(()),
+            false => Err(No::NotNoticed),
+        };
     }
     // Q438: only removing may leave both means the same.
     if case.has_new && means.cycles.compare() == Ordering::Equal {
@@ -109,6 +119,19 @@ fn has_failure(programs: &[ComparedProgram]) -> bool {
     let results = programs.iter().flat_map(|program| &program.levels);
     let mut results = results.flatten();
     results.any(|result| matches!(result, ProgramResult::Failed { .. }))
+}
+
+/// With the submission. What the accepted rules do is another failure.
+fn reaches_limit(programs: &[ComparedProgram]) -> bool {
+    let mut results = programs.iter().flat_map(|program| &program.levels);
+    results.any(|[_, new]| {
+        matches!(new, ProgramResult::Failed { problem, .. } if *problem == ProgramProblem::StepLimit)
+    })
+}
+
+/// Then only the costs can say whether a submission is right.
+pub fn is_unnoticed(programs: &[ComparedProgram]) -> bool {
+    !programs.iter().any(is_noticed)
 }
 
 /// Only programs of a group count (Q436). Any difference in cycles or bytes is enough,
@@ -419,7 +442,9 @@ mod tests {
             has_new: true,
             missing: &[],
             lost_functions: &[],
+            limited_functions: &[],
             seen: None,
+            is_right_by_costs: false,
         }
     }
 
@@ -493,6 +518,22 @@ mod tests {
             };
             assert_eq!(decide(&bad), Err(No::Failed), "{at}");
         }
+        // The limit comes first, for a program at each level, but only with the submission.
+        let limited = Case {
+            limited_functions: &function,
+            ..bad
+        };
+        assert_eq!(decide(&limited), Err(No::StepLimit));
+        for at in 0..4 {
+            let mut other = program(0, SAME, SAME);
+            other.group = None;
+            other.levels[at / 2][at % 2] = ProgramResult::Failed {
+                problem: ProgramProblem::StepLimit,
+                why: String::new(),
+            };
+            let expected = [No::Failed, No::StepLimit][at % 2];
+            assert_eq!(decide(&case(&[other])), Err(expected), "{at}");
+        }
     }
 
     #[test]
@@ -516,7 +557,7 @@ mod tests {
             (SAME, [100, 101], Err(No::Larger)),
             (SAME, [100, 99], Ok(())),
             ([100, 101], [100, 1], Err(No::Slower)),
-            (SAME, SAME, Err(No::NotBetter)),
+            (SAME, SAME, Err(No::NotNoticed)),
         ] {
             let programs = [program(0, cycles, bytes)];
             assert_eq!(decide(&case(&programs)), expected, "{cycles:?} {bytes:?}");
@@ -524,7 +565,26 @@ mod tests {
     }
 
     #[test]
-    fn removing_needs_a_program_that_notices_it() {
+    fn the_costs_count_only_if_no_program_notices_it() {
+        let programs = [program(0, SAME, SAME), program(1, SAME, SAME)];
+        let turned = [program(0, [100, 99], SAME), program(0, [99, 100], SAME)];
+        let slower = [program(0, [100, 101], SAME)];
+        for has_new in [false, true] {
+            let decide = |programs: &[ComparedProgram]| {
+                super::decide(&Case {
+                    has_new,
+                    is_right_by_costs: true,
+                    ..case(programs)
+                })
+            };
+            assert_eq!(decide(&programs), Ok(()));
+            assert_eq!(decide(&turned).is_ok(), !has_new);
+            assert_eq!(decide(&slower), Err(No::Slower));
+        }
+    }
+
+    #[test]
+    fn a_change_needs_a_program_that_notices_it() {
         let mut programs = [program(0, SAME, SAME), program(1, SAME, SAME)];
         let decide = |programs: &[ComparedProgram]| {
             let has_new = false;

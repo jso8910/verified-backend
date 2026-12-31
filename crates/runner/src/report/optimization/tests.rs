@@ -212,6 +212,35 @@ fn accepted_changes_are_added_up() {
     );
 }
 
+/// Nothing of it is proved, and the report does not say so either.
+#[test]
+fn a_submission_can_wait_because_of_its_costs() {
+    let mut log = Written(vec![start()]);
+    let submission = log.submit("a", 1, "one");
+    let costs = json!([{ "rule": "r", "costs": { "not_cheaper": { "examples": [] } } }]);
+    log.add(moved(submission, json!({ "waiting": { "costs": costs } })));
+    let line = "Waiting (1):\n- submission 1 of a, `one`, line 2: waits without a proof, because \
+                of its costs";
+    has(&report(&log.0), &[line]);
+
+    // It was looked at again.
+    for (held, why) in [
+        (json!("questions"), "until fewer questions are open"),
+        (json!({ "tool": "late" }), "because the tool had a problem"),
+    ] {
+        let waiting = json!({ "waiting": { "costs": [], "held": held } });
+        log.add(moved(submission, waiting));
+        let line = format!("line 2: waits without a proof, {why}");
+        has(&report(&log.0), &[&line]);
+    }
+
+    // Another change made it worthwhile, and its agent asked for the measurement.
+    log.prove(submission);
+    let wanted = json!({ "measurement_wanted": { "submission": submission } });
+    log.add(happened(wanted));
+    has(&report(&log.0), &["line 2: proved, without a measurement"]);
+}
+
 /// The means of the single changes would be multiplied to something wrong, and nobody would
 /// see it.
 #[test]

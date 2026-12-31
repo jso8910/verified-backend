@@ -1639,7 +1639,7 @@ fn optional_groups(test: &Test) -> (Vec<usize>, Vec<String>) {
 #[test]
 fn optional_entries_need_an_agent_only_while_they_are_errors() {
     let model = model("toymin");
-    let list = harness::work_list(model, &rules::RuleSet::parse(model, "").unwrap()).unwrap();
+    let list = harness::work_list(model, &rules::RuleSet::parse(model, "").unwrap(), &[]).unwrap();
     let errors: Vec<_> = list.errors().collect();
     let (required, broken): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(|entry| entry.is_required);

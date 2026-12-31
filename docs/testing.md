@@ -167,6 +167,7 @@ A test is only useful if the expected result does not come from the code that it
 ### Programs
 
 - **[C programs](../tests/c)**, one for each topic, at four optimization levels. Agents can compile them too, with [`compile`](harnesses.md#compiling-a-program). Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
+  - The check `without_frame_pointer` repeats them with `-fomit-frame-pointer` at `-O2` and `-Os`, because everything that is [measured](harnesses.md#measuring-a-change) is compiled so. All other checks keep Clang's default for our targets, which is a frame pointer.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
@@ -210,8 +211,10 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 - `opposite_branch_condition` checks which rule the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
 - `scavenger_slots` prefers a rule for stores to the stack that needs another register, while all registers are in use. LLVM's scavenger must save registers without that rule. Then it prefers a rule with three new values, which must work, and one with four, where the compiler must stop with an error. Without the option, it must find another way.
 - `memory_operands` prefers a rule for a store that loads its offset from a word near the code. The load must not get the memory operand of the store.
-- `remembered_answers` compiles a difference of two averages, `avg(5 & b, 5)` and `avg(a & b, 5)`, in both orders. One rule names a value twice, so it fits only the first average. The search reads the inner 5 only as a register, and must still tell the two apart. The cost and the rules must be those of the work list.
+- `remembered_answers` compiles a difference of two averages, `avg(c & b, c)` and `avg(a & b, c)`, where `c` is `d ^ e`, in both orders. One rule names a value twice, so it fits only the first average. The search reads the inner `c` only as a register, and must still tell the two apart. The cost and the rules must be those of the work list.
 - `nested_conditions` has rules for two or three additions of constants, with conditions on each of the constants. For constants at the borders of these conditions, the compiler must take the right rule or none, and add the right number.
+- `costs_of_steps` puts each `combine` rule of the test compiler into random programs. The compiler must print the same change of cycles and bytes for the step as the costs of the work list give for the whole program before and after it. The first operation of the pattern is nowhere else in the program. If the rule fits there in several ways, one of the printed changes must be the right one. The programs are single expressions, small enough that the compiler sees them whole. The rule `other_shift` is left out, because it makes a large constant twice, which LLVM calculates only once. Programs in which LLVM uses an equal operation or constant again are left to the next test.
+- `real_costs_of_steps` compiles random functions with shared values, memory and several blocks, and long chains, with the `combine` rules that are right. The change that the compiler expects of each step must be the real change of the whole function, whose cost it calculates again from nothing. The compiler cannot see its own mistakes this way, so the test also compares the expected cycles with those of the selected instructions, for the long chains and for fixed examples. Only [the condition of a `select`](instruction-selection.md#combine-rules) may make a difference. The functions must also give the right results.
 
 These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. LLVM also adds nested constants itself, so no program should use those rules. The one for branches has the same instructions as the rule that it stands before. The one for stores has more instructions than the usual rule, so the compiler tries that one first. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
@@ -221,7 +224,8 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 
 | Option, after `-TRIPLE` | What it does |
 |---|---|
-| `-test-seed=N` | Picks at random among the rules that fit. |
+| `-test-seed=N` | Picks at random among the rules that fit. The first steps of `combine` rules in each function are random too. |
+| `-test-random-combines=N` | How many of these steps are random with a seed. The usual number is 8. |
 | `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. If a search after a limit has found them, also how many rewrites it allowed. The steps are those of the first search. |
 | `-test-cost-steps=N` | Each search for the cheapest instructions of an expression has at most N steps. |
 | `-test-cost-rewrites=N` | The search follows at most N rewrites inside each other. |
@@ -232,32 +236,52 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
 
-Three more options are for the [combining rules](instruction-selection.md). `PASS` is `PreLegalizer` or `PostLegalizer`. The mixes do not use them, but the tests `combining_steps` and `applied_combines` do:
+Five more options are for the [combining rules](instruction-selection.md). `PASS` is `PreLegalizer` or `PostLegalizer`. The mixes use only `-test-combines`, and the errors at the limits. The tests `combining_steps`, `applied_combines` and `real_costs_of_steps` use the others:
 
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option, `PostLegalizer` has [its usual limit](instruction-selection.md#combine-rules), and `PreLegalizer` none. |
-| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
-| `-test-combines=A,B` | The pass after the legalizer also applies these [`combine` rules](instruction-selection.md#combine-rules). Without the option, none applies. An unknown name is an error. |
+| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). For `PostLegalizer`, the next line says [what the last of them changed](#the-expression-at-the-limit). |
+| `-test-combines=A,B` | The pass after the legalizer applies only these [`combine` rules](instruction-selection.md#combine-rules), wherever they fit, also if they save nothing. With a seed, this holds only for the random steps. Without the option, it applies those that are not only for tests, where they make the program cheaper. An unknown name is an error. |
+| `-test-compare-combines` | The rules with names apply only where they make the program cheaper, too. |
+| `-test-check-combines` | Prints for each step of a `combine` rule the change of cycles and bytes that the comparison expected, and the real one. `condition` after it means that the step changes an expression that the comparison does not see. It is an internal error if the cost that the pass keeps is not the one of the whole function. |
 
 Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
 
 - **The choice has no state.** It depends on the seed, the function, the operation and its registers. So it can be repeated.
 - **Rewrites end,** because only four choices inside one another are random. After that, the cheapest way is taken.
+- **Random steps of `combine` rules ignore how much they cost.** All other checks stay: a step also needs a known cost before and after it, because there may otherwise be no way to select the result. LLVM's rules still come first.
+- **These steps end too.** Each function gets at most 8 random ones, and each rule at most one of them. Otherwise a rule that fits its own result could take them all. If no other rule fits, or after 8 random steps, the usual comparison of costs decides ([decision](decisions.md#details-of-the-pass-for-combine-rules)). Random steps count towards [the limit of all steps](instruction-selection.md#combine-rules), which stays an error in the mixes. 8 are so few that they do not reach it by themselves. `mix_options` tests this with the smallest functions.
+- **Which `combine` rules the mixes use:** all of the ISA's rule file, and on toyshort also the right ones of `crates/cli/tests/common/test_rules.rs`. The files of the other seven ISAs in `tests/unproved-rules` have no `combine` rules. Two right test rules are left out, `growing` and `against_llvm`: in some C programs, one of LLVM's rules undoes their steps again and again, up to the limit. `applied_combines` tests them.
 - **If only some registers are free, the cheapest way is taken,** because a random rule could need more than there are.
 - **Two errors are allowed:** too few registers for a function, which is a known error of LLVM, if the option limits the registers (LLVM's last search for registers then has no limits, because it otherwise gives up with another error), and [too many long jumps to one target](calls-and-frames.md#after-register-allocation), if the option limits the reach. Such a case is skipped, and the test prints how many there were for each error. A crash or any other error is never skipped, and the test fails if all mixes were skipped.
 - **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
-- **The test prints the rules that no mix used.** Skipped mixes do not count. A used rule did not always run: LLVM can remove its code later.
-- **`mix_options`** compiles one program with and without each option for the seed, the registers, the frames and the reach. Each option must change the object file. Otherwise the mixes could pass because the options do nothing.
+- **The test prints the rules that no mix used,** with a list of its own for `combine` rules. Skipped mixes do not count. A used rule did not always run: LLVM can remove its code later.
+- **`mix_options`** compiles one program with and without each option for the seed, the registers, the frames and the reach. Each option must change the object file. Otherwise the mixes could pass because the options do nothing. It also checks that another seed or another function leads to other steps of `combine` rules, that without random steps the usual ones are left, and that no random step has an unknown cost.
 - **`mixes_with_mistakes`** gives a wrong expected result to one mix. The test must fail, and print the seed and all options.
 
 **The number of seeds** is 5 for each ISA in the short test, and 100 in the long one ([decided](decisions.md#rules-together)).
 
-**What the seeds change:** on toyshort, each of the seeds 0, 1 and 2 changed the assembly of all 148 files (37 C files at four levels). But the mixes used 55 of the 70 rules, and the normal order already uses 54. So the mixes test other orders of the rules, and hardly any other rules.
+**What the seeds change:** on toyshort, each of the seeds 0, 1 and 2 changed the assembly of all 148 files (37 C files at four levels). But the mixes used 55 of the 70 rules, and the normal order already uses 54. So the mixes test other orders of the rules, and hardly any other rules. This is different for `combine` rules (31 December 2026): the 5 seeds apply 11 of 16 there, and only 2 without random steps. The other 5, `difference_for_branch`, `stored_byte`, `saturating_by_0`, `shift_apart` and `usual_difference`, each fit alone in no program of `tests/c`.
 
 **Not built yet:** mixes with rewrites that use an operand twice, with operands that can be undefined. They come with the second piece of this work.
 
 The libraries that the programs call are compiled normally.
+
+#### The expression at the limit
+
+If a step was made, the error of the pass after the legalizer has a line of this form, right after the one with the last rules:
+
+```
+The last rule changed: (xor (shl %3 2) 1000).
+```
+
+It is the operation that the last rule replaced, as it was before that step, with the operations of its operands up to 4 levels deep. The words are those of the rule files:
+
+- `(NAME OPERAND...)` is an operation, for example `(load32 (add %1 8))` or `(branch (eq %0 %1) %bb.2)`.
+- A decimal number from -2147483648 to 2147483647 is a constant.
+- `%N` is a value that is not read further, for example an argument, or an operation deeper inside. The same name is the same value. `%bb.N` is the target of a branch.
+- If none of our rules could change the operation, but one of LLVM's did, NAME is LLVM's, for example `G_MERGE_VALUES`. An operand that is no value and no number is `_` there.
 
 ### Lanai programs from another backend
 

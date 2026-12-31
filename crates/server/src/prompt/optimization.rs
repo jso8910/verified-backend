@@ -28,8 +28,7 @@ macro_rules! text {
 /// What the version that runs can do. The instructions never describe anything else.
 #[derive(Clone, Copy)]
 struct Built {
-    /// Offering steps for proofs. `submit_change` takes them already, but the practice run does
-    /// not offer them (Q396).
+    /// Offering steps for proofs. The practice run did not have them (Q396).
     steps: bool,
     /// Comparing the costs of both sides of a rule, and rules that wait because of them.
     costs: bool,
@@ -42,9 +41,9 @@ struct Built {
 }
 
 const BUILT: Built = Built {
-    steps: false,
-    costs: false,
-    combine: false,
+    steps: true,
+    costs: true,
+    combine: true,
     time: false,
     switching_off: false,
 };
@@ -449,29 +448,37 @@ mod tests {
     fn agents_hear_only_about_what_is_built() {
         let now = agent(BUILT, StartingRules::WithSearch).unwrap();
         let later = agent(ALL, StartingRules::WithSearch).unwrap();
-        for (part, is_now) in [
-            ("cannot compare the costs", true),
-            ("- `combine`: a kind of rule", true),
-            ("- `proof steps`", true),
-            ("- `time shares`", true),
-            ("- `switch off`", true),
-            ("waits without a proof", false),
-            ("`combine NAME`", false),
-            ("# Steps for the prover", false),
-            ("in the argument `proofs` of `submit_change`", false),
-            ("With `facts`, `work_list` shows them", false),
-            ("**Rules that belong together:**", false),
+        for (part, is_now, is_later) in [
+            ("the tool compares only one thing", false, false),
+            ("- `proof steps`", false, false),
+            ("- `time shares`", true, false),
+            ("- `switch off`", true, false),
+            ("- **A `combine` rule** goes on if", true, true),
+            ("# Steps for the prover", true, true),
+            ("in the argument `proofs` of `submit_change`", true, true),
+            ("With `facts`, `work_list` shows them", true, true),
+            ("**Rules that belong together:**", true, true),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
-            assert_eq!(later.contains(part), !is_now, "{part}");
+            assert_eq!(later.contains(part), is_later, "{part}");
         }
+        let without = Built {
+            steps: false,
+            ..BUILT
+        };
+        let text = agent(without, StartingRules::WithSearch).unwrap();
+        assert!(text.contains("- `proof steps`"));
+        assert!(!text.contains("# Steps for the prover"));
         for text in [&now, &later] {
+            assert!(text.contains("waits without a proof"));
+            assert!(text.contains("`combine NAME`"));
+            assert!(!text.contains("- `combine`: a kind of rule"));
             assert!(!text.contains("\n\n\n"), "a part left an empty place");
             assert!(!text.contains("too_many_values"));
         }
         // The descriptions of the tools say the same as the instructions.
         for (tool, argument) in ABOUT_STEPS {
-            for (built, is_there) in [(BUILT, false), (ALL, true)] {
+            for (built, is_there) in [(without, false), (BUILT, true)] {
                 let all = offered(built, Role::Agent);
                 let found = all
                     .iter()

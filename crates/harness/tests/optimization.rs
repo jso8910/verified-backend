@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
 mod accepting;
+#[path = "optimization/applied.rs"]
+mod applied;
 #[path = "attacks/optimization.rs"]
 mod attacks;
 #[path = "common/base.rs"]
@@ -43,8 +45,11 @@ mod measuring;
 mod one_question;
 #[path = "common/times.rs"]
 mod times;
+#[path = "optimization/waiting.rs"]
+mod waiting;
 use base::{
-    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+    CLANG_AT_THE_LIMIT, COMMENT, RUN, base, finished_run, only_start, options, settings,
+    try_resume, try_start,
 };
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
@@ -226,7 +231,10 @@ fn a_change_is_checked_and_proved() {
     assert_eq!(answer["state"], "waits_for_proof", "{answer}");
     assert_eq!(answer["costs"][0]["rule"], "add_sub");
     let not_compared = answer["not_checked"].as_str().unwrap();
-    assert!(not_compared.contains("not compared yet"), "{answer}");
+    assert!(
+        not_compared.contains("does not compare the costs of `rewrite` rules"),
+        "{answer}"
+    );
     // The submission keeps the note as it was.
     note(&run, "a", "idea", "the second text");
     work(&run);
@@ -270,7 +278,7 @@ fn a_change_is_checked_and_proved() {
             _ => None,
         });
     let in_list = vec![Decision::InScope(Allowed::List)];
-    let expected = [(false, in_list.clone()), (false, in_list)];
+    let expected = [(true, in_list.clone()), (true, in_list)];
     assert_eq!(costs.collect::<Vec<_>>(), expected);
 }
 
@@ -289,12 +297,6 @@ fn a_submission_that_cannot_be_read_gets_no_number() {
     for (rules, replaces, reason, expected) in [
         ("", json!([]), Reason::Format, "no rules to add"),
         ("select", json!([]), Reason::Format, ""),
-        (
-            "combine c\n  (add $a 0)\n  $a",
-            json!([]),
-            Reason::Format,
-            "`combine`",
-        ),
         (
             "switch off (add _ _)",
             json!([]),
@@ -880,6 +882,7 @@ fn continues_wherever_it_was_killed() {
                 submission,
                 to: Progress::Proved { .. },
                 questions,
+                ..
             }) = event
             {
                 let Call::SubmitChange(arguments) = calls[submission] else {

@@ -13,6 +13,7 @@
 //! them.
 mod cheapest;
 mod used;
+mod worthwhile;
 
 use std::{
     cell::{Cell, RefCell},
@@ -33,8 +34,9 @@ use model::{
 
 pub use crate::paths::{Path, everything};
 pub use cheapest::{Case, FEW_REWRITES, MAX_DEPTH, MAX_STEPS, NoCosts};
-use cheapest::{Chosen, Program, Search, Searched};
+use cheapest::{Program, Search, Searched};
 pub use used::Used;
+pub use worthwhile::{NotCompared, Side, Sides};
 
 use crate::{
     Action, Node, Operand, Place, RESULT, Rule, RuleSet, Slots, Step,
@@ -921,57 +923,82 @@ impl<'a> Compiler<'a> {
     }
 
     /// Why the compiler never uses a rule for the program that its pattern
-    /// describes, if it does not. `is_wide` says which rules can be used with all
-    /// registers that this one takes. If this needs too many steps, nobody hears about it.
-    pub fn why_hidden(
-        &self,
-        index: usize,
-        is_wide: impl Fn(&Rule) -> bool,
-    ) -> Result<Option<String>, String> {
+    /// describes, if it does not. If this needs too many steps, nobody hears about it.
+    pub fn why_hidden(&self, index: usize) -> Result<Option<String>, String> {
         let prepared = &self.rules[index];
         let (tree, path) = self.own_program(index)?;
         let tree = Rc::new(tree);
         let Some(path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        // Later, when another one cannot apply any more, this one still can.
-        let others = self.rules.iter().enumerate();
-        let is_used = others.map(|(number, other)| {
-            number == index || other.latest >= prepared.latest && is_wide(other.rule)
-        });
-        let is_used: Vec<_> = is_used.collect();
+        let is_used = self.usable_instead(index)?;
         let mut left = MAX_STEPS_FOR_WARNING;
-        let mut is_best = |tree: &Rc<Tree>, path: Path| -> Result<bool, String> {
+        // The rules that the best ways start with, for these constants of the path. The last
+        // resort of the compiler is none of them.
+        let mut best = |is_used: &[bool], tree: &Rc<Tree>, path: Path| {
             let free = Free::New {
                 is_allocated: false,
             };
-            let mut selector = self.selector(&is_used, tree, &[], &free);
+            let mut selector = self.selector(is_used, tree, &[], &free);
             selector.search.named = 1;
             selector.search.most_steps = left;
             let outcome = selector.run(tree, prepared.rule.into, path);
             left = left.saturating_sub(selector.search.steps);
             let outcome = match outcome {
                 // Nobody knows, so there is nothing to warn about.
-                Err(_) if selector.search.gave_up.is_some() => return Ok(true),
+                Err(_) if selector.search.gave_up.is_some() => return Ok(None),
                 outcome => outcome?,
             };
-            let mut ways = outcome.done.iter();
-            let is_first = |chosen: Chosen| chosen.rule == index;
-            Ok(ways.any(|state| state.searched.outermost.is_some_and(is_first)))
+            let first = outcome.done.iter().map(|state| {
+                let chosen = state.searched.outermost;
+                chosen.map(|chosen| chosen.rule)
+            });
+            Ok::<_, String>(Some(first.collect::<BTreeSet<_>>()))
+        };
+        let is_needed = |best: &Option<BTreeSet<_>>| {
+            let is_best = |best: &BTreeSet<_>| best.contains(&Some(index));
+            best.as_ref().is_none_or(is_best)
         };
         // Most rules are the best for an example, and this needs no solver.
         if !self.asks_everything {
             for example in path.examples() {
                 let known = Rc::new(with_values(&tree, example)?);
-                if is_best(&known, everything(0))? {
+                if is_needed(&best(&is_used, &known, everything(0))?) {
                     return Ok(None);
                 }
             }
         }
-        if is_best(&tree, path)? || self.can_reverse(index)? {
+        let found = best(&is_used, &tree, path.clone())?;
+        if is_needed(&found) || self.can_reverse(index)? {
             return Ok(None);
         }
-        Ok(Some("there is always a better way without it".into()))
+        let found: Option<Vec<_>> = found.into_iter().flatten().collect();
+        let mut rules = found.unwrap_or_default();
+        // Each constant has its best rule, but one of them can be better than this one for all
+        // constants. If the search gives up, all of them are still right.
+        if rules.len() > 1 {
+            for rule in rules.clone() {
+                let is_other = |other| other != rule && rules.contains(&other);
+                let used = is_used.iter().enumerate();
+                let used: Vec<_> = used.map(|(at, is)| *is && !is_other(at)).collect();
+                if best(&used, &tree, path.clone())? == Some([Some(rule)].into()) {
+                    rules = vec![rule];
+                    break;
+                }
+            }
+        }
+        rules.sort_by_key(|rule| self.rules[*rule].position);
+        let names = rules.iter().map(|rule| &self.rules[*rule].rule.name);
+        let names: Vec<_> = names.map(|name| format!("`{name}`")).collect();
+        let with = match names.len() {
+            // The compiler writes it without a rule for it.
+            0 => String::new(),
+            1 => format!(", with the rule {}", names[0]),
+            _ => format!(", with one of the rules {}", names.join(", ")),
+        };
+        Ok(Some(format!(
+            "there is always a better way without it{with}"
+        )))
     }
 
     /// The program that a rule's pattern describes, and for which constants the rule

@@ -16,6 +16,12 @@
 # killed    the compiler of a measurement is killed
 # killed-INDEX-LEVEL  the same, only for this program of a list
 # crashed   the compiler of a measurement crashes after it has written this text
+# internal-error  the compiler of a measurement ends with this text and 70, as Clang after an
+#           internal error
+# internal-error-INDEX-LEVEL  the same, only for this program of a list
+# internal-error-library  the same for the functions that programs can call
+# limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
+#           with which the limit of combining steps is an error
 # program   what the linker makes
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
@@ -33,6 +39,14 @@ after() {
         shift
     done
     echo "$value"
+}
+
+# Ends as Clang after an internal error if the file $1 is there.
+internal_error() {
+    if [ -e "$place/$1" ]; then
+        cat "$place/$1" >&2
+        exit 70
+    fi
 }
 
 case $(basename "$0") in
@@ -59,10 +73,23 @@ library)
     cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
     ;;
 clang)
+    # Programs and library functions, for agents and for measurements, all need this option.
+    case " $* " in
+    *" -fomit-frame-pointer "*) ;;
+    *)
+        echo "-fomit-frame-pointer is missing" >&2
+        exit 1
+        ;;
+    esac
+    case "$* " in
+    *-test-PostLegalizer-steps-error\ *) touch "$place/limit-is-error" ;;
+    *) touch "$place/limit-is-no-error" ;;
+    esac
     to=$(after -o "$@")
     case $to in
     */library-*)
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
+        internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1
@@ -82,6 +109,8 @@ clang)
                 ulimit -c 0
                 kill -SEGV $$
             fi
+            internal_error internal-error
+            internal_error "internal-error-$which"
             ;;
         esac
         while [ -e "$place/hold-program" ]; do

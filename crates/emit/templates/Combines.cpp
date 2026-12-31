@@ -1,6 +1,8 @@
 #include "Combines.h"
 #include "Operations.h"
 #include "Rules.h"
+#include "StepCosts.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/GlobalISel/CSEInfo.h"
 #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
@@ -8,8 +10,12 @@
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/CodeGenTypes/LowLevelType.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -28,6 +34,8 @@ class OperationBuilder {
   MachineIRBuilder &B;
   GISelCSEInfo &CSE;
   MachineRegisterInfo &MRI;
+  /// The real registers of planned ones.
+  DenseMap<Register, Register> Built;
 
 public:
   OperationBuilder(MachineInstr &MI, MachineIRBuilder &B, GISelCSEInfo &CSE)
@@ -37,16 +45,20 @@ public:
 
   /// A register with the value of N, as a number or a pointer.
   Register build(Node N, LLT Type) {
-    if (N->Kind == SelectNode::Constant)
+    // One that is there already stays the same: the costs count it as such.
+    if (N->Kind == SelectNode::Constant && !N->Reg)
       return B.buildConstant(Type, N->Number).getReg(0);
     Register Reg = N->Reg ? N->Reg : calculate(N);
+    if (auto Place = Built.find(Reg); Place != Built.end())
+      Reg = Place->second;
     return MRI.getType(Reg) == Type ? Reg : B.buildCast(Type, Reg).getReg(0);
   }
 
-  /// The same, with one number for all uses, also if LLVM calls it undefined.
-  Register freeze(Node N) {
+  /// The same for the planned register Planned, with one number for all uses, also if
+  /// LLVM calls it undefined.
+  void freeze(Register Planned, Node N) {
     Register Reg = build(N, N->Reg ? MRI.getType(N->Reg) : s32);
-    return B.buildFreeze(MRI.getType(Reg), Reg).getReg(0);
+    Built[Planned] = B.buildFreeze(MRI.getType(Reg), Reg).getReg(0);
   }
 
   /// The store of N. It is the one of MI, which must go away.
@@ -129,20 +141,78 @@ static Node read(MachineInstr &MI, RuleSelector &Selector,
   return N && N->Kind == SelectNode::Operation && N->Reg == Result ? N : nullptr;
 }
 
+/// Writes N as in a rule file, with registers and blocks in place of the names.
+static void print(Node N, raw_ostream &OS) {
+  switch (N->Kind) {
+  case SelectNode::Constant:
+    OS << int32_t(N->Number);
+    return;
+  case SelectNode::Value:
+    OS << printReg(N->Reg);
+    return;
+  case SelectNode::Label:
+    OS << printMBBReference(*N->Target->getMBB());
+    return;
+  case SelectNode::Symbol:
+    llvm_unreachable("no combine rule reads a symbol");
+  case SelectNode::Operation:
+    OS << '(' << infoOf(N->Op).Name;
+    for (Node Child : N->Children) {
+      OS << ' ';
+      print(Child, OS);
+    }
+    OS << ')';
+  }
+}
+
+std::string llvm::@ID@::describeExpression(MachineInstr &MI,
+                                           const MachineRegisterInfo &MRI) {
+  std::string Text;
+  raw_string_ostream OS(Text);
+  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  if (Node N = read(MI, Selector, MRI)) {
+    print(N, OS);
+    return Text;
+  }
+  // One of LLVM's rules can change this, but none of ours.
+  const MachineFunction &MF = *MI.getMF();
+  OperationReader Reader(Selector, MRI, OperationReader::Combining);
+  OS << '(' << MF.getSubtarget().getInstrInfo()->getName(MI.getOpcode());
+  for (const MachineOperand &Operand : MI.uses()) {
+    OS << ' ';
+    if (Operand.isImm())
+      OS << Operand.getImm();
+    else if (!Operand.isReg())
+      OS << '_';
+    else if (Operand.getReg().isVirtual())
+      print(Reader.tree(Operand.getReg()), OS);
+    else
+      OS << '_';
+  }
+  OS << ')';
+  return Text;
+}
+
 const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                                          const CombinerHelper &Helper,
-                                         GISelCSEInfo &CSE) {
+                                         GISelCSEInfo &CSE, StepCosts &Costs,
+                                         SmallVectorImpl<const Rule *> &RandomSteps) {
   MachineRegisterInfo &MRI = *B.getMRI();
   // It inserts nothing here.
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   Node N = read(MI, Selector, MRI);
   if (!N)
     return nullptr;
-  OperationBuilder Builder(MI, B, CSE);
   auto Combined =
-      Selector.combine(N, [&](Node Value) { return Builder.freeze(Value); });
+      Selector.combine(N, RandomSteps, [&](const RuleSelector::Combination &C) {
+        return Costs.changeOf(MI, Selector, C);
+      });
   if (!Combined)
     return nullptr;
+  Costs.willApply(MI, Selector, *Combined);
+  OperationBuilder Builder(MI, B, CSE);
+  for (auto [Planned, Value] : Combined->Frozen)
+    Builder.freeze(Planned, Value);
   Node Result = Combined->Result;
   if (MI.getOpcode() == TargetOpcode::G_BRCOND) {
     // The rule keeps the target.
@@ -152,8 +222,11 @@ const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
     Builder.store(Result);
     MI.eraseFromParent();
   } else {
-    LLT Type = MRI.getType(MI.getOperand(0).getReg());
-    Helper.replaceSingleDefInstWithReg(MI, Builder.build(Result, Type));
+    Register Old = MI.getOperand(0).getReg();
+    // The target of a call already has a register class. The new register takes it over, or
+    // is copied to the old one. `replaceSingleDefInstWithReg` allows neither.
+    Helper.replaceRegWith(MRI, Old, Builder.build(Result, MRI.getType(Old)));
+    MI.eraseFromParent();
   }
-  return Combined->Rule;
+  return Combined->From->Name;
 }

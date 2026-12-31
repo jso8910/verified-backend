@@ -11,7 +11,7 @@ use std::{
 use harness::{
     areas::{Allowed, Decision, Part, Refused},
     log::{
-        Asked, ComparedProgram, Count, DecidedAbout, Event, LevelRatios, Line, Measurement,
+        Asked, ComparedProgram, Count, DecidedAbout, Event, Held, LevelRatios, Line, Measurement,
         OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
         RunnerEvent, Tokens, word,
     },
@@ -66,6 +66,8 @@ pub struct OptimizationReport<'a> {
     /// By the number of the question: what it is about, and the answer.
     decided: BTreeMap<u64, (&'static str, bool)>,
     asked: Vec<AskedAt<'a>>,
+    /// How many comparisons of costs the server made, and their milliseconds.
+    comparisons: (usize, u64),
     reports: Vec<(&'a str, ReportKind, &'a str)>,
     note: Option<&'a str>,
     report: Option<&'a str>,
@@ -203,6 +205,7 @@ impl<'a> OptimizationReport<'a> {
             shown: BTreeSet::new(),
             decided: BTreeMap::new(),
             asked: vec![],
+            comparisons: (0, 0),
             reports: vec![],
             note: None,
             report: None,
@@ -371,8 +374,17 @@ impl<'a> OptimizationReport<'a> {
                 };
                 self.submissions.insert(*call, submission);
             }
-            Happened::Moved { submission, to, .. } => {
+            Happened::Moved {
+                submission,
+                to,
+                heir,
+                ..
+            } => {
                 let submission = self.submissions.get_mut(submission).ok_or(unknown)?;
+                if let Some(heir) = heir {
+                    (submission.owner, submission.number) = (&heir.agent, heir.number);
+                    submission.is_over = false;
+                }
                 submission.state = to;
                 match to {
                     State::Asking { .. } => {
@@ -402,6 +414,14 @@ impl<'a> OptimizationReport<'a> {
                 let wrong = result.wrong_results().into_iter();
                 self.wrong_results
                     .extend(wrong.map(|program| (line.number, program)));
+            }
+            Happened::Compared {
+                comparisons,
+                milliseconds,
+                ..
+            } => {
+                self.comparisons.0 += comparisons;
+                self.comparisons.1 += milliseconds;
             }
             Happened::Renewed {
                 submission,
@@ -460,6 +480,7 @@ impl<'a> OptimizationReport<'a> {
             | Happened::ReportBegan { .. }
             | Happened::NoteWritten { .. }
             | Happened::Shown { .. }
+            | Happened::MeasurementWanted { .. }
             | Happened::NotAccepted { .. }
             | Happened::Heard { .. } => {}
         }
@@ -815,6 +836,13 @@ impl<'a> OptimizationReport<'a> {
              the program: {}.",
             minutes(waited)
         )?;
+        // Each accepted change compares all submissions that wait again, and nothing limits this.
+        let (comparisons, milliseconds) = self.comparisons;
+        writeln!(
+            f,
+            "Comparisons of costs by the server: {comparisons}, {} together.",
+            minutes(milliseconds)
+        )?;
         let answered = self.asked.iter().filter_map(|asked| asked.answered);
         writeln!(
             f,
@@ -1044,6 +1072,13 @@ impl Submission<'_> {
             }
             (State::Checking | State::Checked { .. }, _) => "in the checks",
             (State::Asking { .. }, _) => "waits for the orchestrator",
+            (State::Waiting { held, .. }, _) if *held == Some(Held::Questions) => {
+                "waits without a proof, until fewer questions are open"
+            }
+            (State::Waiting { held, .. }, _) if held.is_some() => {
+                "waits without a proof, because the tool had a problem when it looked again"
+            }
+            (State::Waiting { .. }, _) => "waits without a proof, because of its costs",
             (State::Proving, _) => "in the proof",
             (State::Proved { .. }, None) => "proved, without a measurement",
             (State::Proved { .. }, Some(Measurement::Compared(_))) => "proved and measured",

@@ -2,7 +2,7 @@
 
 **State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` or `combine` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
-A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because `vb generate` refuses it.
+`vb generate` puts proved [`combine` rules](rules.md#combine-rules) into the compiler too. In a real compilation, it applies one only where the function gets cheaper.
 
 Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, all kinds are built, but no `then` below a case.
 
@@ -173,7 +173,8 @@ These run before registers are allocated, or insert nothing. The values are then
 | The replacement of a `combine` rule: LLVM's operations before the one that it replaces. Any `G_FREEZE` in it is [trusted](trust.md#3-what-a-proof-assumes-about-the-compiler). | `Combines.cpp: applyCombineRule`, `Combines.cpp: build`, `Combines.cpp: calculate`, `Combines.cpp: freeze`, `Combines.cpp: load`, `Combines.cpp: store` |
 | Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: tryBranch`, `Rules.cpp: write`, `Rules.cpp: writeByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
 | The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
-| Only asking whether a rule fits | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize` |
+| Only asking whether a rule fits, or what the best ones cost | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize`, `StepCosts.cpp: priceNow`, `StepCosts.cpp: update` |
+| Only reading an expression for an error | `Combines.cpp: describeExpression` |
 
 Large constants are no place of their own. They are part of a rule, and words near the code are data.
 

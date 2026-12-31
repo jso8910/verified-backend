@@ -14,20 +14,25 @@ The rules for single operations come from a search that tries short sequences of
 
 ### with costs
 
-**Do not guess costs.** Submit every rule that could be cheaper with some set of rules, even if it is not with the current ones. Use your own idea of costs only to choose what to try first. The tool compares the cost of both sides:
+**Do not guess costs.** Submit every rule that could be cheaper with some set of rules, even if it is not with the current ones. Use your own idea of costs only to choose what to try first. Before the proof, the tool compares costs. The accepted rules and the `select` and `rewrite` rules of the submission count:
 
-- **If the new side is cheaper,** or as fast and smaller, the rule is proved and measured.
-- **If it is not, or only for some constants,** the submission waits without a proof, and you see both costs. That is no failure. Another rule can make it worthwhile later. Then it is proved, you hear about it, and you can ask for the measurement.
-- If it is cheaper only for some constants, you can also submit it with a condition for these.
-- If one rule of a submission is not worthwhile, all of it waits. The answer names that rule, and you can submit the others without it.
+- **A `combine` rule** goes on if its replacement is cheaper than its pattern for all constants that it allows, or as fast and smaller. Otherwise the submission waits without a proof. If the rule is cheaper only for some constants, you see examples of both kinds, and can submit it again with a condition.
+- **A `select` rule** waits only if the other rules already do the same for less, for all of its constants. If it is better only for some, it goes on, because the compiler takes it only where it is the best one.
+- **A `rewrite` rule** is not compared.
+
+That a submission waits is no failure. You see the costs, as far as the tool knows them. Another change can make it worthwhile later. Then it is proved, you hear about it, and `accept` starts its measurement. If one rule of a submission has to wait, all of it waits. The answer names that rule, and you can submit the others without it.
 
 ### without costs
 
-**Do not guess costs.** The tool cannot compare the costs of both sides of a rule yet, only measure the programs. So submit every rule that could make programs faster, and let the measurement decide. Use your own idea of costs only to choose what to try first.
+**Do not guess costs.** Submit every rule that could make programs faster, and let the measurement decide. Use your own idea of costs only to choose what to try first. Before the measurement, the tool compares only one thing: whether the other rules already do the same as a new `select` rule for less, for all constants of that rule. Then the submission waits without a proof, and you see both costs. That is no failure. Another change can make it worthwhile later. Then it is proved, you hear about it, and `accept` starts its measurement.
 
 ### with costs, unnoticed
 
-Perhaps no program of the benchmark notices a change: no cycles and no bytes differ. Then you can accept new rules, because they are proved and cheaper, and other programs may use them. You can remove or replace a rule only if the rules that are left cover every case at no higher cost.
+Perhaps no program of the benchmark notices a change: no cycles and no bytes differ. Then its costs decide, because other programs may use the rules:
+
+- You can accept new rules if the tool knows that each of them is cheaper, or is a `select` rule for something that the accepted rules cannot do. If a `select` rule is cheaper only for some of its constants, that is enough. The same cost is not enough.
+- You can remove or replace a `select` rule only if the rules that are left cover every case at no higher cost.
+- The tool cannot compare the costs of a new `rewrite` rule, or what is left without a `combine` or `rewrite` rule. So a program must notice such a change. If it has new rules, it also needs a visible improvement.
 
 ### without costs, unnoticed
 
@@ -35,7 +40,7 @@ Perhaps no program of the benchmark notices a change: no cycles and no bytes dif
 
 ### with costs, together
 
-- **Rules that belong together:** a rule of your area may need a new one outside of it. Submit both together. That is allowed if your rule is worthwhile only with the other one. Once accepted, the other one belongs to the area whose list it fits, and you cannot change it alone.
+- **Rules that belong together:** a `combine` rule of your area may need a new rule outside of it. Submit both together. That is allowed if your rule is worthwhile only with the other one. Once accepted, the other one belongs to the area whose list it fits, and you cannot change it alone. If it fits no list, it is yours until the end of the round.
 
 ### with combine
 
@@ -55,6 +60,7 @@ Use it for operations that have rules already, where other operations are better
 - A load or store can only be the outermost operation of the pattern. The replacement needs the same access, and no other one.
 - `branch` is the outermost operation on both sides, or on none.
 - It has no fixed registers such as `sp`, and no symbols. `copy` is not possible, and `value` only in the replacement.
+- LLVM has combining rules of its own. If one of them undoes your rule, the submission is refused, and the answer names the rules. Then make your rule narrower with a condition, or leave it.
 
 ### without steps
 

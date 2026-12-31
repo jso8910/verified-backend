@@ -207,7 +207,7 @@ const CHECK: Tool = tool!(
     "check",
     "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
      wrong, without adding them. For a wrong rule, you get values for which it fails. It \
-     does not look at the other rules of the run. It also shows the cost of each rule, \
+     does not look at the other rules of the run. It also shows the cost of each `select` rule, \
      such as `5 (8 bytes)`: 5 cycles, and the size, with 4 bytes for each `pool(...)`. A proof can take minutes. With `run`, \
      runs instructions on values that you choose, and shows what each one reads and \
      changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
@@ -245,7 +245,7 @@ pub(crate) const SELECTION: &[Tool] = &[
          `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
          rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
          rules needs them, and every change after which a covered entry would no longer be \
-         covered. Shows the cost of each rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
+         covered. Shows the cost of each `select` rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
          take minutes.",
     ),
     tool!(

@@ -8,6 +8,7 @@ mod common;
 mod every_way;
 #[path = "../../../../tests/expressions.rs"]
 mod expressions;
+mod sides;
 
 use std::{collections::BTreeSet, env, fs, io::Write, path::Path, rc::Rc};
 
@@ -953,11 +954,12 @@ fn ask_compiler(
 }
 
 const XOR: Operation = Operation::Binary(Binary::Xor);
+const AND: Operation = Operation::Binary(Binary::And);
 const AVERAGE: &str =
     "select average\n(avgflooru $a $b)\nOR rd=$x ra=$a rb=$b\nOR rd=$dst ra=$x rb=$b\n\n";
 
 /// Subtracts three registers from an operation. The compiler reads four operations inside each
-/// other, so in an operand of the root, `first` has only registers as operands.
+/// other, so in an operand of the root, `first` has only registers and constants as operands.
 fn far_inside(first: &Rc<Tree>) -> Rc<Tree> {
     let registers = [1, 2, 3].map(|number| Rc::new(register(number)));
     let all = registers.iter();
@@ -966,9 +968,10 @@ fn far_inside(first: &Rc<Tree>) -> Rc<Tree> {
     })
 }
 
-/// After `spread`, there are two averages. In one, the second operand is the register of $b, and
-/// in the other one that of $c. `twice` only fits the last one. The compiler took them for the
-/// same operation once: it chose a dearer way, or stopped because `twice` did not fit any more.
+/// After `spread`, there are two averages. In one, the second operand is $b, and in the other one
+/// $c. Both are the same constant, but in two registers, and `twice` fits both averages. When the
+/// compiler still read only the register of a constant so far inside, `twice` fitted one of them,
+/// and it once took them for the same operation.
 #[test]
 fn two_equal_constants_are_in_different_registers() {
     let twice = "select twice\n(avgflooru (xor #a (sub $b $c)) $c)\nORI rd=$dst ra=$b imm=a\n\n";
@@ -981,24 +984,63 @@ fn two_equal_constants_are_in_different_registers() {
     let difference = || node(SUB, &[five, other_five]);
     let near = node(SUB, &[&node(SUB, &[seven, other_seven]), &difference()]);
     let tree = node(XOR, &[&near, &far_inside(&difference())]);
-    for (a, b, way) in [
-        (
-            first,
-            second,
-            "15 0 28 0 twice constant sub xor average xor",
-        ),
-        (
-            second,
-            first,
-            "15 0 28 0 constant sub xor average twice xor",
-        ),
-    ] {
+    for (a, b) in [(first, second), (second, first)] {
         let spread = format!(
             "rewrite spread\n(xor (sub (sub $p #a) (sub $b $c)) \
              (sub (sub (sub (sub $v $u) $x) $y) $z))\n(xor {a} {b})\n\n"
         );
         let rules = [CONSTANT, SUBTRACTION, EXCLUSIVE, AVERAGE, twice, &spread].concat();
-        ask_compiler(&[("SUB", 9)], &rules, &tree, &numbers[..2], way);
+        with(&[("SUB", 9)], &rules, |model, rules| {
+            let chosen = chosen_with(model, rules, &tree, &numbers[..2]);
+            assert_eq!(chosen, found(&["twice", "twice", "xor"], 3));
+        });
+    }
+}
+
+/// After `spread`, there are two averages with the same difference `b - c`. It is read with `b`
+/// and `c` as operations that are already calculated. The other operand of the average comes from
+/// far inside, and is only a register: that of `c` in the first average, which `twice` needs, and
+/// that of `b` in the second one.
+///
+/// A mark says which calculated operation is in this register. It once counted only operations
+/// with a register, but the `and` that `spread` makes has none yet, and $p has one. So `c` in one
+/// average and `b` in the other one had the same mark. The compiler took the answer for one
+/// average for the other one, and stopped because `twice` did not fit any more. Constants cannot
+/// show this, because the compiler always reads them.
+#[test]
+fn two_operations_are_in_different_registers() {
+    let both = "select both\n(and $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+    let twice = "select twice\n(avgflooru (xor $a (sub $b $c)) $c)\nOR rd=$dst ra=$a rb=$b\n\n";
+    let [first, second] = [
+        "(avgflooru (xor (and $x $y) (sub $d $e)) $u)",
+        "(avgflooru (xor $p (sub $b $c)) $v)",
+    ];
+    let and = |a, b| node(AND, &[&Rc::new(register(a)), &Rc::new(register(b))]);
+    let shared = [and(0, 2), and(1, 3)];
+    let difference = || node(SUB, &[&shared[0], &shared[1]]);
+    let near = node(
+        SUB,
+        &[&node(SUB, &[&and(1, 2), &difference()]), &difference()],
+    );
+    let tree = node(XOR, &[&near, &far_inside(&difference())]);
+    for (a, b, way) in [
+        (
+            first,
+            second,
+            "16 0 32 0 both twice both sub xor average xor",
+        ),
+        (
+            second,
+            first,
+            "16 0 32 0 both sub xor average both twice xor",
+        ),
+    ] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $p (sub $d $e)) (sub $b $c)) \
+             (sub (sub (sub (sub $v $u) $x) $y) $z))\n(xor {a} {b})\n\n"
+        );
+        let rules = [SUBTRACTION, EXCLUSIVE, AVERAGE, both, twice, &spread].concat();
+        ask_compiler(&[("SUB", 9)], &rules, &tree, &shared, way);
     }
 }
 
@@ -1008,13 +1050,11 @@ fn two_equal_constants_are_in_different_registers() {
 /// because `inner` did not fit any more.
 #[test]
 fn an_operation_is_read_with_fewer_operands_further_inside() {
-    let inner = "select inner\n(avgflooru $x (and $b #c))\nANDI rd=$m ra=$b imm=c\n\
-                 ORI rd=$dst ra=$x imm=c\n\n";
+    let inner = "select inner\n(avgflooru $x (and $b (xor $c $d)))\nAND rd=$m ra=$b rb=$c\n\
+                 OR rd=$dst ra=$x rb=$d\n\n";
     let [first, second] = ["(avgflooru $s $t)", "(avgflooru $u $v)"];
-    let and = node(
-        Operation::Binary(Binary::And),
-        &[&Rc::new(register(0)), &Rc::new(literal(5))],
-    );
+    let [r0, r1, r2] = [0, 1, 2].map(|number| Rc::new(register(number)));
+    let and = node(AND, &[&r0, &node(XOR, &[&r1, &r2])]);
     let near = node(SUB, &[&node(SUB, &[&and, &and]), &and]);
     let tree = node(XOR, &[&near, &far_inside(&and)]);
     for (a, b) in [(first, second), (second, first)] {
@@ -1032,6 +1072,19 @@ fn an_operation_is_read_with_fewer_operands_further_inside() {
             "5 0 20 0 inner inner xor",
         );
     }
+}
+
+/// Constants do not count for the four operations. The rule for shifts needs one.
+#[test]
+fn constants_are_read_below_the_last_operation() {
+    let [r0, r1] = [0, 1].map(|number| Rc::new(register(number)));
+    let shift = node(SHL, &[&r0, &Rc::new(literal(2))]);
+    let tree = node(XOR, &[&r1, &far_inside(&shift)]);
+    let rules = [SHIFT, SUBTRACTION, EXCLUSIVE].concat();
+    with(&[], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(chosen, found(&["shift", "sub", "sub", "sub", "xor"], 5));
+    });
 }
 
 /// A constant can have other uses too, and an equal one can have none.
@@ -1354,7 +1407,7 @@ fn growing_constants_are_steps() {
         with(&[], &[hidden, times, &grow].concat(), |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
             let index = compiler.rules().position(|rule| rule.name == "hidden");
-            let why = compiler.why_hidden(index.unwrap(), |_| true).unwrap();
+            let why = compiler.why_hidden(index.unwrap()).unwrap();
             assert_eq!(why.is_some(), is_found, "{constant}: {why:?}");
         });
     }

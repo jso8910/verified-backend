@@ -23,6 +23,7 @@ use crate::{
     areas::{Area, Decision, Part},
     proved::{Change, NotProved},
     tools::{Call, Note},
+    worthwhile::ComparedSides,
 };
 
 /// The name of the file in the folder of a run.
@@ -296,8 +297,22 @@ pub enum OptimizationEvent {
     Moved {
         submission: u64,
         to: Progress,
+        /// Who gets it now, if it became worthwhile after its round and is proved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heir: Option<Heir>,
+        /// Which of its new rules outside of the area are allowed because another one needs
+        /// them. None if that is as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needed: Option<Vec<Needed>>,
         #[serde(flatten)]
         questions: Questions,
+    },
+    /// What a check of its costs took, only for the report. Submissions that wait are compared
+    /// again after each change of the accepted rules.
+    Compared {
+        submission: u64,
+        comparisons: usize,
+        milliseconds: u64,
     },
     /// A proved submission was measured, or nobody can measure it.
     Measured {
@@ -310,6 +325,11 @@ pub enum OptimizationEvent {
     Renewed {
         submission: u64,
         has_new_rules: bool,
+    },
+    /// It has waited because of its costs and is proved now, with the rules at this line, and its
+    /// agent has called `accept`. So it is measured (Q511).
+    MeasurementWanted {
+        submission: u64,
     },
     /// The answer to this call shows the newest result of a submission, and its agent may not
     /// know it yet. It only counts together with the line of the answer.
@@ -351,6 +371,20 @@ pub enum OptimizationEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<u64>,
     },
+}
+
+/// A `combine` rule of a submission is worthwhile with this new rule of it, and not without.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Needed {
+    pub rule: String,
+    pub by: String,
+}
+
+/// The agent that gets a submission of an earlier round, and the number that it has there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heir {
+    pub agent: String,
+    pub number: u64,
 }
 
 /// A rule at one moment.
@@ -403,6 +437,16 @@ pub enum Progress {
     Asking {
         parts: Vec<(usize, Part)>,
     },
+    /// It passed all checks, but at least one of its rules is not worth a proof with the
+    /// accepted rules, or nobody knows. **Nothing is proved.** It is looked at again whenever
+    /// the accepted rules, the areas or the open questions change.
+    Waiting {
+        /// Those that are not cheaper. Empty if only `held` is the reason.
+        costs: Vec<ComparedSides>,
+        /// Why it could not go on when it was looked at again. It is not refused for that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        held: Option<Held>,
+    },
     /// Everything except the proofs is right.
     Checked {
         /// Whether both sides of each rule were compared.
@@ -426,6 +470,16 @@ pub enum Progress {
         /// If the areas refused it.
         areas: Option<Vec<Decision>>,
     },
+}
+
+/// Why a submission keeps waiting, apart from its costs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// The tool failed or had no answer, for this reason.
+    Tool(String),
+    /// The orchestrator would get too many questions.
+    Questions,
 }
 
 /// What the programs say about a submission.
@@ -485,6 +539,10 @@ pub struct ComparedRules {
     /// The library functions that compile with the accepted rules, and not with the
     /// submission. `accept` refuses such a submission (Q439).
     pub broken_functions: Vec<BrokenFunction>,
+    /// The library functions for which the compiler reaches its limit of combining steps with
+    /// the submission, also if it does with the accepted rules. `accept` refuses it.
+    #[serde(default)]
+    pub limited_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.
@@ -535,6 +593,8 @@ pub enum ProgramProblem {
     /// All rules are proved, so the tool has a mistake.
     WrongResult,
     NoNumbers,
+    /// Rules undo each other, so the compiler reached its limit of combining steps.
+    StepLimit,
     /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
     /// Only in [`Measurement::ToolFailed`].
     ToolFailed,
@@ -1093,12 +1153,16 @@ pub enum Reason {
     NotBuilt,
     /// The submission is accepted already.
     AcceptedAlready,
+    /// The submission waits because of its costs.
+    NotWorthwhile,
     /// The submission has no result yet, or nobody can measure it.
     NotMeasured,
     /// A program failed in its measurement.
     ProgramFailed,
     /// A library function would not compile any more.
     LostFunction,
+    /// The compiler reaches its limit of combining steps.
+    StepLimit,
     /// There is no mean to compare.
     NoMean,
     /// More cycles.
@@ -1109,9 +1173,9 @@ pub enum Reason {
     WorseThanSeen,
     /// The submission comes from another agent, and this one has not seen its numbers yet.
     NotSeen,
-    /// No program notices that a rule is removed.
+    /// No program notices it, and the costs do not show that it is right.
     NotNoticed,
-    /// A new rule without an improvement.
+    /// A new rule that a program notices, without an improvement.
     NotBetter,
 }
 

@@ -24,7 +24,7 @@ The same search can go further, which is not built. The meaning of a single inst
 
 Not solved: an instruction that adds with a carry passes a flag from one operation to the next. Rules can pass flags only between their own instructions.
 
-A [`combine` rule](rules.md#combine-rules) covers nothing, because only a compiler for tests applies it yet. `vb work-list` and `vb check-rules` name each one on stderr, and make the list from the other rules.
+A [`combine` rule](rules.md#combine-rules) covers nothing, because the compiler applies it only where that is cheaper. `vb work-list` and `vb check-rules` name each one on stderr, and make the list from the other rules.
 
 An entry can need several rules. The hand-written RV32IM rules use three for constants. It can also need a `rewrite` instead, if the ISA has no such instruction.
 
@@ -141,7 +141,7 @@ Entries of the section Frame have none of these cases, because they are about ce
 
 ### Warnings
 
-- **A rule that is never used**, because there is always a better way without it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite. If a rule is the best one for an example, it has no warning, and the solver is not asked (`Compiler::why_hidden`). Only the solver can say that a rule is never used. If the search for this takes [too many steps](instruction-costs.md#the-cheapest-way-to-write-an-expression), there is no warning either.
+- **A rule that is never used**, because there is always a better way without it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite. If a rule is the best one for an example, it has no warning, and the solver is not asked (`Compiler::why_hidden`). Only the solver can say that a rule is never used. The warning names the rule that is always better. If only several rules together are, it names all of them, and if the compiler needs no rule for some constants, none (Q415.6). If the search for this takes [too many steps](instruction-costs.md#the-cheapest-way-to-write-an-expression), there is no warning either.
 - **A rewrite that was not followed to its end**, with the chain of rewrites where the list gave up, see above.
 
 If there are only rules for some operands of an optional operation, such as rotation by a constant, they have no effect. LLVM replaces the operation before it looks at them. The entry says so and names them.

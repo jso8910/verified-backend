@@ -19,8 +19,9 @@ use isa_spec::{
 };
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel, options_of, programs,
-    run_limited, stem,
+    FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel,
+    measure::{self, OMIT_FRAME_POINTER},
+    options_of, programs, run_limited, stem,
     suites::{
         self, Suite, limits,
         lists::{Excuse, excuse_of},
@@ -245,11 +246,20 @@ pub fn library(tools: &Tools) -> Vec<PathBuf> {
     })
 }
 
+/// The source of the library.
+pub fn library_files() -> Vec<PathBuf> {
+    programs::library_files(&llvm()).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn llvm() -> PathBuf {
+    source("VB_ROOT", "llvm-verified-backend")
+}
+
 /// Compiles the library with more options for Clang.
 fn compile_library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
-    let llvm = source("VB_ROOT", "llvm-verified-backend");
     let options = [&["-O2"], options].concat();
-    let objects = programs::library(&llvm, |file| compile_file(tools, prefix, file, &options));
+    let compile = |file: &Path| compile_file(tools, prefix, file, &options);
+    let objects = programs::library(&llvm(), compile);
     objects.unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -864,18 +874,47 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         }
         for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
             let name = format!("{}{level}", stem(file));
-            tests.push(Test {
-                excuse: tools.excuse(&name),
-                name,
-                objects: object.map(|object| vec![object]),
-                expected: Some(expected.clone()),
-                options: &[],
-                is_large: false,
-                note: String::new(),
-            });
+            let excuse = tools.excuse(&name);
+            tests.push(own_test(name, object, expected, excuse));
         }
     }
     run_all(isa, model, tools, "C", &tests)
+}
+
+/// The programs in `tests/c` as [`check_programs`], but without a frame pointer where none is
+/// needed, and only at the levels that are measured. All measured programs are compiled so, and
+/// Clang does not do it by itself for our targets.
+pub fn check_without_frame_pointer(isa: &str, model: &TargetModel, tools: &Tools) {
+    let files = programs().unwrap();
+    let expected = expected_output(tools, "without-frame-pointer-", &files);
+    let mut tests = vec![];
+    for level in measure::LEVELS {
+        let prefix = format!("without-frame-pointer{level}-");
+        let objects = compile_c(tools, &prefix, &files, &[level, OMIT_FRAME_POINTER]);
+        for ((file, object), expected) in files.iter().zip(objects).zip(&expected) {
+            let name = format!("{}{level}", stem(file));
+            tests.push(own_test(name, object, expected, None));
+        }
+    }
+    run_all(isa, model, tools, "C-without-frame-pointer", &tests);
+}
+
+/// The test of a program in `tests/c`.
+fn own_test(
+    name: String,
+    object: Result<PathBuf, String>,
+    expected: &Result<Vec<u8>, String>,
+    excuse: Option<Excuse>,
+) -> Test {
+    Test {
+        excuse,
+        name,
+        objects: object.map(|object| vec![object]),
+        expected: Some(expected.clone()),
+        options: &[],
+        is_large: false,
+        note: String::new(),
+    }
 }
 
 /// Runs the programs of Embench.

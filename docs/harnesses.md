@@ -220,8 +220,9 @@ Built: the tool `compile`, in `crates/harness/src/compiler.rs`. [Decisions](deci
 1. **The program.** The name must be one of `tests/c`. Every other name gets the same answer with the list of these names, before anything makes a path of it. So nobody learns from an answer which other programs exist, such as those of the benchmark.
 2. **The compiler** is [one for trials](generator.md#a-compiler-for-trials). It loads all rules of the run, which are proved, from a small library. New rules need only another library, unless LLVM does not know one of their pseudo-instructions yet. Then LLVM is built again.
 3. **The build of LLVM** is `$VB_ROOT/build/run-RUN`. It runs in the background, through `scripts/heavy.sh`. The first one begins before the agents start. Until it has ended, `compile` answers that the result will be ready later. With `wait`, it waits for at most two minutes. A build has two hours, without the time that it waits for its place and for other builds (`VB_BUILD_LIMIT` of `scripts/build-llvm.sh`).
-4. **The C library** and the functions for division and floating-point numbers are compiled at `-O2`, once for each set of rules.
-5. **The program** is compiled, linked and run in [the simulator](simulator.md), and what it prints is compared with the same program on this computer. Each compiler and linker gets 120 seconds and 4 GB, and the program 20 million instructions. A run does this for one program at a time. Another call without `wait` gets the answer at once that it must come again later.
+4. **Everything is compiled with `-fomit-frame-pointer`,** as [in measurements](#measuring-a-change), so that agents see the same kind of code ([decided](decisions.md#compared-with-other-compilers) on 31 December 2026).
+5. **The C library** and the functions for division and floating-point numbers are compiled at `-O2`, once for each set of rules.
+6. **The program** is compiled, linked and run in [the simulator](simulator.md), and what it prints is compared with the same program on this computer. Each compiler and linker gets 120 seconds and 4 GB, and the program 20 million instructions. A run does this for one program at a time. Another call without `wait` gets the answer at once that it must come again later.
 
 | What goes wrong | What the agent hears | The run |
 |---|---|---|
@@ -379,7 +380,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), [the compiler applies them](instruction-selection.md#combine-rules), and [the optimization harness](#waiting-because-of-costs) takes them. The selection harness refuses them.
 
 #### Structure of the optimization harness
 
@@ -388,7 +389,7 @@ An orchestrator and subagents, both LLMs (decided on 28 December 2026). There is
 Submitting and accepting are separate (decided on 28 December 2026):
 
 1. A subagent submits a change: one or more rules to add, replace or remove together, and the name of the [note](#notes) that explains the idea. It gets a number.
-2. The tool tests the rules with random inputs and compares the [costs](#costs) of both sides. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
+2. The tool tests the rules with random inputs and compares [costs](#costs): both sides of each `combine` rule, and each `select` rule with the other rules. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
@@ -430,7 +431,7 @@ A `combine` rule must make the program cheaper (decided on 28 December 2026), or
 So the answer depends on the selection rules, and changes with them. A proof does not, so it is never repeated for this reason:
 
 - **A rule that costs too much is kept, not thrown away.** It waits, and [is only proved when it becomes worthwhile](decisions.md#costs-before-the-proof) (changed on 29 December 2026).
-- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server switches it off and says so. That happens too when nothing is removed, because a new selection rule can make the left side cheaper.
+- **When selection rules change,** the server computes the costs of all `combine` rules again. If a waiting rule became good, it is proved if it was not yet. The orchestrator and its author hear about it, and it can be measured and accepted. If the author is gone, the agent that now has the area gets the idea with its [note](#notes). If an accepted rule is no longer cheaper, the server will switch it off and say so. This is planned, and is built [after the first run on RV32IM](decisions.md#runs-of-the-optimization-harness). It can happen too when nothing is removed, because a new selection rule can make the left side cheaper.
 - **Agents must not guess.** Their instructions say: submit every rule that could be cheaper with some set of selection rules, even if it is not with the current ones. Only then does the server know it. Agents use their own idea of costs only to choose what to try.
 
 **This no longer guarantees that combining ends.** Take an ISA where a shift costs 2, an addition 1, and an instruction that shifts and adds 1. Both rules make their left side cheaper:
@@ -444,7 +445,7 @@ In `a + (b << 1)`, A applies to the part in parentheses, then B turns it back, t
 
 So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, or smaller at the same cost, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
 
-This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules does not have this yet. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
+This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. [`StepCosts.cpp`](instruction-selection.md#combine-rules) does it. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
 
 **The backend must choose by cost too** (decided on 28 December 2026, [built](instruction-selection.md#applying-rules)). Before, `Rules.cpp` took the rule that covers most operations. That is a good guess if all instructions cost the same, because fewer instructions are then cheaper. But if the shift-and-add instruction cost 3, it would still be used, although a shift and an addition for 1 each are cheaper. The computed cost would then be 2, and the program would pay 3. So the backend has to find the cheapest way to write the whole expression, with the same code that computes the costs. That is a well-known method for one expression. It is not always the best for a whole function, because a value that is used several times belongs to several expressions. [The order, and what such a value costs](decisions.md#choosing-by-the-cost-of-whole-expressions), is decided.
 
@@ -490,6 +491,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **An answer of the orchestrator** holds only for the area that the question names, also if another agent takes over this area (Q531). If two areas share an idea, each has its own question. In a log from before, an answer counts for the area that the submission had at that line. About a new rule, it holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). A no to removing forbids only that: an earlier yes to replacing stays, and without one, replacing is a question again. A no to replacing forbids both (Q516). This is also so if the author changes the rule before the answer comes.
 - **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each. New rules of one idea with the same outermost operation and the same text of the note [are one question](decisions.md#areas-of-the-optimization-harness) (Q523).
 - **A rule whose idea the orchestrator refused** is still allowed if a rule in scope needs it (Q344). `needed` in the counts includes these rules, and `needed_but_denied` counts them alone.
+- **When a rule needs another one:** only a `combine` rule can. It needs a new rule if it is worthwhile with the whole submission, and not without this one. If the tool does not know whether it is worthwhile without it, the need is not shown, and the answer says so. The same holds if one of the costs is only an estimate, because the search reached its limit (Q554). If a side cannot be written at all without it, the need is shown, but only if the costs with the whole submission are exact. Otherwise it counts as unknown too. The designer decided this on 31 December 2026 (Q549, options a).
 - **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
 - **Off** is one setting. Then every rule is in scope.
 - **The state** can be saved and read, without anything that needs the model.
@@ -499,7 +501,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **Another agent wants to replace or remove it** (Q341): the orchestrator decides, also if it allowed the idea for new rules (Q350).
 - **Its author replaces it by one that fits no list either** (Q342): allowed if the outermost operation stays the same. Otherwise the orchestrator decides.
 - **Its author may do this, and remove it, even if the orchestrator refused the idea** (Q351).
-- **It can bring a needed rule of another area with it,** also if the orchestrator never saw it (Q352). `complete` checks the need each time.
+- **It can bring a needed rule of another area with it,** also if the orchestrator never saw it (Q352). If the accepted rules have changed, the need is checked again before the proof ends, and in `accept`. If it has ended, because the other rule is worthwhile alone now, the submission is refused (Q549). If the other rule is not worthwhile any more, both [wait](#waiting-because-of-costs).
 
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 
@@ -509,18 +511,19 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again, those with [steps](#steps-in-a-submission) with the same steps, which its log has too. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. New answers of the prover are also compared with those in the log of the run about the rules that the run has at its end, [see below](#starting-an-optimization). About its other rules they are not: if one was wrong there and is proved here, nobody notices the contradiction.
 
-**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
+**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, except [those that wait because of their costs](#waiting-because-of-costs). The next agents see none of the notes, except those of ideas that they get.
 
 **A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
 
 1. Read the rules and the note. The submission keeps a copy of the note, and of the rules that it replaces or removes.
-2. Look at the [areas](#areas). Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
-3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
-4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
-5. Measure it, [as below](#measuring-a-submission).
-6. If its author wants it, [accept it](#accepting-a-submission).
+2. Look at the [areas](#areas). A rule of another area that a `combine` rule could need is only refused after the comparison in step 3. Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
+3. Compare the costs of its `combine` rules, [as below](#waiting-because-of-costs). If one is not cheaper, or nobody knows, the submission waits without a proof.
+4. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed steps 2 and 3, and each part gets its own answer.
+5. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
+6. Measure it, [as below](#measuring-a-submission).
+7. If its author wants it, [accept it](#accepting-a-submission).
 
-`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). Whatever leaves the common queue, for example to wait for the orchestrator, gets in at the end again. After a restart, the common queue is made again in the order in which the submissions arrived.
+`submit_change` returns after step 3. If the areas or the rules change during a step, steps 2 and 3 are repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). Whatever leaves the common queue, for example to wait for the orchestrator, gets in at the end again. After a restart, the common queue is made again in the order in which the submissions arrived.
 
 **What the orchestrator gets at once** is limited, so that no agent can fill its context (Q425). Both numbers are settings:
 
@@ -528,6 +531,31 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **All news of one answer have at most 100,000 characters together,** as in `work_list` (`shown_characters`). The rest comes with the next call, and `has_more` says so. `heard` in the log then names the last question that arrived, because one line can ask several.
 - **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
 - **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
+
+##### Waiting because of costs
+
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+
+- **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
+- **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
+- **A `select` rule** waits only if it costs more than the other rules for all of its constants. Only the rules that can be used wherever it can count, as for [the warning that a rule is never used](work-list.md#warnings) (Q527): with all of its registers, and at least as late, for example while flags are in use. **Known case, decided as it is (Q530, option a, 31 December 2026):** a rule with a temporary register does not count for one that can take `sp`, because a temporary register is never `sp`. So the second goes on to its proof even if the first could replace it everywhere for less. What the compiler does as its last resort counts, such as adding 0 for a copy. The costs are in [the order between selection rules](decisions.md#choosing-by-the-cost-of-whole-expressions). At the same cost it goes on, and also if the search reaches its limit or the solver has no answer (Q514). `rewrite` rules are not compared.
+- **A side of a `combine` rule without a cost** is nothing to compare with: the rules cannot write it, the cost has more than 32 bits, the search reached its limit, or the solver had no answer. The submission waits, and the answer says which side it is.
+- **An operation that no selection rule covers for any registers** makes a `combine` rule wait too, on each side, and the answer names it. LLVM replaces such an operation before the rule could apply, and `vb generate` refuses a rule with one in its replacement. Decided as Q548.
+- **Accepted `combine` rules count too** (Q512). The compiler needs the costs of both sides to use one. So a submission that changes `select` or `rewrite` rules waits if nobody would know them any more, and the answer names the accepted rule. It does not wait because of a rule that had no costs before either (Q548). An accepted rule that is only not cheaper any more changes nothing: it stays, and the compiler does not use it.
+- **Nothing is proved while it waits,** and no answer calls it proved. Its state is `not_worthwhile_yet`, and `not_worthwhile` says why for each such rule.
+- **It is looked at again** after each change of the accepted rules or the areas, and once after a restart, when a thread has nothing else to do. If the answer is another one, the log gets it.
+- **Known gap: nothing limits how often submissions are compared.** Each accepted change compares all that wait again, and a rule of another area costs one more comparison for each `combine` rule. So the log has a line `compared` for each time a submission was compared, with the number of its comparisons and the milliseconds, and [the report](#the-runner) has the sum. The line decides nothing when the log is read again.
+- **Its agent hears that it waits:** the answer to `submit_change` says it, or a message if that begins later, for example after an answer of the orchestrator.
+- **A problem of the tool does not refuse it** when it is looked at again, and neither do too many open questions. It keeps waiting, and `not_worthwhile` says why (`held` in the log). In the second case, it is looked at again after each answer of the orchestrator. If no orchestrator works any more, `not_worthwhile` says that instead. If it needs more questions than an agent may have at all, or no longer fits the rules or areas, it is refused.
+- **If it becomes worthwhile,** it goes through all later steps like any other, so it is proved then. It is not measured by itself. Its agent and the orchestrator hear it. `accept` then starts the measurement, waits at most two minutes, and is refused once with the numbers, because the agent has not seen any.
+- **It does not count as unfinished,** and nobody waits for it. Other agents hear nothing of it.
+- **After the end of its round, it still waits,** and is looked at again in the same way, also in later rounds. If it becomes worthwhile then:
+  - It is proved, but asks nobody about its scope, because its author's area has ended.
+  - The agent whose area has all of its rules gets it, with its note and results, under a number of its own. If nobody works on this area at that moment, the next agent that starts there gets it. Without areas, it is the first working agent by its name (Q551). The log says who got it at once (`heir` in `moved`).
+  - An idea that became worthwhile before the end of its round, but was never measured, also goes to the next agent that starts in its area (Q546). This also holds if its author asked for a measurement with `accept`, and the round ended first.
+  - As for all ideas that are left over (Q467, Q546), nobody gets it if a rule was wrong, if another version of the idea was accepted, or if its rules do not all fit the area.
+
+`crates/harness/src/worthwhile.rs` has the comparison, and says nothing about whether a rule is right. **How to test:** `cargo test -p harness --test optimization waiting`.
 
 ##### Starting an optimization
 
@@ -585,20 +613,21 @@ The client, its version and the usage of the account are checked first. Once age
 
 **How it works:**
 
-- **Before an optimization starts,** LLVM is built and all programs run with the rules of the selection run. If one fails, the optimization does not start. The caller must always give the programs in a real run. Only tests leave them out, and then the log says in `not_checked` that nobody checked them.
+- **Before an optimization starts,** LLVM is built and all programs run with the rules of the selection run. If one fails, the optimization does not start. The same holds if a library function reaches the limit of combining steps, also if no program needs it, because then no submission could be accepted. The error names the programs, the functions and the last rules (Q537). The caller must always give the programs in a real run. Only tests leave them out, and then the log says in `not_checked` that nobody checked them.
 - **Both sides are made for the same build of LLVM:** the accepted rules, and the same with only this submission. Each has a folder of its own with its library and its compiled library functions. While a measurement uses them, nothing deletes them, and LLVM is not built again. `compile` goes on with the accepted rules.
 - **If the submission needs a new pseudo-instruction,** LLVM is built again first, and other work goes on. If that fails, the author hears it, and the next submission does not get the instruction.
 - **At most one submission is measured at a time,** the oldest first, and never while the state is locked. Until it has a result, it counts as unfinished.
 - **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
 - **The author sees** the failures first, then the means, every program that changed or failed with both numbers, the names of all others by their group (`unchanged_programs`, Q528), and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
 - **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission).
+- **If the compiler reaches its limit of combining steps,** some rules undo each other. This is a result of the submission, not a problem of the tool, so it is measured once. The author sees the program or the library function, the last rules, and [the operation that the last rule replaced](testing.md#the-expression-at-the-limit). For a library function, it counts also if it happens with the accepted rules too, and `limited_functions` in the log names it. Only the exact error of the generated compiler counts, with a step of the right form for each rule. An optimization compiles everything with the option `-TARGET-test-PostLegalizer-steps-error`, because without it, the compiler only stops combining. So `compile` shows this limit there too. A selection run leaves the option out: it has no `combine` rules, so only LLVM's own rules could reach the limit. If the tool fails for another program at the same time, there is no result, and the author still sees the limit.
 - **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, also not after another measurement (Q450), the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
 - **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. The tool first measures once more by itself (Q422), and programs that already passed come from the stored results. If a program gave a wrong result, it does not, because that must stay. After a second failure, the author can submit the change again.
 - **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
 
-**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules.
+**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules. For the limit of combining steps, it writes what Clang wrote in a real run. `check_limits`, `check_library` and `check_expression` in `crates/cli/tests/mc/combines.rs` check that the harness understands those of the real compiler.
 
 ##### Accepting a submission
 
@@ -606,14 +635,20 @@ The client, its version and the usage of the account are checked first. Once age
 
 **When it is refused,** with the most serious reason first. `decide` in `crates/harness/src/accepting.rs` is one function without side effects:
 
-1. A program failed, at any level and with any of the two sets of rules. If it gave a wrong result in any measurement of this submission, `accept` says so before anything runs again (Q450). The agent can submit the same rules again under a new number.
-2. A required entry would have no rule.
-3. A library function compiled with the accepted rules, and does not any more (Q439).
-4. There is no mean, because no program belongs to a group (Q437).
-5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
-6. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again. **If the submission comes from another agent,** by a take-over or from an earlier round, `accept` is refused once and shows the numbers, unless the log shows that the agent has seen the current ones, for example with `work_list` (Q479, Q493, Q494). Numbers that were measured again since then are not the current ones.
-7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
-8. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. Programs without a group do not count (Q436). If programs change and both means stay the same, the change is accepted (Q438).
+1. The compiler reached its limit of combining steps with the submission, for a program at any level or for a library function ([decided](decisions.md#combining-) on 29 December 2026). The answer names the place and the last rules, and says that the agent can narrow its own rule. After other rules have changed, the submission can be measured again.
+2. A program failed, at any level and with any of the two sets of rules. If it gave a wrong result in any measurement of this submission, `accept` says so before anything runs again (Q450). The agent can submit the same rules again under a new number.
+3. A required entry would have no rule.
+4. A library function compiled with the accepted rules, and does not any more (Q439).
+5. There is no mean, because no program belongs to a group (Q437).
+6. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
+7. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again. **If the submission comes from another agent,** by a take-over or from an earlier round, `accept` is refused once and shows the numbers, unless the log shows that the agent has seen the current ones, for example with `work_list` (Q479, Q493, Q494). Numbers that were measured again since then are not the current ones.
+8. No program of a group needs other cycles or bytes, at any level, and the costs do not show that the change is right (Q286). The details are from Q547. Programs without a group do not count (Q436). `crates/harness/src/unnoticed.rs` compares the costs, one rule at a time, and the answer names each rule that is a reason:
+   - **A new `select` rule** must cost less than the accepted rules for at least some constants (Q536), or do what they cannot. They include the ones that it replaces, so a replacement of the same cost is refused (Q514). The other new `select` rules of the submission count too (Q553). So of two that do the same, neither is accepted, and the answer says that one of them is enough.
+   - **A new `combine` rule** must be cheaper for all of its constants, as before its proof. **Known gap** (Q553): it is not compared with other `combine` rules. So one that does the same as an accepted rule under another name is accepted too, and the compiler uses only one of them.
+   - **A removed or replaced `select` rule** must cost no less than the rules that are left, for any constants. Only those that can be used wherever it can count (Q527). So two removed rules cannot cover each other.
+   - **A removed or replaced `combine` or `rewrite` rule** is always a reason (Q535), and so is a new `rewrite` rule: nothing compares these costs yet.
+   - **Without an answer** of the search or the solver, the rule is a reason too. So is a new rule if the search reached its limit and only has an estimate, because that can be too high (Q552). Whether a rule is worth a proof can depend on an estimate (Q522).
+9. A program notices it, and it has new rules, but neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too. If it only removes rules and both means stay the same, the change is accepted (Q438).
 
 **The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers. If a mean is so close to 1 that 64 binary digits cannot tell, all digits count. That takes less than a millisecond if programs of only two groups changed, and gets slow only if many groups of very different sizes all changed and still nearly cancel out.
 
@@ -629,7 +664,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 **The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. So it shows nothing about the calls of others.
 
-**The answer** names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
+**The answer** says if no program notices the change, and names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
 
 **What is trusted.** Every rule still needs its proof by this program, so a mistake here can only lead to slower or larger code, or to an entry that no rule covers.
 
@@ -646,8 +681,9 @@ The client, its version and the usage of the account are checked first. Once age
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `waiting` with the costs, and with `held` if something else is in the way, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
+| `measurement_wanted` | `accept` was called for a submission that has waited because of its costs and is proved now, so it is measured. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
 | `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
 | `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
@@ -663,7 +699,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 
 **News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed. The orchestrator also gets one line for each agent with new reports, without their text (Q524).
 
-**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing the costs of `rewrite` rules, so each answer to a submission says that they are not compared. A line that switches off a rule of LLVM is refused with a clear error.
 
 ##### The report of an optimization
 
@@ -702,7 +738,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
-- `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. How often the benchmark uses a rule is not known yet, and the answer says so.
+- `list_rules` shows the rules in the agent's area with their costs. For a `combine` rule, these are the costs of both sides with the accepted rules, for at most four kinds of constants for which it is not cheaper, and then for at most four others. They are calculated once after each accepted change. One answer calculates for at most 10 seconds (`COSTS_IN_A_LIST`), and can take longer by the length of the last comparison, because that is not stopped. The next call goes on with the rest. Nobody else waits meanwhile. `not calculated yet` means that a later call has the costs, and `unknown` that the search or the solver had no answer. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. How often the benchmark uses a rule is not known yet, and the answer says so.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
 - `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it, and none about a submission with this rule (Q449): the agent submits the others alone, and can ask about them. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
 
@@ -765,6 +801,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 **How it works:**
 
 - **`named` makes the programs from names** that the caller gives, each with its suite. It uses the same code as [the tests of a finished compiler](testing.md): the files, the options, the expected output, the lists of programs that cannot work on an ISA, and the limits. An unknown name is an error, and there is no way to ask for all programs. If a program cannot work on the ISA, the caller gets the reason instead of the program. The programs run [without simulated interrupts](decisions.md#harnesses-for-the-llm).
+- **All programs and their library functions are compiled with `-fomit-frame-pointer`** ([decided](decisions.md#compared-with-other-compilers) on 31 December 2026), because Clang does not leave out frame pointers by itself for our targets. [`compile`](#compiling-a-program) does the same.
 - The caller gives the rest too: the groups, the compiler with each set of rules, and the compiled library functions. `Measure` knows no other programs, so it cannot name one of the hidden half.
 - **Each program has an expected output,** also if it is empty. So a changed output is always a failure, and never only a changed number. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
 - **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
@@ -899,7 +936,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
   - The steps are read from the line of the call each time that an optimization continues. If they cannot be read then, it does not continue, and names the line. No proof goes on without them.
   - The steps, the facts and what the answers say about them belong to the author of the submission: the agent that submitted it, or whoever took over its area in the round. An agent of a later round sees those of an idea that was handed to it, and nothing else of the old agent. The orchestrator and the agent of the final report only see that there were steps. `shows_steps_to` in `crates/harness/src/optimization.rs` decides it for all answers.
   - The facts of the selection run are in no list.
-  - The prompt does not offer steps yet, as [decided](decisions.md#details-of-the-optimization-harness) for the practice run (Q396): `steps` in `BUILT` leaves out the text, `proofs` of `submit_change` and `facts` of `work_list`.
+  - The prompt offers them, but [the practice run](decisions.md#details-of-the-optimization-harness) did not have them (Q396). `steps` in `BUILT` can leave out the text, `proofs` of `submit_change` and `facts` of `work_list`.
 - **One text is not filtered,** in both harnesses: if the prover proves a fact that is false for the evaluator, it has a mistake, and the run ends for good. Every later call gets the reason, which shows the statement of the fact.
 - **For a `select` rule, whole numbers only help in facts.** With `DIV`, `MUL` and `SUB` on RISC-V, no steps for `rems` were found that work within 60 seconds. The `rewrite` rule for `rems` takes less than a second.
 

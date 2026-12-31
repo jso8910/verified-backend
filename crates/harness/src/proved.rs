@@ -99,7 +99,6 @@ impl<'m> Marked<'m> {
         ask: impl FnOnce(&Rule) -> Result<Option<(Answer, Times)>, String>,
     ) -> Result<Self, NotProved> {
         let rules = RuleSet::parse(model, text).map_err(NotProved::Error)?.rules;
-        only_selection(&rules).map_err(NotProved::Error)?;
         let count = rules.len();
         let [mut rule] = <[Rule; 1]>::try_from(rules)
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
@@ -536,7 +535,7 @@ impl Change {
 }
 
 /// Refuses `combine` rules: a run of the selection harness has none, neither a submitted one
-/// nor one from its log.
+/// nor one from its log. An optimization takes them.
 pub fn only_selection<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(), String> {
     let refused = refuse_combines(rules);
     refused.map_err(|error| format!("{error}. This run takes only `select` and `rewrite`"))
@@ -685,6 +684,12 @@ impl<'m> Rules<'m> {
         mark: impl Fn(&str, Option<InSteps>, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
         let texts = rules_after(model, lines).map_err(NotAgain::Unproved)?;
+        if !is_optimization(lines) {
+            let read = |rule: &Logged| RuleSet::parse(model, &rule.text);
+            let read = texts.iter().map(read).collect::<Result<Vec<_>, _>>();
+            let read = read.and_then(|sets| only_selection(sets.iter().flat_map(|set| &set.rules)));
+            read.map_err(NotAgain::Unproved)?;
+        }
         let changes = lines.iter().map(|line| &line.event);
         let version = changes.filter(|event| matches!(event, Event::Changed(_)));
         let version = version.count() as u64;

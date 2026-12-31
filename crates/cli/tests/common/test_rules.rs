@@ -72,8 +72,10 @@ select test_branch_register_ne
 /// the pattern of the first one has two operations, so LLVM's legalizer does not count it.
 ///
 /// The compiler reads only a few operations inside each other. In the pattern of the third
-/// rule, it reads `$c` but not the operands of `$p` and `$q`. So the same constant can be a
-/// number at one place, and only a register at the other.
+/// rule, it reads `$c` and `$e` but not the operands of `$p` and `$q`. So the same value can be
+/// an operation at one place, and only a register at the other. `$c` and `$e` can be the same
+/// value too. With one name for both, it would be calculated first, and only a register at
+/// both places.
 const AVERAGES: &str = "
 select test_average
   (avgflooru (and $a $b) $c)
@@ -93,8 +95,16 @@ select test_average_twice
   ADD rd=$x -> $dst rs=$half
 
 rewrite test_average_shift
-  (and (sub (shl (avgflooru $p $c) 3) (shl (avgflooru $q $c) 3)) $d)
-  (and (shl (sub (avgflooru $p $c) (avgflooru $q $c)) 3) $d)
+  (and (sub (shl (avgflooru $p $c) 3) (shl (avgflooru $q $e) 3)) $d)
+  (and (shl (sub (avgflooru $p $c) (avgflooru $q $e)) 3) $d)
+";
+
+/// The only rule for `abds` with two registers. LLVM never makes `abds`, and the rule is
+/// nonsense. It costs no more than an `or` of two registers, so it wins.
+const ONLY_INSIDE: &str = "
+select test_only_inside
+  (or (abds $a $b) (abds $c $d))
+  OR rd=$a -> $dst rs=$c
 ";
 
 /// `combine` rules that are right.
@@ -117,16 +127,6 @@ combine circle_forth
 combine circle_back
   (sub (or $a $b) (and $a $b))
   (xor $a $b)
-
-combine growing
-  (and $a $b)
-  (and (and $a $b) $b)
-
-; LLVM's own rule makes an addition of it again.
-combine against_llvm
-  (add $a #c)
-  if c < 0 && c != -0x80000000
-  (sub $a #(0 - c))
 
 combine difference_for_branch
   (branch (ne (xor $a $b) 0) @l)
@@ -153,7 +153,75 @@ combine saturating_by_0
 combine join_offsets
   (add (add $a #c) #d)
   (add $a #(c + d))
+
+; These exchange operations for others. Which ones are cheaper depends on what else uses the
+; values, and on the constants.
+combine add_right
+  (add (add $a $b) $c)
+  (add $a (add $b $c))
+
+combine distribute
+  (and (xor $a $b) $c)
+  (xor (and $a $c) (and $b $c))
+
+; LLVM calculates the shift of a constant.
+combine shift_apart
+  (shrs (xor $a $b) $c)
+  (xor (shrs $a $c) (shrs $b $c))
+
+combine collect
+  (xor (and $a $c) (and $b $c))
+  (and (xor $a $b) $c)
+
+combine double
+  (add (add $a $b) $a)
+  (add (shl $a 1) $b)
 ";
+
+/// Right `combine` rules that one of LLVM's rules undoes, also where they make the program
+/// cheaper. In some C programs both take turns up to the limit of steps, which is an error in
+/// tests. So the random mixes leave them out. A run accepts no rule that reaches the limit.
+const CIRCLES_WITH_LLVM: &str = "
+combine growing
+  (and $a $b)
+  (and (and $a $b) $b)
+
+; LLVM's own rule makes an addition of it again.
+combine against_llvm
+  (add $a #c)
+  if c < 0 && c != -0x80000000
+  (sub $a #(0 - c))
+";
+
+/// A right `combine` rule that this compiler applies like each final one, without an option.
+/// No other test has these constants.
+#[allow(dead_code)]
+pub const USUAL: &str = "usual_difference";
+const USUAL_RULE: &str = "
+combine usual_difference
+  (sub (or $a 77) (and $a 77))
+  (xor $a 77)
+";
+
+fn names(rules: &str) -> impl Iterator<Item = &str> {
+    let lines = rules.lines();
+    lines.filter_map(|line| line.strip_prefix("combine "))
+}
+
+/// The names of the right rules that the random mixes use: all except
+/// [`CIRCLES_WITH_LLVM`].
+#[allow(dead_code)]
+pub fn mixed_combines() -> Vec<&'static str> {
+    names(RIGHT_COMBINES).chain([USUAL]).collect()
+}
+
+/// The names of all right rules that the compiler applies only if an option names them.
+#[allow(dead_code)]
+pub fn right_combines() -> Vec<&'static str> {
+    names(RIGHT_COMBINES)
+        .chain(names(CIRCLES_WITH_LLVM))
+        .collect()
+}
 
 /// `combine` rules that are wrong, so that the result shows where they apply, and with which
 /// values.
@@ -221,6 +289,60 @@ combine wrong_sext8
 combine wrong_mask
   (sub (add $a $b) $c)
   (and (sub $a $c) 255)
+
+; An instruction of toyshort takes one cycle. A load or store contains the addition of its
+; address, and `ldpc` needs 4 bytes more than `movi`.
+combine cheaper_alone
+  (add (or $a $b) 20)
+  (sub $a $b)
+
+combine smaller
+  (xor $a 1000)
+  (xor $a 200)
+
+combine as_large
+  (xor $a 201)
+  (xor $a 202)
+
+combine larger
+  (xor $a 203)
+  (xor $a 1000)
+
+combine faster_but_larger
+  (sub (xor $a 5) (or $b 6))
+  (sub (xor $a 1000) $b)
+
+combine saves_1
+  (xor (add (or $a $b) 24) 3)
+  (sub (xor $a $b) $a)
+
+combine saves_2
+  (xor (add (or $a $b) 24) 3)
+  (sub $a $b)
+
+combine saves_2_too
+  (xor (add (or $a $b) 24) 3)
+  (and $a $b)
+
+combine only_one
+  (add (or $a $b) 28)
+  (xor $a 1)
+
+combine twice_after
+  (add (sub $a $b) 32)
+  (add $a $a)
+
+combine load_without_flip
+  (load32 (xor $a 4))
+  (load32 $a)
+
+combine load_to_sum
+  (load16u (xor $a 4))
+  (add (load16u $a) 4)
+
+combine gives_value
+  (add (or $a $b) 36)
+  $a
 ";
 
 /// Wrong `combine` rules for an `xor` with a constant, which replace it by a number. So the
@@ -460,8 +582,8 @@ pub fn base_rules(model: &TargetModel) -> RuleSet {
     .unwrap()
 }
 
-/// The `combine` rules of this compiler, which has them only for tests of the pass. It
-/// applies those that the option `-vbtoyshort-test-combines` names.
+/// The `combine` rules that this compiler applies only if the option
+/// `-vbtoyshort-test-combines` names them.
 pub fn combines(model: &TargetModel) -> Vec<Rule> {
     let numbers = NUMBERS
         .iter()
@@ -470,10 +592,20 @@ pub fn combines(model: &TargetModel) -> Vec<Rule> {
             format!("combine {NUMBER}{index}\n  (xor $a #c)\n  if {condition}\n  #({number})\n\n")
         });
     let text = format!(
-        "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
+        "{RIGHT_COMBINES}{CIRCLES_WITH_LLVM}{WRONG_COMBINES}\n{}",
         numbers.collect::<String>()
     );
-    let mut set = RuleSet::parse(model, &text).unwrap();
+    proved_combines(model, &text)
+}
+
+/// The `combine` rules that this compiler applies always.
+#[allow(dead_code)] // Only the target needs them.
+pub fn usual_combines(model: &TargetModel) -> Vec<Rule> {
+    proved_combines(model, USUAL_RULE)
+}
+
+fn proved_combines(model: &TargetModel, text: &str) -> Vec<Rule> {
+    let mut set = RuleSet::parse(model, text).unwrap();
     for rule in &set.rules {
         rules::check(model, rule).unwrap_or_else(|error| panic!("{}: {error}", rule.name));
     }
@@ -508,7 +640,7 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
          ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules.extend(
-        RuleSet::parse(model, &(text + BRANCHES + AVERAGES))
+        RuleSet::parse(model, &(text + BRANCHES + AVERAGES + ONLY_INSIDE))
             .unwrap()
             .rules,
     );

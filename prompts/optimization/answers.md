@@ -69,6 +69,10 @@ the rule `{{name}}` has changed. It has the number {{number}} now:
 
 outside of your area: {{rules}}
 
+### unknown need
+
+the tool does not know whether {{by}} needs {{rule}}: {{why}}
+
 ### wrong
 
 random inputs show that not every rule is right
@@ -105,9 +109,109 @@ the list of this area is still the same. First take entries out of it with `chan
 
 the run stopped before this area was finished
 
+### not cheaper
+
+{{rule}} waits without a proof, because it is not cheaper with the accepted rules and the `select` and `rewrite` rules of this submission. {{costs}}
+
+### never applies
+
+{{rule}} waits without a proof, because its condition allows no constants, so it would never apply. Correct the condition and submit it again
+
+### partly cheaper
+
+{{rule}} waits without a proof, because it is cheaper only for some of its constants. Cheaper, for example: {{cheaper}}. Not cheaper, for example: {{others}}. You can submit it again with a condition that allows only constants for which it is cheaper
+
+### no cost
+
+{{rule}} waits without a proof, because the rules cannot write each side for all of its constants, so there is nothing to compare. {{costs}}
+
+### price
+
+{{cycles}} cycles and {{bytes}} bytes
+
+### no price
+
+no way to write it
+
+### both prices
+
+Pattern: {{before}}, replacement: {{after}}
+
+### prices for constants
+
+{{constants}}: {{costs}}
+
+### undecided costs
+
+{{rule}} waits without a proof, because the tool does not know {{side}}: {{why}}
+
+### pattern unknown
+
+the cost of the pattern
+
+### replacement unknown
+
+the cost of the replacement
+
+### constants unknown
+
+for which constants it applies
+
+### no rule for an operation
+
+{{rule}} waits without a proof, because its {{side}} has `{{operation}}`, which no rule covers for any registers. So the compiler could not use it
+
+### accepted without a rule
+
+{{rule}} is an accepted rule, and with this submission, no rule covers `{{operation}}` in its {{side}} for any registers any more. So the submission waits without a proof
+
+### side pattern
+
+pattern
+
+### side replacement
+
+replacement
+
+### accepted undecided
+
+{{rule}} is an accepted rule, and with this submission, the tool does not know {{side}} any more. The compiler needs both costs to use it, so the submission waits without a proof: {{why}}
+
+### accepted without a cost
+
+{{rule}} is an accepted rule, and with this submission, the rules cannot write both of its sides any more. The compiler needs both costs to use it, so the submission waits without a proof. {{costs}}
+
+### dearer select
+
+{{rule}} waits without a proof, because the other rules already do the same for less, for all of its constants. {{costs}}
+
+### prices with a select
+
+Other rules: {{before}}. This rule: {{after}}
+
+### price of a select
+
+{{cycles}} cycles, {{registers}} additional registers, {{bytes}} bytes and {{flags}} changed flags
+
+### held by the tool
+
+It was looked at again, but the tool had a problem, which says nothing about its rules: {{why}}. It is looked at again after the next change of the accepted rules or areas
+
+### held by questions
+
+Its rules do not have to wait because of their costs now, but the orchestrator would have to answer questions about them, and too many of your questions are open. It goes on by itself when fewer are open
+
+### held without answers
+
+Its rules do not have to wait because of their costs now, but the orchestrator would have to answer questions about them first, and no orchestrator works any more. So do not wait for it, and go on with other ideas
+
+### accept not worthwhile
+
+Submission {{number}} waits, so it cannot be accepted. Nothing of it is proved now. `work_list` with this number shows why
+
 ### no costs
 
-The costs of the rules are not compared yet
+The tool does not compare the costs of `rewrite` rules yet
 
 ### no uses
 
@@ -173,6 +277,10 @@ submission {{number}} is refused: {{why}}
 
 This submission is not accepted yet. It is being checked, proved or measured again, or waits for the orchestrator, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
 
+### accept measures first
+
+This submission is not accepted yet. It had waited because of its costs, so it was not measured. Your call has started its first measurement, which is not finished. Wait for it with `work_list`, look at its result, and call `accept` again
+
 ### accept failed program
 
 A program failed in the measurement, so this is not accepted
@@ -180,6 +288,11 @@ A program failed in the measurement, so this is not accepted
 ### accept wrong result
 
 A program gave a wrong result in the measurement of submission {{number}}, so it is not accepted, also not later. This is a mistake of the tool, not yours, because all rules are proved. `work_list` shows which program
+
+### accept step limit
+
+Some rules undo each other, so the compiler reached its limit of combining steps, and this is not accepted. Narrow your own rule, so that it does not apply to what another rule makes, or leave it out. It happened here:
+{{places}}
 
 ### accept missing
 
@@ -212,11 +325,51 @@ Other changes were accepted, and with them, the result of this submission is wor
 
 ### accept not seen
 
-Another agent has made this submission, and you have not seen its current result, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
+You have not seen the current result of this submission, so nothing is accepted yet. `measured` has it. If you want the change, call `accept` again
 
 ### accept not noticed
 
-No program of a group notices that these rules are removed. Whether that is right depends on their costs, and nobody can compare them yet, so this is not accepted
+No program of a group notices this submission, so only the costs can show that it is right, and they do not. {{reasons}}
+
+### unnoticed removal without costs
+
+{{rule}} cannot be removed or replaced then, because the tool cannot compare the costs without a `combine` or `rewrite` rule yet
+
+### unnoticed removal
+
+Without {{rule}}, the rules that are left cost more for some constants, or cannot write its pattern. {{costs}}
+
+### unnoticed without gain
+
+{{rule}} is new, and the accepted rules already do the same for the same cost or for less. {{costs}}
+
+### unnoticed twice
+
+{{rule}} is new, but with the other new rules of this submission, the rules without it already do the same for the same cost or for less. One of them is enough. {{costs}}
+
+### unnoticed combine without gain
+
+With the rules after this submission, {{rule}} is not cheaper for all of its constants. {{costs}}
+
+### unnoticed never applies
+
+{{rule}} is new, and its condition allows no constants, so it never applies
+
+### unnoticed rewrite
+
+{{rule}} is new, and the tool does not compare the costs of `rewrite` rules yet
+
+### unnoticed without an answer
+
+For {{rule}}, the tool does not know whether the other rules cost more or less: {{why}}
+
+### estimated costs
+
+the search for the cheapest instructions reached its limit, so their cost is only an estimate
+
+### accepted unnoticed
+
+No program of a group notices this change. It is accepted because of its costs
 
 ### accept not better
 
@@ -225,6 +378,18 @@ New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with t
 ### news proved
 
 submission {{number}} is proved
+
+### news waits
+
+submission {{number}} waits. Nothing of it is proved. {{why}}
+
+### news worthwhile
+
+submission {{number}} waited because of its costs. With the accepted rules now, it does not have to wait any more, and its rules are proved. It is not measured. If you want the change, call `accept`, which measures it first
+
+### news handed
+
+submission {{number}} is an idea that is left from an agent that has stopped. It is yours now, because it belongs to your area. It waited because of its costs. With the accepted rules now, it does not have to wait any more, and its rules are proved. It is not measured. `work_list` with this number shows the rules and the note that explains the idea. You can accept, improve or leave it. `accept` measures it first
 
 ### news measured
 
@@ -294,6 +459,22 @@ it was stopped because it ran too long
 
 it gave a wrong result. All rules are proved, so the tool has a mistake, which is reported already
 
+### program at the limit
+
+some rules undo each other, so the compiler reached its limit of combining steps
+
+### step limit
+
+in the function `{{function}}`, after {{limit}} steps. The last ones were: {{steps}}
+
+### last combining step
+
+The last one replaced `{{expression}}`. In it, `%` with a number is a value, `%bb.` with a number is a block, and `_` is anything else.
+
+### library function at the limit
+
+the library function {{function}}, with this submission: some rules undo each other, so the compiler reached its limit of combining steps: {{limit}}
+
 ### program without numbers
 
 it has no numbers
@@ -341,6 +522,10 @@ the run stops. Stop here
 ### news ended
 
 The agent of the area {{area}} has ended: {{reason}}
+
+### news other worthwhile
+
+Submission {{number}} of {{agent}}, in the area {{area}}, waited because of its costs. It does not have to wait any more. Its rules are proved, but not measured
 
 ### news accepted
 

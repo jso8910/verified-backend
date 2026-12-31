@@ -183,6 +183,8 @@ type Hook<'m, H> = Box<dyn FnOnce(&Shared<'m, H>) + Send + 'm>;
 pub trait Harness<'m>: Default {
     /// What it follows in the log besides, under the same lock.
     type Own;
+    /// Whether agents can submit `combine` rules.
+    const TAKES_COMBINES: bool;
 
     /// For the rules of a run, before any line of the log. An error if it cannot have them.
     fn own(model: &TargetModel, rules: &Rules) -> Result<Self::Own, String>;
@@ -749,7 +751,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             };
             (Reason::Format, error + hint)
         })?;
-        only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
+        if !H::TAKES_COMBINES {
+            only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
+        }
         let most = self.settings.submission_rules;
         match rules.len() > most {
             true => {
@@ -1112,7 +1116,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         // What an optimization measures must come from its own one.
         assert!(self.trials.is_none(), "there is a compiler already");
         let folder = self.folder.join(COMPILER);
-        self.trials = Some(Trials::new(self.model, folder, compiler));
+        self.trials = Some(Trials::new(self.model, folder, compiler, false));
         self
     }
 

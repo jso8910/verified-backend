@@ -9,9 +9,14 @@ extern struct {
 
 int main(void) {
     int status = program_main();
-    PRINT_ALL(quicksort_strings[0], 681 * 20);
+    /* Through a pointer to the whole array: reading past the end of the first string would be
+       undefined. */
+    PRINT_ALL((const uint8_t *)&quicksort_strings, sizeof quicksort_strings);
+    /* Not the vectors themselves, because their distances are floating-point numbers. */
     for (int i = 0; i < 1000; i++) {
-        PRINT_ALL(&quicksort_vectors[i].x, 3);
+        unsigned int vector[3] = {quicksort_vectors[i].x, quicksort_vectors[i].y,
+                                  quicksort_vectors[i].z};
+        PRINT_ALL(vector, 3);
     }
     return status;
 }

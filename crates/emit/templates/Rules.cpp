@@ -71,10 +71,17 @@ cl::opt<bool> FailsAtLimit("@NAME@-test-cost-steps-error", cl::Hidden,
 cl::list<std::string>
     TestCombines("@NAME@-test-combines", cl::Hidden, cl::CommaSeparated,
                  cl::desc("Names of `combine` rules to apply, for tests"));
+cl::opt<bool> ComparesNamed("@NAME@-test-compare-combines", cl::Hidden,
+                            cl::desc("Apply these only if they save something"));
 
 // The options for random mixes of rules. See docs/testing.md.
 cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
                        cl::desc("Pick at random among the rules that fit"));
+/// So small that these steps, with those of LLVM's rules after them, do not reach the limit
+/// of steps in Combiner.cpp by themselves, not even in the smallest functions.
+cl::opt<unsigned> RandomCombines(
+    "@NAME@-test-random-combines", cl::Hidden, cl::init(8),
+    cl::desc("How many random steps of `combine` rules each function gets"));
 cl::opt<std::string>
     UsedRules("@NAME@-test-used-rules", cl::Hidden,
               cl::desc("File to append the names of all used rules to"));
@@ -103,6 +110,29 @@ stable_hash hashOf(const SelectNode &N) {
     Parts.push_back(hashOf(*Child));
   return stable_hash_combine(Parts);
 }
+
+/// Gives choices a random order, which has no state: it depends only on the seed, the
+/// function, and what to write.
+class RandomOrder {
+  const stable_hash Place;
+
+public:
+  RandomOrder(const MachineBasicBlock &MBB, const SelectNode &N, Register Result)
+      : Place(stable_hash_combine(
+            Seed, stable_hash_name(MBB.getParent()->getName()), hashOf(N),
+            Result.id())) {}
+
+  /// The smallest one comes first.
+  std::pair<stable_hash, unsigned> operator()(unsigned Choice) const {
+    return {stable_hash_combine(Place, Choice), Choice};
+  }
+
+  void sort(SmallVectorImpl<uint16_t> &Choices) const {
+    llvm::sort(Choices, [&](uint16_t A, uint16_t B) {
+      return (*this)(A) < (*this)(B);
+    });
+  }
+};
 
 /// Appends the name of a rule to the file for this, once in each run.
 void noteUse(const Rule &R) {
@@ -616,9 +646,8 @@ std::optional<bool> RuleSelector::firstMatch(
   return std::nullopt;
 }
 
-/// Whether a `combine` rule applies. Nothing compares the costs of both sides yet,
-/// so only those do that a test names.
-static bool isOn(const Rule &R) {
+/// Whether a hidden option for tests names this `combine` rule.
+static bool isNamed(const Rule &R) {
   static const bool AreKnown = all_of(TestCombines, [](StringRef Name) {
     return any_of(Combines, [&](const Rule &R) { return Name == R.Name; });
   });
@@ -628,26 +657,95 @@ static bool isOn(const Rule &R) {
   return is_contained(TestCombines, R.Name);
 }
 
-std::optional<RuleSelector::Combination>
-RuleSelector::combine(Node N, function_ref<Register(Node)> Freeze) {
-  for (uint16_t Index : CombinesByOperation[unsigned(N->Op)]) {
-    const Rule &R = Combines[Index];
-    if (!isOn(R))
-      continue;
-    Node Result = nullptr;
-    firstMatch(R, N, [&](Match &M) {
-      for (auto [Index, Value] : enumerate(M.Values))
-        if (needsOneValue(R, Index, *Value))
-          Value = value(Freeze(Value));
-      Result = replacement(R, 0, M);
-      return true;
+/// What the rule makes of N with this match.
+RuleSelector::Combination RuleSelector::combination(const Rule &R, Node N,
+                                                    Match &M) {
+  Combination C{&R, nullptr, {}, {}};
+  auto IsValue = [&](Node Part) {
+    return any_of(M.Values, [&](Node Value) {
+      return Value == Part || (Part->Reg && Value->Reg == Part->Reg);
     });
-    if (!Result)
+  };
+  SmallVector<Node, 4> Open(N->Children.begin(), N->Children.end());
+  while (!Open.empty()) {
+    Node Part = Open.pop_back_val();
+    if (Part->Kind != SelectNode::Operation || IsValue(Part))
       continue;
-    noteUse(R);
-    return Combination{R.Name, Result};
+    if (Part->Reg)
+      C.Covered.push_back(Part->Reg);
+    append_range(Open, Part->Children);
   }
-  return std::nullopt;
+  for (auto [Index, Value] : enumerate(M.Values)) {
+    if (!needsOneValue(R, Index, *Value))
+      continue;
+    C.Frozen.push_back({plannedRegister(), Value});
+    Value = value(C.Frozen.back().first);
+  }
+  C.Result = replacement(R, 0, M);
+  return C;
+}
+
+std::optional<RuleSelector::Combination> RuleSelector::combine(
+    Node N, SmallVectorImpl<const Rule *> &RandomSteps,
+    function_ref<std::optional<Change>(const Combination &)> ChangeOf) {
+  std::optional<Combination> Best;
+  const bool HasSeed = Seed.getNumOccurrences();
+  const bool ComparesCosts = TestCombines.empty() || ComparesNamed || HasSeed;
+  // Looks for the step that saves most, or for a random one.
+  auto Find = [&](const RandomOrder *Random) {
+    Change Least = {0, 0};
+    SmallVector<uint16_t> Order(CombinesByOperation[unsigned(N->Op)]);
+    if (Random)
+      Random->sort(Order);
+    for (uint16_t Index : Order) {
+      const Rule &R = Combines[Index];
+      if (TestCombines.empty() ? R.IsForTests : !isNamed(R))
+        continue;
+      // Otherwise a rule that fits its own result could take all random steps.
+      if (Random && is_contained(RandomSteps, &R))
+        continue;
+      std::optional<unsigned> Swaps;
+      firstMatch(R, N, [&](Match &M) -> std::optional<bool> {
+        Combination C = combination(R, N, M);
+        if (!ComparesCosts) {
+          Best = std::move(C);
+          return true;
+        }
+        std::optional<Change> Changed = ChangeOf(C);
+        if (TestCosts) {
+          errs() << "step " << MBB.getParent()->getName() << ": " << R.Name;
+          if (Changed)
+            errs() << ' ' << Changed->first << ' ' << Changed->second;
+          errs() << '\n';
+        }
+        // Without a known cost, there may be no way to select the result. So this holds for
+        // random steps too. They only ignore how much a step costs.
+        if (!Changed)
+          return std::nullopt;
+        if (Random ? !Swaps || (*Random)(M.Swaps) < (*Random)(*Swaps)
+                   : *Changed < Least) {
+          Least = *Changed;
+          Swaps = M.Swaps;
+          Best = std::move(C);
+        }
+        return std::nullopt;
+      });
+      if (Best && (Random || !ComparesCosts))
+        break;
+    }
+  };
+  if (HasSeed && RandomSteps.size() < RandomCombines) {
+    RandomOrder Random(MBB, *N, N->Reg);
+    Find(&Random);
+    if (Best)
+      RandomSteps.push_back(Best->From);
+  }
+  // These steps end, because each one saves something.
+  if (!Best)
+    Find(nullptr);
+  if (Best)
+    noteUse(*Best->From);
+  return Best;
 }
 
 //===-- The cheapest way to write an expression ---------------------------===//
@@ -951,6 +1049,8 @@ class RuleSelector::Search {
   bool HasTooManyRewrites = false;
   /// See isLimited.
   bool WasLimited = false;
+  /// See hasEndedEarly.
+  bool EndedEarly = false;
   /// Whether the way that takes the fewest free registers is the best.
   const bool SavesRegisters;
 
@@ -967,6 +1067,9 @@ public:
   const Way *bestBranch(Node Branch, bool &IsOpposite);
   /// Whether there can be another way that it did not find because of a limit.
   bool isLimited() const { return WasLimited; }
+  /// Whether the first search ended early, so that its way is only an estimate. isOver says
+  /// this only about the last one.
+  bool hasEndedEarly() const { return EndedEarly; }
 
 private:
   /// Whether it has reached a limit. Then it takes the best way so far.
@@ -1474,9 +1577,10 @@ bool RuleSelector::Search::canWrite(const Question &Q) {
 /// Whether a hidden option for tests makes the choice of the next rule random.
 ///
 /// If only some registers are free, the cost decides. A random rule could take those that
-/// the rest of the expression needs.
+/// the rest of the expression needs. A price is always that of the cheapest way.
 bool RuleSelector::Search::isRandom() const {
   return Seed.getNumOccurrences() && RandomDepth < MaxRandomDepth && !IsStrict &&
+         !Selector.Notes &&
          (Selector.MakesRegisters || Selector.Free.empty());
 }
 
@@ -1487,15 +1591,8 @@ bool RuleSelector::Search::isRandom() const {
 SmallVector<uint16_t>
 RuleSelector::Search::orderFor(const Question &Q) const {
   SmallVector<uint16_t> Order(RulesByOperation[unsigned(Q.Root->Op)]);
-  if (isRandom()) {
-    stable_hash Place = stable_hash_combine(
-        Seed, stable_hash_name(Selector.MBB.getParent()->getName()),
-        hashOf(*Q.Root), Q.Result.id());
-    llvm::sort(Order, [&](uint16_t A, uint16_t B) {
-      return std::pair(stable_hash_combine(Place, A), A) <
-             std::pair(stable_hash_combine(Place, B), B);
-    });
-  }
+  if (isRandom())
+    RandomOrder(Selector.MBB, *Q.Root, Q.Result).sort(Order);
   if (!PreferredRule.empty())
     std::stable_partition(Order.begin(), Order.end(), [](uint16_t Index) {
       return isPreferred(Rules[Index]);
@@ -1724,12 +1821,13 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
   StringRef Function = Selector.MBB.getParent()->getName();
   if (FailsAtLimit && isOver())
     internalError("an expression needs too many steps", Function);
-  WasLimited = isOver() || HasTooManyRewrites;
+  EndedEarly = isOver();
+  WasLimited = EndedEarly || HasTooManyRewrites;
   const unsigned FirstSteps = Steps;
   const bool WasTooDeep = IsTooDeep;
   // 0 if it is the first search.
   unsigned Few = 0;
-  if (isOver()) {
+  if (EndedEarly) {
     for (unsigned Most : {@FEW_REWRITES@}) {
       if (Most >= MaxRewrites)
         break;
@@ -1928,12 +2026,41 @@ bool RuleSelector::selectWithFew(Node N, Register Result) {
          select(N, Result);
 }
 
-/// Inserts the instructions of a way. This names the same nodes and takes the registers in
-/// the same order as the search, so the same ones are free for each part.
+std::optional<Cost> RuleSelector::price(Node N, Register Result,
+                                        SmallVectorImpl<Register> &Read) {
+  Noted Registers;
+  SaveAndRestore Noting(Notes, &Registers);
+  SaveAndRestore Searching(IsSearching, true);
+  const Register FirstOwn = plannedRegister();
+  Search Search(*this);
+  bool IsOpposite = false;
+  const Way *W = N->Op == RuleOp::Branch ? Search.bestBranch(N, IsOpposite)
+                                         : Search.best(N, Result);
+  if (!W || Search.hasEndedEarly())
+    return std::nullopt;
+  if (IsOpposite)
+    N = operation(RuleOp::Branch,
+                  {opposite(N->Children[0]), N->Children[1]});
+  write(*W, N, Result);
+  // These instructions calculate the registers that only the search planned.
+  copy_if(Registers.Read, std::back_inserter(Read), [&](Register Reg) {
+    return Reg.isVirtual() && Reg.id() < FirstOwn.id() &&
+           !is_contained(Registers.Calculated, Reg);
+  });
+  return W->Sum;
+}
+
+/// Inserts the instructions of a way, or only notes what they read. This names the same
+/// nodes and takes the registers in the same order as the search, so the same ones are
+/// free for each part.
 void RuleSelector::write(const Way &W, Node N, Register Result) {
   if (W.Kind == Way::InRegister) {
     if (!W.Parts.empty())
       return write(*W.Parts[0], copyOf(N->Reg), Result);
+    if (Notes) {
+      Notes->Read.push_back(N->Reg);
+      return;
+    }
     if (N->Reg == Result)
       return;
     MachineFunction &MF = *MBB.getParent();
@@ -1980,9 +2107,11 @@ void RuleSelector::writeRule(const Way &W, Node N, Register Result) {
   auto *Part = W.Parts.begin();
   if (R.IsRewrite) {
     Fits = Fits && shareValues(R, M, [&](Node Value, Register Reg) {
-             // One with a register is selected on its own.
-             if (!Value->Reg)
+             // One with a register is selected on its own. Its cost is in this one.
+             if (!Value->Reg || Notes)
                write(**Part, Value, Reg);
+             if (Notes && !isThere(*Value))
+               Notes->Calculated.push_back(Reg);
              ++Part;
              return true;
            });
@@ -1992,12 +2121,14 @@ void RuleSelector::writeRule(const Way &W, Node N, Register Result) {
     SmallVector<Register, 8> Slots;
     Fits = Fits && fitsRegisters(R, M, Result, Slots) &&
            fillSlots(R, M, Slots, [&](Node Value, Register Reg, bool IsKnown) {
-             if (!IsKnown)
+             if (!IsKnown || (Notes && *Part))
                write(**Part, Value, Reg);
+             else if (Notes)
+               Notes->Read.push_back(Reg);
              ++Part;
              return true;
            });
-    if (Fits) {
+    if (Fits && !Notes) {
       SaveAndRestore Planned(Copies, ArrayRef(W.Copies));
       emit(R, M, Slots);
     }
@@ -2005,7 +2136,8 @@ void RuleSelector::writeRule(const Way &W, Node N, Register Result) {
   if (!Fits)
     internalError(Twine("the rule ") + R.Name + " does not fit any more",
                   MBB.getParent()->getName());
-  noteUse(R);
+  if (!Notes)
+    noteUse(R);
 }
 
 /// Leaves a select to @ID@TargetLowering, which can create blocks.
@@ -2017,11 +2149,15 @@ void RuleSelector::writeByBranch(const Way &W, Node N, Register Result) {
       Operands.push_back(MachineOperand::CreateImm(Value->Number));
       continue;
     }
-    Register Reg = Value->Reg;
-    if (!Reg)
-      write(*Part, Value, Reg = newRegister());
+    Register Reg = Value->Reg ? Value->Reg : newRegister();
+    if (!Value->Reg || (Notes && Part))
+      write(*Part, Value, Reg);
+    else if (Notes)
+      Notes->Read.push_back(Reg);
     Operands.push_back(MachineOperand::CreateReg(Reg, /*isDef=*/false));
   }
+  if (Notes)
+    return;
   const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
   BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
       .add(Operands);
@@ -2048,10 +2184,14 @@ Register RuleSelector::newRegister() {
   return Reg;
 }
 
+Register RuleSelector::plannedRegister() {
+  return Register::index2VirtReg((1u << 30) + NumPlanned++);
+}
+
 /// While the search only compares, these are no real registers.
 Register RuleSelector::newVirtual() {
   if (IsSearching)
-    return Register::index2VirtReg((1u << 30) + NumPlanned++);
+    return plannedRegister();
   return MBB.getParent()->getRegInfo().createVirtualRegister(&GPRRegClass);
 }
 

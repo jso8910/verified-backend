@@ -10,11 +10,12 @@ use super::{accepting::accept_and_work, *};
 
 #[path = "../common/measured.rs"]
 mod measured;
+pub use measured::compiler::machine_number;
 use measured::compiler::{PROGRAM, StandIn};
 pub use measured::{OTHERS, RUNS, program};
 
 /// Proved, and it needs an instruction that LLVM has to know first.
-const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
+pub const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
                       MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
 pub const SMALLER: &str =
     "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
@@ -82,7 +83,7 @@ impl Test {
         results.collect()
     }
 
-    fn failures(&self) -> Vec<String> {
+    pub fn failures(&self) -> Vec<String> {
         let lines = lines(&self.folder).into_iter();
         let failures = lines.filter_map(|line| match line.event {
             Event::CompilerFailed { why, .. } => Some(why),
@@ -134,7 +135,7 @@ pub fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
     show(run, agent, submission)
 }
 
-fn numbers(result: &ProgramResult) -> (u64, u64) {
+pub fn numbers(result: &ProgramResult) -> (u64, u64) {
     match result {
         ProgramResult::Numbers { cycles, bytes, .. } => (*cycles, *bytes),
         other => panic!("{other:?}"),
@@ -168,12 +169,11 @@ fn a_result_has_every_program() {
     let start = first.numbers.iter();
     let start: Vec<_> = start.map(|levels| levels.each_ref().map(numbers)).collect();
     assert_eq!(start, [[expected(OLD.0, OLD.1); 2]; 3]);
-    assert!(
-        !first
-            .not_checked
-            .iter()
-            .any(|what| what.contains("programs"))
-    );
+    // Only the costs are left, because the programs are measured.
+    let [costs] = &first.not_checked[..] else {
+        panic!("{:?}", first.not_checked);
+    };
+    assert!(costs.starts_with("the costs of `rewrite` rules"), "{costs}");
 
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     assert!(run.work().unwrap());
@@ -529,11 +529,15 @@ fn a_failed_measurement_comes_once_more() {
 #[test]
 fn only_a_clear_error_is_about_the_rules() {
     const UNSUPPORTED: &str = "x.c:1:1: error: a division is not supported";
+    let other = CLANG_AT_THE_LIMIT.replace("reached its limit of 1 steps", "has no more memory");
+    assert_ne!(other, CLANG_AT_THE_LIMIT);
     let test = Test::new("clear-errors");
     let run = test.start();
     let cases = [
         // The crash counts, and not what Clang said before it.
         (&[("crashed", UNSUPPORTED)][..], Some("signal: 11")),
+        // Clang ends in the same way for each internal error.
+        (&[("internal-error", &other)], Some("no more memory")),
         (&[("errors", "x.c:1:1: error: no space")], Some("no space")),
         (&[("no-link", "undefined symbol: f")], Some("undefined")),
         (&[("errors", UNSUPPORTED)], None),
@@ -579,7 +583,7 @@ fn only_a_clear_error_is_about_the_rules() {
         assert!(failures.len() == 6 && failures.iter().all(|f| is_tool(f.problem)));
     }
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
-    assert_eq!(finish(&run, "a", 6)["measured"]["failed"], json!([]));
+    assert_eq!(finish(&run, "a", 7)["measured"]["failed"], json!([]));
 }
 
 #[test]

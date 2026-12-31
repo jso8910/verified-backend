@@ -431,9 +431,13 @@ pub enum ReportKind {
 pub enum SubmissionState {
     BeingChecked,
     WaitsForOrchestrator,
+    /// At least one of its rules is not cheaper with the accepted rules, or nobody knows.
+    /// Nothing is proved.
+    NotWorthwhileYet,
     WaitsForProof,
     BeingProved,
-    /// Only if the optimization measures nothing.
+    /// Only if the optimization measures nothing, or if the submission waited before because of
+    /// its costs.
     Proved,
     WaitsForMeasurement,
     BeingMeasured,
@@ -449,7 +453,12 @@ impl SubmissionState {
     pub fn is_end(self) -> bool {
         matches!(
             self,
-            Self::Proved | Self::Measured | Self::NotMeasured | Self::Refused | Self::Accepted
+            Self::NotWorthwhileYet
+                | Self::Proved
+                | Self::Measured
+                | Self::NotMeasured
+                | Self::Refused
+                | Self::Accepted
         )
     }
 }
@@ -481,6 +490,9 @@ pub struct SubmissionDetails {
     pub question: Option<&'static str>,
     /// Why it is refused, or empty.
     pub refused: Vec<String>,
+    /// Why it is not worthwhile yet, for each such rule.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_worthwhile: Vec<String>,
     /// Why it is not measured, although it is proved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_measured: Option<&'static str>,
@@ -665,7 +677,7 @@ pub struct NoteOf {
 pub struct Accepted {
     pub submission: u64,
     pub is_accepted: bool,
-    /// Why it is not accepted, or not yet.
+    /// Why it is not accepted, or not yet, or why it is although no program notices it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// The new rules, as `replaces` needs them.

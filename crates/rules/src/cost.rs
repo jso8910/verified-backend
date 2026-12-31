@@ -47,6 +47,13 @@ impl Cost {
             flags: self.flags.checked_add(other.flags)?,
         })
     }
+
+    /// Whether replacing instructions with this cost by these is worthwhile for a `combine`
+    /// rule. Only the cycles count, and then the bytes. Registers and flags do not, so this
+    /// is not the order between two rules for the same operation.
+    pub fn is_cheaper_step(self, before: Self) -> bool {
+        (self.cycles, self.bytes) < (before.cycles, before.bytes)
+    }
 }
 
 /// The numbers of a rule, or of a way to write a whole expression that starts with it,
