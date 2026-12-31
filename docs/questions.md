@@ -413,7 +413,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 **Q448: How much of the time limit may the steps use?** If a step has no proof, the tool still asks about the original rule, because only that can show that the rule is wrong. Both share the limit of the rule. For cases, you decided the same question in Q302: at most half for the check.
 
-- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured. As built, a `select` rule needs two proofs, and all the time of the first one counts against this half, so the steps of the second one can get much less (found by the strict review on 31 December).
+- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured. As built, a `select` rule needs two proofs, and all the time of the first one counts against this half, so the steps of the second one can get much less (found by the strict review on 31 December). The reviewer tried `remu` as three instructions on RV32IM, once each: with its `then`, it is proved with a limit of 2 seconds and "unknown" with 1.5, and without the `then`, 0.8 seconds are enough.
 - **(b)** All that is left. Then more right rules are proved, but some wrong ones are "unknown" instead of "wrong".
 
 ## An appeal for a submission with two kinds of refusals: Q449
