@@ -18,7 +18,7 @@ use programs::{in_parallel, programs, stem};
 use rand::{SeedableRng, rngs::StdRng};
 
 use crate::{
-    combines::{after_pass, chain, source},
+    combines::{after_pass, chain, named, source},
     refused::TOO_MANY_LONG_JUMPS,
     rules,
     run::{Test, compile_c, expected_output, run_all},
@@ -163,8 +163,7 @@ impl Combines {
     /// It then leaves out all others, so this names those of the file too.
     fn option(&self, model: &TargetModel) -> Option<String> {
         let names: Vec<_> = self.names().collect();
-        let option = format!("-{}-test-combines={}", model.names.triple, names.join(","));
-        (!self.for_tests.is_empty()).then_some(option)
+        (!self.for_tests.is_empty()).then(|| named(model, &names))
     }
 }
 
@@ -310,27 +309,50 @@ pub fn check_options(isa: &str, model: &TargetModel, tools: &Tools) {
 
 /// The seed must change the steps of `combine` rules, but only the first ones.
 fn check_random_steps(isa: &str, model: &TargetModel, tools: &Tools) {
-    let Some(named) = Combines::new(isa, model).option(model) else {
+    let combines = Combines::new(isa, model);
+    let Some(all) = combines.option(model) else {
         println!("{isa} has no `combine` rules for tests");
         return;
     };
     let triple = &model.names.triple;
     let mut rng = StdRng::seed_from_u64(7);
-    let input = tools.write("random-steps.ll", &chain(&mut rng, "f", 40));
-    let after = |options: &[&str]| {
+    let first = chain(&mut rng, "f", 40);
+    // The same function with another name, and one where the usual rule saves something.
+    let second = first.replace("@f(", "@g(");
+    let body = "%o = or i32 %a, 77\n %n = and i32 %a, 77\n %x = sub i32 %o, %n\n ret i32 %x";
+    let input = [first, second, source("usual", body)].concat();
+    let input = tools.write("random-steps.ll", &input);
+    let run = |rules: &String, options: &[&str]| {
         let options = options
             .iter()
             .map(|option| format!("-{triple}-test-{option}"));
-        let limits = tools.fails_at_limit(&[]);
-        let options: Vec<_> = options.chain([named.clone()]).chain(limits).collect();
-        after_pass(model, tools, &input, &options)
+        let options: Vec<_> = options.chain([rules.clone()]).collect();
+        let given: Vec<_> = options.iter().map(String::as_str).collect();
+        let limits = tools.fails_at_limit(&given);
+        after_pass(model, tools, &input, &[options, limits].concat())
     };
+    let after = |options: &[&str]| run(&all, options);
+    // This rule does not fit anywhere here.
+    let without = run(&named(model, &["saturating_by_0"]), &["compare-combines"]);
     let usual = after(&["compare-combines"]);
+    assert_ne!(usual, without, "no usual step");
     let [first, second] = [1, 2].map(|seed| after(&[&format!("seed={seed}")]));
     assert!(first != usual && second != usual, "no random step");
     assert_ne!(first, second, "the seed changes no step");
     assert_eq!(first, after(&["seed=1"]), "two runs differ");
     assert_eq!(after(&["seed=1", "random-combines=0"]), usual);
+    // Random steps need a known cost too, and no search ends after one step.
+    assert_eq!(after(&["seed=1", "cost-steps=1"]), without);
+
+    // The choice also depends on the function, so equal ones get different steps.
+    let equal = |output: &str| {
+        let bodies = output.split("\nbody:").skip(1);
+        let bodies: Vec<_> = bodies.map(|body| body.split("\n...").next()).collect();
+        assert_eq!(bodies.len(), 3, "{output}");
+        bodies[0] == bodies[1]
+    };
+    assert!(equal(&usual), "{usual}");
+    assert!(!equal(&first), "the order is the same everywhere: {first}");
 
     // No random steps may reach the limit for all steps. It is lowest for functions with few
     // operations. Each rule is alone too, so that no other one takes its place.
@@ -358,17 +380,11 @@ fn check_random_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         "smallest-steps.ll",
         &returning.chain([others.into()]).collect::<String>(),
     );
-    let names: Vec<_> = Combines::new(isa, model)
-        .names()
-        .map(String::from)
-        .collect();
+    let names: Vec<_> = combines.names().collect();
     let mut failures = vec![];
     for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
         for seed in SEEDS {
-            let mut options = vec![
-                format!("-{triple}-test-combines={}", rules.join(",")),
-                format!("-{triple}-test-seed={seed}"),
-            ];
+            let mut options = vec![named(model, rules), format!("-{triple}-test-seed={seed}")];
             options.extend(tools.fails_at_limit(&[]));
             let options = options.iter().map(String::as_str);
             let options: Vec<_> = ["-O2", "-o", "-"].into_iter().chain(options).collect();

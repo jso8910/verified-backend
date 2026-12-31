@@ -1,6 +1,6 @@
 //! The passes that apply combining rules: how many steps they make in each function,
 //! and when that ends.
-use std::{fmt::Write, fs, path::Path, time::Duration};
+use std::{borrow::Borrow, fmt::Write, fs, path::Path, time::Duration};
 
 use ::rules::{Action, Node, number::Constants};
 use model::TargetModel;
@@ -218,13 +218,18 @@ pub fn check_saturating_shifts(model: &TargetModel, tools: &Tools) {
 /// Hundreds of steps for a few operations mean that rules lead back to each other.
 const MANY_STEPS: u32 = 300;
 
+/// The option that names the `combine` rules to apply.
+pub fn named<S: Borrow<str>>(model: &TargetModel, rules: &[S]) -> String {
+    format!("-{}-test-combines={}", model.names.triple, rules.join(","))
+}
+
 /// The options with which the compiler applies these `combine` rules.
 fn apply(model: &TargetModel, rules: &[&str], steps: u32) -> Vec<String> {
     let triple = &model.names.triple;
     // Rules with a name apply also if they save nothing, so some never end without a limit.
     let mut options = vec![format!("-{triple}-test-PostLegalizer-steps={steps}")];
     if !rules.is_empty() {
-        options.push(format!("-{triple}-test-combines={}", rules.join(",")));
+        options.push(named(model, rules));
     }
     options
 }
@@ -1170,7 +1175,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
     // All rules together change the function more often, and each one alone cannot hide
     // behind another.
     for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
-        let named = format!("-{triple}-test-combines={}", rules.join(","));
+        let named = named(model, rules);
         let options: Vec<_> = options.iter().chain([&named]).map(|o| &**o).collect();
         let count = if rules.len() > 1 { 100 } else { 20 };
         let random =
@@ -1202,7 +1207,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
 /// the pass starts. Users hear nothing about it.
 fn check_usual_limit(model: &TargetModel, tools: &Tools) {
     let triple = &model.names.triple;
-    let rules = format!("-{triple}-test-combines=circle_forth,circle_back");
+    let rules = named(model, &["circle_forth", "circle_back"]);
     let error = format!("-{triple}-test-PostLegalizer-steps-error");
     let stop = format!("-stop-before={triple}-PostLegalizer-combiner");
     for count in [1, 6] {
