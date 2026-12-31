@@ -132,7 +132,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
-| The address of a symbol fits its relocation | The linker reports an error otherwise |
+| The address of a symbol fits its relocation | The linker reports an error otherwise. For a rule that calculates an address, [this will have to be proved](decisions.md#details-of-proofs) for every 32-bit address (Q420, not built) |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
 | If two values are in one register before an instruction, they are equal | One register holds one value. [The table above](#which-registers-a-proof-is-about) says which values are there. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
 
