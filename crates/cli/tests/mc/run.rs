@@ -37,7 +37,7 @@ use crate::{
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
-/// LLVM writes it as assembly text first.
+/// LLVM writes it as assembly text first. Reaching the limit of combining steps is an error.
 pub fn compile<'a>(
     tools: &Tools<'a>,
     name: &str,
@@ -49,8 +49,11 @@ pub fn compile<'a>(
     let llc = |kind: &str, extension: &str| {
         let output = tools.path(&format!("{name}.{extension}"));
         let filetype = format!("-filetype={kind}");
+        let limit = tools.fails_at_limit(arguments);
         let own = [&*filetype, "-o", output.to_str().unwrap()];
-        tools.llc(&[&own, arguments].concat(), &input).succeeded();
+        let own = own.into_iter().chain(limit.as_deref());
+        let arguments: Vec<_> = own.chain(arguments.iter().copied()).collect();
+        tools.llc(&arguments, &input).succeeded();
         output
     };
     let object = llc("obj", "o");
@@ -170,7 +173,8 @@ pub fn compile_c(
 
 /// Compiles a C file with Clang. The machine code of our own compiler must have no undefined
 /// values, because rules rely on that, and mark exactly the registers that nobody
-/// reads. An installed Clang has none of our rules.
+/// reads. Reaching the limit of combining steps is an error. An installed Clang has none of
+/// our rules.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
@@ -184,6 +188,9 @@ pub fn compile_file(
         set_machine_number(&object, tools.abi.elf.machine);
         return Ok(object);
     }
+    let limit = tools.fails_at_limit(options);
+    let limit = limit.iter().flat_map(|option| ["-mllvm", option]);
+    let options = &options.iter().copied().chain(limit).collect::<Vec<_>>()[..];
     let print = tools.print_stages();
     let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
     let (object, printed) = match compile(&[options, &print].concat()) {
@@ -276,7 +283,11 @@ fn shared_files_are_made_once() {
 
 /// Runs programs of the target.
 enum Machine {
-    Simulator,
+    Simulator {
+        /// Whether it compares its two versions after every instruction, which takes
+        /// about 10 times as long.
+        compares_versions: bool,
+    },
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
@@ -350,14 +361,33 @@ impl Machine {
         interrupts: bool,
     ) -> Result<Exit, String> {
         match self {
-            Self::Simulator => {
+            Self::Simulator { compares_versions } => {
                 let mut options = match is_large {
                     true => LARGE,
                     false => Options::steps(USUAL_STEPS),
                 };
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
-                let run = |simulator| load(simulator, program).run_with(options);
+                let run = |simulator| {
+                    let loaded = load(simulator, program);
+                    if !compares_versions {
+                        return loaded.run_with(options);
+                    }
+                    let both = loaded.run_both(options);
+                    match &both {
+                        // It says nothing about the program, which runs again as usual.
+                        Err(failure) if failure.reason == Reason::TimeLimit => {
+                            println!(
+                                "{} was not compared to its end: no difference between the \
+                                 simulator's versions in the first {} instructions",
+                                stem(program),
+                                failure.steps
+                            );
+                            loaded.run_with(options)
+                        }
+                        _ => both,
+                    }
+                };
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
                         if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
@@ -574,21 +604,27 @@ type Forms = BTreeSet<usize>;
 /// and the seconds that the simulator needs, to a file for
 /// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator, if
 /// the installed Clang compiled them.
+///
+/// The simulator compares its versions for our own C programs, and with the variable
+/// `VB_COMPARE_VERSIONS` for all.
 pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
-    let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
+    let simulator = Machine::Simulator {
+        compares_versions: kind == "C" || std::env::var_os("VB_COMPARE_VERSIONS").is_some(),
+    };
+    let machines = [Some(simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
     let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         // Left-out programs may have undefined behavior, so they can work in one
         // machine by accident. Only the simulator decides.
         let tests: Vec<_> = match &machine {
-            Machine::Simulator => tests.iter().collect(),
+            Machine::Simulator { .. } => tests.iter().collect(),
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
         let library = machine.library(isa, tools);
         // The simulator's programs stay, so that others can run them again.
         let (place, prefix) = match &machine {
-            Machine::Simulator => ("the simulator", kind.to_owned()),
+            Machine::Simulator { .. } => ("the simulator", kind.to_owned()),
             Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(&tests, |test| {
@@ -614,11 +650,11 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let interrupts = tools.installed_clang.is_none();
             run(interrupts).map_err(|error| Failure {
                 error,
-                without_interrupts: (interrupts && matches!(machine, Machine::Simulator))
+                without_interrupts: (interrupts && matches!(machine, Machine::Simulator { .. }))
                     .then(|| run(false).map(|_| ())),
             })
         });
-        if let Machine::Simulator = machine {
+        if let Machine::Simulator { .. } = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
                 let (steps, size, cycles, seconds) = result.as_ref().ok()?;
                 let name = &test.name;

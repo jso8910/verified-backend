@@ -1,6 +1,6 @@
 # Rule files
 
-**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored, but no compiler applies them yet.
+**State: built**, in `crates/rules`. [`combine` rules](#combine-rules) are read, tested, proved and stored. The compiler can apply them, but only a compiler for tests gets some.
 
 ## What it does
 
@@ -48,9 +48,9 @@ combine mul_5
 
 ### `combine` rules
 
-A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). It will apply before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
+A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). [It applies](instruction-selection.md#combine-rules) before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
 
-**No compiler applies them yet.** The pass for them is not built, so a proved `combine` rule has no effect. Nothing may use or skip one silently:
+**`vb generate` still refuses them,** because nothing checks yet that the legalizer allows the new operations, or compares the costs. So a proved `combine` rule has no effect. Nothing may use or skip one silently:
 
 | Who reads the file | What happens to a `combine` rule |
 |---|---|

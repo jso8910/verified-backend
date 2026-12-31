@@ -444,12 +444,12 @@ Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values)
 
 ### One value, one calculation
 
-Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
+Decided on 29 December 2026. Built for `rewrite`, and since 31 December 2026 for `combine`, but not yet in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
 - **If the pattern of a `rewrite` has a `select`, every value that is not a constant is calculated into a register first, also with one use** (29 December 2026, not built). A `select` can have a defined result although an operand that it does not choose is undefined. If a later rule covers this operand together with the operation around it, it may give any number. With the value in a register, that rule sees only a register, and is proved for every number in it. By our decisions, only `select` has this property. The correction checks whether that is true.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
-- **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no compiler applies such rules yet. The tool reads, tests and proves them since 30 December 2026.
+- **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because only a compiler for tests applies such rules yet. The tool reads, tests and proves them since 30 December 2026.
   - **How** (Q300, 30 December 2026, passed on by vb-advisor): the proof stays that of a `rewrite`, so each operand is one number. A register is not enough here, because rules of LLVM still run on the result, and two uses of an undefined value may differ for LLVM. So the pass that applies `combine` rules puts LLVM's operation `G_FREEZE` on each value that is not constant and that the replacement uses twice, or once if the pattern has a `select`. This is trusted and tested, as for `rewrite`. The additional copies are measured with the pass.
   - **A test with exactly this example:** `select(c, a, b)` to `b ^ ((a ^ b) & -c)`, where `a` is undefined and not chosen. It must fail if the `G_FREEZE` is switched off. If no program can be found that shows it, the test looks at the operations after the pass, and the documents say so.
 - **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
@@ -1013,7 +1013,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 | What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
 | Written in | LLVM's `Combine.td` | Rule files |
 | Trust | Trusted and tested, not proved | Used only after a proof |
-| State | **Built** | **Not built** |
+| State | **Built** | **Only in a compiler for tests** |
 
 **LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
 
@@ -1022,7 +1022,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 - LLVM's code asks the legalizer what the ISA can do, and the legalizer asks the rule files. A division by a constant becomes a multiplication only if there are rules for `mul` and `mulhu`.
 - Without optimization (`-O0`), nothing is combined.
 
-**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). No code reads such rules yet.
+**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). The C++ code of the pass is built, but only a compiler for tests turns it on. `vb generate` refuses `combine` rules until the comparison of costs is built.
 
 - A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. Its proof is in the same file as the others, and no two rules of a file have the same name, whatever their kind. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
@@ -1071,7 +1071,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). Not built.
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Not built: all that needs costs, and random tests of these rules (Q361, Q363, Q364), what the tool says about library calls (Q362), and switching off a rule of LLVM (Q365).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).

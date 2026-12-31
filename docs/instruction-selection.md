@@ -1,6 +1,6 @@
 # Instruction selection
 
-**State: built**, except for combining rules of the LLM and comparing the cost of whole expressions. Between rules that cover the same, [the cycles count](#applying-rules). The C++ is in `crates/emit/templates`.
+**State: built**, except for choosing among combining rules of the LLM and comparing the cost of whole expressions. Between rules that cover the same, [the cycles count](#applying-rules). The C++ is in `crates/emit/templates`.
 
 ## What it does
 
@@ -15,7 +15,7 @@ LLVM runs these passes on each function:
 | IR translation | LLVM, with our `CallLowering.cpp` | Turns IR into generic operations such as `G_ADD` |
 | Combining, first time | LLVM's rules, listed in `Combiner.td` | Improves the operations. Not with `-O0`. |
 | Legalization | LLVM, directed by our `LegalizerInfo.cpp` | Rewrites operations until the target can do all that are left |
-| Combining, second time | LLVM's rules, a shorter list | Cleans up. Not with `-O0`. |
+| Combining, second time | LLVM's rules, a shorter list, then [our `combine` rules](#combine-rules) | Cleans up, and applies the rules of the LLM. Not with `-O0`. |
 | Register bank selection | Our `RegisterBankInfo.cpp` | Puts every value in the only bank |
 | Selection | Our `InstructionSelector.cpp` and `Rules.cpp` | Chooses instructions by the rules |
 
@@ -129,6 +129,26 @@ A constant is not put into a register, because all uses see the same number anyw
 
 A `select` rule needs nothing here: each of its operands has one register for the whole rule.
 
+### `combine` rules
+
+`Combiner.cpp` asks `Combines.cpp` about each operation after the legalizer that LLVM's own rules leave as it is ([decision](decisions.md#combining-)). `Operations.cpp` makes the same tree as for selection, `Rules.cpp` compares it with the patterns, and `Combines.cpp` builds LLVM's operations for the replacement. LLVM then looks again at all that changed. So several rules can follow each other.
+
+**Only a compiler for tests has such rules,** and only those apply that [a hidden option](testing.md#random-mixes-of-rules) names. What is missing:
+
+- choosing by cost. A rule applies wherever it fits, in the order of the file. It can even apply to its own result without end: `(add (add $a #c) #d)` to `(add $a #(c + d))` fits every `a + 5`, because any value counts as the value plus 0. The limit of steps ends this and the program stays right, but the function has no steps left for other rules. The comparison of costs must stop it, because the result is neither cheaper nor smaller.
+- a check that the legalizer allows the new operations.
+
+What differs from selection:
+
+- **One value for all uses.** Each value that the replacement uses more than once, or once if the pattern has a `select`, gets a `G_FREEZE`. A register is not enough, because LLVM's rules still run on the result. Constants need none. Here an undefined value is not the constant 0, so it gets one too.
+- **A whole stack address is one value.** Its offset must stay in it, so that the instruction that uses the address can contain it.
+- **New operations have no flags** such as `nuw`, because a proof says nothing about them.
+- **A value with another use stays,** and is calculated in addition to the replacement.
+- **The number of steps has a limit,** because rules can lead back to each other: 7 for each operation that the function has when the pass starts, for LLVM's rules and ours together ([decision](decisions.md#combining-)). After that, the function stays as it is, which is right too. Users hear nothing about it, but [our tests fail](testing.md#random-mixes-of-rules). The pass before the legalizer has only LLVM's rules and no limit: if it stopped too early, selection could refuse a function.
+- **A branch keeps its target,** and gets another condition.
+- **A load or store stays the same access:** its size, its place among the others, and what LLVM knows about it, such as `volatile`. Only its address, its value and the extension of a load change, also for `volatile` ([decision](decisions.md#details-of-the-pass-for-combine-rules)).
+- **An access with less alignment than the ISA requires stays as it is.** The legalizer splits such accesses, so none should be left.
+
 ### Indexes of vectors
 
 LLVM may read or write an element of a vector before it is clear that the program needs it. The index can be undefined then. LLVM keeps the address inside the vector with an operation such as `index & 3`, but for an undefined operand, a proved rule may give any number there.
@@ -149,6 +169,9 @@ The matcher, the legalizer's choices and all of LLVM. They are tested, not prove
 |---|---|
 | `selection` | Random functions in LLVM IR, run in the simulator. The same calculations in Rust give the expected results. Some keep more products alive than there are registers, with three of LLVM's register allocators, and must reach every instruction of the rules whose registers must differ. |
 | `checks_before_operations` | Loops that check an operand before a division or a shift. The simulator stops at an instruction that the manual does not define. Lanai's rules limit the amount of a shift, so one that LLVM moves is still defined. So the test removes this limit after selection and runs the loops again. Then only the [flag](#instructions-with-undefined-cases) keeps them right. On OpenRISC, a missing flag fails the first loop already: the division's own flags are marked as dead, so LLVM moves it before the check. |
+| `applied_combines` | That [`combine` rules](#combine-rules) apply where they should. Most of these rules are wrong, so the results of functions show which one applied, and with which values. They change calculations, branches, loads and stores of all sizes. Also: the number and order of `volatile` accesses, an access with too little alignment, the number of `G_FREEZE`, that new operations have no flags, rules that lead back to each other, to LLVM's or to themselves, the limit of steps, saturating shifts, `-O0` and `-g`. Only toyshort has such rules. |
+| `answers_about_combines` | That the prover proves the right ones of these rules, and finds an example against each wrong one. Only toyshort has such rules. |
+| `numbers_of_combines` | That the compiler calculates the conditions and constants of `combine` rules like `crates/rules`, at the borders of 32 bits and with larger numbers. Only toyshort has such rules. |
 | `undefined_values` | Functions with undefined values and operations whose result is still defined, also with rules that use such a value twice. They must give the right result, and the machine code must have no undefined value. `c_programs` checks the same machine code for all C programs. |
 | `codegen_scaffolding` | Among other things, that MachineCSE and MachineLICM move every calculation with two operands before a check, except those with undefined cases. If it writes another register, such as flags, only MachineLICM moves it, and only if that register is marked as dead. |
 | `unread_registers` | That LLVM moves an addition out of a loop, also if it writes flags. In all code that LLVM prints, each write to a flag or a hard-wired register must be marked as dead exactly if nobody reads it, neither in its basic block nor in one that follows and has the flag as a live-in. Each flag that an instruction reads must have a value there, from its block or from every block before it. A call leaves no flag with a value. Marks on other registers, such as `lr` on toyshort, are not checked. `c_programs` and `embench` check the same for their code. |

@@ -2,7 +2,7 @@
 // every ISA. What the ISA can do, LLVM's code asks LegalizerInfo.cpp. Combiner.cpp
 // decides when they apply.
 //
-// The LLM's own combining rules will not be here, but in the tables of Rules.cpp:
+// The LLM's own combining rules are not here, but in the tables of Rules.cpp:
 // see docs/decisions.md in verified-backend.
 
 include "Target.td"
