@@ -2000,14 +2000,12 @@ mod tests {
         panic!("no pair is right for one and was not compared with the other");
     }
 
-    /// The first rule applies to very few constants, and agrees with the pattern for the
-    /// registers that each of them gets first.
     #[test]
     fn leaves_out_pairs_that_agree_by_chance() {
-        let mut targets = cli::targets().into_iter();
-        let (machine, abi) = targets.find(|(m, _)| m.name == "lanai").unwrap();
-        let model = TargetModel::derive(&machine, &abi).unwrap();
-        let is_found = |text: &str| {
+        let is_found = |isa: &str, text: &str| {
+            let mut targets = cli::targets().into_iter();
+            let (machine, abi) = targets.find(|(m, _)| m.name == isa).unwrap();
+            let model = TargetModel::derive(&machine, &abi).unwrap();
             let rule = &RuleSet::parse(&model, text).unwrap().rules[0];
             let mut patterns = patterns();
             patterns.retain(|pattern| pattern.node == rule.pattern);
@@ -2020,7 +2018,10 @@ mod tests {
             );
             found.unwrap().candidates[0].contains(rule)
         };
+        // It applies to very few constants, and agrees with the pattern for the registers
+        // that each of them gets first.
         assert!(!is_found(
+            "lanai",
             "select mulhs_and_ri_lo_sub_ri_hi
               (mulhs $a #c)
               AND_RI_LO rs1=$a imm=32 - c rd=$t1
@@ -2028,16 +2029,43 @@ mod tests {
         ));
         // `$b` is the size of the bit field, and seldom small.
         assert!(!is_found(
+            "lanai",
             "select bfxu_ors_ri_lo_addcs_r_cond
               (bfxu $a #c $b)
               ORS_RI_LO rs1=$b imm=-c rd=r0
               ADDCS_R_COND rs1=$a rs2=r0 rd=$a -> $dst cond=\"ne\""
         ));
         assert!(is_found(
+            "lanai",
             "select remu_adds_ri_lo_add_r_cond
               (remu $a #c)
               ADDS_RI_LO rs1=$a imm=-c rd=$t1
               ADD_R_COND rs1=r0 rs2=$a rd=$t1 -> $dst cond=\"ult\""
+        ));
+        // Without a constant, there are only the registers. These agree with the pattern for
+        // all of [`SAMPLES`].
+        for wrong in [
+            "select sext16_slli_srai
+              (sext16 $a)
+              SLLI rd=$t1 ra=$a shamt=15
+              SRAI rd=$dst ra=$t1 shamt=15",
+            "select lts_slli_sltu
+              (lts $a 0)
+              SLLI rd=$t1 ra=$a shamt=2
+              SLTU rd=$dst ra=$t1 rb=$a",
+            "select ne_ori_slt
+              (ne $a -1)
+              ORI rd=$t1 ra=$a imm=31
+              SLT rd=$dst ra=$a rb=$t1",
+        ] {
+            assert!(!is_found("toymin", wrong), "{wrong}");
+        }
+        assert!(is_found(
+            "toymin",
+            "select sext16_slli_srai
+              (sext16 $a)
+              SLLI rd=$t1 ra=$a shamt=16
+              SRAI rd=$dst ra=$t1 shamt=16"
         ));
     }
 

@@ -749,7 +749,7 @@ mod tests {
             (
                 "toymin",
                 Duration::ZERO,
-                ["(copy $a)", "(value @s)", "(fshl $a #c $b)"],
+                ["(leu $a 1)", "(ne $a -1)", "(fshl $a #c $b)"],
             ),
         ] {
             let mut targets = cli::targets().into_iter();
@@ -768,6 +768,12 @@ mod tests {
                 let lines = lines.into_inner().unwrap();
                 let again = lines.iter().filter(|line| line.contains("searched again"));
                 let again = again.count();
+                // An abort must not lose the names of undecided patterns.
+                for (pattern, compared) in patterns.iter().zip(&found.compared) {
+                    let name = format!(" undecided for {}", pattern.node.text(&model));
+                    let is_named = lines.iter().any(|line| line.ends_with(&name));
+                    assert_eq!(is_named, !compared.undecided.is_empty(), "{name}");
+                }
                 println!("{isa}, {most}: {again} times again, {:?}", start.elapsed());
                 (found, works.pairs.agreed, again)
             };
