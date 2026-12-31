@@ -35,7 +35,7 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 
 ## Prompts of the optimization harness: Q405
 
-**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)), and later the round of questions with Haiku before the practice run. Nothing else waits. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)) and C6 part 2 (point 14) and part 3 (point 15), and later the round of questions with Haiku before the practice run. The work on the next parts goes on. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
 
 1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
 2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
@@ -54,7 +54,11 @@ A review of the texts on 31 December found five more. The first four are being c
 12. **As long as costs are not compared, a rule outside of the agent's area is refused,** also if the agent needs it to make its own rule worthwhile. It can ask the orchestrator. *Other way:* allowed if the submission also has a rule inside of the area. But then agents could add any rule anywhere.
 13. **Smaller sentences,** which are easy to change: how the orchestrator answers an agent that disagrees with a refusal, when it ends a round or the run, how large an area is, the order of the final report, and what a last note contains. The coordinator will show the complete final texts before the first run, as decided.
 
-- **(a, recommended)** All 13 as described.
+14. **The descriptions and answers of the tools** (added on 31 December at 4:36). They are on another branch, with the state of an optimization (C6 part 2), so merging that waits too: [descriptions](https://github.com/jso8910/verified-backend/blob/55a93cb1/prompts/optimization/tools.md) and [answers](https://github.com/jso8910/verified-backend/blob/55a93cb1/prompts/optimization/answers.md). They follow what is decided. Two examples: "Use it only if a submission was refused as outside of your area although it belongs to your idea, once for each idea, or if your area is too large for one agent." (`ask_orchestrator`), and "the rule `NAME` has changed. It has the number 7 now:" with the new text (after `submit_change` with an old number). No run can use them yet.
+
+15. **What agents read about a measurement** (added on 31 December at 5:20), from C6 part 3: the parts from "news measured" to "all groups" in the [answers](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/answers.md), and `submit` and `work_list` in the [descriptions](https://github.com/jso8910/verified-backend/blob/faad6e8d/prompts/optimization/tools.md). Example: "`totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most."
+
+- **(a, recommended)** All 15 as described.
 - **(b)** Name the numbers that should be different, or change the texts directly.
 
 ## Continuing with a lower limit: Q406
@@ -190,7 +194,7 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 
 ## Addresses that a rule cannot reach: Q420
 
-**Waits:** measuring Lanai's rules of stage 4 on programs, and every later run on Lanai. Nothing else.
+**Waits:** every later run on Lanai. For [the measurement on programs](harnesses.md#three-real-isas), this one rule was replaced by the hand-written one.
 
 **Q420: Must a rule for the address of a symbol work for every 32-bit address?** In stage 4, the search chose one `SLI` for this on Lanai. It only reaches the lowest 2 MB, and the memory of our test programs is above that, so they do not link. The proof assumes that the address fits, because the linker reports an error otherwise (docs/prover.md). So no program can be wrong, but the required entry counts as covered by a rule that is useless here. The hand-written rules use two instructions, which reach every address. LLVM's own backend for Lanai does the same in its usual setting, and uses `SLI` only for small data and the "small" code model (read in its source code).
 
@@ -200,4 +204,159 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 
 **And the finished run on Lanai?** I recommend not to repeat it: with (a), only this one rule is replaced, by a new search without an LLM, and the documents say so.
 
-The next one is Q421.
+## The limit for a question to the orchestrator: Q421
+
+**Waits:** nothing yet. It is needed before the first optimization run, and is easy to add.
+
+**Q421: How long may a question of an agent to the orchestrator be?** A report and a note have at most 10,000 characters (decided). For `ask_orchestrator` nothing is decided, so only the limit of 128 KiB for a whole call applies. The orchestrator gets the whole text, so one long question could use much of its budget. The review of C6 part 2 found this, and sent a question with 100,000 characters.
+
+- **(a, recommended, also by the reviewer)** 10,000 characters, as a report. It is a setting too.
+- **(b)** Shorter, such as 2,000 characters. That saves tokens, but a rule with its reasons may not fit.
+
+## A measurement that fails because of the tool: Q422
+
+**Waits:** nothing now. C6 part 3 is built with (a) until there is an answer, and (b) is a small change.
+
+**Q422: What happens to a proved submission if its measurement fails, but not because of its rules?** Examples: Clang reaches its time limit or is killed, or the build with the accepted rules fails. This never counts as a result. How often it happens is not known.
+
+- **(a)** The agent hears that its rules are not the reason, and the log has the cause. `compile` does this today (Q266). The agent can submit the same change again, which costs a new proof and tokens.
+- **(b, recommended, also by the author)** As (a), but the tool first tries once more by itself. Programs that already passed come from the stored results, so little is repeated. A short overload of the computer then costs no tokens.
+- **(c)** As (a), and the submission is measured again when a stopped optimization continues.
+
+## Two more limits of the search by cost: Q423
+
+**Waits:** merging C1 part 3 (`costs-3`), like Q410, Q412, Q413, Q418 and Q419. Both come from its author. The numbers are theirs too, and the coordinator checked only where the limit of 40 is in the code.
+
+**Q423: Are these two changes of limits OK?**
+
+1. **The tool counts at most 40 rewrites for one operation** (`MAX_FOLLOWED` in `crates/rules/src/compiler.rs`). The compiler never had this limit. The search tries all ways and not only the first one, so this number no longer says how long one way is.
+   - **(a, recommended, also by the author)** This limit goes, because the limit of 1,000,000 steps (Q385) covers it. The limit of 20 rewrites inside each other stays. With it, no hand-written set of rules gets a new open or undecided entry.
+   - **(b)** The tool counts 40 again, but only along the way that it chooses. It would then refuse rules that compile.
+2. **The warning "it is never used" can become slow.** It now searches with all constants unknown. In one example on toymin, with a rewrite that makes an addition longer and longer, the work list takes 73 s instead of 6.7 s, mostly for this warning. The hand-written sets did not become slower.
+   - **(a, recommended, also by the author)** This warning gets a limit of its own, 2,000 steps for one rule. If it is reached, there is no warning. The hand-written rules of the eight ISAs need at most 681 steps for it, and the slow example needs 12,734 (measured by the author). How much time the limit saves is not measured, because it is not built. It changes no entry and no accepted rule, but agents see these warnings too.
+   - **(b)** Leave it.
+
+## Two attacks on the optimization harness that still succeed: Q424, Q425
+
+**Waits:** nothing now. Both are needed before the first run whose results count, because it waits until all attacks fail. An agent that did not write the harness [found them](decisions.md#attacks-on-the-harness), with tests that fail until this is built (`optimization-attacks`). Neither makes a wrong rule count as proved. Eleven other attacks fail as they should.
+
+**Q424: Does the orchestrator's yes still hold if the agent changes the text of its note?** It decides once for each idea, and this holds for all versions with the same outermost operation. But the tool knows an idea only by the name of its note. In the test, the orchestrator allowed "two times xor cancels out". Then the agent rewrote the note, and another rule with `xor` went to the proof without a question. How often agents change notes is not known.
+
+- **(a, recommended, also by the author)** The yes holds only for the text that the orchestrator saw. After a change, the next rule that needs an answer asks again. That costs one more question for each changed note. The prompt then says that results belong in another note.
+- **(b)** Leave it. Only rules with the same outermost operation can use it, and the log shows it.
+- **(c)** A note cannot change after its first question. Then agents need more notes, because they cannot add to one.
+
+**Q425: How much may one agent send to the orchestrator?** Now there is no limit for the number of questions. In the test, 40 questions and one long text gave 119,729 characters in one answer, so one agent can use up much of the orchestrator's budget. Q421 asks only about the length of one question.
+
+- **(a, recommended, also by the author)** Two limits, both settings. First, at most 100,000 characters for the orchestrator at once, as in `work_list`, and the rest comes with its next call. Second, a highest number of open questions for each agent, and I propose 5. Nothing was measured for this number, so the practice run should show whether it fits.
+- **(b)** Only the 100,000 characters at once. This is less code, but one agent can still use up the budget over time.
+- **(c)** No limit. Only the agent's own limit of tokens stops it.
+
+One submission can also ask many questions: 50 rules gave 50 questions, each with the whole note, together 508,332 characters. With (a), a submission with more questions than allowed is refused, and the agent splits it.
+
+With (a), an agent can still ask again under a new name after each no. I would look at this in the practice run first, because a limit for each round could also stop honest work.
+
+## One agent can get many submissions ahead of the others: Q426
+
+**Waits:** nothing now. Needed before the first run whose results count, like Q424 and Q425. The reviewer of the attacks found it, with a test on `toymin`.
+
+**Q426: How do submissions continue that waited for the orchestrator?** At most two submissions of each agent are being proved or measured (Q395), but those that wait for the orchestrator do not count. In the test, one agent collected 30 of them under one note. One yes released all 30, and 29 or 30 of them were proved before the only submission of another agent (tried with one, two and three workers). Measurements go in the order in which they arrive (Q395), so the same would hold them up too, once they are built. No wrong rule counts as proved, but the other agents wait.
+
+- **(a, recommended)** Released submissions wait in a queue of their own agent. At most two of each agent are in the common queue, also for the checks before the proof, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. This needs no new number, and the order of the common queue stays as it is.
+- **(b)** Submissions that wait for the orchestrator count for the two. This is the simplest, but an agent with two of them can submit nothing else, although it was decided that it can go on with other ideas meanwhile.
+- **(c)** A limit of its own for waiting submissions, for example 5. The other agents then wait for at most 5 instead of 30.
+
+## Continuing a run that was started for named entries: Q427
+
+**Waits:** the merge of one small correction (branch `before-counting-1`), not urgent.
+
+**Q427: Must `--continue` repeat `--entries`, if the run stopped before its first round?** A run can be started for named entries only, with `--entries`. If it stops before its first round and continues without them, nothing compares them with the log now, as a review of #95 found. After the first round, nobody has to repeat them, and a test checks that. With both options, a run never works on other entries than at its start.
+
+- **(a, recommended, also by the author)** Without `--entries`, the command refuses and names the entries in the log. Other settings work the same way, and it is easy to loosen later.
+- **(b)** It takes the names from the log, and refuses only other names. This is more convenient, and the same before and after the first round.
+
+## Where the time goes: Q428 to Q432
+
+**Waits:** the overview of where the time goes and the tool for patterns ([decided](decisions.md#harnesses-for-the-llm) as Q283), part C5 of phase C. The first optimization run does not need them, so this is not urgent. The planner read the code, and nothing was tried. With every option, only visible programs are measured.
+
+**Q428: What is "the time of a pattern"?** For example, for `(add _ (shl _ #_))`, the `add` and the `shl` may come from two rules today, or from one.
+
+- **(a, recommended)** The cycles that are spent now at places where the pattern fits: those of the instructions that calculate its operations. This is the most that a new rule could save. If the `shl` is also needed elsewhere, the answer names that part separately. It needs about two more pieces of work, because the compiler must write down each place.
+- **(b)** The cycles of the rules whose own pattern fits. This is nearly free after the overview, but it finds nothing if the operations come from two rules, and that is where a new rule could help.
+- **(c)** How often such a place is executed, without cycles. This is nearly as much work as (a), and does not show whether the place is cheap already.
+
+**Q429: What does an agent see if a rule occurs in only one or two groups of programs?** The share and the number of groups are decided. But "one group" with a share often says something about one program.
+
+- **(a, recommended)** Both, as decided. The small number of groups is a warning that the rule may fit only one program. Results of a change show single programs without their names anyway.
+- **(b)** Below three groups only "fewer than 3 groups", without a share.
+
+**Q430: How are the shares of several programs put together?**
+
+- **(a, recommended)** As in the mean that decides about a change: first in each program, then the average of each group, then of all groups, at `-O2`.
+- **(b)** All cycles together. This is easier to explain, but the longest programs decide nearly everything.
+
+**Q431: Which rule gets the cycles?** I recommend all three:
+
+1. The rule that wrote the instruction, so that all shares add up to 100%. A rewrite gets a second number beside it: the cycles of what came from it. Otherwise, rewrites would seem to be never used.
+2. One line says which part of all cycles is for copies, spills and the stack pointer. They use the same rules as the program's own operations.
+3. One line is for what belongs to no rule, such as jumps, calls and returns.
+
+**Q432: Does an agent see the shares of other agents' rules?** Two decisions do not fit together: agents get the share "for each rule", but of other agents' accepted rules they see only the rule and its cost.
+
+- **(a, recommended)** Yes, for all accepted rules. The shares describe the current compiler, and not what somebody tried. An agent for larger patterns must know which single operations take time.
+- **(b)** Only for rules in its own area, with one number for all others together.
+
+## Two more findings about the optimization harness: Q433, Q434
+
+**Waits:** nothing now, like Q424 to Q426. The reviewer of the attacks found both, with tests on `toymin`.
+
+**Q433: Do others see the comments inside an accepted rule?** All agents and the orchestrator see accepted rules through `list_rules`, with the comments that their author wrote inside them. Decided is that only the rule and its cost are visible, without the notes. So a comment is a way to tell all agents something, although there is no message board. The [experiment](harnesses.md#experiment-areas-or-a-message-board) compares exactly this.
+
+- **(a, recommended)** Others get the rule without its comments. The author and the final rule file keep them, so people can still read why a rule exists.
+- **(b)** Comments stay visible. They can help others to understand a rule, but then the experiment compares less clearly.
+- **(c)** Submissions with comments are refused. Then the final file has none either.
+
+**Q434: Does a yes to replacing a rule also allow removing it?** If an agent wants to replace or remove another author's rule that fits no list, the orchestrator decides once for each idea and old rule (Q350). It sees the old rule, but not which of the two the agent wants. In the test, it allowed a replacement, and the agent then removed the rule without a new one.
+
+- **(a, recommended)** The question says which of the two it is, and a yes to a replacement does not allow a removal. That costs one more question in rare cases.
+- **(b)** Leave it: one yes for both, but the question says so. A removal still needs a measurement that is not worse.
+
+## Details of accepting a change: Q435 to Q439
+
+**Waits:** merging `accept`, part 4 of C6, which is being built with (a) in all five. Its author and a reviewer found cases that the [decided details](decisions.md#details-of-the-optimization-harness) do not cover. The coordinator checked the facts there and in the code.
+
+**Q435: How long does `accept` wait if other rules changed since the measurement?** Then all programs are measured again first (Q391).
+
+- **(a, recommended)** At most two minutes, as `compile` does. If the new result is there by then and still good, the change is accepted. Otherwise the answer says that the measurement goes on, and the agent calls `accept` again. So rules change only during a call, and a crash leaves nothing half-finished.
+- **(b)** It answers at once, and the tool accepts later by itself if the result is still good. Agents wait less, but the tool must then remember the wish through crashes, the end of the round and a change of the agent.
+
+**Q436: Which programs can "notice" a change?** If no visible program notices that a rule is removed or replaced, a stricter check of the costs is needed (Q392). The programs of `tests/c` run in each measurement too, but they belong to no group and count in no mean.
+
+- **(a, recommended)** Only the visible benchmark programs. This is the careful choice: if only a program of `tests/c` changes, the stricter check still runs. In the practice run, which has no costs, such a change is refused.
+- **(b)** Also `tests/c`. Then fewer changes need the stricter check, but the means say nothing about them.
+
+**Q437: What if the list has no groups of programs, so that there is no mean?** This cannot happen with the real list, only with a wrong one.
+
+- **(a, recommended)** No change can be accepted.
+- **(b)** Only failures of programs count, so everything else could be accepted without a comparison.
+
+**Q438: May an agent only remove rules if some programs change, but both means stay exactly the same?** This is very rare. The decisions refuse larger code (Q393), and ask for an improvement only from a new rule (Q394), so they seem to allow it.
+
+- **(a, recommended)** Yes. Nothing gets worse on average, and there are fewer rules.
+- **(b)** No, until the costs of rules can be compared.
+
+**Q439: May a change be accepted if a library function does not compile any more, but no measured program needs it?** Library functions are LLVM's compiler-rt, for example for floating point, compiled with the current rules. Today, such a failure appears only in the notes for people. A program outside of the visible list that needs the function would then no longer link. The reviewer of the measurements showed this with a test.
+
+- **(a, recommended)** No. If a function compiled with the accepted rules, it must also compile with the change. The answer names the function and the error of the compiler, and the agent can correct its rules.
+- **(b)** Yes, but its author sees it, and so does the report. Then the final compiler can be worse for other programs than the one at the start.
+
+## Proofs at once at the start of a run: Q440
+
+**Waits:** nothing now. It matters only on a computer with 64 processors or more.
+
+**Q440: Should a harness limit how many proofs it makes at once when it starts?** A run proves all its rules again when it starts or continues, with one proof for each processor. One proof needs about 50 to 70 MB. Measured with the hand-written rules of `toymin` and RV32IM: 0.6 GB for 8 at once, 1.1 GB for 16, and 3.4 GB for 64. Without enough memory, a right rule can be refused, or the program ends. A wrong rule was never accepted in about 7,000 tries. This computer uses 15 processors, so it is not close to a limit.
+
+- **(a, recommended)** Yes, a setting, and 16 without it.
+- **(b)** No limit. On a large computer, whoever starts a run must think of it.
+
+The next one is Q441.

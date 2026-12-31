@@ -1,6 +1,6 @@
 # Testing
 
-**State: built.** The tests of whole targets are in `crates/cli/tests/mc`, their inputs in `tests`, and the scripts in `scripts`. `crates/programs` compiles, links and loads the C programs. It returns errors, so that other parts of the tool can use it too.
+**State: built.** The tests of whole targets are in `crates/cli/tests/mc`, their inputs in `tests`, and the scripts in `scripts`. `crates/programs` compiles, links and loads the C programs. Its module `suites` knows how each program of `tests/c`, Embench, TACLeBench and the device libraries is built and checked, and which ones cannot work on an ISA. The crate returns errors, so that other parts of the tool can use it too, such as [measuring a change](harnesses.md#measuring-a-change).
 
 ## What it does
 
@@ -158,8 +158,9 @@ A test is only useful if the expected result does not come from the code that it
 | Calculations in rule operands and conditions | `Number::evaluate` in `crates/rules` |
 | Meanings of special integer operations | LLVM's own code for them, on ISAs without a rule. [Seven](work-list.md#the-catalogue) have none, and are compared with a separate calculation in Rust. |
 | C programs | The same program on the host |
-| Embench and GCC's torture tests | Each program checks its own result |
-| TACLeBench | The same, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
+| GCC's torture tests | Each program checks its own result |
+| Embench | Each program checks its own result, and must print nothing |
+| TACLeBench | As for Embench, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
 | Device libraries | The same program on the host. The two with cryptography also with official test vectors. |
 | The specification of Lanai | [Programs from Google's backend](#lanai-programs-from-another-backend) |
 
