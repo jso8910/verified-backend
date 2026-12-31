@@ -279,7 +279,7 @@ Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reas
 
 - All entries for which the compiler would fail: the required ones that are open, and optional ones that are [broken](work-list.md#entries).
 - Open optional entries for which the search found one or two instructions only for certain numbers, did not decide about a candidate, had no time left for one of the forms, or found a rule that was left out. If only some candidates could not be compared, the entry gets no agent ([decided](decisions.md#the-search-inside-a-run)). `Run::optional_for_agents` has this choice. The log keeps it with the first round, so the second round and `--continue` have the same entries. A run without the search gives out none of these.
-- With `--entries`, exactly the named ones that are not covered, whatever the search says about them. The report names those that the search covered. A name that the work list does not have is refused before the run starts, because the search can take long. Until the first round is in the log, `--continue` needs the same `--entries`, and otherwise refuses. Later, nobody has to repeat them.
+- With `--entries`, exactly the named ones that are not covered, whatever the search says about them. The report names those that the search covered. A name that the work list does not have is refused before the run starts, because the search can take long.
 
 [The three small runs](decisions.md#the-search-inside-a-run) name the open required entries, and the optional ones for which nothing fits, also not for certain numbers. The report of `vb run search` has these. This takes them from it, for `bash`. The tool must have the same version in both runs, because the names and what is open can change with it:
 

@@ -460,7 +460,6 @@ impl<'a> Job<'a> {
                 )
             })?;
             self.check_compatibility(began)?;
-            self.check_same_names(&progress)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
             self.search(&run, &interrupts)?;
             let entries = self.entries(&run)?;
@@ -563,27 +562,6 @@ impl<'a> Job<'a> {
             Some(name) => Err(format!("the work list has no entry named {name}")),
             None => Ok(()),
         }
-    }
-
-    /// Before the first round, only the start of the run says for which entries it is. Later,
-    /// the round says it, and nobody has to name them again.
-    fn check_same_names(&self, progress: &Progress) -> Result<(), String> {
-        let names: BTreeSet<String> = self.entries.iter().flatten().cloned().collect();
-        if !progress.rounds.is_empty() || progress.named == names {
-            return Ok(());
-        }
-        let show = |names: &BTreeSet<String>| match names.is_empty() {
-            true => "no --entries".into(),
-            false => {
-                let names: Vec<_> = names.iter().map(|name| &**name).collect();
-                format!("--entries {}", names.join(", "))
-            }
-        };
-        Err(format!(
-            "the run started with {}, and cannot continue with {} before its first agents",
-            show(&progress.named),
-            show(&names)
-        ))
     }
 
     /// Writes [`RunnerEvent::Began`].

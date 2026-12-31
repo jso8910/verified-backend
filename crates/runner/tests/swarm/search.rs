@@ -243,35 +243,6 @@ fn named_entries_that_the_search_covers_go_to_nobody() {
     assert!(test.agents().is_empty());
 }
 
-/// Only the start of the run says which entries these are, until the first round has them.
-#[test]
-fn a_run_keeps_its_named_entries_before_the_first_round() {
-    let mut test = with_search("search_same_names", &some());
-    test.entries = ["`or`", "`bswap`"].map(str::to_owned).into();
-    test.start().unwrap();
-    test.cut_before_first_round();
-    let same = mem::take(&mut test.entries);
-    let added = [&same[..], &["`shl`".into()]].concat();
-    for other in [vec![], vec!["`shl`".into()], vec![same[0].clone()], added] {
-        test.entries = other;
-        let error = test.resume().unwrap_err();
-        let started = "started with --entries `bswap`, `or`, and cannot continue with";
-        assert!(error.contains(started), "{error}");
-        assert!(!test.log().contains(r#""round":{"#));
-    }
-    test.entries = same;
-    test.resume().unwrap();
-    assert_eq!(round(&test, 0).0, set(&["`or`", "`bswap`"]));
-
-    // The opposite: names that the run did not start with.
-    let mut test = with_search("search_no_names", &some());
-    test.start().unwrap();
-    test.cut_before_first_round();
-    test.entries = vec!["`or`".into()];
-    let error = test.resume().unwrap_err();
-    assert!(error.contains("started with no --entries"), "{error}");
-}
-
 /// The search can take long, so whoever starts the run hears about a wrong name before it.
 #[test]
 fn an_unknown_entry_is_refused_before_the_search() {

@@ -1532,7 +1532,7 @@ fn optional_entries_get_what_is_left() {
     assert!(!test.agents().contains(&"round1-group3-agent1".into()));
 }
 
-/// Nobody has to repeat `--entries` to continue a run after its first round has started.
+/// Nobody has to repeat `--entries` to continue a run.
 #[test]
 fn a_continued_run_still_gives_out_the_named_optional_entries() {
     let mut test = Test::new("still_named", 0);
