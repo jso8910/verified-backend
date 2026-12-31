@@ -157,7 +157,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: none. Q402 to Q507 are answered ([section 4](#4-decisions)). The number for Q503 still needs a look by the designer. The next question is Q508.
+Open: [Q508](questions.md), about undecided candidates of the search; it blocks `runner-answers` (#135). Q402 to Q507 are answered ([section 4](#4-decisions)). The number for Q503 still needs a look by the designer. The next question is Q509.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
