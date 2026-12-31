@@ -7,7 +7,7 @@
 mod common;
 mod every_way;
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::{collections::BTreeSet, fs, rc::Rc};
 
 use isa_spec::{
     cost::{CostTable, cycles},
@@ -16,13 +16,14 @@ use isa_spec::{
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use rules::{
-    RuleSet,
+    Node, RuleSet,
     compiler::{Case, Compiler, Register, Tree, everything},
     cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, Operation},
 };
 
+use common::Target;
 use every_way::EveryWay;
 
 const SUB: Operation = Operation::Binary(Binary::Sub);
@@ -764,6 +765,133 @@ fn a_search_with_too_many_steps_has_no_answer() {
         let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
         assert_no_answer(&compiler, answer, "took more than 1000000 steps");
     });
+}
+
+/// The rewrite matches its own result, in both orders each time. So there would be twice as many
+/// expressions after each of the 20 rewrites.
+#[test]
+fn an_order_that_changes_nothing_takes_no_steps() {
+    let rules = "rewrite eq\n(eq $a $b)\n(eq (xor $a $b) 0)\n\n\
+                 select eq_zero\n(eq $a 0)\nAND rd=$dst ra=$a rb=$a\n\n\
+                 select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n\
+                 select sub\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
+    with(
+        &[],
+        &[rules, ADDITION, CONSTANT].concat(),
+        |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+            let [sum, difference] = [ADD, SUB].map(|operation| node(operation, &[&x, &y]));
+            // The first order wins, so the values are calculated in the order of the program.
+            for (a, b, first) in [
+                (&sum, &difference, ["add", "sub"]),
+                (&difference, &sum, ["sub", "add"]),
+            ] {
+                let tree = node(Operation::Compare(Comparison::Eq), &[a, b]);
+                let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
+                let used = costs(&compiler, &tree, &[]).used;
+                let used: Vec<_> = used.iter().map(|rule| names[rule.unwrap()]).collect();
+                assert_eq!(used, [first[0], first[1], "xor", "eq_zero"]);
+            }
+        },
+    );
+}
+
+/// The compiler leaves out `$a + 0`, but not `0 + $a`, so here the order decides.
+#[test]
+fn an_order_that_changes_an_offset_is_tried() {
+    let rules = "rewrite to_sum\n(xor $a $b)\n(and (add $a $b) 7)\n\n\
+                 select and\n(and $a #c)\nif c == 7\nAND rd=$dst ra=$a rb=$a\n\n";
+    with(&[], rules, |model, rules| {
+        let [x, zero] = [Rc::new(register(0)), Rc::new(literal(0))];
+        for operands in [[&x, &zero], [&zero, &x]] {
+            let tree = node(Operation::Binary(Binary::Xor), &operands);
+            let chosen = chosen(model, rules, (*tree).clone());
+            assert_eq!(chosen, found(&["and"], 1), "{tree:?}");
+        }
+    });
+}
+
+/// The value of `$a` is calculated once, and the one of `$b` and `$c` twice. So the order
+/// decides, although the results look the same.
+#[test]
+fn an_order_that_changes_what_is_calculated_twice_is_tried() {
+    let rules = "rewrite products\n(xor (sub $a $a) (sub $b $c))\n\
+                 (add (mul $a $a) (mul $b $c))\n\n\
+                 select mul\n(mul $a $b)\nAND rd=$dst ra=$a rb=$b\n\n\
+                 select or\n(or $a $b)\nOR rd=$dst ra=$a rb=$b\n\n\
+                 select and\n(and $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    with(&[("OR", 9)], &[rules, ADDITION].concat(), |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+        let [cheap, expensive] = [Binary::And, Binary::Or]
+            .map(|operation| node(Operation::Binary(operation), &[&x, &y]))
+            .map(|value| node(SUB, &[&value, &value]));
+        for operands in [[&cheap, &expensive], [&expensive, &cheap]] {
+            let tree = node(Operation::Binary(Binary::Xor), &operands);
+            let cost = costs(&compiler, &tree, &[]).cost.unwrap();
+            assert_eq!(cost.cycles, 9 + 2 + 3, "{tree:?}");
+        }
+    });
+}
+
+/// Real rules never reach the limit of steps for the expressions that they are for, and always
+/// have a way for them.
+#[test]
+fn hand_written_rules_have_costs_for_their_patterns() {
+    for isa in common::all() {
+        isa.with(|model| {
+            let name = &model.machine.name;
+            let text = fs::read_to_string(common::hand_written::rule_file(name)).unwrap();
+            let rules = RuleSet::parse(model, &text).unwrap();
+            let compiler = Compiler::new(model, &rules).unwrap();
+            let is_used = vec![true; rules.rules.len()];
+            let mut compared = 0;
+            for rule in &rules.rules {
+                let mut names = Names::default();
+                let Some(tree) = names.tree(&rule.pattern) else {
+                    continue;
+                };
+                let path = everything(names.constants.len());
+                let cases = compiler.costs(&is_used, &tree, &[], None, path);
+                let cases = cases.unwrap_or_else(|error| panic!("{name} {}: {error}", rule.name));
+                let has_way = |case: &Case| case.cost.is_some();
+                assert!(cases.iter().all(has_way), "{name} {}", rule.name);
+                compared += 1;
+            }
+            assert!(compared > 40, "{name}: {compared}");
+        });
+    }
+}
+
+/// The names of a pattern, by the number of their register or of their unknown constant.
+#[derive(Default)]
+struct Names {
+    registers: Vec<String>,
+    constants: Vec<String>,
+}
+
+impl Names {
+    /// An expression that the pattern matches. None for symbols, labels and certain registers.
+    fn tree(&mut self, pattern: &Node) -> Option<Rc<Tree>> {
+        let number = |names: &mut Vec<String>, name: &String| {
+            let known = names.iter().position(|known| known == name);
+            known.unwrap_or_else(|| {
+                names.push(name.clone());
+                names.len() - 1
+            })
+        };
+        Some(Rc::new(match pattern {
+            Node::Operation(operation, operands) => {
+                let operands = operands.iter().map(|operand| self.tree(operand));
+                Tree::Operation(*operation, operands.collect::<Option<_>>()?)
+            }
+            Node::Register(name) => register(number(&mut self.registers, name) as u32),
+            Node::Constant(name) => Tree::unknown(number(&mut self.constants, name)),
+            Node::Number(number) => literal(number.evaluate(&Constants::new()).unwrap()),
+            _ => return None,
+        }))
+    }
 }
 
 /// There is no answer, which is not the same as no way.

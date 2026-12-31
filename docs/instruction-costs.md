@@ -41,9 +41,10 @@ It would be far too slow to calculate everything again each time:
 - A rule is skipped if it alone already costs more than the best way so far. Rules that cost less are tried first.
 - The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
 - A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
+- If a rewrite matches in both orders and only swaps operands of its result, such as `$a ^ $b` and `$b ^ $a`, only the first order is tried. Otherwise, a rewrite that matches its own result has a million results after 20 times.
 - The list of the rules used shares its parts, so an expression that becomes millions of instructions needs little memory.
 
-Rewrites that make an operation larger in several ways reach the limit of steps. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
+Rewrites that make an operation larger in several ways reach the limit of steps. The patterns of the hand-written rules do not, and a test checks this for those without symbols, labels and certain registers. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
 
 ### RV32IM
 

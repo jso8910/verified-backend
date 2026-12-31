@@ -10,8 +10,8 @@ use std::{collections::HashMap, rc::Rc};
 use isa_spec::isa_specification::ArchitecturalRegister;
 
 use super::{
-    Action, Compiler, Constants, Followed, Free, MAX_REWRITES, Match, Operation, Outcome, Prepared,
-    Register, Selector, State, Tree, Used, copy_of, equal, root_of, with_offset,
+    ADD, Action, Compiler, Constants, Followed, Free, MAX_REWRITES, Match, Node, Operation,
+    Outcome, Prepared, Register, Selector, State, Tree, Used, copy_of, equal, root_of, with_offset,
 };
 use crate::{
     cost::{Cost, WayCost},
@@ -770,10 +770,17 @@ impl Selector<'_> {
             if !self.can_write(index, root, result)? {
                 continue;
             }
-            for found in prepared.matches(root, self.program())? {
+            let mut matches = prepared.matches(root, self.program())?;
+            let replacement = match &prepared.rule.action {
+                Action::Rewrite(replacement) => Some(replacement),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                matches = without_swapped(replacement, matches);
+            }
+            for found in matches {
                 let slots = self.known_slots(prepared, &found, result);
-                let is_rewrite = matches!(prepared.rule.action, Action::Rewrite(_));
-                if !is_rewrite && !self.is_usable(prepared, &slots, &before.free) {
+                if replacement.is_none() && !self.is_usable(prepared, &slots, &before.free) {
                     continue;
                 }
                 let mut next = vec![];
@@ -911,6 +918,76 @@ impl Question {
             },
             rewrites: None,
         }
+    }
+}
+
+/// Leaves out matches of a rewrite that only swap operands in its result, such as
+/// `(xor $b $a)` for `(xor $a $b)`. Rules match both orders, so the costs are the same, and
+/// the first one wins. But a rewrite that can follow itself, such as
+/// `(eq $a $b)` to `(eq (xor $a $b) 0)`, would have twice as many results each time.
+fn without_swapped(replacement: &Node, matches: Vec<Match>) -> Vec<Match> {
+    let mut kept: Vec<Match> = vec![];
+    for found in matches {
+        let is_known = |old: &Match| {
+            old.constants == found.constants
+                && old.conditions == found.conditions
+                && (has_same_nodes(old, &found)
+                    || names_are_different(old)
+                        && names_are_different(&found)
+                        && gives_same([replacement, replacement], [old, &found]))
+        };
+        if !kept.iter().any(is_known) {
+            kept.push(found);
+        }
+    }
+    kept
+}
+
+/// Whether each name stands for the same node in both.
+fn has_same_nodes(a: &Match, b: &Match) -> bool {
+    let mut values = a.values.iter().zip(&b.values);
+    values.all(|((_, a), (_, b))| is_same_node(a, b))
+}
+
+/// An equal node is not enough, see [`Part::Again`] and [`Part::Shared`]. Registers have
+/// neither.
+fn is_same_node(a: &Rc<Tree>, b: &Rc<Tree>) -> bool {
+    Rc::ptr_eq(a, b) || matches!((&**a, &**b), (Tree::Value(a), Tree::Value(b)) if a == b)
+}
+
+/// Whether no two names stand for the same node. Then the names that a rewrite uses twice,
+/// whose values are calculated first, also stand for the same nodes in two matches with the
+/// same result.
+fn names_are_different(found: &Match) -> bool {
+    let values: Vec<_> = found.values.values().collect();
+    let others = |place: usize| &values[place + 1..];
+    let mut all = values.iter().enumerate();
+    all.all(|(place, value)| !others(place).iter().any(|other| is_same_node(value, other)))
+}
+
+/// Whether two results are the same, except for the order of operands that can be swapped.
+fn gives_same(nodes: [&Node; 2], found: [&Match; 2]) -> bool {
+    match nodes {
+        [Node::Register(a), Node::Register(b)] => {
+            is_same_node(&found[0].values[a], &found[1].values[b])
+        }
+        [Node::Operation(operation, a), Node::Operation(other, b)] => {
+            let is_same = |swap: usize| {
+                let pairs = a.iter().enumerate();
+                let mut pairs = pairs.map(|(place, a)| [a, &b[place ^ swap]]);
+                pairs.all(|pair| gives_same(pair, found))
+            };
+            // Only an offset of 0 that is the second operand is left out.
+            let is_constant = |node: &Node| match node {
+                Node::Constant(_) | Node::Number(_) => true,
+                Node::Register(name) => matches!(*found[0].values[name], Tree::Constant(_)),
+                _ => false,
+            };
+            let can_swap =
+                operation.commutes() && !(*operation == ADD && a.iter().any(is_constant));
+            operation == other && a.len() == b.len() && (is_same(0) || can_swap && is_same(1))
+        }
+        [a, b] => a == b,
     }
 }
 
