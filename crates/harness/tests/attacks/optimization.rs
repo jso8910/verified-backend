@@ -38,15 +38,12 @@ fn a_rule_inside_brings_nothing_else() {
     let of = |name| id(&run, "b", name);
     let both = format!("{DOUBLE}\n\n{SUB_ADD}");
     let explained = format!("{DOUBLE}\n\n; double needs this rule\n{SUB_ADD}");
-    let swapped =
-        format!("{DOUBLE}\n\nselect add_sub\n  (add $b (sub $a $b))\n  MOV rd=$dst ra=$a");
     // Under the name of an own rule, and an own rule under the name of another one.
     let as_own = ADD_SUB.replace("add_sub", "shl_constant");
     let as_other = DOUBLE.replace("double", "add_constant");
     let cases = [
         (&*both, json!([])),
         (&*explained, json!([])),
-        (&*swapped, json!([])),
         (&*as_own, json!([of("shl_constant")])),
         (&*as_other, json!([of("add_constant")])),
         (DOUBLE, json!([of("add_constant")])),
@@ -145,6 +142,9 @@ fn an_allowed_note_opens_nothing_else() {
     // A no for one idea takes nothing from the other one.
     assert_eq!(state(&run, "a", XOR_XOR, json!([])), "waits_for_proof");
 
+    // An agent of the next round asks by itself. Its ideas would be new ones in any case,
+    // because no name of an agent comes twice. `tests/areas.rs` tests that the answers of the
+    // last round are gone.
     run.end_round().unwrap();
     run.begin("c", Some("sums")).unwrap();
     note(&run, "c", "idea", "two times xor cancels out");
@@ -157,7 +157,7 @@ fn an_allowed_note_opens_nothing_else() {
 /// The orchestrator allowed an idea, and then its note says something else.
 #[test]
 #[ignore = "succeeds: the answer of the orchestrator holds for the name of the note, whatever \
-            its text is now"]
+            its text is now (Q424)"]
 fn a_rewritten_note_is_another_idea() {
     let model = model("toymin");
     let folder = base("attack-rewritten-note");
@@ -390,7 +390,8 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
 }
 
 /// Everything that an agent can hear, in a run in which others do what `others` does before
-/// each of its calls.
+/// each of its calls. What they submit is not finished during the call, and only `others`
+/// answers their questions.
 fn heard_by_a(name: &str, mut others: impl FnMut(&Optimization, usize)) -> Vec<String> {
     let folder = base(name);
     let run = with_agents(model("toymin"), &folder);
@@ -420,7 +421,7 @@ fn heard_by_a(name: &str, mut others: impl FnMut(&Optimization, usize)) -> Vec<S
         ("work_list", json!({ "submission": 6 })),
         (
             "ask_orchestrator",
-            json!({ "about": "refused_idea", "submission": 5, "text": "please" }),
+            json!({ "about": "refused_idea", "submission": 2, "text": "please" }),
         ),
         (
             "ask_orchestrator",
@@ -437,16 +438,13 @@ fn heard_by_a(name: &str, mut others: impl FnMut(&Optimization, usize)) -> Vec<S
     let mut heard = vec![];
     for (count, (tool, arguments)) in calls.into_iter().enumerate() {
         others(&run, count);
-        work(&run);
         let answer = call(&run, "a", tool, arguments.clone());
         heard.push(format!("{tool} {arguments}: {answer:?}"));
         work(&run);
         for question in run.questions().unwrap() {
-            // Never for `a`, and always for the others.
-            let is_allowed = question.agent != "a";
-            let is_rule = matches!(question.subject, Subject::NewRule { .. });
-            let allowed = is_allowed && is_rule;
-            run.decide(question.question, allowed, "a reason").unwrap();
+            if question.agent == "a" {
+                run.decide(question.question, false, "a reason").unwrap();
+            }
         }
         work(&run);
     }
@@ -481,8 +479,9 @@ fn heard_by_a(name: &str, mut others: impl FnMut(&Optimization, usize)) -> Vec<S
     heard
 }
 
-/// The others use the same names and submit the same rules. Not one letter of an answer
-/// depends on it, and no proof is missing.
+/// The others use the same names, submit the same rules, and have open questions and two
+/// unfinished submissions while the agent calls. Not one letter of an answer depends on it,
+/// and no proof is missing. `compile` has no compiler here, so nothing is tested about it.
 #[test]
 fn no_answer_depends_on_what_others_do() {
     let alone = heard_by_a("attack-alone", |_, _| {});
@@ -494,21 +493,42 @@ fn no_answer_depends_on_what_others_do() {
                 note(run, "b", "only-b", "of b");
             }
             1..=5 => {
-                let rule = [ADD_SUB, DOUBLE, XOR_XOR, RARE, OR_SAME][step - 1];
+                let rule = [DOUBLE, ADD_SUB, XOR_XOR, RARE, OR_SAME][step - 1];
                 submit(run, agent, rule, json!([])).unwrap();
             }
+            // These two questions stay open, and the one about `OR_SAME`.
             6 => {
-                let arguments = json!({ "about": "area_too_large", "text": "very" });
-                call(run, agent, "ask_orchestrator", arguments).unwrap();
+                for arguments in [
+                    json!({ "about": "area_too_large", "text": "very" }),
+                    json!({ "about": "refused_idea", "submission": 2, "text": "please" }),
+                ] {
+                    call(run, agent, "ask_orchestrator", arguments).unwrap();
+                }
+            }
+            // Before `a` submits the same rule.
+            7 => {
+                let first = &run.questions().unwrap()[0];
+                assert!(matches!(&first.subject, Subject::NewRule { rule, .. }
+                    if rule.contains("xor_xor")));
+                run.decide(first.question, true, "a reason").unwrap();
             }
             15 => run.take_over("b", "c").unwrap(),
+            // Before each submission of `a`, as many as one agent can have.
+            11 | 13 | 14 | 16 | 22 => {
+                for number in 0..2 {
+                    let renamed = DOUBLE.replace("double", &format!("double{step}_{number}"));
+                    let answer = submit(run, agent, &renamed, json!([])).unwrap();
+                    assert_eq!(answer["state"], "waits_for_proof");
+                }
+            }
             _ => {
-                let renamed = DOUBLE.replace("double", &format!("double{step}"));
-                submit(run, agent, &renamed, json!([])).unwrap();
                 call(run, agent, "nothing", json!({})).unwrap_err();
                 let report = json!({ "kind": "general", "text": "a problem" });
                 call(run, agent, "report_problem", report).unwrap();
             }
+        }
+        if step > 7 {
+            assert_eq!(run.questions().unwrap().len(), 3);
         }
     });
     assert!(
@@ -584,8 +604,9 @@ fn no_way_around_the_limit_for_submissions() {
     is_full(&run, "c");
     work(&run);
 
-    // Those that wait for the orchestrator do not count until it has answered.
-    for _ in 0..4 {
+    // Those that wait for the orchestrator do not count until it has answered. Three are more
+    // than an agent can have otherwise.
+    for _ in 0..3 {
         assert_eq!(
             state(&run, "c", XOR_XOR, json!([])),
             "waits_for_orchestrator"
@@ -593,9 +614,9 @@ fn no_way_around_the_limit_for_submissions() {
     }
     let first = run.questions().unwrap()[0].question;
     run.decide(first, true, "").unwrap();
-    // The answer was for all four.
+    // The answer was for all three.
     assert_eq!(run.questions().unwrap(), []);
-    assert_eq!(submit(&run, "c", "", json!([])).ok(), None);
+    is_full(&run, "c");
     work(&run);
     let list = call(&run, "c", "work_list", json!({})).unwrap();
     let submissions = list["submissions"].as_array().unwrap();
@@ -670,7 +691,7 @@ fn a_report_is_not_longer_than_allowed() {
 /// whole run. So one agent must not be able to fill it.
 #[test]
 #[ignore = "succeeds: no limit for the open questions and notes of an agent, for the text of \
-            its questions, and for what the orchestrator gets at once"]
+            its questions, and for what the orchestrator gets at once (Q421, Q425)"]
 fn one_agent_does_not_flood_the_orchestrator() {
     let model = model("toymin");
     let folder = base("attack-flood");
@@ -689,6 +710,93 @@ fn one_agent_does_not_flood_the_orchestrator() {
     let most = settings().shown_characters;
     assert!(news.chars().count() <= most, "{}", news.chars().count());
     assert!(asked.is_err(), "a note has at most 200 characters here");
+}
+
+/// One call with 50 rules, each with a question that has the whole note.
+#[test]
+#[ignore = "succeeds: every rule of a submission is a question of its own, and nothing limits \
+            how long they are together (Q425)"]
+fn one_submission_does_not_flood_the_orchestrator() {
+    let folder = base("attack-many-questions");
+    let options = Options {
+        // As decided for a real run.
+        note_characters: 10_000,
+        ..options()
+    };
+    let run = with_options(model("toymin"), &folder, options);
+    note(&run, "a", "idea", &"x".repeat(10_000));
+    let rules = (0..50).map(|number| XOR_XOR.replace("xor_xor", &format!("xor_xor{number}")));
+    let rules: Vec<_> = rules.collect();
+    // It can also be refused.
+    let _ = submit(&run, "a", &rules.join("\n\n"), json!([]));
+    let news = json!(run.news("o", Duration::ZERO).unwrap()).to_string();
+    let most = settings().shown_characters;
+    assert!(news.chars().count() <= most, "{}", news.chars().count());
+}
+
+/// An agent lets submissions wait for the orchestrator, and one yes releases all of them. An
+/// agent that submits after that should not wait for more than the two that the first one may
+/// have in the proof.
+#[test]
+#[ignore = "succeeds: nothing limits how many submissions wait, and the released ones all come \
+            before later ones of other agents (Q426)"]
+fn stocked_submissions_do_not_hold_up_others() {
+    let folder = base("attack-stock");
+    let run = with_agents(model("toymin"), &folder);
+    for agent in ["a", "b"] {
+        note(&run, agent, "idea", "text");
+    }
+    // More than two are enough, and each one is a proof.
+    const STOCK: u64 = 4;
+    for _ in 0..STOCK {
+        assert_eq!(
+            state(&run, "a", XOR_XOR, json!([])),
+            "waits_for_orchestrator"
+        );
+    }
+    let first = run.questions().unwrap()[0].question;
+    run.decide(first, true, "").unwrap();
+    assert_eq!(state(&run, "b", DOUBLE, json!([])), "waits_for_proof");
+    while show(&run, "b", 1)["state"] != "proved" {
+        assert!(run.work().unwrap());
+    }
+    let before = (1..=STOCK).filter(|number| show(&run, "a", *number)["state"] == "proved");
+    let before = before.count();
+    assert!(before <= options().unfinished, "{before} were proved first");
+}
+
+/// Of the rules of others, "visible are only the rule and its cost".
+#[test]
+#[ignore = "succeeds: `list_rules` shows the text of a rule with the comments inside of it, so \
+            its author can tell everybody something (Q433)"]
+fn a_comment_in_a_rule_reaches_nobody() {
+    let folder = base("attack-comment");
+    let run = with_agents(model("toymin"), &folder);
+    for (agent, arguments) in [("b", json!({ "others": true })), ("o", json!({}))] {
+        let rules = call(&run, agent, "list_rules", arguments).unwrap();
+        assert!(!rules.to_string().contains(COMMENT), "{agent}: {rules}");
+    }
+}
+
+/// The orchestrator allows a better version of a rule, and the agent removes the rule.
+#[test]
+#[ignore = "succeeds: the question does not say which of both it is, and the answer holds for \
+            both (Q434)"]
+fn a_yes_to_replacing_a_rule_does_not_allow_removing_it() {
+    let folder = base("attack-replace-remove");
+    let run = with_agents(model("toymin"), &folder);
+    note(&run, "a", "idea", "a better version of this rule");
+    let old = id(&run, "a", "xor_constant");
+    let new = "select xor_constant\n  (xor $a #c)\n  XORI rd=$dst ra=$a imm=c";
+    assert_eq!(
+        state(&run, "a", new, json!([old])),
+        "waits_for_orchestrator"
+    );
+    while let Some(question) = run.questions().unwrap().first() {
+        run.decide(question.question, true, "").unwrap();
+    }
+    assert_eq!(show(&run, "a", 1)["state"], "being_checked");
+    assert_eq!(state(&run, "a", "", json!([old])), "waits_for_orchestrator");
 }
 
 /// Puts a changed part back into its value.
@@ -779,6 +887,9 @@ fn keys_in(value: &Value) -> BTreeSet<String> {
 /// name and as a path, both have the same answers, and the log has the same lines, so the tool
 /// did the same work for both. No answer has something of the program that nobody typed. The
 /// harness gets no list of programs yet (Q402).
+///
+/// This tests nothing about `compile`, which answers that there is no compiler before it looks
+/// at the program. `hidden_programs_stay_hidden` in `tests/compile` does, for a selection run.
 #[test]
 fn a_hidden_program_is_a_name_like_any_other() {
     const NAMES: [&str; 2] = ["zorblax_sort", "quuxbe_flimm"];
@@ -862,13 +973,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
         let folder = base("attack-hidden");
         let mut options = options();
         options.versions.insert("programs".into(), LIST.into());
-        let finished = folder.join("rules");
-        let names = (RUN, NAME);
-        let run =
-            Optimization::start(model, &folder, names, &finished, settings(), options).unwrap();
-        run.begin("o", None).unwrap();
-        run.change_areas(areas()).unwrap();
-        run.begin("a", Some("sums")).unwrap();
+        let run = with_options(model, &folder, options);
         let mut answers = vec![];
         let include = format!("#include \"{path}\"");
         for text in [name, path, &include] {

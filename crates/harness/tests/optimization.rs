@@ -48,6 +48,9 @@ const WRONG: &str = "select wrong\n  (add (sub $a $b) $b)\n  MOV rd=$dst ra=$b";
 /// Wrong only for one `$b`, which random inputs do not find.
 const RARE: &str = "select rare\n  (add $a (eq (xor $b 0x1234567) 0x7654321))\n  MOV rd=$dst ra=$a";
 
+/// Stands in the finished run inside of an accepted rule.
+const COMMENT: &str = "; a comment of its author";
+
 type Target = &'static TargetModel<'static>;
 
 fn settings() -> Settings {
@@ -81,7 +84,11 @@ fn finished_run() -> &'static Path {
             .iter()
             .take_while(|(_, rule)| rule.name != "select_masked");
         let rules: Vec<_> = rules.map(|(text, _)| text.as_str()).collect();
-        let arguments = json!({ "rules": rules.join("\n\n") });
+        let pattern = "  (xor $a $b)\n";
+        let rules = rules.join("\n\n");
+        let rules = rules.replacen(pattern, &format!("{pattern}  {COMMENT}\n"), 1);
+        assert!(rules.contains(COMMENT));
+        let arguments = json!({ "rules": rules });
         let answer = run.call_json("a", "submit_rule", &arguments).unwrap();
         let answer = serde_json::to_value(answer).unwrap();
         assert_eq!(answer["is_done"], true, "{answer}");
@@ -101,9 +108,13 @@ fn base(name: &str) -> PathBuf {
 }
 
 fn start(model: Target, folder: &Path) -> Optimization<'static> {
+    start_with(model, folder, options())
+}
+
+fn start_with(model: Target, folder: &Path, options: Options) -> Optimization<'static> {
     let names = (RUN, NAME);
     let finished = folder.join("rules");
-    Optimization::start(model, folder, names, &finished, settings(), options()).unwrap()
+    Optimization::start(model, folder, names, &finished, settings(), options).unwrap()
 }
 
 fn resume(model: Target, folder: &Path, options: Options) -> Result<Optimization<'static>, String> {
@@ -135,7 +146,11 @@ fn areas() -> Vec<Area> {
 
 /// With an orchestrator `o`, and the agents `a` for `sums` and `b` for `shifts`.
 fn with_agents(model: Target, folder: &Path) -> Optimization<'static> {
-    let run = start(model, folder);
+    with_options(model, folder, options())
+}
+
+fn with_options(model: Target, folder: &Path, options: Options) -> Optimization<'static> {
+    let run = start_with(model, folder, options);
     run.begin("o", None).unwrap();
     run.change_areas(areas()).unwrap();
     run.begin("a", Some("sums")).unwrap();
