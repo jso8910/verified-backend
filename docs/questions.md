@@ -6,6 +6,31 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
+## Which entries get an agent after the search: Q316
+
+**Waits:** [the three small runs](next-steps.md#stages). The agent builds everything else meanwhile, and what is decided or as today where an answer is missing.
+
+It is [decided](decisions.md#the-search-inside-a-run) that an open optional entry gets an agent if an instruction does the same only for certain numbers, if the solver did not decide in time, or if a found rule was left out. "Optional" means that LLVM uses other operations if there is no rule. Claude checked the numbers in Q316.1 in the reports of [the run with only the search](harnesses.md#the-run-with-only-the-search).
+
+**Q316.1: Which entries do the small runs work on after the search?** By the decided rule, 26 of the 41 open optional entries on toymin get an agent, and 17 of 28 on OpenRISC. Most are of little use: an example is the minimum of `x` and the largest number, which is `x`. Entries such as `bswap`, `abs` and counting zeros get none, because nothing with one or two instructions fits. But exactly there, an LLM could find something longer. With [the larger patterns](decisions.md#the-search-inside-a-run), only 6 required entries are open on toymin, and none on the five other ISAs.
+
+- **(a, recommended)** The open required entries, and the optional ones for which nothing fits (15 on toymin, 11 on OpenRISC). They are named with `--entries`, which exists already. The decided rule is looked at again after these runs. Nobody knows yet whether a longer rule for them is better than what LLVM does without one.
+- **(b)** Only the open required entries, with `--only-required`. This is the cheapest, and the recommendation of the agent that builds this. On toymin, a run would then have only 6 entries.
+- **(c)** The decided rule, with mostly trivial entries.
+
+**Q316.2: Does "an instruction does the same only for certain numbers" also hold for a sequence of two?** This matters for 1 open entry on toyshort and 3 on toyflags (counted by the agent, not checked).
+- **(a, recommended)** Yes. The answer to agents makes no difference between them either.
+- **(b)** No.
+
+**Q316.3: Does an optional entry get an agent if the search did not finish with it?** This happened to none of the open optional entries in the six runs (counted by the agent, not checked).
+- **(a, recommended)** Yes if the time was over, because that never means "nothing fits". No if only some candidates could not be compared.
+- **(b)** Never.
+- **(c)** Yes in both cases.
+
+**Q316.4: Which optional entries get an agent in a run without the search?**
+- **(a, recommended)** As today, only those for which the compiler would fail. Nobody knows which of the others can be solved.
+- **(b)** All open ones. This costs more.
+
 ## Additional register classes in the trial compiler: Q315
 
 **Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
@@ -16,4 +41,4 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
 - **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
 
-The next one is Q316.
+The next one is Q317.
