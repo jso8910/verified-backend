@@ -29,11 +29,11 @@ pub use search::SearchSummary;
 use search::{Progress, Usable};
 
 use crate::{
-    answers::Answers,
+    answers::{Answers, New},
     instructions::Catalog,
     log::{
         Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason, RunnerEvent,
-        StackPointer, milliseconds,
+        StackPointer, Verdict, milliseconds,
     },
     proved::{
         Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
@@ -761,7 +761,8 @@ impl<'m> Run<'m> {
             Ok(match self.mark(&rules[index], stack_pointer)? {
                 Ok(marked) => prove(&marked, self.settings.proof_limit),
                 Err(why) => {
-                    let proof = Proof::since(start, &rules[index].1, String::new());
+                    let proof =
+                        Proof::since(start, &rules[index].1, &rules[index].0, String::new());
                     (Err(why), proof)
                 }
             })
@@ -829,10 +830,7 @@ impl<'m> Run<'m> {
         let marked = self.contradict(About::StackPointer, rule, marked);
         if let Ok(marked) = &marked {
             questions.extend(marked.question());
-            let contradiction = self.locked()?.answers.add_new(marked);
-            if let Some(why) = contradiction {
-                return Err(self.stop(vec![why]));
-            }
+            self.compare(New::stack_pointer(marked))?;
         }
         self.stop_if_contradicted(About::StackPointer, text, rule, marked)
     }
@@ -851,9 +849,20 @@ impl<'m> Run<'m> {
             #[cfg(test)]
             let result = self.contradict(About::Rule, rule, result);
             proofs.push(proof);
-            self.stop_if_contradicted(About::Rule, text, rule, result)
+            let result = self.stop_if_contradicted(About::Rule, text, rule, result)?;
+            self.compare(New::rule(rule, text, &result))?;
+            Ok(result)
         });
         results.collect()
+    }
+
+    /// Stops the run if this answer contradicts an earlier one about the same rule.
+    fn compare(&self, new: Option<New>) -> Result<(), String> {
+        let Some(new) = new else {
+            return Ok(());
+        };
+        let contradiction = self.locked()?.answers.add_new(&new);
+        contradiction.map_or(Ok(()), |why| Err(self.stop(vec![why])))
     }
 
     fn stop_if_contradicted<T>(
@@ -902,20 +911,30 @@ impl<'m> Run<'m> {
         }
     }
 
-    /// The rules that are wrong for random inputs, with a line for the log for each.
-    fn test_all(&self, rules: &[Rule], proofs: &mut Vec<Proof>) -> Vec<NotProved> {
+    /// The rules that are wrong for random inputs, with a line for the log for each. Stops the
+    /// run as [`Self::compare`] does.
+    fn test_all(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &mut Vec<Proof>,
+    ) -> Result<Vec<NotProved>, String> {
         let mut problems = vec![];
-        for rule in rules {
+        for (text, rule) in rules {
             let start = Instant::now();
             // Every other result leaves the answer to the solver.
             if let Err(Failure::Example(example)) =
                 prover::random_inputs(self.model, rule, About::Rule)
             {
-                proofs.push(Proof::since(start, rule, example.clone()));
-                problems.push(NotProved::Wrong(example));
+                let result = Err::<(), _>(NotProved::Wrong(example.clone()));
+                proofs.push(Proof {
+                    answer: Verdict::of(&result),
+                    ..Proof::since(start, rule, text, example)
+                });
+                self.compare(New::rule(rule, text, &result))?;
+                problems.extend(result.err());
             }
         }
-        problems
+        Ok(problems)
     }
 
     /// Asks about the stack pointer for each rule. If there is no answer for a reason that
@@ -932,7 +951,7 @@ impl<'m> Run<'m> {
             match self.mark(rule, &mut questions.stack_pointer)? {
                 Ok(rule) => marked.push(rule),
                 Err(problem) => {
-                    let proof = Proof::since(start, &rule.1, String::new());
+                    let proof = Proof::since(start, &rule.1, &rule.0, String::new());
                     questions.proofs.push(proof);
                     problems.push(problem);
                 }
@@ -1069,7 +1088,10 @@ impl<'m> Run<'m> {
                 None => {
                     // Before the solver hears about them. They can only refuse a rule: `prove`
                     // tries the same inputs again, so that no rule is proved without them.
-                    let problems = self.test_all(&new, &mut notes.questions.proofs);
+                    let problems = self.test_all(&added, &mut notes.questions.proofs);
+                    let problems = problems.inspect_err(|_| {
+                        notes.refused.insert(Reason::ProofError);
+                    })?;
                     if !problems.is_empty() {
                         return Ok(not_every_rule(
                             names.into_values().collect(),

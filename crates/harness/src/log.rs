@@ -576,6 +576,12 @@ pub struct Notes {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Proof {
     pub rule: String,
+    /// The text of the rule, as in [`StackPointer::text`]. `None` in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `None` if there was no sure answer, and in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Verdict>,
     /// With the random inputs.
     pub milliseconds: u64,
     /// Older logs do not have it.
@@ -595,12 +601,38 @@ pub struct Proof {
 
 impl Proof {
     /// For an attempt that began at `start`, without the solver.
-    pub fn since(start: Instant, rule: &Rule, tested: String) -> Self {
+    pub fn since(start: Instant, rule: &Rule, text: &str, tested: String) -> Self {
         Self {
             rule: rule.name.clone(),
+            text: Some(text.into()),
             milliseconds: milliseconds(start.elapsed()),
             tested,
             ..Self::default()
+        }
+    }
+}
+
+/// Whether a rule is right, if this is sure. One of each kind about the same rule is a
+/// contradiction (Q355).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Proved,
+    /// There is an example, from the solver or the random inputs.
+    Wrong,
+}
+
+impl Verdict {
+    pub fn of<T>(result: &Result<T, NotProved>) -> Option<Self> {
+        match result {
+            Ok(_) => Some(Self::Proved),
+            Err(NotProved::Wrong(_)) => Some(Self::Wrong),
+            Err(
+                NotProved::Unknown(_)
+                | NotProved::Unsupported(_)
+                | NotProved::Error(_)
+                | NotProved::Contradicted(_),
+            ) => None,
         }
     }
 }

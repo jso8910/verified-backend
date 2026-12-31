@@ -459,6 +459,57 @@ fn an_answer_that_contradicts_the_search_ends_the_run() {
     }
 }
 
+/// Q355: also if the search has proved a rule, or a proof of the search found it wrong, and
+/// an agent asks about the same rule.
+#[test]
+fn a_proof_of_the_search_is_compared_too() {
+    let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    let model = model("toymin");
+    let folder = folder("search-proved");
+    drop(search_with(model, &folder, &[add], settings()));
+    let honest = fs::read_to_string(log(&folder)).unwrap();
+    let is_wrong = add.replace("  ADD rd", "  SUB rd");
+    for is_old in [false, true] {
+        let mut lines: Vec<Value> = honest
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // The run does not have the rule any more.
+        let checked = lines
+            .iter_mut()
+            .find_map(|line| line["event"].get_mut("search_checked"));
+        let proof = &mut checked.unwrap()["proofs"][0];
+        proof["text"] = is_wrong.clone().into();
+        if is_old {
+            let proof = proof.as_object_mut().unwrap();
+            assert!(proof.remove("text").is_some() && proof.remove("answer").is_some());
+        }
+        let changed = lines
+            .iter_mut()
+            .find_map(|line| line["event"].get_mut("changed"));
+        let changed = changed.unwrap();
+        changed["added"][0] = is_wrong.clone().into();
+        let removed = json!({ "changed": {
+            "call": changed["call"],
+            "removed": [changed["added"][0].as_str().unwrap().split_whitespace().nth(1)],
+            "added": [],
+        } });
+        let number = lines.len();
+        lines.push(json!({ "number": number, "milliseconds": 0, "event": removed }));
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(log(&folder), lines).unwrap();
+        let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).unwrap();
+        run.assign("a", &[]).unwrap();
+        let error = run.call_json("a", "check", &json!({ "rules": is_wrong }));
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("`proved` before, and now `wrong: "),
+            "{error}"
+        );
+        assert!(error.contains("is in line 3 of the log"), "{error}");
+    }
+}
+
 /// Also if the rule that it needs comes later.
 #[test]
 fn a_rule_that_needs_another_one_is_taken() {
