@@ -6,6 +6,4 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-**Nothing is open** since 31 December 2026.
-
-The next one is Q500.
+No question is open now. The next one is Q508.
