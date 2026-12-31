@@ -31,7 +31,7 @@ use crate::{
     operation::{Binary, Operation},
     paths::{Condition, Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
-    registers::{Overlap, Registers},
+    registers::{Overlap, Registers, is_early_clobber},
     stack_pointer::StackPointer,
 };
 
@@ -1074,10 +1074,6 @@ fn step_inserted(
     slots: &[Option<Register>],
 ) -> Inserted {
     let register = |place| prepared.register_of(place, slots).expect("it is filled");
-    let is_only_read = |operand: &usize| {
-        let operand = &step.operands[*operand];
-        matches!(operand, Operand::Register { output: None, .. })
-    };
     let (mut reads, mut writes) = (vec![], vec![]);
     for (index, operand) in step.operands.iter().enumerate() {
         let Operand::Register { input, output } = operand else {
@@ -1087,12 +1083,9 @@ fn step_inserted(
             reads.push(register(output.as_ref().unwrap_or(input)));
         }
         if let Some(output) = output {
-            // `description.rs` tells LLVM the same.
-            let mut pairs = model.syntax.forms[step.form].distinct.iter();
-            let is_early = pairs.any(|pair| pair.contains(&index) && pair.iter().any(is_only_read));
             writes.push(Written {
                 register: register(output),
-                is_early,
+                is_early: is_early_clobber(model, step, index),
             });
         }
     }

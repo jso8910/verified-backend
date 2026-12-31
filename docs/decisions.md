@@ -695,7 +695,7 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 - **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
 - **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
 - **No run waits for this change,** although it changes which rules the compiler takes. If it is merged after a run, the programs of that run are compiled and measured again with the same rules before anything is compared, as [after a corrected mistake](#order-of-the-work-and-long-tests).
-- **The number of additional registers is what LLVM needs,** and not what the ISA needs (30 December 2026, Q209, passed on by vb-advisor). ARM's `MUL` is an example: its result must be apart from `rm` only, but LLVM can only keep it apart from all operands. Not built.
+- **The number of additional registers is what LLVM needs,** and not what the ISA needs (30 December 2026, Q209, passed on by vb-advisor). ARM's `MUL` is an example: its result must be apart from `rm` only, but LLVM can only keep it apart from all operands. Built in `crates/rules/src/registers.rs`.
 
 ### Registers that nobody reads
 
