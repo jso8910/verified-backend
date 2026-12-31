@@ -678,6 +678,8 @@ fn a_line_and_its_steps_must_fit_together() {
             let error = allow(model, &set, &file).unwrap_err();
             assert!(error.contains(expected), "{error}");
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/no.proofs");
+            // An earlier run with a mistake can have saved it.
+            let _ = fs::remove_file(path);
             let error = file.save(Path::new(path)).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
             assert!(!Path::new(path).exists());
