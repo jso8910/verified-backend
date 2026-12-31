@@ -22,7 +22,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **The next compiler version is merged** ([#120](https://github.com/jso8910/verified-backend/pull/120), 31 December 2026, 1:34): the areas, the hook for `combine` rules, and the ten new benchmark programs with all lengths. `mc` has passed on all eight ISAs since then.
 - **[The hidden half of the benchmark](testing.md#benchmark-programs) is drawn** (31 December 2026, 1:36), once and without an error. Its hash is public. Nobody has opened the secret file.
 - **The version for stage 4 is merged** ([#121](https://github.com/jso8910/verified-backend/pull/121), 31 December 2026, 1:37): agents see costs, conditions on constants inside operands, and measuring a change. Three Haiku 5.5 answered the questions about the changed prompt (1:38, 2.7 cents). They understood it, and 27 of their 30 rules are proved. The other three used an operand name that our own question gave wrong. [Stage 4 on RV32IM, OpenRISC and Lanai is done](harnesses.md#three-real-isas) (3:07): all 54 required entries are covered on each, for 5.3, 6.6 and 10.3 cents. Compared with the hand-written rules, programs need 1% more cycles on RV32IM, 5% fewer on OpenRISC and 5% more on Lanai, where one rule had to be replaced (Q420). ARM waits for its search, and for the designer's answer about its larger patterns.
-- **All parts of phase C may start** since 31 December 2026, 1:26 ([the order](decisions.md#harnesses-for-the-llm)). All questions until Q529 are answered, and [Q530](questions.md) is open. State at 13:08:
+- **All parts of phase C may start** since 31 December 2026, 1:26 ([the order](decisions.md#harnesses-for-the-llm)). All questions until Q530 are answered. State at 13:08:
   - **Merged:** the first part of C6, accepting changes, and the first two parts of C8, agents that start during a run ([#123](https://github.com/jso8910/verified-backend/pull/123)); C4, one recipe for each benchmark program ([#125](https://github.com/jso8910/verified-backend/pull/125)).
   - **Merged since then:** the optimization harness with its tools, its orchestrator and its prompts ([#138](https://github.com/jso8910/verified-backend/pull/138), 12:09). It contains [#122](https://github.com/jso8910/verified-backend/pull/122), what the next agent gets ([#135](https://github.com/jso8910/verified-backend/pull/135)), and limits and examples of the prover ([#134](https://github.com/jso8910/verified-backend/pull/134)).
   - **The version for the practice run is merged** ([#140](https://github.com/jso8910/verified-backend/pull/140), 12:39): the start of `vb run optimization` ([#136](https://github.com/jso8910/verified-backend/pull/136)) and the answers about agents that get in each other's way ([#137](https://github.com/jso8910/verified-backend/pull/137)). A dry start without an LLM found that programs of the harness were run with the wrong machine number, so no optimization could start, and `compile` of the selection harness has failed for every program since #119. Both are corrected.
@@ -159,7 +159,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q530](questions.md#q530-does-a-rule-with-a-temporary-register-count-as-one-that-can-be-used-everywhere) (which rules a new one is compared with). Q402 to Q529 are answered ([section 4](#4-decisions)). The next question is Q531.
+No question is open. Q402 to Q530 are answered ([section 4](#4-decisions)). The next question is Q531.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1266,6 +1266,7 @@ In the order in which the designer made them, since this work began:
   - the first real run on RV32IM does not wait for the raise of its budget. This does not start the run
 - 31 December 2026, about 13:15, passed on by vb-advisor ("sure." to "Should I tell vb-build that all of these new texts are OK as written?"): the wording of Q415, points 2 to 7 ([decision](decisions.md#what-the-prompt-says)), and the other texts after the practice run: the message at 80% of an agent's limit, some refusals, and the texts for Q523 and Q524. The complete final prompts still come to the designer before the run on RV32IM.
 - 31 December 2026, recorded at 13:19, passed on by vb-advisor ("sure" to "Should I tell vb-build that you choose option a for Q528 and Q529?"): Q528 a, [answers to agents about programs that did not change](decisions.md#runs-of-the-optimization-harness), and Q529 a, [a rule that joins an open question](decisions.md#more-details-of-the-optimization-harness)
+- 31 December 2026, recorded at 13:26, passed on by vb-advisor ("sure" to "Should I tell vb-build that you choose option a for Q530?"): Q530 a, [which rules a new `select` rule is compared with](decisions.md#runs-of-the-optimization-harness)
 
 ## 5. Merged pull requests
 
