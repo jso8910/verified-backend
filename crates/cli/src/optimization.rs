@@ -360,9 +360,9 @@ pub fn visible_programs(path: &Path) -> Result<Vec<Group<'static>>, String> {
     benchmark::visible(benchmark::LIST, &names).map_err(explain)
 }
 
-/// The visible programs in their groups, and `own`, which are files in `tests/c`. Also why some of them cannot be
-/// measured on this ISA. `folder` is only for the programs that must print the same as on this
-/// machine, and has their names.
+/// The visible programs in their groups, and `own`, which are files in `tests/c`. Also why some
+/// of them cannot be measured on this ISA. `folder` is only for the programs that must print the
+/// same as on this machine, and has their names.
 pub fn programs_of(
     model: &TargetModel,
     visible: &[Group],
