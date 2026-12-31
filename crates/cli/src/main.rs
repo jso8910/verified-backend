@@ -14,6 +14,8 @@
 //! proofs are repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
+//! `vb prompt optimization <isa>` prints everything that the agents of the optimization
+//! harness get, with an example of an area. No run uses it yet.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
@@ -196,6 +198,11 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             }
             Ok(())
         }
+        ["prompt", "optimization", isa] => with_model_within(isa, question_limit, |model, _| {
+            let text = server::optimization::all_prompts(model).map_err(Error::msg)?;
+            write!(std::io::stdout(), "{text}")?;
+            Ok(())
+        }),
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));

@@ -3148,8 +3148,9 @@ fn no_agent_sees_a_time_or_a_method() {
     // What an agent reads before its first call.
     let descriptions = json!(harness::tools::descriptions()).to_string();
     assert_eq!(time_in(&descriptions), None);
-    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/selection");
-    let folders = [&prompts, &prompts.join("compile")].map(|folder| fs::read_dir(folder).unwrap());
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts");
+    let folders = ["selection", "selection/compile", "shared", "optimization"]
+        .map(|folder| fs::read_dir(prompts.join(folder)).unwrap());
     let files = folders
         .into_iter()
         .flatten()

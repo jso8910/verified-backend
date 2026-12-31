@@ -271,6 +271,17 @@ fn prints_what_an_agent_gets() {
 }
 
 #[test]
+fn prints_what_the_agents_of_an_optimization_get() {
+    let output = vb(&["prompt", "optimization", "rv32im"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in ["submit_change", "wait_for_news", "write_report", "`rv32im`"] {
+        assert!(text.contains(part), "{part}");
+    }
+    assert!(!vb(&["prompt", "optimization", "toyflags"]).status.success());
+}
+
+#[test]
 fn answers_a_client_until_the_input_ends() {
     let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
     let _ = fs::remove_dir_all(&runs);

@@ -13,6 +13,8 @@ use rules::{
 
 use crate::facts::facts;
 
+pub mod optimization;
+
 /// A text that both harnesses use.
 macro_rules! shared {
     ($name:literal) => {

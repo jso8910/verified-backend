@@ -655,21 +655,26 @@ The instructions for the agents are text files in `prompts/`, so that people can
 
 | File | For | Step |
 |---|---|---|
-| `prompts/selection/agent.md` | An agent of the selection harness: its task, the rule format and examples. The same for all agents and ISAs. Built | 4 |
+| `prompts/shared/` | What both harnesses need: the rule format with the examples, how to treat data, reports, the helpers that are missing, and the beginning of a first message. Built | 4, 6 |
+| `prompts/selection/agent.md` | An agent of the selection harness: its task. The same for all agents and ISAs. `rule-format.md` has two sentences of the rule format that only this harness needs. Built | 4 |
 | `prompts/selection/start.md`, `facts.md`, `handover.md` | Its first message, with the ISA, the facts about it and its entries, and the note of the agent before it. Built | 4 |
 | `prompts/selection/note.md`, `go-on.md` | Asks an agent for a short note, and tells one that was interrupted to go on. Built | 4 |
 | `prompts/selection/compile/` | The description of the tool `compile` and of its arguments, and its answers while LLVM is built, while another call goes on, and after a failure or a wrong result. Built | 4 |
-| `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
-| `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
+| `prompts/optimization/agent.md`, `orchestrator.md`, `report.md` | A subagent, the orchestrator, and the agent that writes the final report. `lists.md` explains the list of an area to the first two. Drafts, no run uses them | 6 |
+| `prompts/optimization/parts.md` | Parts of `agent.md` that depend on what is built, such as `combine` rules. Drafts | 6 |
+| `prompts/optimization/*-start.md`, `*-handover.md`, `ideas.md`, `short-note.md` | The first messages, and what an agent gets from the one before it. Drafts | 6 |
+| `prompts/optimization/note.md`, `last-note.md`, `go-on.md`, `before-limit.md` | Asks for a short note, or for the last one of the orchestrator, tells an agent to go on, and tells it before its limit to accept its best submission or to leave it. Drafts | 6 |
 | `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
+No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it. `vb prompt optimization ISA` prints everything that all roles of the optimization harness can get. The area, the notes and the settings in it are only examples, from `prompts/optimization/example.json`.
 
 - **The rule format comes from [rules](rules.md):** its patterns, its table of operations and its instructions, so that agents and people read the same. Changing these sections changes the prompt. Left out are LLVM's names for the operations, and the three operations that LLVM never makes.
 - **The facts about the ISA** come from its specification and its ABI: the names of the registers and flags, the ones that always read the same value, the byte order, the alignment, the stack pointer, the frame pointer and the return address. `facts.md` has the sentences, and `crates/server/src/facts.rs` chooses them. Nothing is written for one ISA. The ABI does not say which register is 0 only by convention, so the message names the first register, and says that no register can be relied on.
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
-- Missing: the [built-in facts](decisions.md#facts-and-the-proof-helper), and `prompts/proofs.md`.
+- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role. Many of these are not built, so `vb prompt` only names them.
+- Missing: the [built-in facts](decisions.md#facts-and-the-proof-helper), `prompts/proofs.md`, the descriptions of the new tools of the optimization harness, and texts for its runs without areas.
 
 #### Budget, rate limits and context
 

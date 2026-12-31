@@ -1,0 +1,20 @@
+{
+  "area": {
+    "name": "shifted-additions",
+    "description": "This is only an example of what an orchestrator could write. Additions of a value that is shifted by a constant, as in the addresses of array elements. Programs with arrays of words calculate them in most loops.",
+    "entries": ["(add _ (shl _ #_))"]
+  },
+  "settings": {
+    "rounds": 1,
+    "agents": 4,
+    "agents_in_a_round": 8,
+    "limit": 400000
+  },
+  "note": "This is only an example of a short note.",
+  "ideas": [
+    {
+      "submission": 3,
+      "note": "This is only an example of the note of an idea."
+    }
+  ]
+}
