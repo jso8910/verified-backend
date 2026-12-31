@@ -747,6 +747,20 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
                     "volatile_structs-Os",
                 ],
             ),
+            // In our `memmove`, at every level: the C library is always compiled in the same way.
+            mistake(
+                "an `and` that happens only under a condition also replaces the comparison of its \
+                 result with 0, which must always happen. So memmove(d, s, 0) with addresses that \
+                 are not aligned copies without an end. LanaiInstrInfo::optimizeCompareInstr does \
+                 not look at the condition",
+                &[": misaligned"],
+                &[
+                    "memory_functions-O0",
+                    "memory_functions-O1",
+                    "memory_functions-O2",
+                    "memory_functions-Os",
+                ],
+            ),
         ],
     });
     let mut used = check_programs(isa, model, &tools);
