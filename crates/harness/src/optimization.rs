@@ -121,6 +121,12 @@ pub struct Work<'m> {
     lead: leading::Lead,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
+    /// The submissions that threads may work on, the next one first. The others of an agent
+    /// wait until it has a place, see [`Work::fill_queue`].
+    queue: Vec<u64>,
+    /// When each submission first got into the queue, counted from 0. This does not follow
+    /// from the log, so after a restart, they get in again in the order in which they arrived.
+    places: BTreeMap<u64, usize>,
     /// Whether submissions are measured after their proofs.
     measures: bool,
     /// While LLVM is being built, nobody tries to measure before this. It does not follow from
@@ -370,6 +376,8 @@ impl<'m> Harness<'m> for Improvement<'m> {
             proofs: BTreeMap::new(),
             lead: leading::Lead::default(),
             busy: BTreeMap::new(),
+            queue: vec![],
+            places: BTreeMap::new(),
             measures: false,
             not_before: None,
             measured_again: BTreeSet::new(),
@@ -1828,7 +1836,7 @@ impl<'m> Optimization<'m> {
         }
     }
 
-    /// Does the next step for the oldest submission that can go on, and says whether there was
+    /// Does the next step for the first submission of the queue that can go on, and says whether there was
     /// one. The checks of a submission are one step, its proofs are another one, and measuring
     /// it is the last one. That step only waits a moment if LLVM must be built first.
     pub fn work(&self) -> Result<bool, String> {
@@ -2388,13 +2396,54 @@ impl<'m> Work<'m> {
         self.nobody_answers().filter(|_| is_asking)
     }
 
-    /// The oldest submission that can go on. At most `most` of each agent are proved at the
-    /// same time, and only one of all is measured.
+    /// Whether a thread still has to do something for it, now or later.
+    fn has_work(&self, call: u64) -> bool {
+        self.going_on(call)
+            .is_some_and(|submission| match submission.state {
+                Progress::Checking | Progress::Checked { .. } | Progress::Proving => true,
+                Progress::Proved { .. } => {
+                    self.is_proved_before(call) || submission.end(self.measures).is_none()
+                }
+                Progress::Asking { .. } | Progress::Refused { .. } => false,
+            })
+    }
+
+    /// At most `most` submissions of each agent are in the queue, from the first check to the
+    /// end of the measurement (Q426). An answer of the orchestrator can release many at once,
+    /// and nobody should wait for all of them.
+    fn fill_queue(&mut self, most: usize) {
+        let mut queue = mem::take(&mut self.queue);
+        queue.retain(|call| self.has_work(*call));
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for call in &queue {
+            *counts.entry(&self.submissions[call].agent).or_default() += 1;
+        }
+        // What a call of the agent itself checks already comes first.
+        for call in self.busy.keys().chain(self.submissions.keys()) {
+            if queue.contains(call) || !self.has_work(*call) {
+                continue;
+            }
+            let count = counts.entry(&self.submissions[call].agent).or_default();
+            if *count < most {
+                *count += 1;
+                queue.push(*call);
+                let place = self.places.len();
+                self.places.entry(*call).or_insert(place);
+            }
+        }
+        // One that is checked again keeps its place.
+        queue.sort_by_key(|call| self.places[call]);
+        self.queue = queue;
+    }
+
+    /// The first submission of the queue that can go on. Only one of all is measured at a time.
     fn claim(&mut self, version: u64, most: usize) -> Option<(u64, Stage)> {
+        self.fill_queue(most);
         let is_waiting = self.not_before.is_some_and(|time| Instant::now() < time);
         let can_measure = !is_waiting && self.busy.values().all(|stage| *stage != Stage::Measure);
         let now = Some((self.generation, version));
-        let next = |(call, submission): (&u64, &Submission)| {
+        let next = |call: &u64| {
+            let submission = &self.submissions[call];
             let stage = match submission.state {
                 _ if self.going_on(*call).is_none() || self.busy.contains_key(call) => return None,
                 Progress::Checking => Stage::Check,
@@ -2413,13 +2462,9 @@ impl<'m> Work<'m> {
                     return None;
                 }
             };
-            let is_same = |(other, stage): &(&u64, &Stage)| {
-                matches!(stage, Stage::Proof) && self.submissions[*other].agent == submission.agent
-            };
-            let is_full = self.busy.iter().filter(is_same).count() >= most;
-            (stage != Stage::Proof || !is_full).then_some((*call, stage))
+            Some((*call, stage))
         };
-        let (call, stage) = self.submissions.iter().find_map(next)?;
+        let (call, stage) = self.queue.iter().find_map(next)?;
         self.busy.insert(call, stage);
         Some((call, stage))
     }
@@ -3459,12 +3504,14 @@ mod tests {
         run.decide(question, true, "").unwrap();
         assert!(run.work().unwrap());
         let (send, found) = std::sync::mpsc::channel();
-        // During the proof of the first one, the second one is only checked.
+        // During the proof of the first one, the second one waits, also for its checks.
         at(&run, Step::Proved, move |run| {
-            send.send([run.work(), run.work()]).unwrap();
+            send.send(run.work()).unwrap();
         });
         assert!(run.work().unwrap());
-        assert_eq!(found.recv().unwrap(), [Ok(true), Ok(false)]);
+        assert_eq!(found.recv().unwrap(), Ok(false));
+        assert_eq!(state(&run), SubmissionState::BeingChecked);
+        assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::WaitsForProof);
         assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::Proved);

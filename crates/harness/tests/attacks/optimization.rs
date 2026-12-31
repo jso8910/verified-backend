@@ -775,8 +775,6 @@ fn one_submission_does_not_flood_the_orchestrator() {
 /// agent that submits after that should not wait for more than the two that the first one may
 /// have in the proof.
 #[test]
-#[ignore = "succeeds: nothing limits how many submissions wait, and the released ones all come \
-            before later ones of other agents (Q426)"]
 fn stocked_submissions_do_not_hold_up_others() {
     let folder = base("attack-stock");
     let run = with_agents(model("toymin"), &folder);
@@ -797,9 +795,42 @@ fn stocked_submissions_do_not_hold_up_others() {
     while show(&run, "b", 1)["state"] != "proved" {
         assert!(run.work().unwrap());
     }
-    let before = (1..=STOCK).filter(|number| show(&run, "a", *number)["state"] == "proved");
-    let before = before.count();
+    let states = || (1..=STOCK).map(|number| show(&run, "a", number)["state"].clone());
+    let before = states().filter(|state| state == "proved").count();
     assert!(before <= options().unfinished, "{before} were proved first");
+    // Nothing is lost.
+    work(&run);
+    assert!(states().all(|state| state == "proved"));
+}
+
+/// The same after a restart, which forgets the order in the queue.
+#[test]
+fn stocked_submissions_do_not_hold_up_others_after_a_restart() {
+    let folder = base("attack-stock-restart");
+    let run = with_agents(model("toymin"), &folder);
+    for agent in ["a", "b"] {
+        note(&run, agent, "idea", "text");
+    }
+    for _ in 0..4 {
+        assert_eq!(
+            state(&run, "a", XOR_XOR, json!([])),
+            "waits_for_orchestrator"
+        );
+    }
+    let first = run.questions().unwrap()[0].question;
+    run.decide(first, true, "").unwrap();
+    // One of them is only checked, and none is proved.
+    assert!(run.work().unwrap());
+    assert_eq!(state(&run, "b", DOUBLE, json!([])), "waits_for_proof");
+    drop(run);
+    let run = resume(model("toymin"), &folder, options()).unwrap();
+    while show(&run, "b", 1)["state"] != "proved" {
+        assert!(run.work().unwrap());
+    }
+    let is_proved = |number: &u64| show(&run, "a", *number)["state"] == "proved";
+    assert!((1..=4).filter(is_proved).count() <= options().unfinished);
+    work(&run);
+    assert_eq!((1..=4).filter(is_proved).count(), 4);
 }
 
 /// Of the rules of others, "visible are only the rule and its cost".

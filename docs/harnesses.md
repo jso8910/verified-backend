@@ -519,7 +519,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 5. Measure it, [as below](#measuring-a-submission).
 6. If its author wants it, [accept it](#accepting-a-submission).
 
-`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
+`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). After a restart, the common queue is made again in the order in which the submissions arrived.
 
 ##### Measuring a submission
 
