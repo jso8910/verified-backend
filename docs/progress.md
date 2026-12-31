@@ -158,7 +158,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. Q402 to Q517 are answered ([section 4](#4-decisions)). The next question is Q518.
+Open: [Q518](questions.md#q518-how-far-above-the-replaced-operation-does-the-compiler-look-when-it-compares-costs). Q402 to Q517 are answered ([section 4](#4-decisions)). The next question is Q519.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
