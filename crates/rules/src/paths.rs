@@ -31,7 +31,7 @@ const WIDTH: u16 = 16;
 /// An expression that a [`Solver`] keeps once. These can be huge, so everything else shares
 /// it. Two of the same solver are equal exactly if they are in the same place.
 #[derive(Clone, Debug)]
-struct Kept(Rc<Expr>);
+pub struct Kept(Rc<Expr>);
 
 impl PartialEq for Kept {
     fn eq(&self, other: &Self) -> bool {
@@ -65,6 +65,11 @@ pub struct Path {
 }
 
 impl Path {
+    /// They decide which values it has.
+    pub fn conditions(&self) -> &[Kept] {
+        &self.conditions
+    }
+
     pub fn example(&self) -> &Constants {
         &self.examples[0]
     }

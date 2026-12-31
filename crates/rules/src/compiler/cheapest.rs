@@ -5,15 +5,24 @@
 //! cheapest of these ways. Only the choice differs: rules match, are inserted and are
 //! replaced by the same functions. docs/decisions.md, "Choosing by the cost of whole
 //! expressions", has the order and what counts.
-use std::rc::Rc;
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    mem::discriminant,
+    rc::Rc,
+};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 
 use super::{
-    Action, Compiler, Constants, Cost, Followed, Free, MAX_REWRITES, Match, Operation, Outcome,
-    Register, Selector, State, Tree, equal, is_same_register, is_same_tree,
+    ADD, Action, Compiler, Constants, Cost, Followed, Free, MAX_REWRITES, Match, Operation,
+    Outcome, Register, Selector, State, Tree, equal, is_same_register, is_same_tree,
 };
-use crate::{cost::WayCost, paths::Path};
+use crate::{
+    cost::WayCost,
+    number::Number,
+    paths::{Kept, Path},
+};
 
 /// What a [`Selector`] needs only to compare whole expressions.
 #[derive(Default)]
@@ -22,10 +31,67 @@ pub(super) struct Search {
     open: Vec<Open>,
     /// Values that something else uses too. Each is this very node, not an equal one.
     shared: Vec<Rc<Tree>>,
+    looked: Looked,
+    remembered: HashMap<Question, Remembered>,
+}
+
+/// What the search depended on since [`Selector::cheapest`] started for the innermost
+/// operation, besides the operation itself.
+struct Looked {
+    /// The outermost open operation that a way came back to, so that it did not count.
+    back_to: usize,
+    /// The most rewrites that were inside each other.
+    rewrites: usize,
+    /// Whether a way needed more rewrites than the limit.
+    is_limited: bool,
+}
+
+/// An operation for which the best ways are known, without anything that changes no cost:
+/// the numbers of new registers, and constants that it does not have.
+#[derive(PartialEq, Eq, Hash)]
+struct Question {
+    parts: Vec<Part>,
+    is_copying: bool,
+    conditions: Vec<Kept>,
+    /// How many rewrites it is inside of, if the limit for them mattered.
+    rewrites: Option<usize>,
+}
+
+/// One part of an operation, in the order of [`Part::all`].
+#[derive(PartialEq, Eq, Hash)]
+enum Part {
+    /// Its operands follow.
+    Operation(Operation, usize),
+    /// The same node as the operation with this number. An equal one is not enough, because
+    /// a rule can name a value twice only if it is the same one.
+    Again(usize),
+    /// Something else uses the next operation too.
+    Shared,
+    /// A new register, by the order in which they appear.
+    Virtual(usize),
+    Physical(ArchitecturalRegister),
+    Constant(Number),
+    Symbol,
+    Label,
+    NoResult,
+}
+
+/// The best ways for one [`Question`].
+struct Remembered {
+    /// The path is that of the question if the operation has no unknown constant. A case
+    /// without a way has nothing else.
+    cases: Vec<(Option<Path>, Option<Found>)>,
+    /// How many more rewrites were inside each other while looking for them.
+    rewrites: usize,
+}
+
+struct Found {
+    used: Vec<Option<usize>>,
+    cost: Cost,
 }
 
 /// An operation, and everything that decides which ways there are.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Open {
     root: Rc<Tree>,
     result: Option<Register>,
@@ -51,6 +117,13 @@ pub struct Case {
     pub cost: Option<Cost>,
     /// If the expression has no unknown constants, see [`super::Answer::used`].
     pub used: Vec<Option<usize>>,
+}
+
+impl Way {
+    /// The least one is the best.
+    fn order(&self) -> (WayCost, usize) {
+        (self.cost, self.position)
+    }
 }
 
 impl Compiler<'_> {
@@ -103,6 +176,114 @@ impl Compiler<'_> {
     }
 }
 
+impl Default for Looked {
+    fn default() -> Self {
+        Self {
+            back_to: usize::MAX,
+            rewrites: 0,
+            is_limited: false,
+        }
+    }
+}
+
+impl Looked {
+    fn add(&mut self, other: &Self) {
+        self.back_to = self.back_to.min(other.back_to);
+        self.rewrites = self.rewrites.max(other.rewrites);
+        self.is_limited |= other.is_limited;
+    }
+}
+
+impl Part {
+    /// Everything about an operation that can change what it costs.
+    fn all(open: &Open, shared: &[Rc<Tree>]) -> Vec<Self> {
+        let (mut parts, mut registers) = (vec![], vec![]);
+        match open.result {
+            Some(result) => parts.push(Self::register(result, &mut registers)),
+            None => parts.push(Self::NoResult),
+        }
+        Self::add(&open.root, shared, &mut vec![], &mut registers, &mut parts);
+        parts
+    }
+
+    fn add<'t>(
+        tree: &'t Rc<Tree>,
+        shared: &[Rc<Tree>],
+        operations: &mut Vec<&'t Rc<Tree>>,
+        registers: &mut Vec<u32>,
+        parts: &mut Vec<Self>,
+    ) {
+        parts.push(match &**tree {
+            Tree::Operation(operation, operands) => {
+                let mut known = operations.iter();
+                if let Some(place) = known.position(|known| Rc::ptr_eq(known, tree)) {
+                    parts.push(Self::Again(place));
+                    return;
+                }
+                operations.push(tree);
+                if shared.iter().any(|part| Rc::ptr_eq(part, tree)) {
+                    parts.push(Self::Shared);
+                }
+                parts.push(Self::Operation(*operation, operands.len()));
+                let mut operands: Vec<_> = operands.iter().collect();
+                if can_swap(*operation, &operands) {
+                    operands.sort_by_key(|operand| shape(operand));
+                }
+                for operand in operands {
+                    Self::add(operand, shared, operations, registers, parts);
+                }
+                return;
+            }
+            Tree::Value(register) => Self::register(*register, registers),
+            Tree::Constant(number) => Self::Constant(number.clone()),
+            Tree::Symbol => Self::Symbol,
+            Tree::Label => Self::Label,
+        });
+    }
+
+    fn register(register: Register, known: &mut Vec<u32>) -> Self {
+        match register {
+            Register::Physical(register) => Self::Physical(register),
+            Register::Virtual(number) => {
+                let place = known.iter().position(|known| *known == number);
+                Self::Virtual(place.unwrap_or_else(|| {
+                    known.push(number);
+                    known.len() - 1
+                }))
+            }
+        }
+    }
+}
+
+/// Whether the order of the operands changes nothing. Rules match both orders, but only an
+/// offset of 0 that is the second operand is left out.
+fn can_swap(operation: Operation, operands: &[&Rc<Tree>]) -> bool {
+    let is_constant = |operand: &&Rc<Tree>| matches!(***operand, Tree::Constant(_));
+    operation.commutes() && !(operation == ADD && operands.iter().any(is_constant))
+}
+
+/// A number to order operands by. It leaves out which registers there are, because their
+/// numbers mean nothing. If two operands have the same one, their order stays, and then an
+/// operation can only be compared twice.
+fn shape(tree: &Tree) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    discriminant(tree).hash(&mut hasher);
+    match tree {
+        Tree::Operation(operation, operands) => {
+            operation.hash(&mut hasher);
+            let mut shapes: Vec<_> = operands.iter().map(|operand| shape(operand)).collect();
+            if can_swap(*operation, &operands.iter().collect::<Vec<_>>()) {
+                shapes.sort();
+            }
+            shapes.hash(&mut hasher);
+        }
+        Tree::Value(Register::Physical(register)) => register.hash(&mut hasher),
+        Tree::Constant(number) => number.hash(&mut hasher),
+        Tree::Value(Register::Virtual(_)) | Tree::Symbol | Tree::Label => {}
+    }
+    hasher.finish()
+}
+
 impl Open {
     /// What must hold for the constants so that both are the same operation. None if they
     /// never are. New registers can have other numbers, but no cost depends on those.
@@ -124,6 +305,23 @@ impl Open {
                 (a, b) => a == b,
             };
         is_same.then_some(same)
+    }
+}
+
+impl State {
+    /// Ways that started with nothing, after everything until here.
+    fn then(&self, mut outcome: Outcome) -> Outcome {
+        for state in &mut outcome.done {
+            let mut used = self.used.clone();
+            used.append(&mut state.used);
+            state.used = used;
+            state.cost = self.cost + state.cost;
+        }
+        for state in &mut outcome.failed {
+            state.used.clone_from(&self.used);
+            state.cost = self.cost;
+        }
+        outcome
     }
 }
 
@@ -151,24 +349,114 @@ impl Selector<'_> {
                 failed: vec![],
             });
         }
+        let next = self.open(root, result, &state);
+        let mut question = Question {
+            parts: Part::all(&next, &self.search().shared),
+            is_copying: next.is_copying,
+            conditions: match root.has_unknown() {
+                true => state.path.conditions().to_vec(),
+                false => vec![],
+            },
+            rewrites: None,
+        };
+        for rewrites in [None, Some(self.rewrites.len())] {
+            question.rewrites = rewrites;
+            if let Some(outcome) = self.recall(&question, &state) {
+                return Ok(outcome);
+            }
+        }
+        let looked = Looked {
+            rewrites: self.rewrites.len(),
+            ..Looked::default()
+        };
+        let outside = std::mem::replace(&mut self.search().looked, looked);
+        let before = state.clone();
+        let outcome = self.compare(
+            &next,
+            State {
+                used: vec![],
+                cost: Cost::default(),
+                ..state
+            },
+        )?;
+        let looked = std::mem::replace(&mut self.search().looked, outside);
+        self.search().looked.add(&looked);
+        // Otherwise, there can be a better way when the outer operation is not open.
+        if looked.back_to >= self.search().open.len() {
+            question.rewrites = looked.is_limited.then_some(self.rewrites.len());
+            let found = |state: &State| Found {
+                used: state.used.clone(),
+                cost: state.cost,
+            };
+            let path = |state: &State| root.has_unknown().then(|| state.path.clone());
+            let done = outcome
+                .done
+                .iter()
+                .map(|state| (path(state), Some(found(state))));
+            let failed = outcome.failed.iter().map(|state| (path(state), None));
+            let remembered = Remembered {
+                cases: done.chain(failed).collect(),
+                rewrites: looked.rewrites - self.rewrites.len(),
+            };
+            self.search().remembered.insert(question, remembered);
+        }
+        Ok(before.then(outcome))
+    }
+
+    /// The best ways from before, if they are the best ones here too.
+    fn recall(&mut self, question: &Question, state: &State) -> Option<Outcome> {
+        let depth = self.rewrites.len();
+        let search = self.search.as_mut()?;
+        let known = search.remembered.get(question)?;
+        let rewrites = depth + known.rewrites;
+        if question.rewrites.is_none() && rewrites > MAX_REWRITES {
+            return None;
+        }
+        // Nothing else depends on what is open here. If one of these ways leads back to an
+        // open operation, it is only not cheaper than the rest of it alone.
+        search.looked.add(&Looked {
+            rewrites,
+            is_limited: question.rewrites.is_some(),
+            ..Looked::default()
+        });
+        let mut outcome = Outcome::default();
+        for (path, way) in &known.cases {
+            let mut state = State {
+                path: path.as_ref().unwrap_or(&state.path).clone(),
+                ..state.clone()
+            };
+            let Some(way) = way else {
+                outcome.failed.push(state);
+                continue;
+            };
+            state.used.extend(&way.used);
+            state.cost = state.cost + way.cost;
+            outcome.done.push(state);
+        }
+        Some(outcome)
+    }
+
+    /// Looks for the best ways to write an operation.
+    fn compare(&mut self, next: &Open, state: State) -> Result<Outcome, String> {
         // Costs are never negative, so a way that comes back to an operation that is still
         // open is never cheaper than the rest of that way alone.
-        let next = self.open(root, result, &state);
+        let open = self.search().open.iter().enumerate();
+        let same: Vec<_> = open
+            .filter_map(|(place, open)| Some((place, open.same_if(next)?)))
+            .collect();
         let mut back = vec![];
         let mut left = Some(state);
-        for same in self
-            .search()
-            .open
-            .iter()
-            .filter_map(|o| o.same_if(&next))
-            .collect::<Vec<_>>()
-        {
+        for (place, same) in same {
             let Some(state) = left.take() else { break };
             let [yes, no] = self.split_all(state.path.clone(), &same)?;
-            back.extend(yes.map(|path| State {
-                path,
-                ..state.clone()
-            }));
+            if let Some(path) = yes {
+                let looked = &mut self.search().looked;
+                looked.back_to = looked.back_to.min(place);
+                back.push(State {
+                    path,
+                    ..state.clone()
+                });
+            }
             left = no.map(|path| State { path, ..state });
         }
         let Some(state) = left else {
@@ -178,14 +466,14 @@ impl Selector<'_> {
             });
         };
         let path = state.path.clone();
-        let mut outcome = self.apply_rules(root, result, state)?;
+        self.search().open.push(next.clone());
+        let mut outcome = self.apply_rules(&next.root, next.result, state)?;
         if !self.mode.is_copying && !outcome.failed.is_empty() {
-            self.fall_back(root, result, &mut outcome)?;
+            self.fall_back(&next.root, next.result, &mut outcome)?;
         }
+        self.search().open.pop();
         // The cases need not stay apart if nothing differs.
-        if self.mode.makes_registers
-            && !self.mode.counts_values
-            && outcome.failed.is_empty()
+        if outcome.failed.is_empty()
             && let [first, others @ ..] = &mut *outcome.done
             && others.iter().all(|other| other.cost == first.cost)
         {
@@ -229,6 +517,12 @@ impl Selector<'_> {
                 }
                 let mut next = vec![];
                 for (path, best) in cases {
+                    // The values can only add to the cost of the rule.
+                    let least = (prepared.cost.with(Cost::default()), prepared.position);
+                    if best.as_ref().is_some_and(|best| best.order() <= least) {
+                        next.push((path, best));
+                        continue;
+                    }
                     let [yes, no] = compiler.split_by_rule(path, index, &found)?;
                     next.extend(no.map(|path| (path, best.clone())));
                     let Some(path) = yes else {
@@ -236,6 +530,7 @@ impl Selector<'_> {
                     };
                     let start = State {
                         path,
+                        used: vec![],
                         cost: Cost::default(),
                         ..before.clone()
                     };
@@ -261,19 +556,18 @@ impl Selector<'_> {
         self.search().open.pop();
         let mut outcome = Outcome::default();
         for (path, way) in cases {
-            match way {
-                Some(way) => outcome.done.push(State {
-                    path,
-                    cost: before.cost + way.cost.cost,
-                    ..way.state
-                }),
-                None => outcome.failed.push(State {
+            let Some(mut way) = way else {
+                outcome.failed.push(State {
                     path,
                     ..before.clone()
-                }),
-            }
+                });
+                continue;
+            };
+            way.state.path = path;
+            way.state.cost = way.cost.cost;
+            outcome.done.push(way.state);
         }
-        Ok(outcome)
+        Ok(before.then(outcome))
     }
 
     /// `rewrite` for the search. A way with more rewrites inside each other than the limit
@@ -290,6 +584,7 @@ impl Selector<'_> {
             unreachable!("only rewrites are followed");
         };
         if self.rewrites.len() >= MAX_REWRITES {
+            self.search().looked.is_limited = true;
             return Ok(Outcome {
                 done: vec![],
                 failed: vec![state],
@@ -339,7 +634,7 @@ impl Selector<'_> {
 /// The first one if both are equal.
 fn better(old: Option<Way>, new: Way) -> Way {
     match old {
-        Some(old) if (old.cost, old.position) <= (new.cost, new.position) => old,
+        Some(old) if old.order() <= new.order() => old,
         _ => new,
     }
 }
