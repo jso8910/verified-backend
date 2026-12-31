@@ -329,7 +329,8 @@ pub struct InSteps {
 }
 
 /// Like [`solve_with`] without a chosen method, with the steps of an agent: first proves
-/// each helper fact for all values, and then the rule, for which the solver may use them.
+/// each helper fact for all values, and then the rule, for which the solver may use them,
+/// also in cases and with unknown values.
 /// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
 ///
 /// `has_built_in_fact` is `false` to leave out the built-in fact about division.
@@ -353,7 +354,8 @@ pub fn solve_in_steps(
             let help = Help {
                 leaves_out_division: !has_built_in_fact,
                 proved,
-                uses: &proof.uses,
+                steps: &proof.steps,
+                cases: &proof.cases,
             };
             solve_with_help(model, rule, about, None, &help, limit)?
         }

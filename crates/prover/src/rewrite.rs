@@ -26,7 +26,7 @@ pub fn prove(
     let semantics = Semantics::new(model);
     let (mut question, pattern) = start(model, &semantics, rule, help)?;
     let replacement = question.describe(replacement, Side::Replacement)?;
-    question.use_facts(None)?;
+    question.read_steps(None)?;
 
     let mut parts = vec![
         replacement.has_behavior.clone(),
