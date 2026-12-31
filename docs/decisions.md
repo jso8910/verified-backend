@@ -1135,6 +1135,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
   - The description has everything that LLVM knows about such an instruction today: also the registers that the rule reads, loads, stores, other effects, and whether it is a branch (30 December 2026, Q231, passed on by vb-advisor).
   - The file for a trial is a small library, compiled from the same generated table as the final compiler (30 December 2026, Q232, passed on by vb-advisor).
   - If the rules need a register class that the trial compiler was not built with, `vb trial-rules` stops and says that LLVM must be built again, as for a new pseudo-instruction (30 December 2026, Q309, passed on by vb-advisor). An additional class could change which registers LLVM chooses, and so the measured cycles. Not built.
+  - If the trial compiler has a register class that the present rules do not need, `vb trial-rules` accepts this, and warns that the cycles may differ from the final compiler (30 December 2026, Q315, passed on by vb-advisor). This happens after a rule was removed. The final measurements use the final compiler. Not built.
 - **Prompts** are text files in `prompts/`.
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
@@ -1271,7 +1272,7 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
 
 **A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
 
-1. After the run with only the search, an agent tries it on exactly the entries that are left open, with fixed seeds and a time limit, and without an LLM.
+1. After the run with only the search, an agent tries it on exactly the entries that are left open, required and optional, with fixed seeds and a time limit, and without an LLM. It also tries to make a few existing sequences cheaper, and starts from the one that works (30 December 2026, passed on by vb-advisor).
 2. The designer then decides from the numbers whether it goes into the search, into `search_sequence`, only into phase C, or nowhere.
 
 No run with an LLM waits for it, and it starts only when a writer's place is free. If it gets into the tool, it is off by default, and reports show three results separately: only the search, the search with it, and with an LLM. If it finds nothing, that never counts as "nothing fits".

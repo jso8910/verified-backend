@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q316](questions.md#which-entries-get-an-agent-after-the-search-q316), which entries get an agent after the search, for the small runs, [Q317](questions.md#when-a-finished-run-turns-out-to-have-a-contradiction-q317), what happens to the files of a run if a proof is contradicted later, [Q318](questions.md#more-fixed-numbers-in-the-search-q318), which fixed numbers the search tries, and [Q315](questions.md#additional-register-classes-in-the-trial-compiler-q315), register classes that only the trial compiler has. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q316](questions.md#which-entries-get-an-agent-after-the-search-q316), which entries get an agent after the search, for the small runs, [Q317](questions.md#when-a-finished-run-turns-out-to-have-a-contradiction-q317), what happens to the files of a run if a proof is contradicted later, and [Q318](questions.md#more-fixed-numbers-in-the-search-q318), which fixed numbers the search tries. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -912,6 +912,13 @@ Before that: "we want to use 100% by tomorrow morning. we need to think of usefu
 - **They stop,** after they have saved their work and written a handover, if the week could reach 100% before 7:30 to 8:00, or the five hours before their reset.
 - **The draw of the hidden half waits** until b is done and the designer has decided about new programs. Then it still needs the designer's own message.
 
+30 December 2026, 20:51, passed on by vb-advisor, the designer's words:
+
+> btw I do want to run out by 9am. if I end up at 95% there's no benefit! I just want to try to use it relatively evenly until then (ie slow down if going too fast)
+
+- **The goal is about 100% at 9:00,** used evenly. This replaces the stop rule for the week. "Not burning tokens", the care about 100% before 7:30 to 8:00 and the limit of five hours still count.
+- **The pace** (advice of vb-advisor): 78% at 22:00, 82% at 0:00, 86% at 2:00, 90% at 4:00, 94% at 6:00, 97% at 7:30. More than 2 points above: no new extra agent, or one pauses at its next handover. More than 2 points below: the next useful work starts, within the approved numbers. From about 7:00, short tasks, and each agent saves its work often.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1131,6 +1138,8 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("all Qs sound good"), Q308 to Q313 a and Q314.1 to Q314.7 a: [a contradiction about the stack pointer ends a run](decisions.md#stored-proofs), [new register classes need a new trial build](decisions.md#harnesses-for-the-llm), [a run takes larger patterns, with 10 minutes for all proofs of one pattern](decisions.md#the-search-inside-a-run), [the linker leaves out unused functions](decisions.md#more-programs-for-the-benchmark), [the work list skips questions that an example answers](decisions.md#the-search-inside-a-run), and [the details of `compile`](decisions.md#details-of-the-selection-harness).
 - 30 December 2026, the designer's own message: "Start the search-only run for Lanai."
 - 30 December 2026, passed on by vb-advisor ("agree. also message board comparison can wait until C."): [three small runs replace the 18 runs of stage 3](next-steps.md#stages), the large comparison of models moves to phase C, and phase C gets priority once everything for the small runs is built. Open, asked with the proposal: whether stage 4 stays, and how its model is chosen.
+- 30 December 2026, passed on by vb-advisor ("that Q sounds good"): Q315 c, [a warning about additional register classes](decisions.md#harnesses-for-the-llm), and [the trial of a stochastic search](decisions.md#the-search-inside-a-run) also tries open optional entries and to make a few existing sequences cheaper.
+- 30 December 2026, passed on by vb-advisor: the goal for the week's usage is about 100% at 9:00 on 31 December, used evenly ([section 3](#extra-agents-until-31-december-900)).
 
 ## 5. Merged pull requests
 
