@@ -211,7 +211,8 @@ fn the_programs_keep_their_groups() {
         group("x", Arithmetic::Integer, &["crc32", "sort"]),
         group("y", Arithmetic::FloatingPoint, &["bitfields"]),
     ];
-    let (list, left_out) = programs_of(model, &groups, &folder).unwrap();
+    let own = programs::programs().unwrap();
+    let (list, left_out) = programs_of(model, &groups, &own, &folder).unwrap();
     // The command removes it afterwards.
     assert!(folder.is_dir());
     assert_eq!(left_out, [""; 0]);
@@ -230,7 +231,6 @@ fn the_programs_keep_their_groups() {
         ("y", vec!["bitfields".to_owned()]),
     ];
     assert_eq!(groups.collect::<Vec<_>>(), expected);
-    let own = programs::programs().unwrap();
     let own: Vec<_> = own.iter().map(|file| stem(file).to_owned()).collect();
     assert_eq!(names(&list.others), own);
 }

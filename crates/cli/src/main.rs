@@ -69,6 +69,7 @@ use rules::{
 use search::Progress;
 use server::optimization::{StartingRules, all_prompts};
 
+mod compare;
 mod optimization;
 mod run;
 use run::Options;
@@ -85,7 +86,8 @@ const USAGE: &str = "usage: vb list\n       \
     vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
     [--only-required] [--for-trials]] <isa>...\n       \
     vb trial-rules <directory> <build> <library> --rules <directory> [--allow-hand-written] \
-    [--allow-unproved] [--only-required] <isa>\n\
+    [--allow-unproved] [--only-required] <isa>\n       \
+    vb compare-compilers <isa> [--clang <option>]... <name>=<directory with rules>...\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {
@@ -256,6 +258,15 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
             with_model_within(isa, question_limit, |model, number| {
                 let report = options.run(model, number, visible).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        [compare::COMMAND, isa, options @ ..] => {
+            let options = compare::Options::parse(options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(scope, model, number)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })

@@ -24,7 +24,7 @@ mod tools;
 pub mod unseen;
 
 pub use assembly::functions;
-pub use elf::ElfFile;
+pub use elf::{ElfFile, set_machine_number};
 pub use measure::Arithmetic;
 pub use tools::{Run, Tools, is_from_outside, limited, output_of, prevent_core_dumps, run_limited};
 
@@ -140,6 +140,9 @@ pub fn compile_file(
     let run = tools.try_clang(&[&arguments, options, &[&include]].concat(), file)?;
     if !run.success {
         return Err(run.errors);
+    }
+    if let (Output::Object, Some(number)) = (output, tools.machine_number) {
+        set_machine_number(&to, number)?;
     }
     Ok((to, run.errors))
 }
