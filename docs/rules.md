@@ -48,7 +48,7 @@ combine mul_5
 
 ### `combine` rules
 
-A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). It will apply before instructions are selected.
+A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has them, where other operations are better, such as a shift and an addition instead of a multiplication ([decision](decisions.md#combining-)). It will apply before instructions are selected. Its replacement can calculate constants too, as in `#(c + 1)`.
 
 **No compiler applies them yet.** The pass for them is not built, so a proved `combine` rule has no effect. Nothing may use or skip one silently:
 
@@ -85,7 +85,7 @@ A `combine` rule has the limits of a `rewrite`, and more (`check_combine` in `ch
 
 A pattern has at most 32 parts, because the compiler has a bit for each one. Every operation, value, constant, number, fixed register, symbol and label is a part: `(add $a #c)` has three, and so has `(add sp 24)`. A larger pattern is refused.
 
-The replacement of a `rewrite` or `combine` can calculate constants, as in `#(c + 1)`.
+A rewrite can calculate constants, as in `#(c + 1)`.
 
 ### Operations
 
