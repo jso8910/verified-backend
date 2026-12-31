@@ -311,6 +311,8 @@ fn detail(args: &[&str], passed: bool, expected: &[&str]) {
 const PROTECTED: &str = ":(top,glob)**/unseen-isa/**";
 /// The made-up ISA of these tests. Its warning has another name.
 const MADE_UP: &str = "crates/cli/tests/unseen-isa";
+/// The rules for the ISA of `unseen_toy.rs`, and the name in their warning.
+const TOY: (&str, &str) = ("tests/unseen-isa", "ToySecret");
 
 /// Checks the warnings of all files in the folders `unseen-isa` of a repository, and that
 /// no file of Git's index is missing. Returns how many files Git leaves out because of a
@@ -336,8 +338,11 @@ fn check_tracked(repository: &Path, names: &[&str]) -> Result<usize, String> {
         if left_out != 0 && left_out != files.len() {
             return Err("Git leaves out only some files of a folder".into());
         }
-        let made_up = [TARGETS[0].warning_name];
-        let names = if folder == MADE_UP { &made_up } else { names };
+        let names = match folder {
+            MADE_UP => &[TARGETS[0].warning_name],
+            folder if folder == TOY.0 => &[TOY.1],
+            _ => names,
+        };
         bad += unseen::files_without_warning(&repository.join(folder), names).len();
         if left_out == 0 {
             let missing = |(_, file): &&(bool, &str)| !repository.join(file).is_file();
@@ -518,6 +523,20 @@ fn model_and_list() {
         "public list failed"
     );
     contains_no_details(&list.stdout, "public list");
+    // The ISA of `unseen_toy.rs` is only there with a feature that is off by default.
+    if !cfg!(feature = "unseen-toy") {
+        let output = Command::new(env!("CARGO_BIN_EXE_vb"))
+            .args(["model", "toysecret"])
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            unseen::TARGETS.is_empty()
+                && !output.status.success()
+                && errors.contains("unknown ISA toysecret"),
+            "a normal vb knows the invented ISA"
+        );
+    }
     let ordinary = Command::new(env!("CARGO_BIN_EXE_vb"))
         .arg("list")
         .output()

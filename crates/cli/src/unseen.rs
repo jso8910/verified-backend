@@ -16,7 +16,26 @@ use model::TargetModel;
 
 /// The one registry for unseen targets. Add the specification here when it is
 /// ready. The test binary supplies its own registry.
+#[cfg(not(feature = "unseen-toy"))]
 pub const TARGETS: &[Target] = &[];
+
+/// Only the tests of a compiler for an unseen ISA use this feature.
+#[cfg(feature = "unseen-toy")]
+pub const TARGETS: &[Target] = &[Target {
+    name: "toysecret",
+    warning_name: "ToySecret",
+    specification: || {
+        let mut machine = toy_isas::toymin::machine();
+        machine.name = "toysecret".into();
+        (machine, toy_isas::toymin::abi())
+    },
+}];
+
+/// The crates that describe unseen ISAs, after the names of the ISAs.
+pub(crate) const CRATES: &[(&str, &str)] = &[
+    #[cfg(feature = "unseen-toy")]
+    ("toysecret", "toy-isas"),
+];
 
 /// Names that a warning may have. A file can need its warning before the
 /// specification is in the registry.
@@ -179,6 +198,21 @@ pub fn require_public(isa: &str) -> Result<()> {
     Ok(())
 }
 
+/// Set by `scripts/e2e.sh` for an unseen ISA: all output goes to a log in the folder for it,
+/// or comes after the warning.
+const PROTECTED_OUTPUT: &str = "VB_UNSEEN_OUTPUT";
+
+/// For the tests of a generated compiler. Gives access to an unseen ISA, but only if nobody
+/// sees by accident what the tests print.
+pub fn with_test_scope<T>(isa: &str, action: impl FnOnce(&Scope<'_>) -> Result<T>) -> Result<T> {
+    let marked = registry().iter().find(|target| target.name == isa);
+    let marked: Vec<_> = marked.into_iter().collect();
+    if !marked.is_empty() && std::env::var_os(PROTECTED_OUTPUT).is_none() {
+        bail!(Protected);
+    }
+    action(&Scope { marked: &marked })
+}
+
 /// How a comment starts in this kind of file. LLVM's assembler accepts `#` at the start of a
 /// line for every target.
 fn comment(path: &Path) -> Result<&'static str> {
@@ -238,7 +272,7 @@ fn is_c(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == "c")
 }
 
-fn is_in_protected_folder(path: &Path) -> bool {
+pub(crate) fn is_in_protected_folder(path: &Path) -> bool {
     path.components().any(|part| part.as_os_str() == FOLDER)
 }
 

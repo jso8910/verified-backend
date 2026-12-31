@@ -10,6 +10,10 @@ publish.workspace = true
 name = "vb"
 path = "src/main.rs"
 
+[features]
+# An invented ISA that is marked as unseen, for tests/unseen_toy.rs. Never a default.
+unseen-toy = []
+
 [lints]
 workspace = true
 
@@ -44,3 +48,8 @@ sim.workspace = true
 name = "unseen"
 path = "tests/unseen.rs"
 harness = false
+
+[[test]]
+name = "unseen_toy"
+path = "tests/unseen_toy.rs"
+required-features = ["unseen-toy"]

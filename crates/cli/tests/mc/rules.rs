@@ -2,7 +2,7 @@
 //! for every rule of the target on border and random constants.
 use std::{collections::BTreeSet, sync::OnceLock};
 
-use cli::{rule_files::RuleSource, unseen::PUBLIC};
+use cli::{rule_files::RuleSource, unseen::with_test_scope};
 use isa_spec::syntax::AsmInstruction;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
@@ -27,8 +27,7 @@ pub fn read(isa: &str, model: &TargetModel) -> RuleSet {
 fn read_once(isa: &str, model: &TargetModel) -> RuleSet {
     let file = hand_written::rule_file(isa);
     let source = RuleSource::for_tests(file.parent().unwrap(), only_required());
-    let (set, _) = source
-        .read(&PUBLIC, model)
+    let (set, _) = with_test_scope(isa, |scope| source.read(scope, model))
         .unwrap_or_else(|error| panic!("{isa}: {error:#}"));
     match source.only_required {
         true => set.only_required(model).expect("complete rules"),

@@ -39,9 +39,12 @@ fn targets_with_crates() -> Vec<(&'static str, Machine, Abi)> {
 /// What stored proofs about a target depend on.
 pub fn versions(model: &TargetModel) -> Result<Versions> {
     let name = &model.machine.name;
-    let mut targets = targets_with_crates().into_iter();
-    let target = targets.find(|(_, machine, _)| machine.name == *name);
-    let (source, ..) = target.with_context(|| format!("unknown ISA {name}"))?;
+    let targets = targets_with_crates().into_iter();
+    let public = targets.map(|(source, machine, _)| (machine.name, source));
+    let unseen = unseen::CRATES.iter();
+    let mut all = public.chain(unseen.map(|(isa, source)| (isa.to_string(), *source)));
+    let target = all.find(|(isa, _)| isa == name);
+    let (_, source) = target.with_context(|| format!("unknown ISA {name}"))?;
     Versions::new(model, source).map_err(|error| anyhow!("{name}: {error}"))
 }
 

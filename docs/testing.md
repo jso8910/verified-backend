@@ -90,10 +90,24 @@ folders. The compiler cache is shared, so such a build only reads it. The script
 check for links that somebody put into these folders on purpose, or for a `VB_BUILD` with
 `..`: both can lead out of them.
 
-**A real run is not possible yet.** The tests need rules, and where those of a marked
-target are is an open question. So the script prints `not passed` when it generates the
-target. Only stubs of Cargo, CMake and Ninja have tested the rest. The stage `model`
-refuses a marked target.
+**Only these tests may read rules for a marked target**
+([decided](decisions.md#the-warning)): a few written by hand, in `tests/unseen-isa`.
+`RuleSource::read` refuses all others, and `vb generate --rules` refuses every marked
+target. Where the rules of a run would be is still open. The script gives the tests the
+variable `VB_UNSEEN_OUTPUT`. Without it they refuse a marked target, because their output
+would be visible. The stage `model` refuses one too.
+
+**The invented ISA `toysecret`** is `toymin` with another name, marked as unseen. Only the
+Cargo feature `unseen-toy` of the crate `cli` adds it, so a normal `vb` does not know it.
+Its rules are only those that the work list requires, so its tests use the stage `required`.
+This runs it with a real LLVM, once correctly and once with a mistake in each step:
+
+```sh
+cargo test -p cli --features unseen-toy --test unseen_toy -- --include-ignored
+```
+
+`cargo test` without the feature leaves this file out. Afterwards, `target/debug/vb` has
+the feature until the next normal build.
 
 Every call of Cargo in the script goes through one function, also for public ISAs. Each call
 can repeat stored warnings, which quote code. If what Cargo says names a folder
@@ -101,8 +115,7 @@ can repeat stored warnings, which quote code. If what Cargo says names a folder
 failed. Other errors and warnings, mistyped names of public ISAs, and what the started
 programs print stay visible. **Known gap:** once an unseen specification has a crate of its
 own, a compiler error or warning can still quote it when somebody calls `cargo` directly,
-or through another script. Direct machine-code tests also refuse marked targets before constructing a
-model.
+or through another script.
 
 Keep private material in `unseen-isa/` directories. Start every file with the
 warning, using a comment prefix where the file format requires one. The names that
@@ -308,6 +321,12 @@ The tests of the tests are:
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.
+- `crates/cli/tests/unseen_toy.rs`, which needs the feature `unseen-toy`. It builds LLVM for
+  the invented ISA `toysecret` and runs its machine-code tests. Then it puts in one mistake
+  each for generating, building, assembling, compiling and simulating. The terminal may show
+  only the status, the log must show that this step failed, and no new file outside of the
+  folders `unseen-isa` may have the ISA's name in its path or text. It does not look into
+  Cargo's own output or into compressed files, such as those of ccache.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 

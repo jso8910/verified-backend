@@ -18,7 +18,8 @@
 # VB_ROOT. With --show-unseen-details at the end, the output goes to the terminal, after
 # the warning.
 #
-# VB_BUILD  the name of the LLVM build, by default that of this directory
+# VB_BUILD     the name of the LLVM build, by default that of this directory
+# VB_FEATURES  features of the crate cli, for tests/unseen_toy.rs
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,7 +43,8 @@ cargo() {
     local errors code=0
     local runner="target.'cfg(all())'.runner = ['sh', '-c', 'exec \"\$@\" 2>&4 4>&-', 'sh']"
     {
-        errors=$(command cargo "$1" --config "$runner" "${@:2}" 2>&1 >&3 3>&-) || code=$?
+        errors=$(command cargo "$1" --config "$runner" \
+            ${VB_FEATURES:+--features "$VB_FEATURES"} "${@:2}" 2>&1 >&3 3>&-) || code=$?
     } 3>&1 4>&2
     if [[ ! $unseen && $errors == *unseen-isa* ]]; then
         ((code == 0)) || {
@@ -88,6 +90,8 @@ if [[ ($# -eq 2 || ($# -eq 3 && $3 == --show-unseen-details)) && $2 =~ ^(mc|mc-a
     # code. The cache is outside of the folder, so nothing about this ISA may be stored in it.
     TMPDIR=$PWD/$unseen/tmp
     export TMPDIR CCACHE_TEMPDIR=$TMPDIR CCACHE_READONLY=1
+    # The tests of the compiler refuse an unseen ISA without this.
+    export VB_UNSEEN_OUTPUT=protected
 else
     # For an unseen ISA, vb prints only "not passed".
     "$vb" public-target "$@"
@@ -140,7 +144,8 @@ mc | mc-all | required)
         export VB_ONLY_REQUIRED=1
     fi
     # shellcheck disable=SC2086 # one argument for each ISA
-    cargo run --quiet --package cli --example test-targets "$targets" "${only[@]}" $known
+    cargo run --quiet --package cli --example test-targets "$targets" "${only[@]}" $known \
+        ${unseen:+--show-unseen-details}
     scripts/build-llvm.sh --targets "$targets" "$build" \
         llvm-mc lld yaml2obj llvm-objdump clang llc
     scripts/fetch-programs.sh

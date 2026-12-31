@@ -11,7 +11,10 @@ use proofs::{Allowed, ProofFile};
 use prover::STACK_POINTER_LIMIT;
 use rules::RuleSet;
 
-use crate::{unseen::Scope, versions};
+use crate::{
+    unseen::{Scope, is_in_protected_folder},
+    versions,
+};
 
 /// Where a backend gets its rules, and which.
 #[derive(Clone, Copy)]
@@ -43,13 +46,16 @@ impl<'r> RuleSource<'r> {
 
     /// Reads the rules of an ISA with their proofs. Each needs a valid one, unless
     /// something else is allowed. Leaves out nothing yet. Also gives what the generated
-    /// code must say about the rules.
+    /// code must say about the rules. Only tests may read those of an unseen ISA.
     pub fn read(&self, scope: &Scope<'_>, model: &TargetModel) -> Result<(RuleSet, String)> {
         let path = self
             .directory
             .join(&model.machine.name)
             .with_extension("rules");
         let file = path.display();
+        if !scope.is_public() && (self.ask.is_none() || !is_in_protected_folder(&path)) {
+            bail!("only tests may use rules for an unseen ISA, from a folder for it");
+        }
         let mut rules =
             RuleSet::parse(model, &scope.read(&path)?).map_err(|e| anyhow!("{file}: {e}"))?;
         let versions = versions(model)?;

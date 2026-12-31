@@ -30,8 +30,8 @@ mod unread;
 mod work_list;
 
 use anyhow::Result;
-use cli::with_model;
-use model::TargetModel;
+use cli::unseen::with_test_scope;
+use model::{QUESTION_LIMIT, TargetModel};
 use tools::Tools;
 
 /// What a check looks at.
@@ -43,16 +43,17 @@ struct Target<'a> {
 }
 
 fn with_target(check: impl FnOnce(&Target)) -> Result<()> {
-    let isa =
-        std::env::var("VB_ISA").map_err(|_| anyhow::anyhow!("VB_ISA must name a public ISA"))?;
-    with_model(&isa, |model, machine_number| {
-        check(&Target {
-            isa: &isa,
-            model,
-            machine_number,
-            tools: &Tools::new(model, machine_number),
-        });
-        Ok(())
+    let isa = std::env::var("VB_ISA").map_err(|_| anyhow::anyhow!("VB_ISA must name an ISA"))?;
+    with_test_scope(&isa, |scope| {
+        scope.with_model(&isa, QUESTION_LIMIT, |model, machine_number| {
+            check(&Target {
+                isa: &isa,
+                model,
+                machine_number,
+                tools: &Tools::new(model, machine_number),
+            });
+            Ok(())
+        })
     })
 }
 
