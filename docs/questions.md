@@ -51,4 +51,16 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** Build it for making known rules cheaper, without the longer run.
 - **(c)** Drop it.
 
-The next one is Q354.
+## Names of options for the search: Q354
+
+**Waits:** the merge of the limits of the search (Q311, Q321), from about 31 December, 1:00.
+
+**Q354: Are these names right?** You have decided what the options do, but not their names. Both belong to `vb run search` and `vb run selection`:
+- `--pattern-seconds N` is the solver's time for all proofs of one pattern together (Q311). The default is 600.
+- `--larger-rules take`, `leave-out` or a number says what happens with very many rules for larger patterns (Q321). With a number, the run stops and waits if there are more. The default is 200.
+
+The commands `vb find-operations` and `vb work-list` get no option for this, and always use 600 seconds.
+- **(a, recommended)** Yes, keep all of this.
+- **(b)** Other names, or also an option for the other two commands.
+
+The next one is Q355.
