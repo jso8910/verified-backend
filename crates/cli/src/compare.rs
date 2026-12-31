@@ -202,7 +202,8 @@ impl Options {
         let measured = measure.measure(&common.list, &rules).map_err(Error::msg)?;
         for (_, _, failure) in measured.failures() {
             eprintln!("{name}: {}", failure.text);
-            if failure.problem == Problem::Stopped {
+            // That a mature compiler does not end is only a reason to leave the program out.
+            if failure.problem == Problem::Stopped && name != MATURE {
                 bail!(
                     "{name}: a time limit or something else stopped a program, so nothing counts"
                 );
@@ -254,6 +255,8 @@ fn failures(name: &str, measured: &Measured) -> Vec<String> {
         let error = lines.find(|line| !first.contains("error") && line.contains("error: "));
         let error = error.map(|error| format!("{first} {error}"));
         let error = error.unwrap_or_else(|| first.into());
+        // It can end with a whole command.
+        let error: String = error.chars().take(200).collect();
         format!("- {name}: {error}")
     });
     failures.collect()
