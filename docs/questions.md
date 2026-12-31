@@ -350,4 +350,13 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** No. If a function compiled with the accepted rules, it must also compile with the change. The answer names the function and the error of the compiler, and the agent can correct its rules.
 - **(b)** Yes, but its author sees it, and so does the report. Then the final compiler can be worse for other programs than the one at the start.
 
-The next one is Q440.
+## Proofs at once at the start of a run: Q440
+
+**Waits:** nothing now. It matters only on a computer with 64 processors or more.
+
+**Q440: Should a harness limit how many proofs it makes at once when it starts?** A run proves all its rules again when it starts or continues, with one proof for each processor. One proof needs about 50 to 70 MB. Measured with the hand-written rules of `toymin` and RV32IM: 0.6 GB for 8 at once, 1.1 GB for 16, and 3.4 GB for 64. Without enough memory, a right rule can be refused, or the program ends. A wrong rule was never accepted in about 7,000 tries. This computer uses 15 processors, so it is not close to a limit.
+
+- **(a, recommended)** Yes, a setting, and 16 without it.
+- **(b)** No limit. On a large computer, whoever starts a run must think of it.
+
+The next one is Q441.
