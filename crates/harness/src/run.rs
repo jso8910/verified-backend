@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use emit::Files;
@@ -11,10 +11,7 @@ use model::TargetModel;
 use proofs::{Origin, ProofFile, Versions};
 use rules::{
     Rule, RuleSet,
-    test::{
-        About, Failure,
-        given::{self, Values},
-    },
+    test::given::{self, Values},
     work_list::{Section, State as EntryState, WorkList},
 };
 use serde::Serialize;
@@ -28,20 +25,11 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    answers::New,
     compiler::{Compiler, Failed, Trials, run_of},
-    log::{
-        CompilerNote, Contradiction, Event, Limit, Notes, Proof, Questions, Reason, StackPointer,
-        Verdict,
-    },
-    proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
-        prove, set_of,
-    },
+    log::{CompilerNote, Event, Limit, Notes, Proof, Questions, Reason},
+    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{
-        End, Harness, Shared, State, Step, files_of, not_again, proofs_in, reason_of, write_whole,
-    },
+    shared::{End, Harness, Shared, State, Step, files_of, proofs_in, write_whole},
     tools::{
         Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
         CurrentRule, EntryDetails, FindInstructionsArguments, ForOthers, GivenNumber, Level,
@@ -545,163 +533,6 @@ impl<'m> Run<'m> {
         self.locked()?.log.append(event).map(|_| ())
     }
 
-    /// Asks whether a rule may move the stack pointer.
-    fn mark(
-        &self,
-        rule: &(String, Rule),
-        questions: &mut Vec<StackPointer>,
-    ) -> Result<Result<Marked<'m>, NotProved>, String> {
-        self.mark_with(rule, questions, |text, limit| {
-            Marked::new(self.model, text, limit)
-        })
-    }
-
-    /// The same, with `ask`. Stops the run as [`Self::prove_all`] does, also if the answer
-    /// contradicts an earlier one about the same rule.
-    fn mark_with(
-        &self,
-        (text, rule): &(String, Rule),
-        questions: &mut Vec<StackPointer>,
-        ask: impl FnOnce(&str, Duration) -> Result<Marked<'m>, NotProved>,
-    ) -> Result<Result<Marked<'m>, NotProved>, String> {
-        let marked = ask(text, self.settings.stack_pointer_limit);
-        #[cfg(test)]
-        let marked = self.contradict(About::StackPointer, rule, marked);
-        if let Ok(marked) = &marked {
-            questions.extend(marked.question());
-            self.compare(New::stack_pointer(marked))?;
-        }
-        self.stop_if_contradicted(About::StackPointer, text, rule, marked)
-    }
-
-    /// Proves each rule with `prove`, which gets its index. Goes on after one that is not
-    /// proved, so that the agent hears about all of them. If two answers contradict each
-    /// other, the whole run stops, and nobody uses any of these rules.
-    fn prove_all(
-        &self,
-        rules: &[(String, Rule)],
-        proofs: &mut Vec<Proof>,
-        mut prove: impl FnMut(usize) -> Result<(Result<ProvedRule<'m>, NotProved>, Proof), String>,
-    ) -> Result<Vec<Result<ProvedRule<'m>, NotProved>>, String> {
-        let results = rules.iter().enumerate().map(|(index, (text, rule))| {
-            let (result, proof) = prove(index)?;
-            #[cfg(test)]
-            let result = self.contradict(About::Rule, rule, result);
-            proofs.push(proof);
-            let result = self.stop_if_contradicted(About::Rule, text, rule, result)?;
-            self.compare(New::rule(rule, text, &result))?;
-            Ok(result)
-        });
-        results.collect()
-    }
-
-    /// Stops the run if this answer contradicts an earlier one about the same rule.
-    fn compare(&self, new: Option<New>) -> Result<(), String> {
-        let Some(new) = new else {
-            return Ok(());
-        };
-        let contradiction = self.locked()?.answers.add_new(&new);
-        contradiction.map_or(Ok(()), |why| Err(self.stop(vec![why])))
-    }
-
-    fn stop_if_contradicted<T>(
-        &self,
-        about: About,
-        text: &str,
-        rule: &Rule,
-        result: Result<T, NotProved>,
-    ) -> Result<Result<T, NotProved>, String> {
-        match result {
-            Err(NotProved::Contradicted(both)) => {
-                Err(self.stop(vec![contradiction(about, &rule.name, text, &both)]))
-            }
-            result => Ok(result),
-        }
-    }
-
-    #[cfg(test)]
-    fn contradict<T>(
-        &self,
-        about: About,
-        rule: &Rule,
-        result: Result<T, NotProved>,
-    ) -> Result<T, NotProved> {
-        match &*self.contradicts.lock().unwrap() {
-            Some((wanted, name)) if (*wanted, name) == (about, &rule.name) => {
-                Err(NotProved::Contradicted("both answers".into()))
-            }
-            _ => result,
-        }
-    }
-
-    /// Ends the run without its result, because the prover may have a mistake. Returns
-    /// what everybody gets as an answer from now on.
-    fn stop(&self, why: Vec<Contradiction>) -> String {
-        match self.locked() {
-            Ok(mut state) => {
-                // Two threads can find one at the same time. Only the first counts.
-                if let Some(End::Contradicted(first)) = &state.history.end {
-                    return first.clone();
-                }
-                state.not_again(self.model, NotAgain::Wrong(why))
-            }
-            // The run has to be continued. The rule is not in it, whatever happens then.
-            Err(error) => format!("{}. Also, {error}", reason_of(&why).unwrap_or_default()),
-        }
-    }
-
-    /// The rules that are wrong for random inputs, with a line for the log for each. Stops the
-    /// run as [`Self::compare`] does.
-    fn test_all(
-        &self,
-        rules: &[(String, Rule)],
-        proofs: &mut Vec<Proof>,
-    ) -> Result<Vec<NotProved>, String> {
-        let mut problems = vec![];
-        for (text, rule) in rules {
-            let start = Instant::now();
-            // Every other result leaves the answer to the solver.
-            if let Err(Failure::Example(example)) =
-                prover::random_inputs(self.model, rule, About::Rule)
-            {
-                let result = Err::<(), _>(NotProved::Wrong(example.clone()));
-                proofs.push(Proof {
-                    answer: Verdict::of(&result),
-                    ..Proof::since(start, rule, text, example)
-                });
-                self.compare(New::rule(rule, text, &result))?;
-                problems.extend(result.err());
-            }
-        }
-        Ok(problems)
-    }
-
-    /// Asks about the stack pointer for each rule. If there is no answer for a reason that
-    /// is not the time, returns that, with a line for the log for each.
-    fn mark_all(
-        &self,
-        rules: &[(String, Rule)],
-        questions: &mut Questions,
-    ) -> Result<Result<Vec<Marked<'m>>, Vec<NotProved>>, String> {
-        let mut marked = vec![];
-        let mut problems = vec![];
-        for rule in rules {
-            let start = Instant::now();
-            match self.mark(rule, &mut questions.stack_pointer)? {
-                Ok(rule) => marked.push(rule),
-                Err(problem) => {
-                    let proof = Proof::since(start, &rule.1, &rule.0, String::new());
-                    questions.proofs.push(proof);
-                    problems.push(problem);
-                }
-            }
-        }
-        Ok(match problems.is_empty() {
-            true => Ok(marked),
-            false => Err(problems),
-        })
-    }
-
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
     /// the proofs of others: they do not depend on the other rules. Everything that does
     /// is checked again if the rules have changed in the meantime.
@@ -1140,8 +971,6 @@ impl<'m> Run<'m> {
     }
 }
 
-const HAS_ENDED: &str = "the run has ended, and its rules do not change any more. Stop here";
-
 fn current(view: View) -> CurrentRule {
     CurrentRule {
         id: RuleId {
@@ -1169,24 +998,6 @@ fn covers(list: &WorkList, own: &BTreeSet<String>) -> bool {
     let is_own = |entry: &&rules::work_list::Entry| own.contains(&entry.name);
     let mut entries = list.entries.iter().filter(is_own).peekable();
     entries.peek().is_some() && entries.all(|entry| entry.state == EntryState::Covered)
-}
-
-impl<H: Harness> State<'_, H> {
-    /// The error if rules are not proved again. After a contradiction, the run has ended.
-    fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> String {
-        if let NotAgain::Wrong(all) = &why {
-            self.history.end = reason_of(all).map(End::Contradicted);
-        }
-        not_again(model, &mut self.log, self.proofs.as_deref(), why)
-    }
-
-    /// Why the rules cannot change any more, if they cannot.
-    fn why_ended(&self) -> Option<String> {
-        self.history.end.as_ref().map(|end| match end {
-            End::Ending | End::Finished => HAS_ENDED.into(),
-            End::Contradicted(reason) | End::WrongProgram(reason) => reason.clone(),
-        })
-    }
 }
 
 impl Entries {
@@ -1314,6 +1125,7 @@ impl Submission {
 mod tests {
     use std::fs;
 
+    use rules::test::About;
     use serde_json::json;
     use toy_isas::rejected::with_unknown_guards;
 
@@ -1321,7 +1133,7 @@ mod tests {
     use crate::{
         common::{LIMIT, folder, model, versions},
         log::{Log, RunnerEvent},
-        shared::Running,
+        shared::{HAS_ENDED, Running},
         times::time_in,
     };
 
