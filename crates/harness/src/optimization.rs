@@ -30,6 +30,7 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
+    costs::UNKNOWN,
     in_steps::{
         AllSteps, HIDDEN_STEPS, blocks, fact_list, hide_steps, proved_facts, with_settings,
     },
@@ -59,7 +60,7 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
-    worthwhile::{ComparedSides, Costs, compare, is_rewrite},
+    worthwhile::{ComparedSides, Costs, compare, costs_of_sides, is_combine, is_rewrite},
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
@@ -104,6 +105,8 @@ pub struct Improvement<'m> {
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
     outside: Mutex<leading::Outside>,
+    /// The costs of the accepted `combine` rules, and for which version of the rules.
+    sides: Mutex<(Option<u64>, Arc<BTreeMap<u64, String>>)>,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -1918,6 +1921,24 @@ impl<'m> Optimization<'m> {
         }))
     }
 
+    /// What both sides of each accepted `combine` rule cost with the accepted rules, by its
+    /// number. Calculated once for each version of the rules. Whoever asks meanwhile waits.
+    fn costs_of_combining(&self) -> Result<Arc<BTreeMap<u64, String>>, String> {
+        let known = self.harness.sides.lock();
+        let mut known = known.unwrap_or_else(PoisonError::into_inner);
+        let rules = self.state()?.rules.clone();
+        if known.0 != Some(rules.version()) {
+            let selection = set_of(&selection(&rules.marked()));
+            let combining = rules.views().filter(|view| is_combine(view.rule));
+            let costs = combining.map(|View { rule, number, .. }| {
+                let costs = costs_of_sides(self.model, &selection, rule);
+                (number, costs.unwrap_or_else(|| UNKNOWN.into()))
+            });
+            *known = (Some(rules.version()), Arc::new(costs.collect()));
+        }
+        Ok(Arc::clone(&known.1))
+    }
+
     /// For the orchestrator or for this agent, which can also want those of others.
     fn list_rules(
         &self,
@@ -1926,6 +1947,8 @@ impl<'m> Optimization<'m> {
     ) -> Result<Answer, String> {
         let pattern = pattern.map(|text| Outline::parse(self.model, text));
         let pattern = pattern.transpose()?;
+        // Before the state is locked, because this can ask the solver.
+        let sides = self.costs_of_combining()?;
         let state = self.state()?;
         let own = &state.own;
         let wanted = state.rules.views().filter_map(|view| {
@@ -1949,6 +1972,11 @@ impl<'m> Optimization<'m> {
             let is_author = agent.is_some_and(|(agent, _)| own.has_written(agent, view.text));
             let plain = without_comments(self.model, view.rule);
             let cost = self.catalog.costs.of_rule(view.rule);
+            let cost = cost.or_else(|| {
+                // Another rule can have been accepted a moment ago.
+                let known = sides.get(&view.number).cloned();
+                is_combine(view.rule).then(|| known.unwrap_or_else(|| UNKNOWN.into()))
+            });
             let mut rule = current(view);
             if !is_author {
                 rule.text = plain;

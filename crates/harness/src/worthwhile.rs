@@ -245,6 +245,23 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
     if is_select && (sides.is_empty() || !sides.iter().all(Sides::is_dearer)) {
         return Costs::Worthwhile;
     }
+    let [mut cheaper, mut others, unknown] = examples(rule, sides);
+    if is_select {
+        // All cases of it, whether it needs fewer cycles or bytes or not.
+        cheaper.append(&mut others);
+        return Costs::Dearer { examples: cheaper };
+    }
+    match (cheaper.is_empty(), others.is_empty(), unknown.is_empty()) {
+        (_, _, false) => Costs::NoCost { examples: unknown },
+        (false, true, true) => Costs::Worthwhile,
+        (false, false, true) => Costs::PartlyCheaper { cheaper, others },
+        // Also without any constants for which it applies, so that it is never proved for that.
+        (true, _, true) => Costs::NotCheaper { examples: others },
+    }
+}
+
+/// Where the rule is cheaper, where it is not, and where one of the sides has no cost.
+fn examples(rule: &Rule, sides: &[Sides]) -> [Vec<Example>; 3] {
     let (mut cheaper, mut others, mut unknown) = (vec![], vec![], vec![]);
     for side in sides {
         let kind = match side.is_cheaper() {
@@ -267,18 +284,21 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
         kind.sort_by_key(|example| [example.before, example.after].map(|p| p.map(|p| p.cycles)));
         kind.truncate(MOST_EXAMPLES);
     }
-    if is_select {
-        // All cases of it, whether it needs fewer cycles or bytes or not.
-        cheaper.append(&mut others);
-        return Costs::Dearer { examples: cheaper };
-    }
-    match (cheaper.is_empty(), others.is_empty(), unknown.is_empty()) {
-        (_, _, false) => Costs::NoCost { examples: unknown },
-        (false, true, true) => Costs::Worthwhile,
-        (false, false, true) => Costs::PartlyCheaper { cheaper, others },
-        // Also without any constants for which it applies, so that it is never proved for that.
-        (true, _, true) => Costs::NotCheaper { examples: others },
-    }
+    [cheaper, others, unknown]
+}
+
+/// What both sides of a `combine` rule cost with these selection rules, for people and agents
+/// who look at it. Nothing is decided with this. None if nobody knows.
+pub fn costs_of_sides(model: &TargetModel, selection: &RuleSet, combine: &Rule) -> Option<String> {
+    let [cheaper, others, unknown] = with_enough_stack(|| {
+        let compiler = Compiler::new(model, selection).ok()?;
+        let sides = compiler.compare_sides(combine).ok()?;
+        Some(examples(combine, &sides))
+    })?;
+    // Those where it is not cheaper come first, because nobody expects them.
+    let mut all = [others, unknown, cheaper].concat();
+    all.truncate(MOST_EXAMPLES);
+    (!all.is_empty()).then(|| self::sides(&all))
 }
 
 #[cfg(test)]
@@ -392,6 +412,31 @@ mod tests {
         assert!(answer.waits());
         let why = answer.why_it_waits().unwrap();
         assert!(why.contains("its condition allows no constants"), "{why}");
+    }
+
+    /// For the list of the accepted rules.
+    #[test]
+    fn both_sides_of_a_rule_have_costs() {
+        let model = model("toymin");
+        let shown = |selection: &str, combine: &str| {
+            let rules = |text| RuleSet::parse(model, text).unwrap();
+            costs_of_sides(model, &rules(selection), &rules(combine).rules[0])
+        };
+        let cheaper = "combine one\n(add (add $a $a) $a)\n(add $a $a)\n";
+        assert_eq!(
+            shown(ADDITION, cheaper).unwrap(),
+            "Pattern: 2 cycles and 8 bytes, replacement: 1 cycles and 4 bytes"
+        );
+        // An accepted rule can get dearer than what it replaces.
+        let small = "select small\n(mul $a #c)\nif c >= 0 && c < 4\n\
+                     XOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
+        let rules = [ADDITION, small].concat();
+        let costs = shown(&rules, "combine one\n(mul $a #c)\n(add $a $a)\n").unwrap();
+        let (unknown, cheaper) = costs.split_once("; ").unwrap();
+        assert!(unknown.contains("Pattern: no way to write it"), "{costs}");
+        assert!(cheaper.contains("Pattern: 2 cycles and 8 bytes"), "{costs}");
+        let far = "combine far\n(mul $a 0x40000000)\n(add $a $a)\n";
+        assert_eq!(shown(&[ADDITION, QUARTER].concat(), far), None);
     }
 
     /// Neither cheaper nor not cheaper, whichever side has no answer.

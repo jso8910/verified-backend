@@ -18,7 +18,7 @@ pub enum Cost {
 
 /// It depends on how many registers are in an operand.
 const VARIES: Cost = Cost::Without("varies");
-const UNKNOWN: &str = "unknown";
+pub const UNKNOWN: &str = "unknown";
 
 pub struct Costs<'m> {
     model: &'m TargetModel<'m>,
