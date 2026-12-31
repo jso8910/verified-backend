@@ -243,6 +243,28 @@ fn chooses_registers_that_the_instruction_can_have() {
                  Give the new value another name",
             ),
         ),
+        // The flags would get a value that nobody knows.
+        (
+            ("MULS rd=$d rm=$a rs=$b", &[("$a", 2), ("$b", 3)], &[]),
+            Err(
+                "instruction 1, `MULS`: it has an effect that the ISA specification does not \
+                 describe: it sets the carry flag to a meaningless value. So nobody can show all \
+                 that it does",
+            ),
+        ),
+        // `r4` keeps its old value if the condition is false, and `$d` would replace it.
+        (
+            (
+                "MOV_R_COND rd=$d -> r4 rm=r4 cond=eq",
+                &[("$d", 1), ("r4", 2)],
+                &[],
+            ),
+            Err(
+                "instruction 1, `MOV_R_COND`: `rd` replaces the value of `r4`, which `rm` reads. \
+                 Copy the old value in an instruction before, as in `$old`, and read `$old` \
+                 instead of `r4`",
+            ),
+        ),
         // The same value is no problem.
         (
             (

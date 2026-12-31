@@ -4,7 +4,8 @@
 //! `RuleSet::by_priority`.
 use isa_spec::{
     evaluator::{Fault, PreparedInstruction, ReadState},
-    isa_specification::ArchitecturalRegister,
+    instruction_semantics::Expr,
+    isa_specification::{ArchitecturalRegister, DecodeIndex},
     machine::{Endianness, word_to_bits},
     semantic_matching::BitWord,
 };
@@ -103,6 +104,37 @@ fn encode(model: &TargetModel, step: &Step, registers: &Assignment) -> Result<u6
     model.syntax.forms[step.form].encode(&values)
 }
 
+/// The fewest cycles that an instruction of this form can cost, whatever its operands
+/// and the registers are. It can be less than the real number, but never more.
+pub fn least_cycles(model: &TargetModel, form: usize) -> u32 {
+    // Without a table, every instruction costs 1.
+    let Some(table) = model.machine.costs.first() else {
+        return 1;
+    };
+    let resolved = &model.syntax.forms[form];
+    let (name, form) = (&resolved.instruction.name, &resolved.form.name);
+    let with_form = format!("{name}/{form}");
+    let named = |wanted: &str| {
+        let mut rows = table.rows.iter();
+        rows.find(|(names, _)| names.iter().any(|name| name == wanted))
+    };
+    let cost = named(&with_form).or_else(|| named(name));
+    cost.map_or(0, |(_, cost)| least(&cost.cycles))
+}
+
+fn least(cycles: &Expr) -> u32 {
+    match cycles {
+        Expr::Const { value, .. } => *value as u32,
+        // A field decides, such as the one that makes a multiplication add.
+        Expr::Select {
+            when_true,
+            when_false,
+            ..
+        } => least(when_true).min(least(when_false)),
+        _ => 0,
+    }
+}
+
 impl Rule {
     /// The cycles of its instructions on the default processor, without delay slots.
     /// A rewrite has no instructions, so it is 0.
@@ -112,9 +144,13 @@ impl Rule {
     /// calculates it from numbers. Otherwise the typical one does, also for a
     /// constant of the program such as `#c`.
     pub fn cost(&self, model: &TargetModel) -> Result<u32, String> {
+        self.cost_with(model, &model.machine.isa.decode_index())
+    }
+
+    /// The same for many rules, which share the index. Making it takes long.
+    pub fn cost_with(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<u32, String> {
         let mut rng = StdRng::seed_from_u64(SEED);
         let registers = Registers::new(model, self)?.assign(&mut rng)?;
-        let decoder = model.machine.isa.decode_index();
         let mut known = Known {
             model,
             values: vec![],

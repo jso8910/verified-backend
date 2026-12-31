@@ -22,4 +22,6 @@ serde_json.workspace = true
 source-hash.workspace = true
 
 [dev-dependencies]
+cli = { path = "../cli" }
+rand.workspace = true
 toy-isas.workspace = true

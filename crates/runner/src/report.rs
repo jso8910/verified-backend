@@ -9,6 +9,13 @@ impl Display for Outcome {
             true => writeln!(f, "The budget is used up, so the run stopped.")?,
             false => writeln!(f, "Agents worked on all entries.")?,
         }
+        if self.only_required {
+            writeln!(
+                f,
+                "Setting: only required entries. Optional ones were given out only if the \
+                 compiler would fail."
+            )?;
+        }
         for (before, after) in &self.budget_raises {
             writeln!(
                 f,
@@ -83,6 +90,7 @@ mod tests {
     #[test]
     fn a_report_says_what_is_missing_and_what_everything_cost() {
         let mut outcome = Outcome {
+            only_required: true,
             is_budget_used: true,
             budget_raises: vec![],
             missing: vec!["no rule covers `add`".into()],
@@ -107,6 +115,7 @@ mod tests {
         let text = outcome.to_string();
         for part in [
             "budget is used up",
+            "Setting: only required entries.",
             "- no rule covers `add`",
             "- `sub`: too hard",
             "Weighted tokens: 1000. Input 11, output 12, read from the cache 13, written to it \
@@ -120,12 +129,13 @@ mod tests {
             assert!(text.contains(part), "{part} is missing in {text}");
         }
         outcome.is_budget_used = false;
+        outcome.only_required = false;
         outcome.spent_with_one_hour = 1000.0;
         outcome.missing.clear();
         outcome.wrong_ends = 0;
         let text = outcome.to_string();
         assert!(text.contains("Nothing is missing"));
-        for part in ["budget is", "cheaper", "impossible"] {
+        for part in ["budget is", "only required", "cheaper", "impossible"] {
             assert!(!text.contains(part), "{part} is in {text}");
         }
     }

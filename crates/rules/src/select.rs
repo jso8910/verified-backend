@@ -3,6 +3,7 @@ use std::{cmp::Reverse, collections::HashSet};
 
 use isa_spec::{
     bit::{Bit, BitPattern},
+    isa_specification::DecodeIndex,
     syntax::OperandKind,
 };
 use model::TargetModel;
@@ -121,7 +122,12 @@ pub fn holds_numbers(
 impl Rule {
     /// The compiler tries the rule with the least value first, and of equal ones
     /// the first in the file. docs/instruction-selection.md explains the order.
-    fn priority(&self, model: &TargetModel) -> Result<impl Ord + use<>, String> {
+    /// Many rules share the `decoder`, because making it takes long.
+    pub fn priority(
+        &self,
+        model: &TargetModel,
+        decoder: &DecodeIndex,
+    ) -> Result<impl Ord + use<>, String> {
         // How many operations of the program it replaces, with constants and symbols
         // that are operands.
         let mut replaced = self.pattern.size();
@@ -149,7 +155,7 @@ impl Rule {
             Reverse(special),
             // The cost of a rewrite is not known.
             matches!(self.action, Action::Rewrite(_)),
-            self.cost(model)?,
+            self.cost_with(model, decoder)?,
             Registers::new(model, self)?.additional(model, self)?,
             self.bytes(model),
             flags.count(),
@@ -197,8 +203,9 @@ impl Rule {
 impl RuleSet {
     /// The rules in the order in which the compiler tries them.
     pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
+        let decoder = model.machine.isa.decode_index();
         let rules = self.rules.iter().map(|rule| {
-            let priority = rule.priority(model);
+            let priority = rule.priority(model, &decoder);
             let priority = priority.map_err(|error| format!("rule `{}`: {error}", rule.name))?;
             Ok((priority, rule))
         });

@@ -1032,6 +1032,11 @@ impl Sequence<'_> {
         &self.definitions[..self.given.unwrap_or(self.definitions.len())]
     }
 
+    /// What the names in its expressions stand for. Each uses only earlier ones.
+    pub fn definitions(&self) -> &[Definition] {
+        &self.definitions
+    }
+
     /// A state before the sequence, with which the evaluator can calculate every
     /// expression of the sequence.
     pub fn in_state<'a, S: ReadState>(&self, state: &'a S) -> Result<Defined<'a, S>, EvalError> {
