@@ -100,8 +100,12 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
    - **(a, recommended)** If there is a way without a further register, the compiler takes the cheapest of those. This is always safe, and the work list can say the same.
    - **(b)** Only in functions without such a place. This saves a few cycles in rare cases, but the work list must then show both cases.
 2. **A `rewrite` whose result no rule can write for some constants,** although other rules cover the operation. Today, the set of rules is refused, because the compiler tries nothing else after a rewrite. With the search, it takes another way.
-   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and three checks are not needed any more.
+   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and two checks are not needed any more (`check_rewrite` and `is_rewrite_wrong`).
    - **(b)** The set of rules is refused as today, although the compiler would work.
+
+   **This also touches Q187,** decided on 30 December: [a submitted rewrite that surely leads back to itself](decisions.md#harnesses-for-the-llm) is refused at once. With the search, such a rewrite would do no harm any more.
+   - **(a, recommended)** Q187 stays, because such a rewrite is always useless, and the answer tells the agent so. One detail changes with the search: the rewrite is refused only if no other rule can write the operation. Until now, the order of the rules decided this.
+   - **(b)** Such a rewrite is no longer refused.
 3. **The finished compiler reaches the limit of steps** before it has found any way for the outermost operation. Decided is that it takes the best way so far, and stops only if there is none.
    - **(a, recommended)** It then follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile, and it still ends quickly.
    - **(b)** It stops with an error at once.
