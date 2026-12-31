@@ -874,71 +874,140 @@ fn only_valid_stored_proofs_count() {
     // See `a_rule_must_be_safe_for_the_stack_pointer`.
     let rule = "select lower\n (add $a #c)\n if c < 0\n CMP_R rn=$a rm=$a\n \
                 SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq\n";
-    let changed = rule.replace("c < 0", "c < -1");
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stored.rules");
-    let proofs = proofs_of(&file);
-    let _ = fs::remove_file(&proofs);
-    let print = |text: &str| {
-        fs::write(&file, text).unwrap();
-        print_list(isa, file.to_str().unwrap(), &["--json"])
+    let changed = &*rule.replace("c < 0", "c < -1");
+    // Only the solver can say that the result of this one may be in `sp`.
+    let two = "select lower\n (add $a #c)\n if c <= -8 && c >= -200 && (c & 3) == 0\n \
+               SUB_I rd=$x rn=$a imm=-c\n CMP_R rn=$x rm=$x\n \
+               SUB_I_COND rd=$x -> $dst rn=$x imm=0 cond=eq\n";
+    let hash_of = |text: &str| {
+        let hash = with_model(isa, |model, _| {
+            let set = RuleSet::parse(model, text).unwrap();
+            Ok(rule_hash(model, &set.rules[0]).unwrap())
+        });
+        hash.unwrap()
     };
+    let proved = |stack_pointer| Answer::Proved {
+        method: Method::Bits,
+        stack_pointer: Some(stack_pointer),
+    };
+    let valid = ProofFile {
+        versions: with_model(isa, |model, _| versions(model)).unwrap(),
+        entries: vec![Entry {
+            name: "lower".into(),
+            hash: hash_of(rule),
+            answer: proved(StackPointer::May),
+            contradicted: false,
+            origin: Origin::HandWritten,
+        }],
+    };
+    let with = |change: &dyn Fn(&mut ProofFile)| {
+        let mut file = valid.clone();
+        change(&mut file);
+        // Not with `save`, which refuses rules of two runs.
+        file.to_string()
+    };
+    let zeros = || "0".repeat(64);
+    let answered = |answer| with(&|file| file.entries[0].answer = answer);
+
+    /// Which list the proofs must lead to.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Expected {
+        AsWithoutFile,
+        Covered,
+        Open,
+    }
+    use Expected::*;
+    let cases = [
+        (rule, None, Open),
+        (changed, None, Open),
+        (two, None, Covered),
+        (rule, Some(valid.to_string()), Covered),
+        // Another rule with the same name.
+        (changed, Some(valid.to_string()), AsWithoutFile),
+        // The solver gets time for its answer also if there is a file.
+        (two, Some(valid.to_string()), AsWithoutFile),
+        (
+            rule,
+            Some(with(&|file| file.versions.prover = zeros())),
+            AsWithoutFile,
+        ),
+        (
+            rule,
+            Some(with(&|file| file.versions.isa = zeros())),
+            AsWithoutFile,
+        ),
+        (
+            rule,
+            Some(with(&|file| file.entries.clear())),
+            AsWithoutFile,
+        ),
+        (rule, Some(answered(Answer::Wrong)), AsWithoutFile),
+        (rule, Some(answered(Answer::Unknown)), AsWithoutFile),
+        // The rule is proved, but the time ran out for the second question.
+        (
+            rule,
+            Some(answered(proved(StackPointer::Unknown))),
+            AsWithoutFile,
+        ),
+        // Rules of two runs. Nobody can use them, but the list still says what they cover.
+        (
+            rule,
+            Some(with(&|file| {
+                file.entries.push(file.entries[0].clone());
+                file.entries[1].name = "other".into();
+                file.entries[0].origin = Origin::Llm("one".into());
+                file.entries[1].origin = Origin::Llm("two".into());
+            })),
+            AsWithoutFile,
+        ),
+        // A damaged file is as good as none.
+        (
+            rule,
+            Some(valid.to_string().trim_end().into()),
+            AsWithoutFile,
+        ),
+        // A stored "no" counts too, also if a later answer contradicted it.
+        (
+            two,
+            Some(with(&|file| {
+                file.entries[0].hash = hash_of(two);
+                file.entries[0].answer = proved(StackPointer::MustNot);
+                file.entries[0].contradicted = true;
+            })),
+            Open,
+        ),
+    ];
+    let numbers: Vec<_> = (0..cases.len()).collect();
+    // One after the other would take minutes.
+    let printed = programs::in_parallel(&numbers, |number| {
+        let (rules, stored, _) = &cases[*number];
+        let name = format!("stored{number}.rules");
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::write(&file, rules).unwrap();
+        let proofs = proofs_of(&file);
+        match stored {
+            Some(stored) => fs::write(proofs, stored).unwrap(),
+            None => drop(fs::remove_file(proofs)),
+        }
+        print_list(isa, file.to_str().unwrap(), &["--json"])
+    });
     let is_covered = |printed: &str| {
         let list: serde_json::Value = serde_json::from_str(printed).unwrap();
         let mut entries = list["entries"].as_array().unwrap().iter();
         let entry = entries.find(|entry| entry["name"] == "adding -8 to `sp`");
         entry.unwrap()["state"] == "covered"
     };
-    let [asked, asked_changed] = [rule, &changed].map(print);
-    assert!(!is_covered(&asked) && !is_covered(&asked_changed));
-
-    let valid = with_model(isa, |model, _| {
-        let set = RuleSet::parse(model, rule).unwrap();
-        Ok(ProofFile {
-            versions: versions(model)?,
-            entries: vec![Entry {
-                name: "lower".into(),
-                hash: rule_hash(model, &set.rules[0]).unwrap(),
-                answer: Answer::Proved {
-                    method: Method::Bits,
-                    stack_pointer: Some(StackPointer::May),
-                },
-                contradicted: false,
-                origin: Origin::HandWritten,
-            }],
-        })
-    });
-    let valid = valid.unwrap();
-    valid.save(&proofs).unwrap();
-    assert!(is_covered(&print(rule)));
-    // Another rule with the same name.
-    assert_eq!(print(&changed), asked_changed);
-
-    let with = |change: &dyn Fn(&mut ProofFile)| {
-        let mut file = valid.clone();
-        change(&mut file);
-        file.save(&proofs).unwrap();
-        print(rule)
-    };
-    let hash = || "0".repeat(64);
-    assert_eq!(with(&|file| file.versions.prover = hash()), asked);
-    assert_eq!(with(&|file| file.versions.isa = hash()), asked);
-    assert_eq!(with(&|file| file.entries.clear()), asked);
-    for answer in [
-        Answer::Wrong,
-        Answer::Unknown,
-        // The rule is proved, but the time ran out for the second question.
-        Answer::Proved {
-            method: Method::Bits,
-            stack_pointer: Some(StackPointer::Unknown),
-        },
-    ] {
-        assert_eq!(with(&|file| file.entries[0].answer = answer), asked);
+    for ((rules, stored, expected), list) in cases.iter().zip(&printed) {
+        let without = cases.iter().position(|(r, s, _)| r == rules && s.is_none());
+        let is_right = match expected {
+            AsWithoutFile => *list == printed[without.unwrap()],
+            _ => is_covered(list) == (*expected == Covered),
+        };
+        assert!(
+            is_right,
+            "expected {expected:?} for {rules} with {stored:?}"
+        );
     }
-    // A damaged file is as good as none.
-    valid.save(&proofs).unwrap();
-    let text = fs::read_to_string(&proofs).unwrap();
-    fs::write(&proofs, text.trim_end()).unwrap();
-    assert_eq!(print(rule), asked);
 }
 
 /// Rules can cover every entry although the generator refuses them, because one of

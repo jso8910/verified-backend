@@ -14,7 +14,7 @@ use std::{
 
 use prover::{Method, Times};
 use rules::Rule;
-use search::{Found, Versions};
+use search::{Compared, Found, Versions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -94,8 +94,9 @@ pub enum Event {
     /// proved rule turned out to be wrong. The run never continues after this.
     Contradicted(Contradiction),
     /// All rules are proved again, and these files are about to be written to the folder of
-    /// finished runs, but the run can go on. Then later files replace them. Only files
-    /// that such a line names are ever replaced, and no others.
+    /// finished runs: the rules with their proofs, and perhaps what is missing. Later files
+    /// can replace them if the run goes on, or if the program is killed before the run has
+    /// ended. Only files that such a line names are ever replaced, and no others.
     Writing {
         files: emit::Files,
     },
@@ -133,28 +134,58 @@ pub struct Searched {
     pub versions: Versions,
     /// For the solver and one candidate.
     pub limit_seconds: u64,
-    /// Those with one operation, also in the next two numbers. The saved result has the
-    /// larger ones, which a run does not use.
-    pub patterns: usize,
-    pub proved: usize,
-    pub undecided: usize,
+    /// Of the patterns with one operation.
+    #[serde(flatten)]
+    pub operations: Counts,
+    /// Of the patterns with several operations. `None` in an old log: at that time, a run
+    /// did not take their rules.
+    #[serde(default)]
+    pub larger: Option<Counts>,
     /// `None` if the program was killed right after it had saved the result. Then nobody
     /// knows the time any more.
     pub milliseconds: Option<u64>,
 }
 
+/// What a search has found for some patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub patterns: usize,
+    pub proved: usize,
+    pub undecided: usize,
+}
+
+impl Counts {
+    fn new(all: &[Compared]) -> Self {
+        Self {
+            patterns: all.len(),
+            proved: all.iter().map(|compared| compared.proved.len()).sum(),
+            undecided: all.iter().map(|compared| compared.undecided.len()).sum(),
+        }
+    }
+}
+
 impl Searched {
     pub fn new(found: &Found, file: &str, milliseconds: Option<u64>) -> Self {
-        let compared = found.compared.iter();
         Self {
             file: Some(file.into()),
             versions: found.versions.clone(),
             limit_seconds: found.limit_seconds,
-            patterns: found.compared.len(),
-            proved: found.rules_for_operations().count(),
-            undecided: compared.map(|compared| compared.undecided.len()).sum(),
+            operations: Counts::new(&found.compared),
+            larger: Some(Counts::new(&found.larger)),
             milliseconds,
         }
+    }
+
+    /// Of all patterns whose rules the run could take.
+    pub fn all(&self) -> Counts {
+        let Self {
+            operations, larger, ..
+        } = self;
+        larger.iter().fold(*operations, |sum, more| Counts {
+            patterns: sum.patterns + more.patterns,
+            proved: sum.proved + more.proved,
+            undecided: sum.undecided + more.undecided,
+        })
     }
 }
 
@@ -213,6 +244,10 @@ pub enum RunnerEvent {
     Round {
         round: usize,
         groups: Vec<Vec<String>>,
+        /// The optional entries that agents get because of what the search says about them,
+        /// although the compiler works without them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        optional: BTreeSet<String>,
     },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {
@@ -574,26 +609,29 @@ impl Log {
             .append(true)
             .create(true)
             .open(&path);
-        let mut file = options.map_err(explain)?;
+        let file = options.map_err(explain)?;
         file.try_lock().map_err(|error| {
             format!("{}: another program uses this run: {error}", path.display())
         })?;
+        // From here on, dropping it unlocks the file, also after an error.
+        let mut log = Self {
+            file,
+            next: 0,
+            is_broken: false,
+        };
         let mut bytes = vec![];
-        file.read_to_end(&mut bytes).map_err(explain)?;
+        log.file.read_to_end(&mut bytes).map_err(explain)?;
         let complete = complete(&bytes);
         if complete.len() < bytes.len() {
-            file.set_len(complete.len() as u64).map_err(explain)?;
+            let end = complete.len() as u64;
+            log.file.set_len(end).map_err(explain)?;
         }
         let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())
             .map_err(explain)?;
-        let log = Self {
-            file,
-            next: lines.len() as u64,
-            is_broken: false,
-        };
+        log.next = lines.len() as u64;
         Ok((log, lines))
     }
 
@@ -633,10 +671,38 @@ impl Log {
     }
 }
 
+/// Closing the file is not enough. If another thread starts a process at that moment, the
+/// process has all open files of this one until its program starts, and with them the lock.
+impl Drop for Log {
+    fn drop(&mut self) {
+        // If this fails, the lock ends as soon as nobody has the file open any more.
+        let _ = self.file.unlock();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::folder;
+
+    /// A second handle has the same lock, as in a process that another thread starts.
+    #[test]
+    fn a_closed_log_is_free_although_a_new_process_has_it_open() {
+        let folder = folder("closed");
+        let (log, _) = Log::open(&folder).unwrap();
+        let of_a_process = log.file.try_clone().unwrap();
+        let error = Log::open(&folder).err().unwrap();
+        assert!(error.contains("another program uses this run"), "{error}");
+        drop(log);
+        drop(Log::open(&folder).unwrap());
+        // The same if the log cannot be read.
+        fs::write(folder.join(FILE), "damaged\n").unwrap();
+        for _ in 0..2 {
+            let error = Log::open(&folder).err().unwrap();
+            assert!(error.contains("line 1: "), "{error}");
+        }
+        drop(of_a_process);
+    }
 
     /// The other lines stay as they are, and more can follow.
     #[test]

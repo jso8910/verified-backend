@@ -6,39 +6,32 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Which entries get an agent after the search: Q316
+## The size of micro-ecc in the benchmark: Q343
 
-**Waits:** [the three small runs](next-steps.md#stages). The agent builds everything else meanwhile, and what is decided or as today where an answer is missing.
+**Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
 
-It is [decided](decisions.md#the-search-inside-a-run) that an open optional entry gets an agent if an instruction does the same only for certain numbers, if the solver did not decide in time, or if a found rule was left out. "Optional" means that LLVM uses other operations if there is no rule. Claude checked the numbers in Q316.1 in the reports of [the run with only the search](harnesses.md#the-run-with-only-the-search).
+You chose micro-ecc (signatures) for the benchmark. A program above 200 million instructions on any ISA is not measured until the simulator is faster (Q271). micro-ecc is above that on our made-up ISAs and on Lanai, mostly because of slow multiplication. All results were right. The largest numbers at `-O2` and `-Os` are on toyshort (measured on commit b94d6669, before the new memory functions):
 
-**Q316.1: Which entries do the small runs work on after the search?** By the decided rule, 26 of the 41 open optional entries on toymin get an agent, and 17 of 28 on OpenRISC. Most are of little use: an example is the minimum of `x` and the largest number, which is `x`. Entries such as `bswap`, `abs` and counting zeros get none, because nothing with one or two instructions fits. But exactly there, an LLM could find something longer. With [the larger patterns](decisions.md#the-search-inside-a-run), only 6 required entries are open on toymin, and none on the five other ISAs.
+| Work | Million instructions |
+|---|---|
+| P-256, one signature | 407 |
+| P-256, one verification | 470 |
+| P-192, one signature and one verification | 371 |
+| P-192, one signature | about 171, calculated and not measured |
 
-- **(a, recommended)** The open required entries, and the optional ones for which nothing fits (15 on toymin, 11 on OpenRISC). They are named with `--entries`, which exists already. The decided rule is looked at again after these runs. Nobody knows yet whether a longer rule for them is better than what LLVM does without one.
-- **(b)** Only the open required entries, with `--only-required`. This is the cheapest, and the recommendation of the agent that builds this. On toymin, a run would then have only 6 entries.
-- **(c)** The decided rule, with mostly trivial entries.
+**Q343: How does it fit?**
+- **(a, recommended)** One signature with P-192. The result is compared with the official example of RFC 6979. P-192 has smaller keys than P-256, which newer devices mostly use (from memory, not checked), but the code does the same kind of work. If the measured number is above 200 million, you are asked again.
+- **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
+- **(c)** Another program instead.
 
-**Q316.2: Does "an instruction does the same only for certain numbers" also hold for a sequence of two?** This matters for 1 open entry on toyshort and 3 on toyflags (counted by the agent, not checked).
-- **(a, recommended)** Yes. The answer to agents makes no difference between them either.
-- **(b)** No.
+## A refused rule that another rule needs: Q344
 
-**Q316.3: Does an optional entry get an agent if the search did not finish with it?** This happened to none of the open optional entries in the six runs (counted by the agent, not checked).
-- **(a, recommended)** Yes if the time was over, because that never means "nothing fits". No if only some candidates could not be compared.
-- **(b)** Never.
-- **(c)** Yes in both cases.
+**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
 
-**Q316.4: Which optional entries get an agent in a run without the search?**
-- **(a, recommended)** As today, only those for which the compiler would fail. Nobody knows which of the others can be solved.
-- **(b)** All open ones. This costs more.
+An agent may add a rule that fits no list without asking, if a rule inside its area needs it (Q330.1). The server checks that without an LLM. Your decisions don't say what happens if the orchestrator has already refused the idea of this added rule.
 
-## Additional register classes in the trial compiler: Q315
+**Q344: May the agent then still add it?**
+- **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
+- **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
 
-**Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
-
-**Q315: What does `vb trial-rules` do if the trial compiler has a register class that the present rules do not need?** This is the opposite of [Q309](decisions.md#harnesses-for-the-llm). It happens when a rule is removed after LLVM was built: Lanai has 7 classes with all hand-written rules, and 6 without the comparisons. The final compiler would then have only the 6. The programs stay correct, but LLVM could choose other registers in a trial, so its measured cycles could differ a little from those of the final compiler. Nobody has seen yet that this really changes a program. The final measurements use the final compiler, so they are not affected. Source: the author of #76, who tried it with Lanai. Claude has not repeated it.
-
-- **(a)** It accepts this, and only the documentation says so.
-- **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
-- **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
-
-The next one is Q317.
+The next one is Q345.

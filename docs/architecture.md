@@ -29,11 +29,11 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Calls, stack frames, branches, delay slots, Clang | `CallLowering.cpp`, `FrameLowering.cpp` and others in `crates/emit/templates` | [Calls and frames](calls-and-frames.md) | Built |
 | Rule files, their checks and the random tester | `crates/rules` | [Rules](rules.md) | Built |
 | Work list | `crates/rules/src/work_list.rs` | [Work list](work-list.md) | Built |
-| Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do, and larger patterns for one instruction. `vb run search` makes a run with only the rules for one operation. |
+| Search for rules | `crates/search`, `crates/source-hash` | [Search](search.md) | Finds what one or two instructions can do, and larger patterns for one instruction. `vb run search` makes a run with only these rules. |
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Of proofs in steps, only helper facts |
 | Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. The proofs of the hand-written rules are beside their files. |
-| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts, the runner and [the breakdown of a run](harnesses.md#the-breakdown-of-a-run). In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, the search that runs first, most tools, the MCP server, the prompts, the runner and [the breakdown of a run](harnesses.md#the-breakdown-of-a-run). In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |

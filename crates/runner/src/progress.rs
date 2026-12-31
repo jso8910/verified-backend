@@ -17,6 +17,8 @@ pub struct Progress {
     pub budget_stopped: bool,
     /// The entries that somebody chose for the run, instead of those that are errors.
     pub named: BTreeSet<String>,
+    /// The optional entries that agents get because of the search.
+    pub optional: BTreeSet<String>,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
     groups: BTreeMap<Place, Group>,
@@ -41,6 +43,8 @@ pub struct Began {
     pub effort: Option<String>,
     /// See [`crate::Settings::only_required`]. Before it existed, nothing was left out.
     pub only_required: bool,
+    /// See [`crate::Settings::search`]. Before it existed, no run with agents had a search.
+    pub search: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -99,9 +103,11 @@ impl Progress {
             } => {
                 let mut effort = None;
                 let mut only_required = false;
+                let mut search = false;
                 if let Some(settings) = settings {
                     effort = settings.options["effort"].as_str().map(str::to_owned);
                     only_required = settings.options["only_required"] == true;
+                    search = settings.options["search"] == true;
                     let named = settings.options["entries"].as_array();
                     let named = named.into_iter().flatten().filter_map(|name| name.as_str());
                     self.named.extend(named.map(str::to_owned));
@@ -117,9 +123,15 @@ impl Progress {
                     cache,
                     effort,
                     only_required,
+                    search,
                 });
             }
-            RunnerEvent::Round { groups, .. } => self.rounds.push(groups),
+            RunnerEvent::Round {
+                groups, optional, ..
+            } => {
+                self.rounds.push(groups);
+                self.optional.extend(optional);
+            }
             RunnerEvent::Agent {
                 agent,
                 round,

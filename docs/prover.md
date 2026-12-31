@@ -329,6 +329,7 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 - **Proved.**
 - **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
 - **Unknown**, because of a timeout. For a `rewrite` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
+  Whether a proof ends in time can depend on what else the program does. As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One rule of a test takes 19 milliseconds alone, and got no answer in 60 seconds beside a thread that held memory. This never makes a wrong rule look proved. [It stays like this for now](decisions.md#proof-timeouts-).
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
 A rule that can never apply, because its condition is never true or no operand can hold its numbers, would be proved without saying anything. It is refused as an error.
@@ -371,6 +372,7 @@ Some correct rules stay unknown, because the first question, in which [products]
 - **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
 - **The tests of generated compilers ask the prover for what the file does not have.** During development, the files are usually out of date, and the compiler would then put fewer results in the stack pointer. So `scripts/e2e.sh ISA mc` writes its targets with `cargo run -p cli --example test-targets`, which asks for each missing answer about the stack pointer, and fails without one. The tests read the rules in the same way: `RuleSource::for_tests`. Without any proofs, this takes 14 seconds for all eight ISAs together, nearly all of it for ten comparisons of ARM.
 - **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It only prints its answers. Where such a file may be, and how it gets the warning, is not decided.
+- **A run writes the same file** beside its rules, [with the answers that let them in](harnesses.md#the-file-with-the-proofs) and without asking again.
 - **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 #### What an answer depends on

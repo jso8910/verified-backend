@@ -308,6 +308,10 @@ The tests of the tests are:
   that no core dump is possible says little where core dumps are off already, as in
   `scripts/heavy.sh`. These are
   tests of the output guard. They prove no property of an ISA or backend.
+- `cargo test -p runner --test swarm search_first` starts runs that search before
+  their agents. It needs no LLM and no real search: the agents are a script, and the
+  result of the search is a small saved file. [Harnesses](harnesses.md#how-to-test)
+  has the other tests of the harness.
 - `scripts/check-c-tests.sh`, which looks for undefined behavior in the C programs.
 - Rules and ISAs that are wrong on purpose, which must be refused, in `cargo test -p rules` and `cargo test -p model`.
 
