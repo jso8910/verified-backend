@@ -1826,18 +1826,25 @@ fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
     fs::create_dir(beside("old")).unwrap();
     is_replaced();
 
-    // Files that this run did not write stay, also at its end.
-    let ours = text();
-    fs::write(written.join("toymin.rules"), WRONG).unwrap();
+    // Files that this run did not write stay, also at its end: other rules, only other
+    // proofs, or one more file.
     let run = resume(model, &folder);
-    for result in [
-        run.write_unfinished(&rules, &versions(run.model())),
-        run.finish(&rules, &versions(run.model())),
-    ] {
-        assert!(result.unwrap_err().contains("has other files already"));
-        assert_eq!(text(), WRONG);
+    for name in ["toymin.rules", "toymin.proofs", "notes.txt"] {
+        let file = written.join(name);
+        let ours = fs::read_to_string(&file).ok();
+        fs::write(&file, WRONG).unwrap();
+        for result in [
+            run.write_unfinished(&rules, &versions(run.model())),
+            run.finish(&rules, &versions(run.model())),
+        ] {
+            assert!(result.unwrap_err().contains("has other files already"));
+            assert_eq!(fs::read_to_string(&file).unwrap(), WRONG);
+        }
+        match ours {
+            Some(ours) => fs::write(&file, ours).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
     }
-    fs::write(written.join("toymin.rules"), ours).unwrap();
     add(&run, "a", &[XOR]);
     run.finish(&rules, &versions(run.model())).unwrap();
     assert!(text().contains("select xor"));

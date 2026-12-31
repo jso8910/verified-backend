@@ -1172,6 +1172,30 @@ mod tests {
         assert!(why.reason.contains("`yes` before, and now `no: "));
     }
 
+    /// The file with the proofs then has the new answer, as the log does.
+    #[test]
+    fn a_new_proof_replaces_the_old_answer() {
+        let model = model("toymin");
+        let times = Times {
+            bits: None,
+            whole_numbers: Some(Duration::from_millis(7)),
+        };
+        let (old, _) = prove_with(&marked(model, ADD), |_| {
+            Ok((Ok(Inputs::default()), Answer::Proved, times))
+        });
+        let mut rules = Rules::new(model);
+        rules.replace(0, &[], vec![old.ok().unwrap()]).unwrap();
+        let stored = |rules: &Rules| {
+            let entries = rules.entries(|_| Ok(Origin::HandWritten)).unwrap();
+            entries[0].answer.clone()
+        };
+        let (again, questions) = rules.prove_again(LIMIT).unwrap();
+        assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
+        let new = proofs::Answer::new(&Ok(proved(model, ADD).1)).unwrap();
+        assert_eq!(stored(&again), new);
+        assert_ne!(stored(&rules), new);
+    }
+
     /// Q184: when a run continues, this question gets more time as a proof does.
     #[test]
     fn asks_about_the_stack_pointer_again() {

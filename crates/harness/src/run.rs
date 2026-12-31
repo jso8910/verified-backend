@@ -1114,6 +1114,23 @@ mod tests {
         }
     }
 
+    /// Only a submission and a search add rules. Any other line is a mistake in the log.
+    #[test]
+    fn no_other_line_is_the_origin_of_a_rule() {
+        let folder = folder("origins");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
+        run.assign("a", &["`add`".into()]).unwrap();
+        submit(&run, "add", "ADD").unwrap();
+        let state = run.state().unwrap();
+        let number = state.rules.views().next().unwrap().number;
+        let origin = |number| state.own.origin(number, RUN);
+        assert_eq!(origin(number), Ok(Origin::Llm(RUN.into())));
+        for other in [0, number - 1, number + 1] {
+            let line = format!("line {} of the log neither", other + 1);
+            assert!(origin(other).unwrap_err().starts_with(&line));
+        }
+    }
+
     /// What is written must be the rules that the run has at the end.
     #[test]
     fn a_change_while_the_run_ends_is_not_lost() {
