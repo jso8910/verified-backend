@@ -6,30 +6,74 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Q545: should our part of the program `quicksort` print all 1,000 vectors?
+## Q547: what may be accepted if no visible program notices it?
 
-**What waits:** nothing. It is best decided before the first real optimization run, because cycles and size of this program can change slightly.
+**What waits:** the first real run, from about 17:15 on 31 December. The answers in its prompts depend on it.
 
-**[Q543](decisions.md#compared-with-other-compilers) said something wrong:** that `tests/tacle-bench/quicksort_result.c` prints x, y and z of each vector, and that a correction leaves the output as it is. In fact, the variable `i` in the macro `PRINT_ALL` hides the `i` of the loop around it. So the file prints the same three values 1,000 times: x of vector 0, y of vector 1 and z of vector 2. The program sorts all 1,000 vectors, but a mistake in most of them would go unnoticed.
+[Decided](decisions.md#runs-of-the-optimization-harness) are the main rules: a new rule must be proved and cheaper by its costs, equal cost is not enough, and for a `select` rule some constants are enough. These cases are not covered clearly:
 
-As decided in Q543, the correction that is being built no longer reads past the end of an array, and prints exactly the same as before.
+1. **A new rule whose costs the tool does not know:** every `rewrite` rule, and a `select` rule if the search for costs reached its limit or the solver had no answer.
+   - **a) (recommended) Refused,** and the answer says why. Nothing shows that it is cheaper. It is also refused today.
+   - **b) Accepted.**
+2. **A new `select` rule for something that the other rules cannot write at all.** So there is no cost to compare with.
+   - **a) (recommended) Accepted,** because it covers something new.
+   - **b) Refused.**
+3. **Which costs count for `select` rules,** new and removed ones?
+   - **a) (recommended) The four numbers that the compiler compares, in its order:** cycles, additional registers, bytes, changed flags. So the answer fits what the compiler does.
+   - **b) Only cycles and bytes,** as for `combine` rules.
+4. **A new `select` rule that replaces an old one at equal cost.**
+   - **a) (recommended) Refused:** it is compared with the accepted rules including the old one.
+   - **b) Compared without the old one.** Then it would count as something new.
+5. **Several new rules in one submission, and one of them saves nothing.**
+   - **a) (recommended) Refused,** and the answer names this rule. The others can be submitted again without it.
+   - **b) Accepted** if at least one rule is cheaper.
 
-- **a) (recommended) Print all 1,000 vectors,** as the file was meant to. The sorting is then really checked. The output changes, but it is stored nowhere: the tests get the expected one from this computer each time. A few lines.
-- **b) Leave it at the three values.**
+**Not measured:** how often each case happens. No run has used this yet.
 
-**Checked by the author of the change,** by running it with Clang at `-O0`, `-O1` and `-O2`: the last 1,000 lines are all the same now, and all different with a. No other file of ours uses `PRINT_ALL` with a variable `i`.
+## Q548: when does a submission wait because of an accepted `combine` rule?
 
-## Q546: ideas that waited because of their cost, at the end of a round
+**What waits:** the first real run, from about 17:30 on 31 December.
 
-**What waits:** nothing. Both parts are being built as recommended, in a way that is easy to change. The answer is needed before the first real optimization run.
+1. **Q512 says that a submission waits if it makes the cost of an accepted `combine` rule unknown. What if that cost is unknown without the submission too?** This can happen if the solver is slow.
+   - **a) (recommended) It does not wait.** It did not cause this.
+   - **b) It waits.** Then one such rule stops every later submission that changes `select` or `rewrite` rules.
+2. **What if a `combine` rule has an operation that no selection rule covers alone?** `vb generate` refuses the rule if the operation is in the replacement. If it is in the pattern, it warns that the rule has no effect. The harness does not check this yet, so a run could end with rules that `vb generate` refuses.
+   - **a) (recommended) The submission waits,** and the answer names the operation. This also holds if a submission removes the last rule for an operation that an accepted `combine` rule needs. If the missing rule arrives later, the tool looks again.
+   - **b) It is refused.** Then the tool does not look again.
+   - **c) As a, but only for the replacement.** A rule without any effect could be accepted.
 
-A submission waits if its rule is not worthwhile yet. If another change makes it worthwhile, it is proved, and its author can accept it. It is [decided](decisions.md#harnesses-for-the-llm) that the agent that has the area later gets it if its author is gone by then.
+## Q549: when does a `combine` rule need a rule outside of the area?
 
-1. **What if it became worthwhile while its author still worked, but the author did nothing with it before the round ended?** The decision says "after its author is gone", so it does not cover this.
-   - **a) (recommended) The next agent of the area gets it too.** Measured ideas that an author left are handed over already (Q467), and this one can have become worthwhile seconds before the end.
-   - **b) No.** It is only in the overview and in the report.
-2. **Which of these ideas are left out?** [Q467](decisions.md#more-details-of-the-optimization-harness) leaves out those with a wrong result, and those of which another version was accepted. It names only measured ideas and those that waited for the orchestrator.
-   - **a) (recommended) The same two here.**
-   - **b) None.**
+**What waits:** the first real run, from about 17:30 on 31 December.
 
-The next question is Q547.
+[Decided](decisions.md#areas-of-the-optimization-harness): an agent may add a rule outside of its area if a rule inside is not worthwhile without it, and is with it.
+
+1. **What if the tool does not know whether the rule inside is worthwhile without the other one?**
+   - **a) (recommended) Then the need is not shown,** and the other rule is not allowed because of it. If it fits no list, the orchestrator is asked, as always. If the rules cannot write one side at all without it, the need is shown.
+   - **b) It is allowed.**
+2. **Which kinds of rules can need another one?**
+   - **a) (recommended) Only `combine` rules,** because only their costs show a need.
+   - **b) Also a `rewrite` rule** whose result cannot be written without the other rule. This is useful, but needs a new comparison.
+3. **What if the need ends before the submission is accepted?** Another change can make the rule inside worthwhile alone.
+   - **a) (recommended) `accept` refuses it.** The server checks the need each time ([Q352](decisions.md#areas-of-the-optimization-harness)).
+   - **b) What was allowed once stays allowed.**
+
+## Q550: what may Claude do for the first runs while the designer cannot be reached?
+
+**What waits:** the first real run, from 18:00 on 31 December, if a new question comes up then.
+
+- **a) (recommended) This exception, only for the optimization runs that the designer has ordered by then, and only until they are back:**
+  1. For a question about what a run accepts, Claude takes the strictest option: the one that refuses or waits.
+  2. If a review shows that a sentence in a prompt is false, Claude corrects this sentence, and changes nothing else in the prompts.
+  3. Claude writes each case down here with the reason. The designer decides afterwards. If they decide otherwise, the results of the run say so.
+  4. It never holds for what counts as proved, total budgets, the hidden half, the unseen ISA or the limits of the computers. If such a question comes up, the run waits.
+- **b) No exception.** The run waits for each answer.
+
+## Q551: who gets an idea that became worthwhile after its round, if there are no areas?
+
+**What waits:** nothing yet. The first runs have areas. It is needed before [the experiment](harnesses.md#experiment-areas-or-a-message-board) with the settings "board" alone and "neither".
+
+- **a) (recommended) The first agent that works, by name.** It is built this way for now.
+- **b) The next new agent, at its start.**
+
+The next question is Q552.
