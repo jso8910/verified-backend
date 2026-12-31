@@ -66,6 +66,8 @@ pub struct OptimizationReport<'a> {
     /// By the number of the question: what it is about, and the answer.
     decided: BTreeMap<u64, (&'static str, bool)>,
     asked: Vec<AskedAt<'a>>,
+    /// How many comparisons of costs the server made, and their milliseconds.
+    comparisons: (usize, u64),
     reports: Vec<(&'a str, ReportKind, &'a str)>,
     note: Option<&'a str>,
     report: Option<&'a str>,
@@ -203,6 +205,7 @@ impl<'a> OptimizationReport<'a> {
             shown: BTreeSet::new(),
             decided: BTreeMap::new(),
             asked: vec![],
+            comparisons: (0, 0),
             reports: vec![],
             note: None,
             report: None,
@@ -411,6 +414,14 @@ impl<'a> OptimizationReport<'a> {
                 let wrong = result.wrong_results().into_iter();
                 self.wrong_results
                     .extend(wrong.map(|program| (line.number, program)));
+            }
+            Happened::Compared {
+                comparisons,
+                milliseconds,
+                ..
+            } => {
+                self.comparisons.0 += comparisons;
+                self.comparisons.1 += milliseconds;
             }
             Happened::Renewed {
                 submission,
@@ -824,6 +835,13 @@ impl<'a> OptimizationReport<'a> {
             "Time that submissions waited for the orchestrator, together and without the stops of \
              the program: {}.",
             minutes(waited)
+        )?;
+        // Each accepted change compares all submissions that wait again, and nothing limits this.
+        let (comparisons, milliseconds) = self.comparisons;
+        writeln!(
+            f,
+            "Comparisons of costs by the server: {comparisons}, {} together.",
+            minutes(milliseconds)
         )?;
         let answered = self.asked.iter().filter_map(|asked| asked.answered);
         writeln!(

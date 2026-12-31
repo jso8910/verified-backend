@@ -69,6 +69,10 @@ the rule `{{name}}` has changed. It has the number {{number}} now:
 
 outside of your area: {{rules}}
 
+### unknown need
+
+the tool does not know whether {{by}} needs {{rule}}: {{why}}
+
 ### wrong
 
 random inputs show that not every rule is right

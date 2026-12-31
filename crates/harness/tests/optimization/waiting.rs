@@ -506,3 +506,102 @@ fn an_idea_that_nobody_wanted_goes_to_the_next_round() {
     }];
     assert_eq!(run.ideas("d").unwrap(), expected);
 }
+
+/// `b` may add `add_sub` of the other area, because `regrouped` is only cheaper with it.
+fn with_the_needed_rule(run: &Optimization) -> Value {
+    let both = format!("{REGROUPED}\n\n{ADD_SUB}");
+    let answer = submit(run, "b", &both, json!([])).unwrap();
+    assert_eq!(answer.get("not_worthwhile"), None, "{answer}");
+    assert_ne!(answer["state"], "refused", "{answer}");
+    answer["submission"].clone()
+}
+
+#[test]
+fn a_combine_rule_can_bring_the_rule_that_it_needs() {
+    let (test, run) = start_with_areas("needed");
+    with_the_needed_rule(&run);
+    work(&run);
+    // No compiler applies `combine` rules yet, so only the measurement after the proofs fails.
+    let is_proved = |run: &Optimization| {
+        let shown = show(run, "b", 1);
+        assert_eq!(shown["state"], "not_measured", "{shown}");
+        let rules = shown["results"].as_array().unwrap();
+        assert_eq!(rules.len(), 2, "{shown}");
+        assert!(
+            rules.iter().all(|rule| rule["is_proved"] == true),
+            "{shown}"
+        );
+    };
+    is_proved(&run);
+    // Two with both rules, and one without the other one.
+    let spent = happened(&test.folder).into_iter().filter_map(|event| {
+        let OptimizationEvent::Compared { comparisons, .. } = event else {
+            return None;
+        };
+        Some(comparisons)
+    });
+    assert_eq!(spent.collect::<Vec<_>>(), [3]);
+    // The log knows why it is allowed.
+    drop(run);
+    let run = test.resume();
+    work(&run);
+    is_proved(&run);
+}
+
+/// Then it needs no rule of another area, whether it is worthwhile or not.
+#[test]
+fn a_rule_that_changes_nothing_is_not_needed() {
+    let (_test, run) = start_with_areas("not-needed");
+    let alone = "combine alone\n  (sub (add $a $b) $b)\n  $a";
+    let never = "combine never\n  (sub (sub $a $b) $c)\n  (sub $a (add $b $c))";
+    for rule in [alone, never] {
+        let both = format!("{rule}\n\n{ADD_SUB}");
+        let answer = submit(&run, "b", &both, json!([])).unwrap();
+        assert_eq!(answer["state"], "refused", "{answer}");
+        let answer = answer.to_string();
+        assert!(
+            answer.contains("outside of your area: `add_sub`"),
+            "{answer}"
+        );
+    }
+}
+
+/// `agent` has this rule accepted while the submission of `b` with both rules is not proved yet.
+fn needed_until(name: &str, agent: &str, rule: &str) -> (Test, Optimization<'static>, Value) {
+    let (test, run) = start_with_areas(name);
+    together(&test, "other", RUNS - 5, OTHERS);
+    submit(&run, agent, rule, json!([])).unwrap();
+    assert_eq!(finish(&run, agent, 1)["state"], "measured");
+    let both = with_the_needed_rule(&run);
+    // Before any thread works on the other one.
+    let answer = accept(&run, agent, 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    work(&run);
+    (test, run, both)
+}
+
+/// Another change can make the rule worthwhile by itself.
+#[test]
+fn a_need_can_end() {
+    let other = "select other\n  (add (sub $a $b) $b)\n  OR rd=$dst ra=$a rb=$a";
+    let (_test, run, both) = needed_until("need-ends", "a", other);
+    let shown = show(&run, "b", both.as_u64().unwrap());
+    assert_eq!(shown["state"], "refused", "{shown}");
+    assert!(
+        shown.to_string().contains("outside of your area"),
+        "{shown}"
+    );
+}
+
+/// Another change can also make the replaced code cheaper. Then both rules wait together.
+#[test]
+fn a_needed_rule_waits_with_the_one_that_needs_it() {
+    let other = "select other\n  (sub (sub $a $b) (sub $c $b))\n  SUB rd=$dst ra=$a rb=$c";
+    let (test, run, both) = needed_until("needed-waits", "b", other);
+    let state = |run: &Optimization| show(run, "b", both.as_u64().unwrap())["state"].clone();
+    assert_eq!(state(&run), "not_worthwhile_yet");
+    drop(run);
+    let run = test.resume();
+    work(&run);
+    assert_eq!(state(&run), "not_worthwhile_yet");
+}

@@ -36,7 +36,7 @@ use crate::{
     },
     log::{
         self, Asked, BrokenFunction, ComparedRules, Contradiction, DecidedAbout, Event, Heir, Held,
-        Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened, Optimizes,
+        Limit, Line, Log, Measurement, Needed, Notes, OptimizationEvent as Happened, Optimizes,
         ProgramFailure, ProgramProblem, Progress, Questions, Reason, RoundEndedBy, StartRule,
         Version,
     },
@@ -255,6 +255,8 @@ struct Submission {
     /// Q494), or has asked for its measurement with `accept` (Q511). Then `accept` is refused
     /// once if the agent has not seen the current numbers.
     must_see: bool,
+    /// Why it may have rules outside of the area, from its last check.
+    needed: Vec<Needed>,
     /// Whether any measurement had a wrong result of a program, also an outdated one.
     had_wrong_result: bool,
     /// It has waited because of its costs. If it is proved afterwards, nobody measures it until
@@ -276,6 +278,36 @@ struct Submission {
     was_asking: bool,
     /// If its agent has it from an earlier round: who had it first.
     first_agent: Option<String>,
+}
+
+/// What comparing the costs of a submission took.
+#[derive(Default)]
+struct Spent {
+    comparisons: usize,
+    time: Duration,
+}
+
+impl Spent {
+    /// Compares these new rules with the selection rules among all of these.
+    fn compare(
+        &mut self,
+        model: &TargetModel,
+        all: &[Marked<'_>],
+        new: &[&Rule],
+    ) -> Result<Vec<ComparedSides>, (Reason, String)> {
+        let start = Instant::now();
+        let compared = compare(model, &set_of(&selection(all)), new);
+        self.time += start.elapsed();
+        self.comparisons += new.iter().filter(|rule| !is_rewrite(rule)).count();
+        compared
+    }
+}
+
+#[derive(Default)]
+struct Needs {
+    needed: Vec<Needed>,
+    /// Where nobody knows it, for the agent.
+    unknown: Vec<String>,
 }
 
 /// What the answer to a call will tell the agent about this submission. If the program stops
@@ -2649,10 +2681,22 @@ impl<'m> Optimization<'m> {
         to: Progress,
         questions: &mut Questions,
     ) -> Result<(), String> {
+        self.moved_with(state, submission, to, None, questions)
+    }
+
+    fn moved_with(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        submission: u64,
+        to: Progress,
+        needed: Option<Vec<Needed>>,
+        questions: &mut Questions,
+    ) -> Result<(), String> {
         let happened = Happened::Moved {
             submission,
             heir: state.own.heir_of(self.model, submission, &to),
             to,
+            needed,
             questions: mem::take(questions),
         };
         self.log(state, happened).map(|_| ())
@@ -2662,27 +2706,28 @@ impl<'m> Optimization<'m> {
     fn check_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
         // The answers do not depend on the other rules, so they are asked for only once.
         let mut marked = self.locked()?.own.marked.get(&call).cloned();
+        let mut spent = Spent::default();
         loop {
-            let (submission, rules, list, decisions, checked_for) = {
+            let (submission, rules, list, areas, checked_for) = {
                 let state = self.locked()?;
                 let own = &state.own;
                 let Some(submission) = own.going_on(call) else {
                     return Ok(());
                 };
                 let checked_for = (own.generation, state.rules.version());
-                let decisions = own.decisions(self.model, call);
                 (
                     submission.clone(),
                     state.rules.clone(),
                     Arc::clone(&own.list),
-                    decisions,
+                    own.areas.clone(),
                     checked_for,
                 )
             };
+            let mut needed = submission.needed.clone();
             let to = self.check_with(
                 &submission,
                 (&rules, &list),
-                &decisions,
+                (&areas, &mut needed, &mut spent),
                 &mut marked,
                 questions,
             )?;
@@ -2707,9 +2752,19 @@ impl<'m> Optimization<'m> {
                     state.own.marked.remove(&call);
                 }
             }
+            if spent.comparisons > 0 {
+                let happened = Happened::Compared {
+                    submission: call,
+                    comparisons: spent.comparisons,
+                    milliseconds: spent.time.as_millis() as u64,
+                };
+                self.log(&mut state, happened)?;
+            }
+            let own = &state.own.submissions[&call];
+            let needed = (own.needed != needed).then_some(needed);
             // If it still waits for the same reason, there is nothing to say.
-            if state.own.submissions[&call].state != to {
-                self.moved(&mut state, call, to, questions)?;
+            if own.state != to || needed.is_some() {
+                self.moved_with(&mut state, call, to, needed, questions)?;
             }
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
@@ -2776,24 +2831,21 @@ impl<'m> Optimization<'m> {
     }
 
     /// What the state of a submission would be with these rules and areas. The order is in
-    /// "Costs before the proof" in docs/decisions.md.
+    /// "Costs before the proof" in docs/decisions.md. This also finds which rules are needed.
     fn check_with(
         &self,
         submission: &Submission,
         (rules, list): (&Rules<'m>, &WorkList),
-        decisions: &[Decision],
+        (areas, needed, spent): (&Areas, &mut Vec<Needed>, &mut Spent),
         marked: &mut Option<Vec<Marked<'m>>>,
         questions: &mut Questions,
     ) -> Result<Progress, String> {
-        let outside = submission.outside(decisions);
-        if !outside.is_empty() {
-            let why = fill("outside", &[("rules", &quoted(&outside))]);
-            return Ok(Progress::Refused {
-                refused: [Reason::OutsideArea].into(),
-                why: vec![why],
-                rules: Value::Array(vec![]),
-                areas: Some(decisions.to_vec()),
-            });
+        // Only a rule that passes the checks is compared. So a submission that no comparison
+        // can allow is refused before them.
+        let possible = submission.decided(self.model, areas, None);
+        if !submission.outside(&possible).is_empty() {
+            needed.clear();
+            return Ok(self.is_outside(submission, areas, needed, vec![]));
         }
         if let Some(why) = submission.outdated(self.model, rules) {
             return Ok(refusal([why]));
@@ -2837,10 +2889,27 @@ impl<'m> Optimization<'m> {
         let all = preview(rules.marked(), &removed, marked.clone());
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
-        let costs = match compare(self.model, &set_of(&selection(&all)), &own) {
+        let costs = match spent.compare(self.model, &all, &own) {
             Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
+        let found = match self.needs(submission, areas, (&all, &costs), spent) {
+            Ok(found) => found,
+            Err(why) => return Ok(refusal([why])),
+        };
+        let decisions = submission.decided(self.model, areas, Some(&found.needed));
+        let outside = submission.outside(&decisions);
+        // What was allowed before waits with the rule that needed it. Q549, part 3, is open.
+        let waits = |need: &&Needed| costs.iter().any(|one| one.rule == need.by && one.waits());
+        let before: Vec<_> = needed.iter().filter(waits).collect();
+        let was_allowed = |rule: &String| before.iter().any(|need| need.rule == *rule);
+        if !outside.iter().all(was_allowed) {
+            *needed = found.needed;
+            return Ok(self.is_outside(submission, areas, needed, found.unknown));
+        }
+        if outside.is_empty() {
+            *needed = found.needed;
+        }
         // Q514: a `select` rule goes on if nobody knows whether it costs more.
         let is_known = |compared: &ComparedSides| !matches!(compared.costs, Costs::Unknown);
         let are_costs_compared =
@@ -2864,6 +2933,74 @@ impl<'m> Optimization<'m> {
                 areas: decisions.to_vec(),
             },
         })
+    }
+
+    fn is_outside(
+        &self,
+        submission: &Submission,
+        areas: &Areas,
+        needed: &[Needed],
+        unknown: Vec<String>,
+    ) -> Progress {
+        let decisions = submission.decided(self.model, areas, Some(needed));
+        let outside = quoted(&submission.outside(&decisions));
+        let why = fill("outside", &[("rules", &outside)]);
+        Progress::Refused {
+            refused: [Reason::OutsideArea].into(),
+            why: [vec![why], unknown].concat(),
+            rules: Value::Array(vec![]),
+            areas: Some(decisions),
+        }
+    }
+
+    /// Which new rules outside of the area a `combine` rule needs: with the whole submission it
+    /// is worthwhile, and without this one it is not. `all` has the rules after the change, and
+    /// `costs` compares the new ones with them. No other kind of rule needs one (Q549, part 2,
+    /// is open).
+    fn needs(
+        &self,
+        submission: &Submission,
+        areas: &Areas,
+        (all, costs): (&[Marked<'m>], &[ComparedSides]),
+        spent: &mut Spent,
+    ) -> Result<Needs, (Reason, String)> {
+        let mut needs = Needs::default();
+        if submission.is_over {
+            return Ok(needs);
+        }
+        let is_worthwhile = |name: &str| costs.iter().any(|one| one.rule == name && !one.waits());
+        let new = submission.new.iter().map(|(_, rule)| rule);
+        let combining = new.filter(|rule| is_combine(rule) && is_worthwhile(&rule.name));
+        let combining: Vec<_> = combining.collect();
+        let decisions = submission.judged(|submission| areas.check(self.model, submission));
+        let is_wanted = |decision: &Decision| matches!(decision, Decision::IfNeeded(_));
+        for rule in submission.named(&decisions, is_wanted) {
+            let is_other = |marked: &&Marked<'m>| marked.rule().name != rule;
+            let without: Vec<_> = all.iter().filter(is_other).cloned().collect();
+            let others = combining.iter().filter(|other| other.name != rule);
+            let others: Vec<_> = others.copied().collect();
+            for ComparedSides { rule: by, costs } in spent.compare(self.model, &without, &others)? {
+                match costs {
+                    Costs::Worthwhile => {}
+                    // This does not show that it is needed (Q549, part 1, is open).
+                    Costs::Unknown => {}
+                    Costs::Undecided { why, .. } => {
+                        let (by, rule) = (format!("`{by}`"), format!("`{rule}`"));
+                        let values: [(&str, &dyn std::fmt::Display); 3] =
+                            [("by", &by), ("rule", &rule), ("why", &why)];
+                        needs.unknown.push(fill("unknown need", &values));
+                    }
+                    Costs::Dearer { .. }
+                    | Costs::NotCheaper { .. }
+                    | Costs::PartlyCheaper { .. }
+                    | Costs::NoCost { .. } => needs.needed.push(Needed {
+                        rule: rule.clone(),
+                        by,
+                    }),
+                }
+            }
+        }
+        Ok(needs)
     }
 
     /// What each question to the prover about the rules of this submission has to use.
@@ -3400,19 +3537,10 @@ impl<'m> Work<'m> {
         }
     }
 
-    /// What the areas say now. A rule that is worthwhile only together with a new one outside of
-    /// the area does not count as needing it, because nobody compares that yet.
+    /// What the areas say now, with the rules that its last check found to be needed.
     fn decisions(&self, model: &TargetModel, call: u64) -> Vec<Decision> {
-        // Its area has ended. The lists decide who gets it, see `heir_of`.
-        if self.submissions[&call].is_over {
-            return vec![];
-        }
-        self.submissions[&call].judged(|submission| {
-            let checked = self.areas.check(model, submission);
-            let is_worthwhile = |_: &Rule, _: &[&Rule]| Ok::<_, std::convert::Infallible>(true);
-            let Ok(decisions) = self.areas.complete(submission, checked, is_worthwhile);
-            decisions
-        })
+        let submission = &self.submissions[&call];
+        submission.decided(model, &self.areas, Some(&submission.needed))
     }
 
     /// The news that the agent did not get from this program. If one says that something is
@@ -4012,6 +4140,7 @@ impl<'m> Work<'m> {
                     measured: None,
                     seen: None,
                     must_see: false,
+                    needed: vec![],
                     had_wrong_result: false,
                     has_waited: false,
                     is_waking: false,
@@ -4029,9 +4158,13 @@ impl<'m> Work<'m> {
                 submission: call,
                 to,
                 heir,
+                needed,
                 questions,
             } => {
                 if let Some(submission) = self.submissions.get_mut(call) {
+                    if let Some(needed) = needed {
+                        submission.needed.clone_from(needed);
+                    }
                     submission.add_facts(model, &questions.proofs);
                 }
                 self.moved(model, line, *call, to);
@@ -4054,6 +4187,7 @@ impl<'m> Work<'m> {
                 }
                 self.leave_queue();
             }
+            Happened::Compared { .. } => {}
             Happened::Renewed {
                 submission,
                 has_new_rules,
@@ -4549,6 +4683,37 @@ impl Submission {
             idea: &self.idea,
             note: &self.note.text,
             edits: &edits,
+        })
+    }
+
+    /// What the areas say if these rules are needed. If nobody has compared them yet, each
+    /// `combine` rule could need every other new rule.
+    fn decided(
+        &self,
+        model: &TargetModel,
+        areas: &Areas,
+        needed: Option<&[Needed]>,
+    ) -> Vec<Decision> {
+        // Its area has ended. The lists decide who gets it, see `Work::heir_of`.
+        if self.is_over {
+            return vec![];
+        }
+        let needs = |by: &Rule, rule: &Rule| match needed {
+            Some(needed) => {
+                let mut needed = needed.iter();
+                needed.any(|need| (&need.rule, &need.by) == (&rule.name, &by.name))
+            }
+            None => is_combine(by),
+        };
+        let is_worthwhile = |by: &Rule, with: &[&Rule]| {
+            let is_missing = |rule: &&Rule| with.iter().all(|other| other.name != rule.name);
+            let mut missing = self.new.iter().map(|(_, rule)| rule).filter(is_missing);
+            Ok::<_, std::convert::Infallible>(!missing.any(|rule| needs(by, rule)))
+        };
+        self.judged(|submission| {
+            let checked = areas.check(model, submission);
+            let Ok(decisions) = areas.complete(submission, checked, is_worthwhile);
+            decisions
         })
     }
 

@@ -300,8 +300,19 @@ pub enum OptimizationEvent {
         /// Who gets it now, if it became worthwhile after its round and is proved.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heir: Option<Heir>,
+        /// Which of its new rules outside of the area are allowed because another one needs
+        /// them. None if that is as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        needed: Option<Vec<Needed>>,
         #[serde(flatten)]
         questions: Questions,
+    },
+    /// What a check of its costs took, only for the report. Submissions that wait are compared
+    /// again after each change of the accepted rules.
+    Compared {
+        submission: u64,
+        comparisons: usize,
+        milliseconds: u64,
     },
     /// A proved submission was measured, or nobody can measure it.
     Measured {
@@ -360,6 +371,13 @@ pub enum OptimizationEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         question: Option<u64>,
     },
+}
+
+/// A `combine` rule of a submission is worthwhile with this new rule of it, and not without.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Needed {
+    pub rule: String,
+    pub by: String,
 }
 
 /// The agent that gets a submission of an earlier round, and the number that it has there.
