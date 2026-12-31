@@ -1100,7 +1100,7 @@ For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule
 Decided on 28 December 2026, for two more cases:
 
 - **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
-  - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first.
+  - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first. Not built. It is built before the first run on RV32IM.
   - **Switching off is [postponed](#built-only-if-a-run-shows-the-need)** (31 December 2026). Until then, the agent narrows its own rule or leaves it, and the answer does not advise to switch off.
   - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
   - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.
@@ -1980,6 +1980,24 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - Each profile keeps a hidden half. A group that is hidden in one profile is hidden in all.
   - The final report also shows the result for `general`.
   - Different kinds of embedded work come first. Servers and inference are ideas for the future, because version 1 has no floating-point or vector instructions.
+
+### Compared with other compilers
+
+Decided on 31 December 2026, passed on by vb-advisor. Not built. It extends the comparison of RV32IM with LLVM's own backend ([Q324](next-steps.md#stages)).
+
+After each run on a real ISA, the visible benchmark programs are compiled in four versions, and their cycles in our simulator and their size are compared:
+
+1. with the rules at the start of the run
+2. with the rules after the run
+3. with our hand-written rules
+4. with a mature compiler: LLVM's own backend for RV32IM, ARM and Lanai, and GCC for OpenRISC, because LLVM has no backend for it.
+
+- **The same C library in all versions.**
+- **GCC for OpenRISC** (Q532, option a, 31 December 2026, passed on by vb-advisor) is the package `or1k-elf-gcc` 15.2.0-1 of Arch Linux, with its signature checked, unpacked into a folder of its own beside our LLVM. Nothing is installed in the system. It uses the installed `or1k-elf-binutils`, through GCC's option `-B`.
+- **These comparisons need no further permission,** also with the rules that exist already, because no LLM runs. They wait for the work that the first real run needs.
+- **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
+- As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
+- [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
 
 ### More programs for the benchmark
 
