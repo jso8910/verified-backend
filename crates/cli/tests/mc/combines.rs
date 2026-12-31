@@ -30,8 +30,9 @@ fn with_level(options: &[String]) -> Vec<&str> {
     ["-O2"].into_iter().chain(options).collect()
 }
 
-/// Without a single step before the legalizer, a copy of an undefined vector that nobody
-/// uses stays, and selection refuses it. Normally that pass always removes it.
+/// Selection refuses copies of undefined vectors that nobody uses. Normally the pass before
+/// the legalizer removes them all, but each can need a step. So they stay if the limit comes
+/// before all such copies are gone. In these programs, only 0 steps are too few.
 fn known_error(program: &str, steps: u32) -> Option<Excuse> {
     (program == "volatile_structs" && steps == 0).then(|| Excuse {
         why: "a copy of an undefined vector stays".into(),
@@ -105,6 +106,52 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
             let named = errors.matches(" by LLVM's rule ").count();
             assert_eq!(named, steps as usize, "{errors}");
         }
+
+        // The error names the last 8 steps, so one more step replaces the oldest one.
+        let [before, after] = [8, 9].map(|steps| {
+            let errors = compile("error", &failing(steps)).unwrap_err();
+            last_steps(&errors)
+        });
+        assert_eq!([before.len(), after.len()], [8, 8], "{pass}");
+        assert_eq!(before[1..], after[..7], "{pass}");
+        assert_ne!(
+            before, after,
+            "{pass}: equal steps cannot show which are named"
+        );
+    }
+    check_rule_number(model, tools);
+}
+
+/// The steps that the error at the limit names.
+fn last_steps(errors: &str) -> Vec<String> {
+    let (_, steps) = errors.split_once("The last rules were: ").expect(errors);
+    let (steps, _) = steps.split_once(".\n").expect(errors);
+    steps.split(", ").map(str::to_owned).collect()
+}
+
+/// Checks the number of a rule in the error, without a copy of LLVM's list: if the rule
+/// with this number is switched off, the step must not happen.
+fn check_rule_number(model: &TargetModel, tools: &Tools) {
+    let triple = &model.names.triple;
+    let function = "define i32 @times_eight(i32 %x) {\n  %a = mul i32 %x, 8\n  ret i32 %a\n}\n";
+    let input = tools.write("times-eight.ll", function);
+
+    let limit = format!("-{triple}-test-PreLegalizer-steps");
+    let options = ["-O2", &format!("{limit}=1"), &format!("{limit}-error")];
+    let run = tools.try_llc(&[&options[..], &["-o", "-"]].concat(), &input);
+    let errors = run.map_or_else(|error| error, |run| run.errors);
+    let steps = last_steps(&errors);
+    let number = steps[0].strip_prefix("G_MUL by LLVM's rule ");
+    let number = number.expect(&errors);
+
+    let stop = format!("-stop-after={triple}-PreLegalizer-combiner");
+    let without = format!("-{triple}prelegalizercombiner-disable-rule={number}");
+    for (options, operation) in [(vec![], "G_SHL"), (vec![without.as_str()], "G_MUL")] {
+        let run = tools.llc(&[&options[..], &["-O2", &stop, "-o", "-"]].concat(), &input);
+        run.succeeded();
+        let found = ["G_SHL", "G_MUL"].map(|name| run.output.contains(name));
+        let expected = ["G_SHL", "G_MUL"].map(|name| name == operation);
+        assert_eq!(found, expected, "{options:?}: {}", run.output);
     }
 }
 

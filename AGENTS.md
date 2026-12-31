@@ -14,6 +14,18 @@ If you are not sure whether something is a design decision, it is one. This hold
 
 After the designer decides, record the decision in docs/decisions.md with its date, in the same change as the code.
 
+### One exception: small details
+
+The designer allowed this on 30 December 2026. The coordinator may settle a small detail itself if all of these hold:
+
+1. It is easy to change later: one small change, no LLM run has to be repeated, and nothing is lost.
+2. It does not affect what counts as proved, which rules or programs are accepted, or what we claim or publish.
+3. It does not affect budgets, LLM runs, their prompts, the benchmark, the unseen ISA, the hidden half, or the limits of the computers.
+4. It does not change or loosen an existing decision.
+5. The coordinator and the agent that raised it recommend the same option.
+
+**If in doubt, the coordinator asks the designer.** Subagents still ask the coordinator, and never settle anything themselves. Each such detail goes in docs/decisions.md, marked as "chosen by Claude" with its date, and once a day the designer gets a list with one line for each. The designer can change any of them.
+
 ## MicroBlaze is off limits
 
 **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs.

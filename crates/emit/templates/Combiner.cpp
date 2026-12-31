@@ -135,9 +135,10 @@ void @ID@@STAGE@CombinerImpl::countStep(StringRef Operation,
 bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
   // LLVM looks again at all that a rule changed, without a limit of its own. So
   // rules that lead back to each other would never end. After the limit the
-  // function stays as it is, which means the same. But without any step before
-  // the legalizer, a dead copy of an undefined vector can stay, and selection
-  // refuses it: see `known_error` in crates/cli/tests/mc/combines.rs.
+  // function stays as it is, which means the same. But selection refuses dead
+  // copies of undefined vectors. They stay if the limit before the legalizer
+  // comes before all such copies are gone, and each can need a step: see
+  // `known_error` in crates/cli/tests/mc/combines.rs.
   if (MaxSteps.getNumOccurrences() && Steps >= MaxSteps) {
     if (FailsAtLimit)
       @ID@::internalError("the @STAGE@ combiner reached its limit of " +

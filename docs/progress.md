@@ -18,8 +18,8 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **[The run with only the search](harnesses.md#the-run-with-only-the-search) is done** on seven ISAs (30 December 2026, 18:51 to 19:25, and Lanai from 20:28 to 20:45), without an LLM, as the designer ordered. No rule was wrong, and 43 to 50 of 54 required entries are covered. Its logs are in `~/Research/compiler/vb-runs/search-ISA` on the designer's computer. `arm7tdmi` still needs an order of its own, and the search does not end there yet (`search-arm`, being built).
 - **The first runs with an LLM are [three small ones](next-steps.md#stages)** since 30 December 2026. Once everything for them is built, phase C gets priority. They need a proposal with a budget, and the designer's own message for each.
 - **[The three small runs](harnesses.md#the-three-small-runs) are done** (30 December 2026, 22:28): every entry that an agent got is covered, for 2.8 cents, 2.9 cents and 1.38 dollars. So stage 4 uses Haiku. Two more with Sonnet 5.6 followed, and [all four on `toymin` are compared](harnesses.md#four-runs-on-toymin-compared). Their logs are in `~/Research/compiler/vb-runs/small-*` on the designer's computer. Another run needs the designer's own message. The draw of the hidden half [may come after the start](decisions.md#test-programs). It waits for [the new programs](decisions.md#more-programs-for-the-benchmark).
-- **The next compiler version** joins #96, #99, #103 and #106, and #100, #104 and the new benchmark programs if they are ready.
-- **Also in work:** costs of whole expressions ([#103](https://github.com/jso8910/verified-backend/pull/103) and its second part), contradictions of the prover in a run ([#107](https://github.com/jso8910/verified-backend/pull/107), in review), the limits of the search, `compile` ([#101](https://github.com/jso8910/verified-backend/pull/101)), and the areas of the optimization harness ([#104](https://github.com/jso8910/verified-backend/pull/104)). The last part for unseen ISAs is tests of a compiler ([#98](https://github.com/jso8910/verified-backend/pull/98)).
+- **The next compiler version** joins the corrected areas ([#104](https://github.com/jso8910/verified-backend/pull/104)), part 2 of the costs of whole expressions ([#112](https://github.com/jso8910/verified-backend/pull/112), in review), the hook for `combine` rules in the compiler, the ten new benchmark programs, and #100 if it is reviewed.
+- **Also in work:** contradictions of the prover in a run ([#107](https://github.com/jso8910/verified-backend/pull/107), corrections), the limits of the search ([#111](https://github.com/jso8910/verified-backend/pull/111), reviewed, comes after #107), `compile` ([#101](https://github.com/jso8910/verified-backend/pull/101), corrections), and [part B of the faster simulator](decisions.md#order-of-the-work-and-long-tests). The last part for unseen ISAs is tests of a compiler ([#98](https://github.com/jso8910/verified-backend/pull/98)).
 - **`mc` passed on main** on all eight ISAs, with everything merged until #73 (30 December 2026). On `toyshort`, one test ran out of time on the busy server and passed on the development computer. With everything until #93, it passed on all ISAs too. On `rv32im`, one test failed at first, because two tests wrote a file of the same name at the same time. The compiler was right. The tests are corrected, and all 39 pass there.
 - After a merge, other branches merge a local branch such as `joined-45`, which has main's content and the history of the merged branch. All task files are in `target/agent-tasks` of the main checkout, which is not in git.
 
@@ -28,7 +28,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 The most important rules in short. Each link has the designer's own words.
 
 - **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary, and go straight on with phase B (changed on 29 December 2026, before: stop). No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
-- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. Only [small details](decisions.md#small-details-that-the-coordinator-may-settle) are an exception. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
 - **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
@@ -69,7 +69,7 @@ The most important rules in short. Each link has the designer's own words.
 | [Full cargo-mutants run](decisions.md#one-full-run) | Its important part [before the runs whose results count in the end](decisions.md#order-of-the-work-and-long-tests) | Runs in parts since 29 December 2026. The rest starts after the joint version |
 | [Independent check of the specifications](decisions.md#independent-checks-of-the-isa-specifications) | For Lanai before the first full run on it | RV32IM and ARM are merged, [isa-spec #18](https://github.com/jso8910/isa-spec/pull/18). For Lanai, the programs from Google's backend work, [#34](https://github.com/jso8910/verified-backend/pull/34) is merged. Another model compared the other 154 forms with the manual, and found no new mistake. **Done.** |
 | [The fact about division](decisions.md#a-fact-about-division), [#35](https://github.com/jso8910/verified-backend/pull/35), and then [whole numbers after a timeout](decisions.md#proof-timeouts-) | Any time. The search (B3) profits from it | **Both are merged,** [#49](https://github.com/jso8910/verified-backend/pull/49). `remu` and `rems` are proved. The harness does not log the method yet (Q215) |
-| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), part B comes after everything for the first small test |
+| [A faster simulator](decisions.md#order-of-the-work-and-long-tests): measure, then propose | Before B6 | Measured, and tried on the branch `sim-trial`. Decided. Part A is [merged](https://github.com/jso8910/verified-backend/pull/42), part B is being built |
 | [Calculating constants again](decisions.md#undefined-values) instead of storing them on the stack: measure with a small trial, then tell the designer | Any time, not urgent | Not started, waits for a free place |
 | [Empty inline assembly](decisions.md#empty-inline-assembly) | Any time | Not started |
 | [Calculations with vectors](decisions.md#calculations-with-vectors) | Any time after 10 | Not started |
@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q347 to Q349](questions.md#small-changes-after-the-three-runs-q347-to-q349), small changes before the runs on the real ISAs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, [Q369, Q370 and Q373](questions.md#the-tool-compile-q369-q370-and-q373) about `compile`, [Q371](questions.md#the-limit-of-combining-steps-q371) about the limit of combining steps, [Q372](questions.md#the-faster-simulator-and-delay-slots-q372) about the faster simulator, and [Q374 and Q375](questions.md#the-cost-of-whole-expressions-q374-and-q375) about costs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -920,6 +920,22 @@ Before that: "we want to use 100% by tomorrow morning. we need to think of usefu
 - **The goal is about 100% at 9:00,** used evenly. This replaces the stop rule for the week. "Not burning tokens", the care about 100% before 7:30 to 8:00 and the limit of five hours still count.
 - **The pace** (advice of vb-advisor): 78% at 22:00, 82% at 0:00, 86% at 2:00, 90% at 4:00, 94% at 6:00, 97% at 7:30. More than 2 points above: no new extra agent, or one pauses at its next handover. More than 2 points below: the next useful work starts, within the approved numbers. From about 7:00, short tasks, and each agent saves its work often.
 
+### Small details
+
+30 December 2026, about 23:28, the designer's own message:
+
+> New exception to the rule about design decisions, please add it to AGENTS.md and docs/decisions.md:
+>
+> The coordinator may settle a small detail itself if all of these hold:
+>
+> 1. It is easy to change later: one small change, no LLM run has to be repeated, and nothing is lost.
+> 2. It does not affect what counts as proved, which rules or programs are accepted, or what we claim or publish.
+> 3. It does not affect budgets, LLM runs, their prompts, the benchmark, the unseen ISA, the hidden half, or the limits of the computers.
+> 4. It does not change or loosen an existing decision.
+> 5. The coordinator and the agent that raised it recommend the same option.
+>
+> If in doubt, ask me. Subagents still ask the coordinator. Mark each one as "chosen by Claude" with its date, and send me a list once a day with one line for each. I can change any of them.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1157,6 +1173,10 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for Q343?"): Q343 a, [micro-ecc signs once with P-192](decisions.md#more-programs-for-the-benchmark).
 - 30 December 2026, passed on by vb-advisor ("Qs are good"): Q344 a, [a rule that was refused, but is needed](decisions.md#areas-of-the-optimization-harness), Q345 a and Q346 a, [the 10 minutes for one pattern](decisions.md#the-search-inside-a-run).
 - 30 December 2026, 22:35, the designer's own message: "Start two more runs with Sonnet 5.6 on toymin, one with medium effort and one with low. Use the same 21 entries, search results, budget and other settings as runs 2 and 3. Then compare all four runs on toymin by rule length, cycles, cost and time." [The comparison](harnesses.md#four-runs-on-toymin-compared).
+- 30 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for Q347 through Q357?"), a for all: Q347 and Q349, [the prompt](decisions.md#what-the-prompt-says), Q348, Q353 and Q354, [the warning about unused rules, the stochastic search and names of options](decisions.md#the-search-inside-a-run), Q350 to Q352, [areas](decisions.md#areas-of-the-optimization-harness), and Q355 to Q357, [contradictions in a run](decisions.md#stored-proofs). This starts no run with an LLM.
+- 30 December 2026, the designer's own message: [the coordinator may settle small details](decisions.md#small-details-that-the-coordinator-may-settle), if five conditions hold.
+- 30 December 2026, passed on by vb-advisor ("all new Qs are good" to "Should I tell vb-build that you choose option a for Q358 through Q366, and for Q367 option a in the tool and b in the finished compiler?"): Q358 a to Q365 a, [the pass for `combine` rules](decisions.md#details-of-the-pass-for-combine-rules), Q366 a, [the new programs in the short tests](decisions.md#order-of-the-work-and-long-tests), Q367 a in the tool and b in the finished compiler, [the limit of steps](decisions.md#choosing-by-the-cost-of-whole-expressions). Claude had recommended a for both parts of Q367.
+- 30 December 2026, passed on by vb-advisor ("yes" to "should I tell vb-build that you approve only rerunning programs whose compiled file changed, and letting agents keep working during a measurement?"): [shorter measurements](decisions.md#harnesses-for-the-llm) in the optimization harness.
 
 ## 5. Merged pull requests
 
@@ -1255,6 +1275,8 @@ Committed directly to main:
 - 30 December 2026: [#105](https://github.com/jso8910/verified-backend/pull/105), `eca8f2e`, contains #91, #94 and #95. A run searches before its agents start, `--entries` names the entries, and a run writes down its proofs. Tested: the crates of the harness and the tests of `cli` that use them, no `mc`.
 - 30 December 2026: [#97](https://github.com/jso8910/verified-backend/pull/97), `bbb705a`. A run takes the rules for larger patterns too. Known loss: they hide 78 shorter rules for stores on RV32IM and toymixed, until rules are chosen by their cost. Tested as #105.
 - 30 December 2026: [#110](https://github.com/jso8910/verified-backend/pull/110), `a821eda`, contains #76, #85, #87 and #92. Rules can be tried without building LLVM again, output about unseen ISAs goes only to marked files, and the work list is about twelve times as fast for a large rule set. Tested: the complete `cargo test` (one test had a mistake of its own, and passes since its correction), and `mc` for toyshort. For ARM and OpenRISC, `mc` passed on an earlier joined version with the same generated files. The other five ISAs follow.
+- 30 December 2026: [#115](https://github.com/jso8910/verified-backend/pull/115), `f7bac65`, contains #96, #99, #103 and #106. An agent can split a proof into steps with cases and unknown values. Four compiler errors with right rules are corrected. One type has all numbers of a rule. The tool reads, tests and proves `combine` rules, but no compiler applies them yet. Tested: all proofs again (638 proved, 1 unknown, 0 wrong), the complete `cargo test` (812 tests on the server, and one here that needs this computer's version of Z3), and `mc` for toyshort, ARM and OpenRISC. The other five ISAs follow.
+  - **Finished on 31 December 2026:** `mc` passed on the other five ISAs too, on the same code.
 
 ## 6. Problems
 
