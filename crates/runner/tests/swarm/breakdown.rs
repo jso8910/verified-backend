@@ -1,6 +1,6 @@
 //! The breakdown of runs with the scripted client. Its numbers are compared with what the
 //! runner itself reported, or with what the script did.
-use harness::log::{complete, parse};
+use harness::log::{Contradiction, complete, parse};
 use runner::breakdown::{Options, breakdown};
 
 use super::*;
@@ -201,6 +201,32 @@ fn a_breakdown_says_that_a_run_was_stopped_and_continued() {
     );
     assert_eq!(row(&text, "`add`")[3], "covered");
     assert_eq!(row(&text, "`sub`")[3], "open");
+}
+
+/// The worst one is the first, in one line and in the several lines of an old log.
+#[test]
+fn a_breakdown_names_the_first_contradiction() {
+    let mut test = Test::new("breakdown_contradiction", 1);
+    test.step(FIRST, 0, &[submit("add"), finished("done")].concat());
+    test.start().unwrap();
+    let log = test.log();
+    let why = |reason: &str| {
+        let about = rules::test::About::Rule;
+        json!(Contradiction::new(about, "select x", reason.into()))
+    };
+    let both = json!([why("the first"), why("the second")]);
+    for events in [vec![both], vec![why("the first"), why("the second")]] {
+        let mut log = log.clone();
+        let line = log.lines().count();
+        for (number, event) in (line..).zip(events) {
+            let event = json!({ "contradicted": event });
+            let line = json!({ "number": number, "milliseconds": 0, "event": event });
+            log += &format!("{line}\n");
+        }
+        let text = of(&log).unwrap();
+        has(&text, &["because of a mistake in the tool:** the first\n"]);
+        assert!(!text.contains("the second"), "{text}");
+    }
 }
 
 #[test]

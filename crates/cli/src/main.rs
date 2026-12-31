@@ -35,7 +35,7 @@
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs::{self, File},
+    fs,
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -54,7 +54,7 @@ use cli::{
 use emit::trial::{self, Outcome};
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
-use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
+use proofs::{Allowed, Lock, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     Rule, RuleSet,
@@ -153,7 +153,7 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 if scope.is_public() {
                     let file = Path::new(file);
                     // Before anybody reads the proofs, and until this program ends.
-                    let _lock = lock(file)?;
+                    let _lock = Lock::of(file).map_err(Error::msg)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
@@ -453,15 +453,6 @@ fn not_shown(tested: &Result<Inputs, Failure>) -> String {
         lines += &format!("\n  random inputs, no error: {notice}");
     }
     lines
-}
-
-/// Lets only one `vb prove` work on a rule file. Otherwise the last one would replace what
-/// the other one has stored, which could be a contradiction.
-fn lock(rules: &Path) -> Result<File> {
-    let file = File::open(rules)?;
-    let locked = file.try_lock();
-    locked.with_context(|| format!("another `vb prove` may be at work on {}", rules.display()))?;
-    Ok(file)
 }
 
 /// Prints an answer for every rule, and stores all of them. It is an error if one is not

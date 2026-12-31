@@ -4,9 +4,11 @@
 //! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
+//! - `answers` compares each new answer of the prover with the earlier ones.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+mod answers;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;

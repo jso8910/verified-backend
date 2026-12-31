@@ -358,9 +358,11 @@ impl<'a> Reading<'a> {
                 self.help(questions);
                 self.ask(None, questions);
             }
-            Event::Contradicted(why) => {
-                // The worst one is the first.
-                if !matches!(self.end, End::Contradicted(..)) {
+            Event::Contradicted(all) => {
+                // The worst one is the first, also if an old log has several such lines.
+                if let Some(why) = all.first()
+                    && !matches!(self.end, End::Contradicted(..))
+                {
                     self.end = End::Contradicted(line.number, &why.reason);
                 }
             }
