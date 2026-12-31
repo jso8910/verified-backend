@@ -19,6 +19,7 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Support/CommandLine.h"
@@ -117,6 +118,12 @@ private:
 }
 
 bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
+  // LLVM's rule shift_of_shifted_logic_chain is wrong for shifts that saturate.
+  // TODO: Remove this exception with an LLVM that has the correction,
+  // https://github.com/llvm/llvm-project/pull/241191. The 23.x releases do not.
+  if (I.getOpcode() == TargetOpcode::G_USHLSAT ||
+      I.getOpcode() == TargetOpcode::G_SSHLSAT)
+    return false;
   // LLVM looks again at all that a rule changed, without a limit of its own. So
   // rules that lead back to each other would never end. After the limit the
   // function stays as it is, which means the same. But without any step before

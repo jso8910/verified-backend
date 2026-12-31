@@ -179,7 +179,7 @@ Decided on 29 December 2026:
 
 ### A wrong combining rule in LLVM
 
-Decided on 29 December 2026. Not built. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
+Decided on 29 December 2026. Built, in `tryCombineAll` of `Combiner.cpp`. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
 
 - LLVM fixed it on 12 November 2026 in [pull request 241191](https://github.com/llvm/llvm-project/pull/241191), for [issue 241100](https://github.com/llvm/llvm-project/issues/241100), but not in the 23.x releases. So nobody needs to report it.
 - **Until we use a version with the fix, our `Combiner.cpp` does not apply LLVM's combining rules to `G_USHLSAT` and `G_SSHLSAT`.** Normal shifts keep all rules.

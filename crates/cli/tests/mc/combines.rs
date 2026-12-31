@@ -6,7 +6,7 @@ use model::TargetModel;
 use programs::{programs, stem};
 
 use crate::{
-    run::{Test, compile_c, expected_output, run_all},
+    run::{self, Test, compile_c, expected_output, run_all},
     tools::{Excuse, Tools},
 };
 
@@ -101,6 +101,63 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
             assert!(errors.contains(&message), "no {message:?} in {errors}");
             let named = errors.matches(" by LLVM's rule ").count();
             assert_eq!(named, steps as usize, "{errors}");
+        }
+    }
+}
+
+/// LLVM moves two shifts by constants through an `xor` in between and adds their
+/// amounts. For shifts that saturate this is wrong, so our compiler must not do it.
+/// See docs/decisions.md, "A wrong combining rule in LLVM".
+pub fn check_saturating_shifts(model: &TargetModel, tools: &Tools) {
+    let unsigned = |a: u32| a.saturating_mul(2);
+    let signed = |a: u32| (a as i32).saturating_mul(2) as u32;
+    let normal = |a: u32| a << 1;
+    let shifts: [(&str, &str, fn(u32) -> u32); 3] = [
+        (
+            "unsigned",
+            "call i32 @llvm.ushl.sat.i32(i32 VALUE, i32 1)",
+            unsigned,
+        ),
+        (
+            "signed",
+            "call i32 @llvm.sshl.sat.i32(i32 VALUE, i32 1)",
+            signed,
+        ),
+        ("normal", "shl i32 VALUE, 1", normal),
+    ];
+    let functions = shifts.map(|(name, shift, _)| {
+        let [first, second] = ["%x", "%b"].map(|value| shift.replace("VALUE", value));
+        format!(
+            "define i32 @{name}(i32 %x, i32 %y) {{\n  %a = {first}\n  %b = xor i32 %a, %y\n  \
+             %c = {second}\n  ret i32 %c\n}}\n"
+        )
+    });
+
+    // Only the normal shift gets the sum of both amounts.
+    for (function, (name, ..)) in functions.iter().zip(&shifts) {
+        let input = tools.write(&format!("shifts-{name}.ll"), function);
+        for pass in PASSES {
+            let stop = format!("-stop-after={}-{pass}-combiner", model.names.triple);
+            let run = tools.llc(&["-O2", &stop, "-o", "-"], &input);
+            run.succeeded();
+            let is_combined = run.output.contains("G_CONSTANT i32 2\n");
+            assert_eq!(is_combined, *name == "normal", "{pass}: {}", run.output);
+        }
+    }
+
+    let library = run::library(tools);
+    for level in ["-O0", "-O2"] {
+        let file = format!("shifts{level}.ll");
+        let arguments = [level, "-verify-machineinstrs"];
+        let program = run::compile(tools, &file, &functions.concat(), &arguments, &library);
+        let mut caller = program.caller();
+        for (name, _, shift) in shifts {
+            // With the first pair, the wrong rule changes the result of both that saturate.
+            for [x, y] in [[1 << 30, (1 << 31) + 1], [3, 5], [u32::MAX, 1 << 30]] {
+                let found = run::call(&program, &mut caller, name, &[x, y])[0];
+                let expected = shift(shift(x) ^ y);
+                assert_eq!(found, expected, "{level}: {name}({x:#x}, {y:#x})");
+            }
         }
     }
 }
