@@ -913,6 +913,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, 11:20 | The coordinator | A list of all rule files printed the names of three files from the same folder with the tests of the protection, against the rule for searches. It opened none of them. | No |
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
 | 30 December 2026, reported at 16:18 | The coordinator, and once the agent for the benchmark list | The script that checks links in the documentation opened every Markdown file under `docs/`, also in the protected folder. The coordinator ran it before each push of documentation. It would have printed file names and links only for a broken link, and it printed "links ok" when the agent ran it. The agent noticed it in the source of the script, and the script leaves the folder out since then. | No |
+| 30 December 2026, reported at about 19:15 | The reviewer of the protection (#85 and #87) | The output of a test on the server says how many protected files it leaves out, so the reviewer saw this number. It saw no name and no contents. The test is being corrected, so that it does not print the number. | No |
 
 ## Stand-in rules †
 
@@ -1255,7 +1256,7 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
-- **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269).
+- **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269). Built.
 
 **A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
 
@@ -1321,7 +1322,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. The reports of the selection harness count:
+Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdown-of-a-run). The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
@@ -1330,7 +1331,7 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 
 ### The breakdown of a run
 
-Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.md#the-breakdown-of-a-run). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
 
 **The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
 
@@ -1534,7 +1535,9 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).
   - **The first full run with an LLM may start before the draw** (30 December 2026, passed on by vb-advisor), if three conditions hold:
     - Only the draw is missing. Everything else that must be ready before this run is ready.
-    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run. Whether the ten new programs may still be added then [is open](questions.md#the-first-run-before-the-draw-q307).
+    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run.
+      - The names and groups of [the ten new programs](#more-programs-for-the-benchmark) are fixed then too. Porting and measuring them may go on during the run (Q307, 30 December 2026, passed on by vb-advisor).
+      - If one of them does not work on all eight ISAs, the designer decides about it, without knowing any result of the run on benchmark programs.
     - Nobody measures the rules of this run on the benchmark programs before the draw.
 
     The run and the draw still need a message of the designer each.
@@ -1564,7 +1567,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is looked for, because it may be a gap on our side.
+- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
 - **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 

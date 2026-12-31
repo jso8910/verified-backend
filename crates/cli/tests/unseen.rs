@@ -66,6 +66,7 @@ fn main() -> ExitCode {
             core_dumps_and_signals();
             generated_files();
             commands_without_protected_output();
+            breakdown_of_a_run();
             e2e();
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
@@ -744,6 +745,43 @@ fn generated_files() {
     }
     assert!(!directory.exists(), "generation wrote files");
     fs::remove_dir(&scratch).unwrap();
+}
+
+fn in_two(name: &str, separator: &str) -> String {
+    let (start, end) = name.split_at(name.len() / 2);
+    format!("{start}{separator}{end}")
+}
+
+/// The command names only the run, and its log says which ISA it is for.
+fn breakdown_of_a_run() {
+    let scratch = scratch("breakdown");
+    let start = |isa: &str| {
+        format!(
+            r#"{{"number":0,"milliseconds":1,"event":{{"started":{{"isa":"{isa}","proof_seconds":1.0,"question_seconds":1.0}}}}}}"#
+        )
+    };
+    let damaged = |isa: &str| start(isa).replace("proof_seconds", ADD);
+    for (name, log) in [
+        ("whole", start(NAME)),
+        ("warning-name", start(TARGETS[0].warning_name)),
+        ("damaged", damaged(NAME)),
+        ("spelled", start(&in_two(TARGETS[0].warning_name, "-"))),
+        ("spaced", start(&in_two(TARGETS[0].warning_name, " "))),
+        (
+            "line-break",
+            start(&format!("x\\n{}", TARGETS[0].warning_name)),
+        ),
+        ("cut", start(NAME).replace("1.0}}}", "")),
+    ] {
+        let folder = scratch.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let end = if name == "cut" { "" } else { "\n" };
+        fs::write(folder.join("log.jsonl"), log + end).unwrap();
+        let mut command = test_command(&["breakdown", name]);
+        let output = command.env("VB_RUNS", &scratch).output().unwrap();
+        status(output, false, name);
+    }
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 /// The commands for agents and the search refuse a marked target, also with details:

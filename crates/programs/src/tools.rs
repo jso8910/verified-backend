@@ -1,0 +1,224 @@
+//! Runs LLVM's programs, with limits.
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use crate::{at, create};
+
+/// The most data that a program may have, in bytes.
+const MEMORY: u64 = 4 << 30;
+
+/// Runs a program that must neither use up the computer's memory nor run
+/// forever. If it does, this is an error that names the program and its
+/// arguments, and so the file that it was working on.
+///
+/// The limit is for data and not for addresses, because QEMU reserves 4 GB of
+/// addresses for a 32-bit program without using them.
+pub fn run_limited<A: AsRef<OsStr>>(
+    program: &Path,
+    arguments: impl IntoIterator<Item = A>,
+    seconds: u32,
+) -> Result<Output, String> {
+    let mut command = Command::new("timeout");
+    // Finding the names for LLVM's stack traces takes longer than all the rest.
+    command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
+    command.args([
+        "--kill-after=5",
+        &seconds.to_string(),
+        "prlimit",
+        "--core=0",
+    ]);
+    command.arg(format!("--data={MEMORY}")).arg(program);
+    command.args(arguments);
+    let output = command.output().map_err(|error| error.to_string())?;
+    // `timeout` ends with this status only if the time is over.
+    match output.status.code() {
+        Some(124 | 137) => Err(format!("more than {seconds} seconds: {command:?}")),
+        _ => Ok(output),
+    }
+}
+
+#[test]
+fn programs_have_limits() {
+    let shell = |script, seconds| run_limited(Path::new("sh"), ["-c", script], seconds);
+    let limits = shell("ulimit -d; ulimit -c", 10).unwrap();
+    assert_eq!(limits.stdout, format!("{}\n0\n", MEMORY >> 10).as_bytes());
+    let error = shell("sleep 9", 1).unwrap_err();
+    assert!(error.starts_with("more than 1 seconds") && error.contains("sleep 9"));
+    // A program that a signal ends has not used up its time.
+    let killed = shell("kill -KILL $$", 10).unwrap();
+    assert_eq!(killed.status.code(), None);
+    // The same way as `Tools::with_processor_time` does it.
+    let busy = ["--cpu=1", "sh", "-c", "while :; do :; done"];
+    let stopped = run_limited(Path::new("prlimit"), busy, 60).unwrap();
+    assert_eq!(stopped.status.code(), None);
+}
+
+/// What a tool did.
+pub struct Run {
+    pub success: bool,
+    pub output: String,
+    pub errors: String,
+}
+
+impl Run {
+    /// Panics if the tool failed or complained.
+    pub fn succeeded(&self) {
+        let clean = self.success && self.errors.is_empty();
+        assert!(clean, "{}", self.errors);
+    }
+
+    /// Line numbers of the errors or warnings about the input `file`, with
+    /// their messages.
+    pub fn complaints(&self, file: &Path) -> Vec<(usize, &str)> {
+        let prefix = format!("{}:", file.display());
+        let lines = self.errors.lines();
+        lines
+            .filter_map(|line| {
+                let mut parts = line.strip_prefix(&prefix)?.splitn(3, ':');
+                let number = parts.next()?.parse().ok()?;
+                Some((number, parts.nth(1)?.trim()))
+            })
+            .collect()
+    }
+}
+
+/// LLVM's programs for one target, and a directory for the files of the caller.
+#[derive(Clone)]
+pub struct Tools {
+    /// Where the programs are.
+    pub bin: PathBuf,
+    triple: String,
+    /// For temporary files.
+    directory: PathBuf,
+    /// If it compiles the C programs, instead of the Clang in `bin`.
+    other_clang: Option<OtherClang>,
+    /// What limits a program further, before its path.
+    limits: Vec<String>,
+}
+
+#[derive(Clone)]
+struct OtherClang {
+    path: PathBuf,
+    target: String,
+}
+
+impl Tools {
+    /// Makes the directory if it does not exist. Its path must be text, because it becomes
+    /// a part of arguments.
+    pub fn new(bin: PathBuf, triple: String, directory: PathBuf) -> Result<Self, String> {
+        if directory.to_str().is_none() {
+            return Err(at(&directory, "the path is not UTF-8"));
+        }
+        create(&directory)?;
+        Ok(Self {
+            bin,
+            triple,
+            directory,
+            other_clang: None,
+            limits: vec![],
+        })
+    }
+
+    /// The same tools, but with another Clang and a directory of its own.
+    pub fn with_clang(&self, path: &Path, target: &str, directory: &str) -> Result<Self, String> {
+        let directory = self.directory.join(directory);
+        create(&directory)?;
+        Ok(Self {
+            other_clang: Some(OtherClang {
+                path: path.to_owned(),
+                target: target.to_owned(),
+            }),
+            directory,
+            ..self.clone()
+        })
+    }
+
+    /// The same tools, which get only so many seconds of processor time. Unlike the
+    /// time on the clock, this does not depend on what else the computer does.
+    pub fn with_processor_time(&self, seconds: u32) -> Self {
+        Self {
+            limits: vec!["prlimit".to_owned(), format!("--cpu={seconds}")],
+            ..self.clone()
+        }
+    }
+
+    /// The target as LLVM's programs call it.
+    pub fn triple(&self) -> &str {
+        &self.triple
+    }
+
+    /// The path of a temporary file.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.directory.join(name)
+    }
+
+    /// The path of one of LLVM's programs.
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.bin.join(name)
+    }
+
+    /// Writes a temporary file, and returns its path.
+    pub fn write(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
+        let path = self.path(name);
+        fs::write(&path, contents).map_err(|error| at(&path, error))?;
+        Ok(path)
+    }
+
+    /// Returns an error if the tool crashes, exceeds a limit or prints something that is
+    /// not UTF-8.
+    pub fn try_run(&self, tool: &str, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
+        self.try_run_at(&self.program(tool), arguments, files)
+    }
+
+    fn try_run_at(&self, tool: &Path, arguments: &[&str], files: &[&Path]) -> Result<Run, String> {
+        let mut command: Vec<_> = self.limits.iter().map(OsStr::new).collect();
+        command.push(tool.as_os_str());
+        command.extend(arguments.iter().map(OsStr::new));
+        command.extend(files.iter().map(|file| file.as_os_str()));
+        let output = run_limited(Path::new(command[0]), &command[1..], 120)?;
+        let text = |bytes| {
+            let text = String::from_utf8(bytes);
+            text.map_err(|error| format!("{} {files:?}: {error}", tool.display()))
+        };
+        let run = Run {
+            success: output.status.success(),
+            output: text(output.stdout)?,
+            errors: text(output.stderr)?,
+        };
+        // LLVM can print an error and crash later. Only its verifier ends with a
+        // signal on purpose.
+        let is_verifier = run.errors.contains("*** Bad machine code");
+        let crashed = output.status.code().is_none() && !is_verifier;
+        match crashed {
+            true => Err(format!(
+                "{} {files:?} crashed, {}: {}",
+                tool.display(),
+                output.status,
+                run.errors
+            )),
+            false => Ok(run),
+        }
+    }
+
+    /// Returns an error if Clang crashes.
+    pub fn try_clang(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
+        let (clang, target) = match &self.other_clang {
+            Some(clang) => (clang.path.clone(), &clang.target),
+            None => (self.program("clang"), &self.triple),
+        };
+        let target = format!("--target={target}");
+        let arguments = [&[target.as_str()], arguments].concat();
+        self.try_run_at(&clang, &arguments, &[file])
+    }
+
+    /// Returns an error if llc crashes.
+    pub fn try_llc(&self, arguments: &[&str], file: &Path) -> Result<Run, String> {
+        let triple = format!("-mtriple={}", self.triple);
+        let arguments = [&[triple.as_str()], arguments].concat();
+        self.try_run("llc", &arguments, &[file])
+    }
+}

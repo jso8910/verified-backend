@@ -35,7 +35,7 @@ Decided on 28 December 2026. Before an LLM starts, the tool searches for selecti
 2. It writes `searched` to the log, with a hash of `search.json`. If the file has changed when the run continues, or the log is so old that it has no hash, it writes a new line. After `changed`, nothing uses a changed file any more: the report says so, and `work_list` says `not_searched`. The line is the number of all rules that come from the search, like the line of the call for the rules of an agent. So the log shows where each rule comes from.
 3. It proves each rule again, several at once, like a rule of an agent. **Nothing in the saved file counts as proved.** If a rule is wrong now, or two answers contradict each other, the run ends for good, as when a run continues.
 4. It checks all proved rules together like `vb generate`. If they are refused, it looks for the shortest beginning of the list that is refused, leaves out the last rule of it, and tries again. Rules for copies are tried first, because others can need them. The compiler gets the rules in the order of the search.
-5. It writes `search_checked` with the rules that are left out and the reasons, and then `changed` with all others.
+5. It writes `search_checked` with the rules that are left out, the reasons, and the state of each entry with all others ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). Then it writes `changed` with these others.
 
 If a proof takes longer than the limit, it gets a second and third try with twice and four times the limit, as when a run continues ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). The search has proved the rule already, so the computer is probably busy, and two equal runs should not end with different rules. If that is not enough either, the rule is left out and named, and the run goes on. A crash or another error of the tool gets the same tries (Q279, 30 December 2026). An instruction that the prover does not support is left out after one. The question [about the stack pointer](#the-question-about-the-stack-pointer) gets the same tries. Without an answer in time after them, the rule is taken, and the compiler never puts its result in the stack pointer. The report says for how many rules this happened. The limit of 50 rules for a submission does not hold here. The search must come before every other change of the rules. No lock is held while it searches and proves.
 
@@ -83,7 +83,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
 | `searched` | [The search](#the-search-runs-first) is complete, and its result is saved. With a hash of the saved file, its versions, limit, numbers and time. The time is missing if the program was killed right after it had saved the result. |
-| `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), and the rules that are left out, with the reasons. |
+| `search_checked` | The rules of the search are proved again. With [the proofs](#times-and-methods-are-only-in-the-log), the rules that are left out, with the reasons, and the state of each entry with the others. Older logs have no states. |
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
@@ -242,6 +242,29 @@ The log also has every message of Claude Code, except partial ones and the resul
 **What a run can cost more than its budget:** the budget counts live output estimates from all agents. Hidden thinking, work in progress between messages and helper requests can still make the actual cost higher. The runner cannot know that cost until Claude Code reports it. One answer can also take a conversation of Haiku above 90,000 tokens. Above 100,000 each token costs five times more. The weights do not know this.
 
 **What Claude Code prints goes into the log,** also its errors. The runner writes no secret itself, but it does not search these texts for one.
+
+#### The breakdown of a run
+
+Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#what-to-evaluate). `vb breakdown RUN` prints what a run did, as Markdown for a file in `docs/runs/`. It works for each run in `$VB_RUNS`, also for one that was stopped. It calls no LLM and proves nothing. [Its form](decisions.md#the-breakdown-of-a-run) was decided on 30 December 2026.
+
+- **It has** the versions, the settings, the budget and what was used, the time, and the state of each entry with its submissions. It counts entries by kind, by required and optional, and by the shortest known rule. It groups refused changes by reason, proofs without an answer by entry, entries that were given up, and the reports from agents.
+- **Every number comes from the log.** What the log does not have is named, for example the tokens for one entry, because an agent gets several. Only the entries themselves, their kinds, and which of them a rule is for come from the tool that prints it. If the program was killed right after a change, nobody knows what the change did. Then the state of the open entries is "not known".
+- **A rule needed the proof helper** if the proof that let it into the run had steps of the helper, or a repeated one did. Proofs of `check` and of refused rules do not count, also if a rule there had the same name.
+- **Waiting for a rate limit** also counts if the run stopped during the wait, but without the time until it continued.
+- **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
+- **A rule for `ltu` also counts for `gtu`,** the same comparison with swapped operands, because the compiler uses it for both.
+- **A damaged log gives an error** with the number of the line. Only an incomplete last line is left out, as when a run continues, and the breakdown says so.
+- **`--hand-written FILE`** also shows the lengths of the rules in this file. This is no comparison of their quality: the log has no costs and no results of programs.
+- **Nothing about hidden programs or [the unseen ISA](decisions.md#the-isa-that-nobody-used) gets in.** The command refuses the log of an unseen ISA. It has no results of programs. It withholds each text from the log that names an unseen ISA, a suite or any program of the benchmark, or that has a path in the home folder, and gives the line in the log instead. This holds for answers to refused rules, reports, settings, reasons and errors. Names of rules and notes between agents are never printed alone. `crates/cli/src/names.rs` compares all names, without capitals and without everything between the words. So `CRC-32` and `crc 32` are found too, and so is a name after an escaped line break. The name of a program inside a longer word is not found, such as `crc32step`. At the end, the whole breakdown is checked again, and nothing is printed if something got in. No agent may know which programs are hidden, so all count. Some of them have normal words as names, such as `cover`, so harmless texts are withheld too.
+- **Somebody must read it before it goes into git,** because it quotes agents. It shows names of source files that differ from the program's name (`mont64.c` of `aha-mont64`), other parts of a name, and paths outside of the home folder of whoever prints it.
+
+Since this was built, the settings in the log of `vb run` have the revision of the specification, the version of Z3, [the hash of the tool that the search uses](search.md), the git commit, and whether files were changed. Runs that began before can still continue and be read.
+
+- **The commit is the one that the program was built from** (`crates/cli/src/commit.rs`). The build script asks git. So it stays right if somebody commits later, or runs the program in another folder. If the program was built outside of a git checkout, the log and the breakdown say that nobody knows it. A checkout around the source code does not count.
+- **Changed files** are those that can get into the program: the crates, prompts, tests, `llvm`, `docs/rules.md` and the settings of Cargo. New and missing ones count too.
+- **`vb mcp selection`** starts no agents and writes no settings, so its log has none of this.
+
+`crates/runner/tests/swarm/breakdown.rs` tests it with the scripted client, also for runs that were stopped, continued or ended at the budget, for old logs and for damaged ones. `crates/cli/tests/breakdown.rs` and `unseen.rs` test what it may not show.
 
 ### Optimization harness
 
@@ -627,6 +650,29 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 - **The 10 optional comparisons were given out by accident.** They were broken when the run started, because the branches had no rules yet, and nobody looked again before their agent started.
 
 **Changed since then** ([decided](decisions.md#details-of-the-selection-harness) on 30 December 2026): the prompt, the answers and the order of the groups, for each of these points. No LLM has worked with the changes yet.
+
+### The run with only the search
+
+On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Other work ran on the computer, so the times are too long.
+
+| ISA | Rules | Required entries | Optional entries | Without an answer | Time | Of it, second proofs and choice |
+|---|---|---|---|---|---|---|
+| toyshort | 337 | 43 of 54 | 0 of 51 | 0 | 86 s | 29 s |
+| toymin | 461 | 44 | 10 | 1 | 176 s | 57 s |
+| toymixed | 767 | 50 | 17 | 0 | 740 s | 502 s |
+| toyflags | 402 | 50 | 0 | 0 | 137 s | 44 s |
+| RV32IM | 599 | 50 | 17 | 0 | 295 s | 83 s |
+| OpenRISC | 381 | 50 | 23 | 8 | 593 s | 33 s |
+
+- **Every rule was proved twice, and none was wrong.** All six runs ended normally, and each log is complete.
+- **What stays open:** mostly storing and loading near the stack pointer and the frame pointer. On toyshort, also copies and additions with the stack pointer, and the return address. On toymin, also loading signed bytes and half-words, for which no one or two instructions fit. Nothing with three instructions was tried.
+- **Rules for these entries were found, but not taken.** [Larger patterns](search.md#larger-patterns) are only counted. With them, five ISAs would have all 54 required entries, and toymin 48. [Q310](questions.md#larger-patterns-in-a-run-q310) asks about this.
+- **Without an answer:** on OpenRISC, multiplying by certain constants with `MULI` and one addition or similar. On toymin, one rule for addresses, which the tool cannot prove for its relocations.
+- **Two rules were left out,** both on toymixed. They need a copy of a register that no rule makes. The answer is right, but finding these two took most of the 502 seconds.
+- **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
+- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried. They were not compared.
+
+What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
 
 ## Experiment: areas or a message board
 

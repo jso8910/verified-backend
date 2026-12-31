@@ -1,6 +1,6 @@
 # Testing
 
-**State: built.** The tests of whole targets are in `crates/cli/tests/mc`, their inputs in `tests`, and the scripts in `scripts`.
+**State: built.** The tests of whole targets are in `crates/cli/tests/mc`, their inputs in `tests`, and the scripts in `scripts`. `crates/programs` compiles, links and loads the C programs. It returns errors, so that other parts of the tool can use it too.
 
 ## What it does
 
@@ -92,7 +92,7 @@ marked commands. File permissions and process inspection are outside these check
 
 A compiler with a mistake can need all memory of the computer, and then Linux may end other programs too. So there are limits for everything heavy:
 
-- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/cli/tests/mc/tools.rs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt) that need more.
+- **Each program that a test starts** gets at most 4 GB of data and a time limit: 120 seconds for a compiler or linker, and 60 seconds for a compiled program. If it needs more, the test fails and names the program and its files. `run_limited` in `crates/programs` does this. Our simulator is part of the test and has a limit of 500 million instructions instead, or of 4000 million and 45 minutes for the [large programs](../tests/tacle-bench/large.txt) that need more.
 - **`scripts/heavy.sh COMMAND`** runs a heavy command. Two of them run at once, for all worktrees together, and the others wait. Each has 8 GB for all its processes, and 4 GB for each of them. If it needs more, Linux ends a process of this command and nothing else.
 - `scripts/e2e.sh ISA mc`, `scripts/build-llvm.sh` and `scripts/check-c-tests.sh` use it themselves. Start other long commands with it by hand, such as all of `cargo test`, or `vb prove` for all rules, because the solver runs inside those programs. A rule that stays undecided can take [twice its limit](prover.md#bits-first-then-whole-numbers).
 - **With `VB_FIRST=1`,** a command that a merge waits for goes before all others that wait for a normal place, also if it has `VB_SMALL=1` too. It does not stop one that already runs.
@@ -126,7 +126,7 @@ A test is only useful if the expected result does not come from the code that it
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
-`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's.
+`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's. All tests of a run share the compiled library and runtime: one set for the simulator, one for QEMU, and one for the installed Clang.
 
 In the machine code of all these programs, no instruction may read or make an undefined value, because proved rules rely on that.
 

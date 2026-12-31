@@ -480,15 +480,24 @@ fn mark_rule(model: &TargetModel, rule: &mut Rule, limit: Duration) -> Result<()
     Ok(())
 }
 
-/// For tests. Like [`mark`], but asks only about rules without an answer, and names those
-/// that still have none in an error. Otherwise the compiler would never put their results
-/// in the stack pointer, and the tests would check less without saying so.
-pub fn mark_all(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
-    let has_none = |rule: &Rule| matches!(rule.moves_sp, None | Some(StackPointer::Unknown));
-    for rule in set.rules.iter_mut().filter(|rule| has_none(rule)) {
+/// Like [`mark`], but asks only about rules without an answer.
+pub fn mark_missing(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
+    for rule in set.rules.iter_mut().filter(|rule| has_no_mark(rule)) {
         mark_rule(model, rule, limit)?;
     }
-    let missing = set.rules.iter().filter(|rule| has_none(rule));
+    Ok(())
+}
+
+fn has_no_mark(rule: &Rule) -> bool {
+    matches!(rule.moves_sp, None | Some(StackPointer::Unknown))
+}
+
+/// For tests. Like [`mark_missing`], but names the rules that still have no answer in an
+/// error. Otherwise the compiler would never put their results in the stack pointer, and
+/// the tests would check less without saying so.
+pub fn mark_all(model: &TargetModel, set: &mut RuleSet, limit: Duration) -> Result<(), String> {
+    mark_missing(model, set, limit)?;
+    let missing = set.rules.iter().filter(|rule| has_no_mark(rule));
     let missing: Vec<_> = missing.map(|rule| &*rule.name).collect();
     match missing[..] {
         [] => Ok(()),
