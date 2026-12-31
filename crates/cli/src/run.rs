@@ -1,7 +1,8 @@
 //! `vb run selection`: lets agents write the rules of an ISA. It calls a real LLM.
-use std::{collections::BTreeMap, path::Path, str::FromStr, time::Duration};
+//! `vb run search`: only takes the rules that the search finds, without an LLM.
+use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
 
-use harness::default_folder;
+use harness::{Run, default_folder};
 use model::TargetModel;
 use runner::{Commit, Job, Open, Settings};
 
@@ -15,15 +16,53 @@ pub fn usage() -> String {
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--entries <entry>...]\n           Only the designer may use --raise-budget-to.",
+         [--only-required | --entries <entry>...]\n           Only the designer may use --raise-budget-to.\n       \
+     vb {COMMAND} search <isa> <run> [--continue] [--seconds <limit for each proof>]",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
 
-/// The options after the name of the run. Each one is needed, except `--continue`, `--raise-budget-to` and
-/// `--entries`: the designer has not decided some of the values, and nobody should
-/// start an LLM with a value that they did not see. Everything after `--entries` is an
-/// entry.
+/// In git, so these commands belong in the main folder of the repository.
+const RULES: &str = "rules";
+
+/// Whether a run with only the search continues, and the time limit for each proof.
+pub fn search_options(options: &[&str]) -> Result<(bool, Duration), String> {
+    let (is_continued, rest) = match options {
+        ["--continue", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let limit = match rest {
+        [] => search::LIMIT,
+        ["--seconds", limit] => seconds("--seconds", limit)?,
+        _ => return Err(format!("wrong options: {}", rest.join(" "))),
+    };
+    Ok((is_continued, limit))
+}
+
+/// Starts or continues a run with only the search, and ends it for good. Returns its report,
+/// which is also beside the log. After an error, `--continue` goes on.
+pub fn search(
+    model: &TargetModel,
+    name: &str,
+    (is_continued, limit): (bool, Duration),
+) -> Result<String, String> {
+    let logs = default_folder()?;
+    let settings = harness::Settings::new(limit);
+    let run = match is_continued {
+        true => Run::resume(model, &logs, name, settings)?,
+        false => Run::start(model, &logs, name, settings)?,
+    };
+    run.finish_search(limit, Path::new(RULES))?;
+    let report = run.search_report()?;
+    let path = logs.join(name).join("report.txt");
+    fs::write(&path, &report).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(report)
+}
+
+/// The options after the name of the run. Each one is needed, except `--continue`,
+/// `--raise-budget-to`, `--only-required` and `--entries`: the designer has not decided some
+/// of the values, and nobody should start an LLM with a value that they did not see.
+/// Everything after `--entries` is an entry.
 pub struct Options {
     is_continued: bool,
     raise_budget_to: Option<f64>,
@@ -46,7 +85,7 @@ impl Options {
         let mut values = BTreeMap::new();
         while let Some(name) = rest.next() {
             let value = match *name {
-                "--continue" => "",
+                "--continue" | "--only-required" => "",
                 _ => rest.next().ok_or(format!("{name} needs a value"))?,
             };
             if values.insert(*name, value).is_some() {
@@ -54,6 +93,10 @@ impl Options {
             }
         }
         let is_continued = values.remove("--continue").is_some();
+        let only_required = values.remove("--only-required").is_some();
+        if only_required && entries.is_some() {
+            return Err("--only-required and --entries exclude each other".into());
+        }
         let raise_budget_to = values
             .remove("--raise-budget-to")
             .map(|value| positive::<u64>("--raise-budget-to", value).map(|n| n as f64))
@@ -77,6 +120,7 @@ impl Options {
         settings.stuck_after = seconds("--stuck-seconds", take("--stuck-seconds")?)?;
         settings.attempts = positive("--attempts", take("--attempts")?)?;
         settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
+        settings.only_required = only_required;
         settings.agents = positive("--agents", take("--agents")?)?;
         settings.commit = built_from();
         let proof_limit = seconds("--seconds", take("--seconds")?)?;
@@ -99,8 +143,7 @@ impl Options {
             model,
             logs: &logs,
             name,
-            // In git, so this command belongs in the main folder of the repository.
-            rules: Path::new("rules"),
+            rules: Path::new(RULES),
             harness: harness::Settings::new(self.proof_limit),
             settings: self.settings,
             entries: self.entries,
@@ -138,6 +181,11 @@ fn seconds(name: &str, value: &str) -> Result<Duration, String> {
 mod tests {
     use super::*;
 
+    fn settings_of(text: &str) -> Settings {
+        let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>());
+        options.unwrap().settings
+    }
+
     /// Every value is another one, so none can be in the wrong place.
     #[test]
     fn each_option_becomes_its_setting() {
@@ -162,5 +210,12 @@ mod tests {
         assert_eq!(options.raise_budget_to, Some(19.0));
         // Everything at the end is an entry.
         assert_eq!(options.entries.unwrap(), ["a", "--budget"]);
+        assert!(!settings_of(text).only_required);
+        let (before, _) = text.split_once(" --entries").unwrap();
+        let only_required = format!("{before} --only-required");
+        assert!(settings_of(&only_required).only_required);
+        let both = format!("{only_required} --entries a");
+        let both = Options::parse(&both.split_whitespace().collect::<Vec<_>>());
+        assert!(both.err().unwrap().contains("exclude each other"));
     }
 }

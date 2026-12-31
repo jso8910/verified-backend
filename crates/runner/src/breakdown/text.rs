@@ -11,7 +11,7 @@ use harness::{
 };
 use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Called, End, Options, Reading, kind, length, word};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
@@ -75,6 +75,7 @@ impl<'a> Text<'a> {
         self.head();
         self.setup();
         self.result();
+        self.search();
         self.budget();
         self.time();
         self.groups();
@@ -144,10 +145,15 @@ impl<'a> Text<'a> {
 
     fn setup(&mut self) {
         self.title("Setup");
-        let versions = self.settings().map(|options| &options["versions"]);
-        let version = |name: &str| versions.and_then(|all| all[name].as_str());
-        // The settings are in the same line as the versions.
-        let first = self.starts.first().map_or(0, |(line, _)| *line);
+        // The settings are in the same line as the versions. A run with only the search has no
+        // settings, but the search says its versions.
+        let searched = self.run.search.searched.last();
+        let (first, versions) = match (self.starts.first(), searched) {
+            (Some((line, options)), _) => (*line, options["versions"].clone()),
+            (None, Some((line, searched))) => (*line, json!(searched.versions)),
+            (None, None) => (0, Value::Null),
+        };
+        let version = |name: &str| versions[name].as_str();
         let or_not = |text: Option<&str>| match text {
             Some(text) => self.quote(first, text),
             None => NOT_IN_LOG.into(),
@@ -280,7 +286,7 @@ impl<'a> Text<'a> {
             "- Submissions: {submissions}, and {} of them were accepted. Together they added {added} \
              rules, and {} are left at the end",
             accepted.count(),
-            self.rules.len()
+            self.rules.len() - run.search.left
         ));
         let names = run.helped.iter();
         let helped = names.filter(|name| self.rules.iter().any(|rule| rule.name == ***name));
@@ -288,6 +294,63 @@ impl<'a> Text<'a> {
             "- Rules at the end that needed the proof helper: {}",
             helped.count()
         ));
+    }
+
+    /// Its rules are never counted as those of agents.
+    fn search(&mut self) {
+        let search = &self.run.search;
+        let Some((line, searched)) = search.searched.last() else {
+            return;
+        };
+        self.title("The search without an LLM");
+        self.say(&format!(
+            "- It found {} rules for {} patterns with one operation. Candidates without an answer: \
+             {}",
+            searched.proved, searched.patterns, searched.undecided
+        ));
+        self.say(&format!(
+            "- It added {} rules to the run, and {} are left at the end. No other number of \
+             accepted rules has them",
+            search.added.len(),
+            search.left
+        ));
+        if !search.added.is_empty() {
+            self.say(
+                "- The log does not say which entries they cover. So the state of an entry is only \
+                 known if a later change of an agent changed it",
+            );
+        }
+        let versions = &searched.versions;
+        let specification = versions.specification.as_deref();
+        let specification = specification.map_or("not known".into(), |s| self.quote(*line, s));
+        self.say(&format!(
+            "- Versions: specification {specification}, tool {}, Z3 {}",
+            self.quote(*line, &versions.tool),
+            self.quote(*line, &versions.z3)
+        ));
+        let time = searched.milliseconds.map_or("not known".into(), seconds);
+        self.say(&format!(
+            "- Time: {time}, with a limit of {} seconds for each candidate",
+            searched.limit_seconds
+        ));
+        let Some((line, checked)) = search.checked.last() else {
+            return self.say("- Its rules were not checked before the log ended");
+        };
+        self.say(&format!(
+            "- Time for proving its rules again and choosing them: {}, with a limit of {} seconds \
+             for each proof",
+            seconds(checked.milliseconds),
+            checked.proof_seconds
+        ));
+        self.say(&format!(
+            "- Rules that it found and left out: {}",
+            checked.left_out.len()
+        ));
+        for left_out in &checked.left_out {
+            let rule = self.quote(*line, &left_out.rule);
+            let reason = self.quote(*line, &left_out.reason);
+            self.say(&format!("  - {rule}: {reason}"));
+        }
     }
 
     fn last_line(&self) -> u64 {
@@ -422,7 +485,12 @@ impl<'a> Text<'a> {
                 let entries = entries.iter().filter(|e| e.is_required == is_required);
                 let all: Vec<_> = entries.collect();
                 let covered = all.iter().filter(|entry| self.run.is_covered(&entry.name));
-                format!("{} of {}", covered.count(), all.len())
+                let unknown = all.iter().filter(|e| self.run.states[&*e.name].is_none());
+                let unknown = match unknown.count() {
+                    0 => String::new(),
+                    count => format!(", {count} not known"),
+                };
+                format!("{} of {}{unknown}", covered.count(), all.len())
             };
             let submissions = self.run.submissions().filter(|(_, called)| {
                 let names = called.entries();
@@ -492,8 +560,12 @@ impl<'a> Text<'a> {
             Some(_) => "the rules of this run and the hand-written ones",
             None => "only the rules of this run, because no hand-written ones were given",
         };
+        let search = match self.run.search.added.is_empty() {
+            true => "",
+            false => " Those of the search without an LLM count too.",
+        };
         self.say(&format!(
-            "\nKnown are {known}. The shortest rule for an entry can be one that only works for \
+            "\nKnown are {known}.{search} The shortest rule for an entry can be one that only works for \
              some numbers."
         ));
         let is_strange = |entry: &&Entry| {

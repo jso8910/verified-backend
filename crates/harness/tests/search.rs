@@ -1,0 +1,646 @@
+//! The search at the start of a run. Nearly all tests begin with a saved result with few
+//! rules, because a real search takes long.
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::Path,
+    process::{Child, Command},
+    thread,
+    time::{Duration, Instant},
+};
+
+use harness::{
+    Run, Settings,
+    log::{Event, LeftOut, Line, SearchChecked, Searched},
+};
+use model::TargetModel;
+use rules::{
+    RuleSet,
+    work_list::{SearchState, State},
+};
+use search::{Compared, Found, Undecided, Unread, pattern::patterns};
+
+mod common;
+use common::{LIMIT, folder, model};
+
+const RUN: &str = "run";
+
+type Target = &'static TargetModel<'static>;
+
+/// A result with these rules, as if everything else had been compared. Rules for larger
+/// patterns are left out.
+fn found(model: &TargetModel, rules: &str) -> Found {
+    let rules = RuleSet::split(model, rules).unwrap();
+    let compared = patterns().into_iter().map(|pattern| {
+        let own = rules
+            .iter()
+            .filter(|(_, rule)| rule.pattern == pattern.node);
+        Compared {
+            pattern: pattern.node.text(model),
+            proved: own.map(|(text, _)| format!("{text}\n")).collect(),
+            undecided: vec![],
+        }
+    });
+    Found::complete(model, LIMIT, compared.collect())
+}
+
+fn save(folder: &Path, found: &Found) {
+    fs::create_dir_all(folder.join(RUN)).unwrap();
+    fs::write(folder.join(RUN).join("search.json"), found.save()).unwrap();
+}
+
+/// Any public ISA.
+fn target(name: &str) -> Target {
+    let (machine, abi) = match name {
+        "arm7tdmi" => (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        "lanai" => (isa_lanai::machine(), isa_lanai::abi::abi()),
+        "or1k" => (isa_or1k::machine(), isa_or1k::abi::abi()),
+        "rv32im" => (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+        _ => return model(name),
+    };
+    let (machine, abi) = Box::leak(Box::new((machine, abi)));
+    Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
+
+/// How long a run takes with the rules of `VB_RULES`, a rule file for the ISA `VB_ISA`.
+#[test]
+#[ignore = "a measurement"]
+fn measure() {
+    let name = env::var("VB_ISA").unwrap();
+    let text = fs::read_to_string(env::var("VB_RULES").unwrap()).unwrap();
+    let model = target(&name);
+    let folder = folder(&format!("measure-{name}"));
+    let found = found(model, &text);
+    println!("{name}: {} rules", found.rules().count());
+    save(&folder, &found);
+    let settings = || Settings::new(LIMIT);
+    let time =
+        |what: &str, start: Instant| println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
+    let start = Instant::now();
+    let run = Run::start(model, &folder, RUN, settings()).unwrap();
+    time("start", start);
+    let start = Instant::now();
+    run.search(LIMIT).unwrap();
+    time("search", start);
+    println!(
+        "{} rules in the run",
+        RuleSet::parse(model, &run.rules().unwrap())
+            .unwrap()
+            .rules
+            .len()
+    );
+    drop(run);
+    let start = Instant::now();
+    let run = Run::resume(model, &folder, RUN, settings()).unwrap();
+    time("continue", start);
+    let start = Instant::now();
+    let missing = run.finish(&folder.join("rules")).unwrap();
+    time("finish", start);
+    println!("missing: {missing:?}");
+}
+
+/// Right for toymin, each for another entry, in the order of the search.
+const RULES: &str = "\
+select add
+  (add $a $b)
+  ADD rd=$dst ra=$a rb=$b
+
+select sub
+  (sub $a $b)
+  SUB rd=$dst ra=$a rb=$b
+
+select and
+  (and $a $b)
+  AND rd=$dst ra=$a rb=$b
+
+select xor
+  (xor $a $b)
+  XOR rd=$dst ra=$a rb=$b
+";
+const NAMES: [&str; 4] = ["add", "sub", "and", "xor"];
+const COPY: &str = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a";
+/// For toyshort. The compiler needs a rule for copies before it can use it.
+const NEEDS_COPY: &str = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+                          ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l";
+
+fn settings() -> Settings {
+    Settings::new(LIMIT)
+}
+
+fn start(model: Target, folder: &Path) -> Run<'static> {
+    Run::start(model, folder, RUN, settings()).unwrap()
+}
+
+fn resume(model: Target, folder: &Path) -> Run<'static> {
+    Run::resume(model, folder, RUN, settings()).unwrap()
+}
+
+fn log(folder: &Path) -> std::path::PathBuf {
+    folder.join(RUN).join("log.jsonl")
+}
+
+fn lines(folder: &Path) -> Vec<Line> {
+    let text = fs::read_to_string(log(folder)).unwrap();
+    let lines = text.lines();
+    lines
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn searched(folder: &Path) -> Vec<Searched> {
+    let events = lines(folder).into_iter().map(|line| line.event);
+    let searched = events.filter_map(|event| match event {
+        Event::Searched(searched) => Some(searched),
+        _ => None,
+    });
+    searched.collect()
+}
+
+fn checked(folder: &Path) -> SearchChecked {
+    let mut events = lines(folder).into_iter().rev().map(|line| line.event);
+    let checked = events.find_map(|event| match event {
+        Event::SearchChecked(checked) => Some(checked),
+        _ => None,
+    });
+    checked.unwrap()
+}
+
+/// The names of the rules, in their order.
+fn names(run: &Run) -> Vec<String> {
+    let set = RuleSet::parse(run.model(), &run.rules().unwrap()).unwrap();
+    set.rules.into_iter().map(|rule| rule.name).collect()
+}
+
+/// The search of a run for toyshort that has saved these rules, also for larger patterns.
+fn search_toyshort(folder: &Path, rules: &[&str]) -> Run<'static> {
+    search_with(model("toyshort"), folder, rules, settings())
+}
+
+fn search_with(model: Target, folder: &Path, rules: &[&str], settings: Settings) -> Run<'static> {
+    let mut found = found(model, "");
+    found.compared[0].proved = rules.iter().map(|&rule| rule.into()).collect();
+    save(folder, &found);
+    let run = Run::start(model, folder, RUN, settings).unwrap();
+    run.search(LIMIT).unwrap();
+    run
+}
+
+#[test]
+fn takes_the_proved_rules() {
+    let model = model("toymin");
+    let folder = folder("search-takes");
+    let run = start(model, &folder);
+    let state = |run: &Run, name: &str| {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == name);
+        let entry = entry.unwrap();
+        (entry.state, entry.search.clone().unwrap().state)
+    };
+    assert_eq!(
+        state(&run, "`add`"),
+        (State::Open, SearchState::NotSearched)
+    );
+    save(&folder, &found(model, RULES));
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run), NAMES);
+    assert_eq!(state(&run, "`add`"), (State::Covered, SearchState::Found));
+    assert_eq!(state(&run, "`or`"), (State::Open, SearchState::NothingFits));
+
+    // The number of the rules is the line of the search, so the log shows their origin.
+    let lines = lines(&folder);
+    let [started, searched, checked, changed] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert!(matches!(started.event, Event::Started { .. }));
+    assert!(matches!(&searched.event, Event::Searched(s) if (s.proved, s.undecided) == (4, 0)));
+    let Event::SearchChecked(checked) = &checked.event else {
+        panic!("{checked:?}");
+    };
+    assert_eq!(
+        (checked.questions.proofs.len(), checked.left_out.len()),
+        (4, 0)
+    );
+    assert!(matches!(&changed.event, Event::Changed(c) if c.call() == searched.number));
+
+    // Once is enough, also after a stop. The list still says what was found.
+    let before = fs::read(log(&folder)).unwrap();
+    run.search(LIMIT).unwrap();
+    assert_eq!(fs::read(log(&folder)).unwrap(), before);
+    drop(run);
+    let run = resume(model, &folder);
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run), NAMES);
+    assert_eq!(state(&run, "`or`"), (State::Open, SearchState::NothingFits));
+    // No call waits for an answer.
+    let events: Vec<_> = self::lines(&folder).into_iter().skip(4).collect();
+    assert!(
+        matches!(
+            &events[..],
+            [Line {
+                event: Event::Continued { .. },
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+}
+
+/// With the same rules as without a stop.
+#[test]
+fn a_search_continues_wherever_it_was_cut_off() {
+    let model = model("toymin");
+    let folder = folder("search-cut");
+    save(&folder, &found(model, RULES));
+    let run = start(model, &folder);
+    run.search(LIMIT).unwrap();
+    drop(run);
+    let all = fs::read(log(&folder)).unwrap();
+    let ends = (1..=all.len()).filter(|end| all[end - 1] == b'\n');
+    let cuts: BTreeSet<_> = ends.flat_map(|end| [end - 1, end, end + 40]).collect();
+    let mut again = 0;
+    for cut in cuts.into_iter().filter(|cut| *cut <= all.len()) {
+        fs::write(log(&folder), &all[..cut]).unwrap();
+        let complete = all[..cut].iter().filter(|byte| **byte == b'\n').count();
+        let run = match complete {
+            0 => start(model, &folder),
+            _ => resume(model, &folder),
+        };
+        assert_eq!(names(&run).len(), if complete == 4 { 4 } else { 0 });
+        run.search(LIMIT).unwrap();
+        assert_eq!(names(&run), NAMES, "cut at {cut}");
+        // The same result is in the log only once.
+        assert_eq!(searched(&folder).len(), 1, "cut at {cut}");
+        again += usize::from(complete < 4);
+        drop(run);
+        assert_eq!(names(&resume(model, &folder)), NAMES);
+    }
+    assert!(again > 4);
+}
+
+const KILLED: &str = "VB_TEST_KILLED_SEARCH";
+
+/// Not a test of its own: the process that the next test kills.
+#[test]
+fn search_that_is_killed() {
+    if let Some(folder) = env::var_os(KILLED) {
+        resume(model("toymin"), Path::new(&folder))
+            .search(LIMIT)
+            .unwrap();
+    }
+}
+
+fn spawn(folder: &Path) -> Child {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args(["search_that_is_killed", "--exact"]);
+    command.env(KILLED, folder).spawn().unwrap()
+}
+
+#[test]
+fn a_search_continues_after_it_was_killed() {
+    let model = model("toymin");
+    let folder = folder("search-killed");
+    drop(start(model, &folder));
+    let kill = |mut child: Child| {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    };
+    // While it really searches. Nothing of that is saved.
+    let child = spawn(&folder);
+    while lines(&folder).len() < 2 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    thread::sleep(Duration::from_millis(300));
+    kill(child);
+    assert_eq!(searched(&folder), []);
+    assert!(!folder.join(RUN).join("search.json").exists());
+
+    // While it proves the rules, and around the last lines.
+    save(&folder, &found(model, RULES));
+    for wait in [0, 5, 20, 50, 100, 200, 400] {
+        let count = lines(&folder).len();
+        let mut child = spawn(&folder);
+        while lines(&folder).len() <= count && child.try_wait().unwrap().is_none() {
+            thread::sleep(Duration::from_micros(300));
+        }
+        thread::sleep(Duration::from_millis(wait));
+        kill(child);
+        let run = resume(model, &folder);
+        // All or none.
+        assert!([0, 4].contains(&names(&run).len()), "{:?}", names(&run));
+        assert!(searched(&folder).len() <= 1);
+    }
+    let run = resume(model, &folder);
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run), NAMES);
+}
+
+/// The search has proved it, so somebody or something is badly wrong.
+#[test]
+fn a_wrong_rule_ends_the_run() {
+    let model = model("toymin");
+    let folder = folder("search-wrong");
+    let wrong = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+    save(&folder, &found(model, &format!("{RULES}\n{wrong}")));
+    let run = start(model, &folder);
+    let error = run.search(LIMIT).unwrap_err();
+    assert!(
+        error.starts_with("SERIOUS MISTAKE: the rule `or`"),
+        "{error}"
+    );
+    assert_eq!(run.rules().unwrap_err(), error);
+    assert_eq!(run.search(LIMIT).unwrap_err(), error);
+    drop(run);
+    let last = lines(&folder).pop().unwrap().event;
+    assert!(matches!(last, Event::Contradicted(why) if why.rule.contains("XOR")));
+    assert_eq!(
+        Run::resume(model, &folder, RUN, settings()).err(),
+        Some(error)
+    );
+}
+
+#[test]
+fn a_timeout_adds_no_rule() {
+    let model = model("toymin");
+    let folder = folder("search-timeout");
+    save(&folder, &found(model, RULES));
+    let run = Run::start(model, &folder, RUN, Settings::new(Duration::ZERO)).unwrap();
+    run.search(LIMIT).unwrap();
+    assert_eq!(names(&run), [""; 0]);
+    let left_out = checked(&folder).left_out;
+    assert_eq!(left_out.len(), 4);
+    for (LeftOut { rule, reason }, name) in left_out.iter().zip(NAMES) {
+        assert!(rule.starts_with(&format!("select {name}\n")), "{rule}");
+        assert!(reason.starts_with("unknown: "), "{reason}");
+    }
+    let report = run.search_report().unwrap();
+    assert!(report.contains("4 found for"), "{report}");
+    assert!(report.contains("0 taken, 4 left out"), "{report}");
+    assert!(left_out.iter().all(|left| report.contains(&left.reason)));
+}
+
+/// Such a rule is taken, and only the report says that something is not known.
+#[test]
+fn the_report_counts_late_answers_about_the_stack_pointer() {
+    // It writes its result twice, so there is something to ask.
+    let twice = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                 CADD rd=$t -> $dst rs1=r0";
+    let copy = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
+    for (limit, late) in [(LIMIT, 0), (Duration::ZERO, 1)] {
+        let mut settings = settings();
+        settings.stack_pointer_limit = limit;
+        let folder = folder(&format!("search-late-{late}"));
+        let run = search_with(model("toymixed"), &folder, &[twice, copy], settings);
+        assert_eq!(names(&run), ["twice", "copy"]);
+        let report = run.search_report().unwrap();
+        let line = format!("the results of {late} of the taken rules may be in the stack pointer");
+        assert!(report.contains(&line), "{report}");
+    }
+}
+
+/// Also if the rule that it needs comes later.
+#[test]
+fn a_rule_that_needs_another_one_is_taken() {
+    let folder = folder("search-copy");
+    let run = search_toyshort(&folder, &[NEEDS_COPY, COPY]);
+    assert_eq!(names(&run), ["branch_sum", "copy"]);
+    assert_eq!(checked(&folder).left_out, []);
+}
+
+#[test]
+fn only_refused_rules_are_left_out() {
+    let folder = folder("search-refused");
+    let or = "select or\n  (or $a $b)\n  OR rd=$a -> $dst rs=$b";
+    // Without its copy, one is refused. Two names differ only in upper case. One name is
+    // there twice.
+    let same_name = NEEDS_COPY.replace("branch_sum", "Branch_sum");
+    let run = search_toyshort(&folder, &[NEEDS_COPY, or]);
+    assert_eq!(names(&run), [""; 0]);
+    let left_out = checked(&folder).left_out;
+    assert!(
+        left_out
+            .iter()
+            .all(|left| left.reason.contains("no rule copies")),
+        "{left_out:?}"
+    );
+    drop(run);
+
+    let folder = common::folder("search-names");
+    let run = search_toyshort(&folder, &[COPY, or, NEEDS_COPY, or, &same_name]);
+    assert_eq!(names(&run), ["copy", "or", "branch_sum"]);
+    let left_out = checked(&folder).left_out;
+    let reasons: Vec<_> = left_out.iter().map(|left| &*left.reason).collect();
+    assert_eq!(left_out.len(), 2, "{left_out:?}");
+    assert!(reasons[0].contains("has the same name"), "{reasons:?}");
+    assert!(reasons[1].contains("is also named"), "{reasons:?}");
+}
+
+#[test]
+fn a_run_with_only_the_search_ends_with_a_report() {
+    let model = model("toymin");
+    let folder = folder("search-only");
+    save(&folder, &found(model, RULES));
+    let run = start(model, &folder);
+    assert!(run.search_report().is_err());
+    let rules = folder.join("rules");
+    let missing = run.finish_search(LIMIT, &rules).unwrap();
+    let written = fs::read_to_string(rules.join("toymin").join(RUN).join("toymin.rules")).unwrap();
+    assert_eq!(written, run.rules().unwrap());
+    let report = run.search_report().unwrap();
+    for part in [
+        "Only single instructions and sequences of two were tried",
+        "60 seconds for each candidate",
+        "4 taken, 0 left out",
+        "- `or` (required, open): no rule applies. Nothing that was tried fits",
+        "Found, but left out: none",
+        "Not decided: none",
+        "Not compared: none",
+        "0 rules found for 0 patterns",
+    ] {
+        assert!(report.contains(part), "{part}\n{report}");
+    }
+    assert!(!missing.is_empty());
+    // An optional entry can be broken, and then the compiler fails for it too.
+    let errors =
+        ["(required, open)", "(optional, broken)"].map(|kind| report.matches(kind).count());
+    assert_eq!(errors.iter().sum::<usize>(), missing.len(), "{report}");
+    drop(run);
+    // Printing it again changes nothing.
+    let run = resume(model, &folder);
+    run.finish_search(LIMIT, &rules).unwrap();
+    assert_eq!(run.search_report().unwrap(), report);
+}
+
+/// The report must not say more than was tried, and a run takes no larger pattern.
+#[test]
+fn the_report_says_what_was_not_tried() {
+    let model = model("toymin");
+    let folder = folder("search-gaps");
+    // Right, so only the run itself can leave it out.
+    let larger = "select lbu\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
+    let mut found = found(model, RULES);
+    found.larger = vec![Compared {
+        pattern: "(load8u (add $a #c))".into(),
+        proved: vec![larger.into()],
+        undecided: vec![Undecided {
+            rule: larger.into(),
+            reason: "time".into(),
+        }],
+    }];
+    found.unread = vec![Unread {
+        instruction: "NOP".into(),
+        reason: "it has no result".into(),
+    }];
+    found.never_applied = 3;
+    found.not_searched = vec!["(or $a $b)".into()];
+    found.not_compared = vec!["(shl $a $b)".into()];
+    found.cannot_run = vec!["TRAP: it\nstops".into()];
+    found.left_out = vec!["ROT: more constants".into()];
+    save(&folder, &found);
+    let run = start(model, &folder);
+    run.finish_search(LIMIT, &folder.join("rules")).unwrap();
+    assert_eq!(names(&run), NAMES);
+    let [searched] = &searched(&folder)[..] else {
+        panic!("the search is in the log once");
+    };
+    assert_eq!((searched.proved, searched.undecided), (4, 0));
+    let report = run.search_report().unwrap();
+    for part in [
+        "4 found for",
+        "4 taken, 0 left out. 0 candidates were not decided",
+        "- `or` (required, open): no rule applies. Not searched\n",
+        "- `shl` (required, open): no rule applies. Nothing that was compared fits, but not \
+         everything was compared\n",
+        "Not compared:\n- 3 sequences were not compared",
+        "it is not known that nothing fits these: (shl $a $b)\n",
+        "- Not searched for sequences, because the time was over: (or $a $b)\n",
+        "- Not compared to the end: TRAP: it stops\n",
+        "- Not compared to the end: ROT: more constants\n",
+        "one instruction: 1 rules found for 1 patterns",
+        "1 candidates were not decided, and 1 instructions could not be read",
+    ] {
+        assert!(report.contains(part), "{part}\n{report}");
+    }
+    assert!(!report.contains("Nothing that was tried fits"), "{report}");
+    drop(run);
+
+    // Without the file, the report says that it does not know this.
+    fs::remove_file(folder.join(RUN).join("search.json")).unwrap();
+    let report = resume(model, &folder).search_report().unwrap();
+    assert!(report.contains("not decided or not compared"), "{report}");
+    assert!(!report.contains("Not compared:"), "{report}");
+}
+
+/// Between the search and its proofs. The log must say which file the rules come from.
+#[test]
+fn a_changed_file_gets_a_new_line() {
+    let model = model("toymin");
+    let folder = folder("search-changed");
+    let add = found(model, RULES.split("\n\n").next().unwrap());
+    save(&folder, &add);
+    let run = start(model, &folder);
+    run.search(LIMIT).unwrap();
+    drop(run);
+    let all = fs::read_to_string(log(&folder)).unwrap();
+    let until_searched: String = all.split_inclusive('\n').take(2).collect();
+    let mut value: serde_json::Value =
+        serde_json::from_str(until_searched.lines().last().unwrap()).unwrap();
+    let sub = found(model, RULES.split("\n\n").nth(1).unwrap());
+    let same_numbers = Searched::new(&sub, "", None);
+    let first = searched(&folder).remove(0);
+    assert_eq!(
+        (same_numbers.proved, same_numbers.patterns),
+        (first.proved, first.patterns)
+    );
+    // An old log has no hash.
+    let old = {
+        value["event"]["searched"]
+            .as_object_mut()
+            .unwrap()
+            .remove("file")
+            .unwrap();
+        let start = until_searched.lines().next().unwrap();
+        format!("{start}\n{value}\n")
+    };
+    for (log_before, file, lines_after, expected) in [
+        (&until_searched, &add, 1, "add"),
+        (&until_searched, &sub, 2, "sub"),
+        (&old, &add, 2, "add"),
+    ] {
+        fs::write(log(&folder), log_before).unwrap();
+        save(&folder, file);
+        let run = resume(model, &folder);
+        run.search(LIMIT).unwrap();
+        assert_eq!(names(&run), [expected]);
+        assert_eq!(searched(&folder).len(), lines_after);
+        let lines = lines(&folder);
+        let last = |is: fn(&Event) -> bool| lines.iter().rfind(|line| is(&line.event)).unwrap();
+        let line = last(|event| matches!(event, Event::Searched(_))).number;
+        let changed = last(|event| matches!(event, Event::Changed(_)));
+        assert!(matches!(&changed.event, Event::Changed(c) if c.call() == line));
+    }
+
+    // After the change, nothing reads a changed file any more.
+    let state = |run: &Run| {
+        let list = run.work_list().unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == "`add`");
+        entry.unwrap().search.clone().unwrap().state
+    };
+    assert_eq!(state(&resume(model, &folder)), SearchState::Found);
+    save(&folder, &sub);
+    let run = resume(model, &folder);
+    assert_eq!(state(&run), SearchState::NotSearched);
+    assert_eq!(names(&run), ["add"]);
+    assert!(run.search_report().unwrap().contains("damaged, changed or"));
+}
+
+/// All get the answer that the search is done, and it happens once.
+#[test]
+fn several_threads_search_once() {
+    let model = model("toymin");
+    let folder = folder("search-threads");
+    save(&folder, &found(model, RULES));
+    let run = start(model, &folder);
+    thread::scope(|scope| {
+        let all = [(); 3].map(|()| scope.spawn(|| run.search(LIMIT)));
+        for one in all {
+            assert_eq!(one.join().unwrap(), Ok(()));
+        }
+    });
+    assert_eq!(names(&run), NAMES);
+    let lines = lines(&folder);
+    assert!(
+        matches!(
+            lines.iter().map(|line| &line.event).collect::<Vec<_>>()[..],
+            [
+                Event::Started { .. },
+                Event::Searched(_),
+                Event::SearchChecked(_),
+                Event::Changed(_)
+            ]
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn the_search_comes_before_agents() {
+    let model = model("toymin");
+    let folder = folder("search-late");
+    save(&folder, &found(model, RULES));
+    let run = start(model, &folder);
+    run.assign("a", &["`or`".into()]).unwrap();
+    let error = run.finish_search(LIMIT, &folder.join("rules")).unwrap_err();
+    assert!(error.contains("this run has agents"), "{error}");
+    let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+    let rules = serde_json::json!({ "rules": or });
+    run.call_json("a", "submit_rule", &rules).unwrap();
+    let error = run.search(LIMIT).unwrap_err();
+    assert!(error.contains("before all other changes"), "{error}");
+    assert_eq!(names(&run), ["or"]);
+    drop(run);
+    // Their change is not that of the search.
+    let run = resume(model, &folder);
+    let error = run.search(LIMIT).unwrap_err();
+    assert!(error.contains("before all other changes"), "{error}");
+    assert_eq!(names(&run), ["or"]);
+}

@@ -422,3 +422,75 @@ fn a_breakdown_withholds_what_may_not_be_shown() {
     assert!(!text.contains(secret), "{text}");
     assert!(text.matches("(withheld, see line ").count() >= 4, "{text}");
 }
+
+/// The compiler does not notice if the rules of the search count as rules of an agent, which
+/// would make the agent look better than it is.
+#[test]
+fn rules_of_the_search_never_count_as_rules_of_an_agent() {
+    let test = Test::new("breakdown_search", 1);
+    let stop = print(&[begun("session"), refused(401)]);
+    test.step(FIRST, 0, &stop);
+    test.start().unwrap_err();
+    // The runner does not search yet, so the test does it before the agent changes a rule.
+    let rule = |name: &str, operation: &str| {
+        let instruction = operation.to_uppercase();
+        format!("select {name}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
+    };
+    let rules = [
+        rule("sub", "sub"),
+        rule("and", "and"),
+        rule("xor", "xor"),
+        // This name is taken, so the rule is left out.
+        rule("xor", "xor"),
+    ];
+    let toymin = model("toymin");
+    let mut compared: Vec<_> = search::pattern::patterns()
+        .iter()
+        .map(|pattern| search::Compared {
+            pattern: pattern.node.text(toymin),
+            proved: vec![],
+            undecided: vec![],
+        })
+        .collect();
+    compared[0].proved = rules.to_vec();
+    let found = search::Found::complete(toymin, LIMIT, compared);
+    fs::write(test.folder.join(RUN).join("search.json"), found.save()).unwrap();
+    let run = harness::Run::resume(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.search(LIMIT).unwrap();
+    drop(run);
+    let text = of(&test.log()).unwrap();
+    has(
+        &text,
+        &[
+            "- Submissions: 0, and 0 of them were accepted. Together they added 0 rules, and 0 are \
+             left at the end",
+            "- It added 3 rules to the run, and 3 are left at the end",
+        ],
+    );
+
+    let script = [submit("add"), finished("done")].concat();
+    test.default_step(&script);
+    let outcome = test.resume().unwrap();
+    let text = of(&test.log()).unwrap();
+    assert!(outcome.spent > 0.0);
+    let rate = 1.0 / (outcome.spent / 1e6);
+    has(
+        &text,
+        &[
+            "and 1 of them were accepted. Together they added 1 rules, and 1 are left at the end",
+            &format!("million weighted tokens: {rate:.1}\n"),
+            "- It found 4 rules for ",
+            "- It added 3 rules to the run, and 3 are left at the end",
+            "- Rules that it found and left out: 1\n  - select xor (xor $a $b)",
+            "another rule has the same name",
+            "- `only_required`: false\n",
+        ],
+    );
+    // Only the answer to the agent says what is covered.
+    let cells = row(&text, "`add`");
+    assert_eq!((cells[3], cells[4]), ("covered", "1"));
+    let cells = row(&text, "`sub`");
+    assert!(cells[3].starts_with("not known"), "{cells:?}");
+    assert_eq!((cells[4], cells[6]), ("0", "1"));
+    assert!(row(&text, "arithmetic")[1].contains(" not known"));
+}

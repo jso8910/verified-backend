@@ -4,7 +4,7 @@ use std::{
     env, fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -22,6 +22,10 @@ use rules::{
 use serde::Serialize;
 use serde_json::Value;
 
+mod search;
+mod search_report;
+use search::{Progress, Usable};
+
 use crate::{
     instructions::Catalog,
     log::{
@@ -36,8 +40,8 @@ use crate::{
     tools::{
         self, Answer, Attempt, Call, Changed, CheckArguments, Checked, CurrentRule, EntryDetails,
         FindInstructionsArguments, ForOthers, GivenNumber, Overview, ProblemKind, Ran,
-        ReportProblemArguments, Reported, RuleId, RuleResult, RunArguments, SubmitRuleArguments,
-        WorkListArguments,
+        ReportProblemArguments, Reported, RuleId, RuleResult, RuleWarning, RunArguments,
+        SubmitRuleArguments, WorkListArguments,
     },
 };
 
@@ -97,6 +101,8 @@ impl Settings {
 pub struct Run<'m> {
     model: &'m TargetModel<'m>,
     name: String,
+    /// Where the log is.
+    folder: PathBuf,
     settings: Settings,
     catalog: Catalog<'m>,
     /// How many calls of each agent have no answer yet.
@@ -109,9 +115,13 @@ pub struct Run<'m> {
     #[cfg(test)]
     contradicts: Mutex<Option<(About, String)>>,
     state: Mutex<State<'m>>,
+    /// Only one search at a time.
+    searching: Mutex<()>,
+    /// Set as soon as the search is complete. See [`Run::with_searches`].
+    searches: OnceLock<Usable>,
 }
 
-/// A place in a call, or in [`Run::finish`].
+/// A place in a call, in [`Run::finish`] or in [`Run::search`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Called,
@@ -122,6 +132,8 @@ enum Step {
     Locked,
     /// The run ends, and all of its rules are proved again.
     ProvedAgain,
+    /// The rules of the search are proved, and they change the run next.
+    SearchProved,
 }
 
 /// Everything here follows from the lines of the log.
@@ -152,6 +164,7 @@ struct History {
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     end: Option<End>,
+    search: Progress,
     /// See [`Event::Writing`]. The last one can be only in the log, if the program was
     /// killed before it had written them.
     written: Vec<Files>,
@@ -175,7 +188,8 @@ impl<'m> Run<'m> {
         name: &str,
         settings: Settings,
     ) -> Result<Self, String> {
-        let (mut log, lines) = Log::open(&folder_of(folder, name)?)?;
+        let folder = folder_of(folder, name)?;
+        let (mut log, lines) = Log::open(&folder)?;
         if !lines.is_empty() {
             return Err(format!("the run {name} has already started"));
         }
@@ -185,7 +199,7 @@ impl<'m> Run<'m> {
             question_seconds: model.question_limit.as_secs_f64(),
         })?;
         let rules = Rules::new(model);
-        Self::with(model, name, settings, log, rules, vec![])
+        Self::with(model, name, folder, settings, log, rules, vec![])
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
@@ -222,7 +236,7 @@ impl<'m> Run<'m> {
             questions,
         })?;
         let unanswered = unanswered(&lines);
-        let run = Self::with(model, name, settings, log, rules, lines)?;
+        let run = Self::with(model, name, folder, settings, log, rules, lines)?;
         for (call, (answer, refused)) in unanswered {
             run.state()?.record(
                 model,
@@ -242,6 +256,7 @@ impl<'m> Run<'m> {
     fn with(
         model: &'m TargetModel<'m>,
         name: &str,
+        folder: PathBuf,
         settings: Settings,
         log: Log,
         rules: Rules<'m>,
@@ -259,9 +274,10 @@ impl<'m> Run<'m> {
         for Line { number, event, .. } in lines {
             history.add(model, &list, number, &event);
         }
-        Ok(Self {
+        let run = Self {
             model,
             name: name.into(),
+            folder,
             settings,
             catalog: Catalog::new(model),
             calls: Mutex::default(),
@@ -275,7 +291,11 @@ impl<'m> Run<'m> {
                 list: Arc::new(list),
                 history,
             }),
-        })
+            searching: Mutex::default(),
+            searches: OnceLock::new(),
+        };
+        run.restore_searches()?;
+        Ok(run)
     }
 
     /// Gives an agent these entries, and takes away the ones that it had.
@@ -662,6 +682,7 @@ impl<'m> Run<'m> {
             attempts.reverse();
             return Ok(Answer::Entry(Box::new(EntryDetails {
                 entry: entry.clone(),
+                all_yours_are_covered: state.covers_all(agent),
                 rules: rules.map(current).collect(),
                 attempts_left_out: count - attempts.len(),
                 attempts,
@@ -673,10 +694,11 @@ impl<'m> Run<'m> {
         let yours = state.history.agents.get(agent);
         Ok(Answer::WorkList(Overview {
             yours: yours.into_iter().flatten().cloned().collect(),
+            all_yours_are_covered: state.covers_all(agent),
             covered: covered.len(),
             all: covered.len() + missing.len(),
             missing: missing.into_iter().cloned().collect(),
-            warnings: state.list.warnings.clone(),
+            warnings: warnings_of(&state.list, |name| state.rules.number_of(name)),
         }))
     }
 
@@ -742,14 +764,25 @@ impl<'m> Run<'m> {
         Ok(Answer::Ran(Ran { steps }))
     }
 
-    /// Asks whether a rule may move the stack pointer. Stops the run as [`Self::prove_all`]
-    /// does.
+    /// Asks whether a rule may move the stack pointer.
     fn mark(
+        &self,
+        rule: &(String, Rule),
+        questions: &mut Vec<StackPointer>,
+    ) -> Result<Result<Marked<'m>, NotProved>, String> {
+        self.mark_with(rule, questions, |text, limit| {
+            Marked::new(self.model, text, limit)
+        })
+    }
+
+    /// The same, with `ask`. Stops the run as [`Self::prove_all`] does.
+    fn mark_with(
         &self,
         (text, rule): &(String, Rule),
         questions: &mut Vec<StackPointer>,
+        ask: impl FnOnce(&str, Duration) -> Result<Marked<'m>, NotProved>,
     ) -> Result<Result<Marked<'m>, NotProved>, String> {
-        let marked = Marked::new(self.model, text, self.settings.stack_pointer_limit);
+        let marked = ask(text, self.settings.stack_pointer_limit);
         #[cfg(test)]
         let marked = self.contradict(About::StackPointer, rule, marked);
         questions.extend(marked.as_ref().ok().and_then(Marked::question));
@@ -809,6 +842,10 @@ impl<'m> Run<'m> {
     fn stop(&self, why: Contradiction) -> String {
         match self.locked() {
             Ok(mut state) => {
+                // Two threads can find one at the same time. Only the first counts.
+                if let Some(End::Contradicted(first)) = &state.history.end {
+                    return first.clone();
+                }
                 state.history.end = Some(End::Contradicted(why.reason.clone()));
                 not_again(&mut state.log, NotAgain::Wrong(why))
             }
@@ -870,6 +907,24 @@ impl<'m> Run<'m> {
         added: Vec<(String, Rule)>,
         notes: &mut Notes,
     ) -> Result<Answer, String> {
+        let mut answer = self.try_change(call, agent, replaced, added, notes)?;
+        // After a change, nothing may fail any more, so the answer has it already.
+        if let Answer::Change(changed) = &mut answer
+            && !changed.is_done
+        {
+            changed.all_yours_are_covered = self.locked()?.covers_all(agent);
+        }
+        Ok(answer)
+    }
+
+    fn try_change(
+        &self,
+        call: u64,
+        agent: &str,
+        replaced: &[RuleId],
+        added: Vec<(String, Rule)>,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
         let refuse = |notes: &mut Notes, reasons: Vec<(Reason, String)>| {
             let (reasons, refused): (Vec<_>, _) = reasons.into_iter().unzip();
             notes.refused.extend(reasons);
@@ -898,6 +953,31 @@ impl<'m> Run<'m> {
                 let mut entries = before.entries.iter().filter(|entry| entry.is_for(rule));
                 entries.any(|entry| own.contains(&entry.name))
             };
+            // Known before any work, and in every refusal. What is wrong with `replaced`
+            // decides whether the other rules are needed, so nobody can say that then.
+            let taken = |rule: &Rule| {
+                let mut views = rules.views();
+                let old = views.find(|view| view.rule.name == rule.name)?;
+                (!removed.contains(&rule.name)).then_some(old)
+            };
+            let names = new.iter().filter_map(|rule| {
+                let old = taken(rule)?;
+                let name = &rule.name;
+                let text = match is_own(old.rule) {
+                    true => format!(
+                        "there is already a rule named `{name}`, with the number {}. If yours is \
+                         better, name the old one in `replaces`. Otherwise, give yours another \
+                         name",
+                        old.number
+                    ),
+                    false => format!(
+                        "there is already a rule named `{name}`, for entries of other agents. \
+                         Give yours another name"
+                    ),
+                };
+                Some((name, text))
+            });
+            let mut names: BTreeMap<&String, String> = names.collect();
             let mut named = BTreeSet::new();
             let changed = rules.views().filter(|view| {
                 let is_old = |id: &RuleId| id.name == view.rule.name && id.number != view.number;
@@ -932,7 +1012,8 @@ impl<'m> Run<'m> {
             let reasons = reasons.filter(|(_, name, _)| named.insert(*name));
             let reasons: Vec<_> = reasons.map(|(reason, _, text)| (reason, text)).collect();
             if !reasons.is_empty() {
-                return refuse(notes, reasons);
+                let names = names.into_values().map(|text| (Reason::Names, text));
+                return refuse(notes, reasons.into_iter().chain(names).collect());
             }
             // The order is in "Costs before the proof" in docs/decisions.md.
             let marked = match &marked {
@@ -943,6 +1024,7 @@ impl<'m> Run<'m> {
                     let problems = self.test_all(&new, &mut notes.questions.proofs);
                     if !problems.is_empty() {
                         return Ok(not_every_rule(
+                            names.into_values().collect(),
                             "random inputs show that not every rule is right",
                             &problems.into_iter().map(Err).collect::<Vec<_>>(),
                             notes,
@@ -957,6 +1039,7 @@ impl<'m> Run<'m> {
                         Ok(rules) => marked.insert(rules).clone(),
                         Err(problems) => {
                             return Ok(not_every_rule(
+                                names.into_values().collect(),
                                 "the tool cannot say whether every rule may move the stack pointer",
                                 &problems.into_iter().map(Err).collect::<Vec<_>>(),
                                 notes,
@@ -965,58 +1048,53 @@ impl<'m> Run<'m> {
                     }
                 }
             };
-            let number_of = |name: &str| {
-                let mut views = rules.views();
-                views
-                    .find(|view| view.rule.name == name)
-                    .map(|view| view.number)
-            };
-            let mut try_with = |new: Vec<Marked<'m>>| -> Result<_, String> {
+            // The work list and all reasons against these new rules, as if every name were
+            // free. An error is one of the tool, and says nothing about the rules.
+            let try_with = |new: Vec<Marked<'m>>| -> Result<_, (Reason, String)> {
                 let all = match preview(rules.marked(), &removed, new.clone()) {
                     Ok(all) => all,
-                    Err(text) => {
-                        let mut names = new.iter().map(|marked| &marked.rule().name);
-                        let taken = names.find_map(|name| {
-                            let number = number_of(name).filter(|_| !removed.contains(name))?;
-                            Some(format!(
-                                "there is already a rule named `{name}`, with the number \
-                                 {number}. If yours is better, name the old one in `replaces`. \
-                                 Otherwise, give yours another name"
-                            ))
-                        });
-                        return Ok(Err(vec![(Reason::Names, taken.unwrap_or(text))]));
-                    }
+                    // Only if a rule is replaced twice.
+                    Err(text) => return Ok((None, vec![(Reason::Names, text)])),
                 };
-                let mut no_list = |(reason, error)| {
-                    notes.refused.insert(reason);
-                    format!("{error}. Nothing was changed")
-                };
-                let (after, reason) = review(self.model, &all).map_err(&mut no_list)?;
+                let (after, reason) = review(self.model, &all)?;
                 let new = set_of(&new).rules;
-                let endless = endless(self.model, &set_of(&all), &new, number_of);
-                let mut reasons = endless.map_err(&mut no_list)?;
+                let number_of = |name: &str| rules.number_of(name);
+                let mut reasons = endless(self.model, &set_of(&all), &new, number_of)?;
                 reasons.extend(objections(&before, (&after, reason)));
-                Ok(match reasons.is_empty() {
-                    true => Ok(after),
-                    false => Err(reasons),
-                })
+                Ok((Some(after), reasons))
             };
-            let after = match try_with(marked.clone())? {
-                Ok(after) => after,
-                Err(reasons) => return refuse(notes, reasons),
+            let no_list = |notes: &mut Notes, (reason, error)| {
+                notes.refused.insert(reason);
+                format!("{error}. Nothing was changed")
             };
-            let mut reasons = vec![];
+            let (after, objections) = match try_with(marked.clone()) {
+                Ok((Some(after), objections)) => (after, objections),
+                // Nobody knows what the rules would do together.
+                Ok((None, reasons)) => {
+                    let names = names.into_values().map(|text| (Reason::Names, text));
+                    return refuse(notes, names.chain(reasons).collect());
+                }
+                // Then the names are what is known for sure.
+                Err(_) if !names.is_empty() => {
+                    let names = names.into_values().map(|text| (Reason::Names, text));
+                    return refuse(notes, names.collect());
+                }
+                Err(error) => return Err(no_list(notes, error)),
+            };
+            let mut unneeded = vec![];
             let mut for_others = vec![];
             for (index, rule) in new.iter().enumerate().filter(|(_, rule)| !is_own(rule)) {
                 let mut without = marked.clone();
                 without.remove(index);
-                if try_with(without)?.is_ok() {
-                    let text = format!(
-                        "the rule `{}` is for none of your entries, and the rest of the \
-                         submission does not need it. Leave it out",
-                        rule.name
-                    );
-                    reasons.push((Reason::NotYours, text));
+                match try_with(without) {
+                    // Without it, nothing else is wrong.
+                    Ok((_, reasons)) if reasons.iter().all(|one| objections.contains(one)) => {
+                        unneeded.push((index, reasons));
+                    }
+                    Ok(_) => {}
+                    // The submission is refused in any case.
+                    Err(_) if !names.is_empty() || !objections.is_empty() => {}
+                    Err(error) => return Err(no_list(notes, error)),
                 }
                 let filled = before.entries.iter().zip(&after.entries);
                 let filled = filled.filter(|(before, after)| {
@@ -1029,6 +1107,66 @@ impl<'m> Run<'m> {
                     filled: filled.map(|(entry, _)| entry.name.clone()).collect(),
                 });
             }
+            // Which of them can go together, so that nothing is wrong any more. Two rules for
+            // one operation can each look unneeded, although the rest needs one of them.
+            let is_unneeded = |name: &String| unneeded.iter().any(|(at, _)| new[*at].name == *name);
+            // Otherwise, a name or an objection stays, and nobody has to try.
+            let can_be_right = names.keys().all(|name| is_unneeded(name))
+                && (objections.is_empty()
+                    || unneeded.iter().any(|(_, without)| *without != objections));
+            let mut left_out = vec![];
+            let mut still_wrong = objections.clone();
+            if can_be_right {
+                for (index, without) in &unneeded {
+                    let reasons = match left_out.is_empty() {
+                        true => without.clone(),
+                        false => {
+                            let kept = marked.iter().enumerate();
+                            let kept = kept.filter(|(at, _)| at != index && !left_out.contains(at));
+                            match try_with(kept.map(|(_, rule)| rule.clone()).collect()) {
+                                Ok((_, reasons)) => reasons,
+                                // Not certain, so the answer does not say it.
+                                Err(_) => continue,
+                            }
+                        }
+                    };
+                    if reasons.iter().all(|reason| still_wrong.contains(reason)) {
+                        left_out.push(*index);
+                        still_wrong = reasons;
+                    }
+                }
+            }
+            let is_right_without = can_be_right && still_wrong.is_empty();
+            // Says only what is certain (Q272).
+            let mut not_yours = vec![];
+            for (index, without) in &unneeded {
+                if is_right_without && !left_out.contains(index) {
+                    continue;
+                }
+                let name = &new[*index].name;
+                let is_taken = names.remove(name).is_some();
+                let what = match (is_taken, is_right_without) {
+                    // Another name would not help.
+                    (true, _) => {
+                        notes.refused.insert(Reason::Names);
+                        format!("there is already a rule named `{name}`, and yours")
+                    }
+                    (false, true) => format!("the rule `{name}`"),
+                    (false, false) => format!("`{name}`"),
+                };
+                let without_it = if is_right_without {
+                    ", and the rest of the submission does not need it. Leave it out"
+                } else if !is_taken && *without == objections {
+                    ". The submission is refused for the same reasons without it."
+                } else {
+                    // Some of the reasons are about this rule or its name.
+                    "."
+                };
+                let text = format!("{what} is for none of your entries{without_it}");
+                not_yours.push((Reason::NotYours, text));
+            }
+            let names = names.into_values().map(|text| (Reason::Names, text));
+            let reasons: Vec<_> = names.chain(not_yours).chain(objections).collect();
             if !reasons.is_empty() {
                 return refuse(notes, reasons);
             }
@@ -1045,18 +1183,25 @@ impl<'m> Run<'m> {
                         notes.refused.insert(Reason::ProofError);
                     })?;
                     if results.iter().any(Result::is_err) {
-                        return Ok(not_every_rule("not every rule is proved", &results, notes));
+                        return Ok(not_every_rule(
+                            vec![],
+                            "not every rule is proved",
+                            &results,
+                            notes,
+                        ));
                     }
                     let rules: Vec<_> = results.into_iter().flatten().collect();
                     proved.insert(rules).clone()
                 }
             };
             let entries = differences(&before, &after);
-            let warnings = after
-                .warnings
-                .iter()
-                .filter(|w| !before.warnings.contains(w));
-            let warnings = warnings.cloned().collect();
+            let old = warnings_of(&before, |name| rules.number_of(name));
+            let is_new = |name: &str| new.iter().any(|rule| rule.name == name);
+            let mut warnings = warnings_of(&after, |name| match is_new(name) {
+                true => Some(call),
+                false => rules.number_of(name),
+            });
+            warnings.retain(|warning| !old.contains(warning));
             // Everything that can crash is before the change.
             let answer = Answer::Change(Changed {
                 is_done: true,
@@ -1067,10 +1212,11 @@ impl<'m> Run<'m> {
                 ),
                 number: (!new.is_empty()).then_some(call),
                 entries,
+                all_yours_are_covered: covers(&after, &own),
                 for_others,
                 warnings,
             });
-            let after = Arc::new(after);
+            let after = Arc::new(self.with_searches(after));
             self.reach(Step::Proved);
             let mut state = self.locked()?;
             // It can end during the proofs, and then its rules are written already.
@@ -1182,16 +1328,21 @@ fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Ve
     results.collect()
 }
 
-/// The answer to a submission that changes nothing because of these results.
+/// The answer to a submission that changes nothing because of these results. `names` says
+/// which names are taken, besides.
 fn not_every_rule(
+    names: Vec<String>,
     refused: &str,
     results: &[Result<ProvedRule, NotProved>],
     notes: &mut Notes,
 ) -> Answer {
     let problems = results.iter().filter_map(|result| result.as_ref().err());
     notes.refused.extend(problems.map(Reason::from));
+    if !names.is_empty() {
+        notes.refused.insert(Reason::Names);
+    }
     Answer::Change(Changed {
-        refused: vec![refused.into()],
+        refused: [vec![refused.into()], names].concat(),
         rules: results_of(&notes.questions.proofs, results),
         ..Changed::default()
     })
@@ -1283,7 +1434,31 @@ fn folder_of(folder: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(folder.join(name))
 }
 
+/// The warnings of a list, with the numbers of the rules.
+fn warnings_of(list: &WorkList, number_of: impl Fn(&str) -> Option<u64>) -> Vec<RuleWarning> {
+    let warnings = list.warnings.iter().map(|warning| RuleWarning {
+        rule: RuleId {
+            name: warning.rule.clone(),
+            number: number_of(&warning.rule).expect("the list is about these rules"),
+        },
+        text: warning.text.clone(),
+    });
+    warnings.collect()
+}
+
+/// Whether rules cover all of these entries, and there is one.
+fn covers(list: &WorkList, own: &BTreeSet<String>) -> bool {
+    let is_own = |entry: &&rules::work_list::Entry| own.contains(&entry.name);
+    let mut entries = list.entries.iter().filter(is_own).peekable();
+    entries.peek().is_some() && entries.all(|entry| entry.state == EntryState::Covered)
+}
+
 impl State<'_> {
+    fn covers_all(&self, agent: &str) -> bool {
+        let own = self.history.agents.get(agent);
+        own.is_some_and(|own| covers(&self.list, own))
+    }
+
     /// Writes a line, and remembers what follows from it.
     fn record(&mut self, model: &TargetModel, event: Event) -> Result<u64, String> {
         let number = self.log.append(event.clone())?;
@@ -1321,6 +1496,7 @@ impl State<'_> {
 impl History {
     /// Remembers what follows from a line of the log.
     fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
+        self.search.add(number, event);
         match event {
             Event::Assigned { agent, entries } => {
                 let entries = entries.iter().cloned().collect();
@@ -1423,7 +1599,10 @@ fn unanswered(lines: &[Line]) -> BTreeMap<u64, (String, BTreeSet<Reason>)> {
             }
             Event::Changed(change) => {
                 let answer = "the tool stopped before it could answer. The change was made";
-                calls.insert(change.call(), (answer.into(), BTreeSet::new()));
+                // The change of the search belongs to no call.
+                if let Some(call) = calls.get_mut(&change.call()) {
+                    *call = (answer.into(), BTreeSet::new());
+                }
             }
             Event::Answered { call, .. } => {
                 calls.remove(call);
@@ -1450,7 +1629,7 @@ mod tests {
     pub type Hook<'m> = Box<dyn FnOnce(&Run<'m>) + Send + 'm>;
 
     /// Does something as soon as a call, or the end of the run, reaches this place.
-    fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
+    pub fn at<'m>(run: &Run<'m>, step: Step, act: impl FnOnce(&Run<'m>) + Send + 'm) {
         *run.hook.lock().unwrap() = Some((step, Box::new(act)));
     }
 
@@ -1458,12 +1637,12 @@ mod tests {
         at(run, step, move |_| panic!("a crash for a test: {step:?}"));
     }
 
-    fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
+    pub fn submit(run: &Run, name: &str, form: &str) -> Result<Answer, String> {
         let rule = format!("select {name}\n  ({name} $a $b)\n  {form} rd=$dst ra=$a rb=$b");
         run.call_json("a", "submit_rule", &json!({ "rules": rule }))
     }
 
-    fn names(run: &Run) -> Vec<String> {
+    pub fn names(run: &Run) -> Vec<String> {
         let state = run.state().unwrap();
         state
             .rules

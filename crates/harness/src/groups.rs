@@ -50,12 +50,24 @@ impl Group {
     }
 }
 
+/// A load or store of a stack frame. The rules for the general ones often cover it too, so
+/// it waits for them.
+pub fn is_in_frame(entry: &Entry) -> bool {
+    Group::of(entry) == Group::LoadsAndStores && entry.section == Section::Frame
+}
+
+/// A load or store at any address.
+pub fn is_general_access(entry: &Entry) -> bool {
+    Group::of(entry) == Group::LoadsAndStores && !is_in_frame(entry)
+}
+
 /// Divides entries among agents, with at most `most` for each one. Required entries come
-/// first.
+/// first. No agent gets both general loads and stores and those of stack frames.
 pub fn groups<'a>(entries: impl IntoIterator<Item = &'a Entry>, most: usize) -> Vec<Vec<String>> {
     let mut entries: Vec<_> = entries.into_iter().collect();
-    entries.sort_by_key(|entry| (Group::of(entry), !entry.is_required));
-    let groups = entries.chunk_by(|a, b| Group::of(a) == Group::of(b));
+    let group = |entry: &Entry| (Group::of(entry), is_in_frame(entry));
+    entries.sort_by_key(|entry| (group(entry), !entry.is_required));
+    let groups = entries.chunk_by(|a, b| group(a) == group(b));
     let mut parts: Vec<_> = groups.flat_map(|group| group.chunks(most.max(1))).collect();
     parts.sort_by_key(|part| !part[0].is_required);
     let names = |part: &[&Entry]| part.iter().map(|entry| entry.name.clone()).collect();

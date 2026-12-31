@@ -4,11 +4,14 @@
 //! Only the work list itself is not from the log: which entries an ISA has, of which kind
 //! they are, and which of them a rule is for. That comes from this version of the tool, and
 //! the breakdown says so. If the log does not have a number, the breakdown says that, too.
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use harness::{
     Group,
-    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent},
+    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched},
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
@@ -57,10 +60,14 @@ pub fn breakdown(
         run.add(model, line)
             .map_err(|error| format!("line {}: {error}", line.number + 1))?;
     }
-    run.end();
+    run.end(model);
     let mut rules = vec![];
-    for (name, text, _) in rules_after(model, lines)? {
-        rules.extend(read(model, &text).map_err(|error| format!("the rule {name}: {error}"))?);
+    for (name, text, origin) in rules_after(model, lines)? {
+        let read = read(model, &text).map_err(|error| format!("the rule {name}: {error}"))?;
+        if run.search.is_from(origin) {
+            run.search.left += read.len();
+        }
+        rules.extend(read);
     }
     let hand_written = options.hand_written.map(|text| read(model, text));
     let hand_written = hand_written
@@ -93,6 +100,7 @@ struct Reading<'a> {
     calls: BTreeMap<u64, Called<'a>>,
     /// Those that never became one of a tool.
     not_read: Vec<Refusal<'a>>,
+    search: Search<'a>,
     reports: Vec<Report<'a>>,
     unknown_proofs: Vec<UnknownProof<'a>>,
     /// The rules that needed steps of the proof helper. The steps stay in the log.
@@ -108,11 +116,35 @@ struct Reading<'a> {
     end: End<'a>,
 }
 
+/// Rules with their entries.
+type WithEntries<'a> = Vec<(Rule, BTreeSet<&'a str>)>;
+
+/// The search without an LLM. Its rules are never counted as rules of an agent.
+#[derive(Default)]
+struct Search<'a> {
+    /// Each with its line. The last one counts, because a run that was stopped can search
+    /// again.
+    searched: Vec<(u64, &'a Searched)>,
+    checked: Vec<(u64, &'a SearchChecked)>,
+    /// The rules that it added.
+    added: WithEntries<'a>,
+    /// How many of them the run has at the end.
+    left: usize,
+}
+
+impl Search<'_> {
+    /// Whether the rules with this number are from the search. Otherwise, it is the line of
+    /// a call.
+    fn is_from(&self, number: u64) -> bool {
+        self.searched.iter().any(|(line, _)| *line == number)
+    }
+}
+
 struct Called<'a> {
     agent: &'a str,
     call: &'a Call,
-    /// With their entries, if this version can read them.
-    rules: Vec<(Rule, BTreeSet<&'a str>)>,
+    /// Empty if this version cannot read them.
+    rules: Rc<WithEntries<'a>>,
     /// How many rules it added.
     added: usize,
     is_changed: bool,
@@ -177,6 +209,7 @@ impl<'a> Reading<'a> {
             progress: Progress::default(),
             calls: BTreeMap::new(),
             not_read: vec![],
+            search: Search::default(),
             reports: vec![],
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
@@ -205,7 +238,7 @@ impl<'a> Reading<'a> {
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;
                 self.pause = None;
-                self.ask(None, questions)?;
+                self.ask(None, questions);
             }
             Event::Called { agent, call } => {
                 let text = match call {
@@ -214,16 +247,11 @@ impl<'a> Reading<'a> {
                     _ => "",
                 };
                 // The answer says what is wrong with rules that nobody can read.
-                let rules = read(model, text).unwrap_or_default().into_iter();
-                let rules = rules.map(|rule| {
-                    let entries = self.entries.iter().filter(|entry| entry.is_for(&rule));
-                    let entries = entries.map(|entry| &*entry.name).collect();
-                    (rule, entries)
-                });
+                let rules = read(model, text).unwrap_or_default();
                 let called = Called {
                     agent,
                     call,
-                    rules: rules.collect(),
+                    rules: self.with_entries(rules).into(),
                     added: 0,
                     is_changed: false,
                     answer: None,
@@ -231,15 +259,24 @@ impl<'a> Reading<'a> {
                 };
                 self.calls.insert(line.number, called);
             }
+            Event::Searched(searched) => self.search.searched.push((line.number, searched)),
+            Event::SearchChecked(checked) => self.search.checked.push((line.number, checked)),
             Event::Changed(change) => {
-                let mut added = 0;
+                let mut added = vec![];
                 for text in change.added() {
-                    added += read(model, text)?.len();
+                    added.extend(read(model, text)?);
                 }
-                let called = self.called(change.call())?;
-                called.is_changed = true;
-                called.added += added;
                 self.end = End::Unknown;
+                if !self.search.is_from(change.call()) {
+                    let called = self.called(change.call())?;
+                    called.is_changed = true;
+                    called.added += added.len();
+                } else if !added.is_empty() {
+                    // No answer says which entries they cover.
+                    self.forget_states();
+                    let added = self.with_entries(added);
+                    self.search.added.extend(added);
+                }
             }
             Event::Answered {
                 call,
@@ -264,7 +301,8 @@ impl<'a> Reading<'a> {
                     }),
                     _ => {}
                 }
-                self.ask(Some(*call), questions)?;
+                let rules = Rc::clone(&self.called(*call)?.rules);
+                self.ask(Some((*call, &rules)), questions);
             }
             Event::Malformed {
                 tool,
@@ -283,7 +321,7 @@ impl<'a> Reading<'a> {
                 reasons: refused,
                 answer: error.clone(),
             }),
-            Event::ProvedAgain(questions) => self.ask(None, questions)?,
+            Event::ProvedAgain(questions) => self.ask(None, questions),
             Event::Contradicted(why) => self.end = End::Contradicted(&why.reason),
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,
@@ -309,11 +347,29 @@ impl<'a> Reading<'a> {
     }
 
     /// After the last line.
-    fn end(&mut self) {
+    fn end(&mut self, model: &TargetModel) {
         let is_lost = |called: &Called| called.is_changed && called.answer.is_none();
         if self.calls.values().any(is_lost) {
             self.forget_states();
         }
+        // Only now all rules of the search are known, those it added and those it left out.
+        for (line, checked) in self.search.checked.clone() {
+            let left_out = checked.left_out.iter();
+            // The reason of one that nobody can read is in the list of the search.
+            let left_out = left_out.filter_map(|left_out| read(model, &left_out.rule).ok());
+            let mut rules = self.with_entries(left_out.flatten().collect());
+            rules.extend(self.search.added.iter().cloned());
+            self.ask(Some((line, &rules)), &checked.questions);
+        }
+    }
+
+    fn with_entries(&self, rules: Vec<Rule>) -> WithEntries<'a> {
+        let rules = rules.into_iter().map(|rule| {
+            let entries = self.entries.iter().filter(|entry| entry.is_for(&rule));
+            let entries = entries.map(|entry| &*entry.name).collect();
+            (rule, entries)
+        });
+        rules.collect()
     }
 
     fn called(&mut self, line: u64) -> Result<&mut Called<'a>, String> {
@@ -346,7 +402,9 @@ impl<'a> Reading<'a> {
             .for_each(|state| *state = None);
     }
 
-    fn ask(&mut self, call: Option<u64>, questions: &'a Questions) -> Result<(), String> {
+    /// `asked` is the line of who asked, with their rules. Without it, the proofs are repeated
+    /// ones.
+    fn ask(&mut self, asked: Option<(u64, &WithEntries<'a>)>, questions: &'a Questions) {
         let Questions {
             proofs,
             stack_pointer,
@@ -356,11 +414,10 @@ impl<'a> Reading<'a> {
             if !proof.hidden_steps.is_empty() {
                 self.helped.insert(&proof.rule);
             }
-            let (Some(reason), Some(line)) = (&proof.solver.open, call) else {
+            let (Some(reason), Some((line, rules))) = (&proof.solver.open, asked) else {
                 continue;
             };
-            let mut rules = self.called(line)?.rules.iter();
-            let rule = rules.find(|(rule, _)| rule.name == proof.rule);
+            let rule = rules.iter().find(|(rule, _)| rule.name == proof.rule);
             let entries = rule.map(|(_, entries)| entries.clone());
             self.unknown_proofs.push(UnknownProof {
                 line,
@@ -371,7 +428,6 @@ impl<'a> Reading<'a> {
         }
         let late = stack_pointer.iter();
         self.late_questions += late.filter(|q| q.answer == MovesSp::TimedOut).count();
-        Ok(())
     }
 
     fn is_covered(&self, name: &str) -> bool {

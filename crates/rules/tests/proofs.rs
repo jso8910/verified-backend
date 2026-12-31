@@ -714,6 +714,17 @@ fn passed_only_near_its_own_numbers() {
         assert!(*skipped >= 5000 && skipped > &(others * 1000), "{notice}");
         assert_eq!(inputs.only_near(), Some(notice));
     }
+    // Few other inputs passed, so there were not more of them.
+    let few = tested("c & 0x1ff == 0x134", "ADDI", "c").unwrap();
+    let [
+        Notice::OnlyNearItsNumbers {
+            others, skipped, ..
+        },
+    ] = few.notices[..]
+    else {
+        panic!("{:?}", few.notices);
+    };
+    assert!((1..5).contains(&others) && skipped == 5000, "{few:?}");
     let usual = tested("c >= 0", "ADDI", "c").unwrap();
     assert_eq!((usual.passed, usual.notices), (2 * RUNS, vec![]));
     let wrong = tested("c == 0x1235", "XORI", "c");
