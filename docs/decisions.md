@@ -1135,7 +1135,9 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
 - **A whole stack address counts as one operand.** So no rule changes the `+ 8` in "local variable + 8" (Q360).
 - **A value that is used in several places:** the pass compares the sum of the value itself, if it stays, and of everything that uses it (Q361).
-  - **It looks at most 4 operations above the replaced one** (Q518, option a, 31 December 2026, passed on by vb-advisor). So in a long chain, or in the condition of a `select`, a step can make the code slower, never wrong. [The document of the pass](instruction-selection.md) names both cases. If a run shows a program that gets slower because of it, the comparison goes up to the real outermost operation. Not built.
+  - **It looks at most 4 operations above the replaced one** (Q518, option a, 31 December 2026, passed on by vb-advisor). So in the condition of a `select`, a step can make the code slower, never wrong. [The document of the pass](instruction-selection.md) names this case. If a run shows a program that gets slower because of it, the comparison goes up to the real outermost operation. Not built.
+    - **It does not assume that the values 4 operations above are needed in a register** (Q526, option b, 31 December 2026, passed on by vb-advisor; Q518 had accepted this), because the compiler knows it for the whole function. So a step should no longer make a long chain slower. If a test shows that this can still happen, the designer hears it. Not built.
+  - **It knows that LLVM uses equal operations again** (Q525, option a, 31 December 2026, passed on by vb-advisor): if a new operation or constant is equal to one in the same block, LLVM takes the old one, and the comparison counts it so. So it compares the real costs. Not built.
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
   - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible. Not built.
@@ -1334,6 +1336,7 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
   - **Measuring a change is the sixth part** (Q378, 31 December 2026, passed on by vb-advisor), with a place for a writer that phase B does not need. Until the draw, its tests use only programs outside the benchmark, with an invented list of groups.
   - **All other parts of phase C may start too** (31 December 2026, passed on by vb-advisor), as long as phase B does not need the place. The designer's goal: "it would be amazing if there was even Claude quota left over to run the full LLM experiments by the end of the weekend!"
     - **First comes what the first optimization run needs:** accepting changes, the orchestrator and the runner, `vb run optimization`, the prompts and the attacks. The message board, the tool that shows where the time goes, and the measurement for `search_sequence` come later.
+    - **The first real run, on RV32IM, does not wait for the raise of its budget** (Q407, Q497), nor for the tool that shows where the time goes (31 December 2026, passed on by vb-advisor). Its budget, its settings and the complete final prompts still go to the designer, and the start needs their own message.
     - **The practice run on OpenRISC with Haiku** does not wait for `combine` rules, or for choosing by the cost of whole expressions, because its results do not count. Like every run of phase C, it needs the designer's own message.
     - All open questions about these parts are collected now, so that the designer can answer them together.
     - Accepting changes starts in the night to 31 December, also while the designer sleeps. Parts that need an answer are left out until it comes, with a clear error in their place.
@@ -1756,6 +1759,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 - **If a submission makes the cost of an accepted `combine` rule unknown, the submission waits,** and the answer names the accepted rule (Q512, option a, 31 December 2026, passed on by vb-advisor). Not built.
 - **If a rule that was switched off becomes worthwhile again,** its author, or else the agent of its area, and the orchestrator hear it, with the text of the rule (Q513, option a, 31 December 2026, passed on by vb-advisor). Someone submits it again, and it is proved and measured like any other. Not built.
 - **A new `select` rule waits only if it costs more for all of its constants** (Q514, option a, 31 December 2026, passed on by vb-advisor). At equal cost it goes on, and it is refused if no visible program notices it (Q286). `combine` rules are different, because the compiler takes a `select` rule only where it is the cheapest. Not built.
+  - **It is compared only with rules that can be used wherever it can** (Q527, option a, 31 December 2026, passed on by vb-advisor), as for the warning that a rule is never used. For example, a rule that changes the flags does not count for one that leaves them alone. Not built.
 
 **The practice run on OpenRISC.** It still needs the designer's own message:
 
@@ -1802,6 +1806,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 - `work_list` with the number of a submission shows its result, and can wait for it.
 - `list_areas`, with an optional pattern, shows the lists of all areas, and whether the pattern is in the agent's own area, in another one or in none.
 - `overview` shows the orchestrator and the writer of the final report the submissions with their results, the reports of agents, and the used share of the budget.
+- `wait_for_news` tells the orchestrator in one short line that an agent has reported a problem, and that `overview` shows it (Q524, option a, 31 December 2026, passed on by vb-advisor). Refused submissions, and those that were measured and not accepted, stay only in `overview`. Not built.
 
 **The texts for agents** (Q405, 31 December 2026). They are in `prompts/optimization`. All 16 points are approved as described, and the designer still sees the complete final texts before the first run:
 
@@ -1913,7 +1918,8 @@ Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), bec
 Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. Both are built, and a run cannot start without them:
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
-- **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 is a proposal without a measurement, and the practice run should show whether it fits. A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
+- **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 was a proposal without a measurement, and stays after [the practice run](harnesses.md#the-practice-run-of-phase-c) (Q523). A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
+  - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Not built.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
