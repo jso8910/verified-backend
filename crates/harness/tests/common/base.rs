@@ -42,6 +42,9 @@ pub fn options() -> Options {
     }
 }
 
+/// What Clang wrote when it reached the limit in a real run, only with other paths.
+pub const CLANG_AT_THE_LIMIT: &str = include_str!("clang-at-the-limit.txt");
+
 /// Whoever starts or continues an optimization holds this meanwhile. Each start proves all
 /// accepted rules again, with one thread for each processor. Many tests at once would need
 /// more memory than one process gets from `scripts/heavy.sh`. A test that failed meanwhile
@@ -51,7 +54,8 @@ pub fn only_start() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The folder of a finished run of the selection harness, which has all required rules.
+/// The folder of a finished run of the selection harness, which has all required rules. Each
+/// process makes it again, so this test program must not run twice at once in one worktree.
 pub fn finished_run() -> &'static Path {
     static FOLDER: OnceLock<PathBuf> = OnceLock::new();
     FOLDER.get_or_init(|| {

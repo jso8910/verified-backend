@@ -16,8 +16,10 @@
 # killed    the compiler of a measurement is killed
 # killed-INDEX-LEVEL  the same, only for this program of a list
 # crashed   the compiler of a measurement crashes after it has written this text
-# crashed-INDEX-LEVEL  the same, only for this program of a list
-# crashed-library  the same for the functions that programs can call
+# internal-error  the compiler of a measurement ends with this text and 70, as Clang after an
+#           internal error
+# internal-error-INDEX-LEVEL  the same, only for this program of a list
+# internal-error-library  the same for the functions that programs can call
 # limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
 #           with which the limit of combining steps is an error
 # program   what the linker makes
@@ -39,12 +41,11 @@ after() {
     echo "$value"
 }
 
-# Crashes if the file $1 is there, after it has written its text.
-crash_with() {
+# Ends as Clang after an internal error if the file $1 is there.
+internal_error() {
     if [ -e "$place/$1" ]; then
         cat "$place/$1" >&2
-        ulimit -c 0
-        kill -SEGV $$
+        exit 70
     fi
 }
 
@@ -88,7 +89,7 @@ clang)
     case $to in
     */library-*)
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
-        crash_with crashed-library
+        internal_error internal-error-library
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1
@@ -103,8 +104,13 @@ clang)
             done
             which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
             if [ -e "$place/killed" ] || [ -e "$place/killed-$which" ]; then kill -KILL $$; fi
-            crash_with crashed
-            crash_with "crashed-$which"
+            if [ -e "$place/crashed" ]; then
+                cat "$place/crashed" >&2
+                ulimit -c 0
+                kill -SEGV $$
+            fi
+            internal_error internal-error
+            internal_error "internal-error-$which"
             ;;
         esac
         while [ -e "$place/hold-program" ]; do

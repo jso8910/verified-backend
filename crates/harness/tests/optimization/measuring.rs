@@ -529,11 +529,15 @@ fn a_failed_measurement_comes_once_more() {
 #[test]
 fn only_a_clear_error_is_about_the_rules() {
     const UNSUPPORTED: &str = "x.c:1:1: error: a division is not supported";
+    let other = CLANG_AT_THE_LIMIT.replace("reached its limit of 1 steps", "has no more memory");
+    assert_ne!(other, CLANG_AT_THE_LIMIT);
     let test = Test::new("clear-errors");
     let run = test.start();
     let cases = [
         // The crash counts, and not what Clang said before it.
         (&[("crashed", UNSUPPORTED)][..], Some("signal: 11")),
+        // Clang ends in the same way for each internal error.
+        (&[("internal-error", &other)], Some("no more memory")),
         (&[("errors", "x.c:1:1: error: no space")], Some("no space")),
         (&[("no-link", "undefined symbol: f")], Some("undefined")),
         (&[("errors", UNSUPPORTED)], None),
@@ -579,7 +583,7 @@ fn only_a_clear_error_is_about_the_rules() {
         assert!(failures.len() == 6 && failures.iter().all(|f| is_tool(f.problem)));
     }
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
-    assert_eq!(finish(&run, "a", 6)["measured"]["failed"], json!([]));
+    assert_eq!(finish(&run, "a", 7)["measured"]["failed"], json!([]));
 }
 
 #[test]

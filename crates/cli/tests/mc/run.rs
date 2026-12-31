@@ -246,11 +246,20 @@ pub fn library(tools: &Tools) -> Vec<PathBuf> {
     })
 }
 
+/// The source of the library.
+pub fn library_files() -> Vec<PathBuf> {
+    programs::library_files(&llvm()).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn llvm() -> PathBuf {
+    source("VB_ROOT", "llvm-verified-backend")
+}
+
 /// Compiles the library with more options for Clang.
 fn compile_library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
-    let llvm = source("VB_ROOT", "llvm-verified-backend");
     let options = [&["-O2"], options].concat();
-    let objects = programs::library(&llvm, |file| compile_file(tools, prefix, file, &options));
+    let compile = |file: &Path| compile_file(tools, prefix, file, &options);
+    let objects = programs::library(&llvm(), compile);
     objects.unwrap_or_else(|error| panic!("{error}"))
 }
 

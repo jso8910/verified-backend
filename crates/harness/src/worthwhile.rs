@@ -33,7 +33,40 @@ pub struct ComparedSides {
     /// submission would hide (Q512).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_accepted: bool,
+    /// One of these costs is only an estimate that can be too high, because the search reached
+    /// its limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_estimate: bool,
     pub costs: Costs,
+}
+
+/// Whether a `combine` rule needs another new rule (Q549).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Need {
+    None,
+    Shown,
+    /// This does not show it. With the reason.
+    Unknown(String),
+}
+
+/// `with` compares the rule with the whole submission, and `without` without the other rule.
+pub fn need(with: &ComparedSides, without: &ComparedSides) -> Need {
+    if with.waits() {
+        return Need::None;
+    }
+    // Q554: the right cost could say something else.
+    if with.is_estimate || without.is_estimate {
+        return Need::Unknown(answer("estimated costs").into());
+    }
+    match &without.costs {
+        Costs::Worthwhile | Costs::Unknown => Need::None,
+        Costs::Undecided { why, .. } => Need::Unknown(why.clone()),
+        Costs::Dearer { .. }
+        | Costs::NotCheaper { .. }
+        | Costs::PartlyCheaper { .. }
+        | Costs::NoCost { .. }
+        | Costs::NoRule { .. } => Need::Shown,
+    }
 }
 
 /// Only [`Costs::Worthwhile`] and [`Costs::Unknown`] let a rule go on.
@@ -233,6 +266,7 @@ pub fn compare(
     let rules: Vec<_> = rules.iter().filter(|rule| !is_rewrite(rule)).collect();
     let rules = rules.iter().map(|rule| (selection, **rule));
     compare_all(model, rules, |rule, known| {
+        let is_estimate = matches!(&known, Ok(sides) if sides.iter().any(|side| side.is_estimate));
         let costs = without_rule(rule, selection).unwrap_or_else(|| match known {
             Ok(sides) => judge(rule, &sides),
             Err((side, why)) if is_combine(rule) => Costs::Undecided { side, why },
@@ -241,6 +275,7 @@ pub fn compare(
         ComparedSides {
             rule: rule.name.clone(),
             is_accepted: false,
+            is_estimate: is_estimate && !matches!(costs, Costs::NoRule { .. }),
             costs,
         }
     })
@@ -812,6 +847,42 @@ mod tests {
             let why = lost[0].why_it_waits().unwrap();
             assert!(why.contains(&format!("`mul` in its {name}")), "{why}");
         }
+    }
+
+    /// Q554: an estimate can be too high, so it shows no need.
+    #[test]
+    fn an_estimate_shows_no_need() {
+        let combine = "combine one\n(add (add $a $b) $b)\n(mul $a 1)\n";
+        let other = "select new\n(mul $a 1)\nXOR rd=$dst ra=$a rb=$a\n";
+        // Without a rule for all registers, `one` would have no cost at all.
+        let any = "select any\n(mul $a $b)\nXOR rd=$t ra=$a rb=$b\nXOR rd=$u ra=$t rb=$b\n\
+                   XOR rd=$dst ra=$u rb=$b";
+        let need = |rules: &str| {
+            let rules = format!("{rules}\n\n{any}\n");
+            let [with, without] = [&format!("{rules}\n{other}"), &rules]
+                .map(|rules| compared_on(model("toymin"), rules, combine));
+            assert!(!with.waits(), "{with:?}");
+            super::need(&with, &without)
+        };
+        // Without the limit of the search, `one` is worthwhile without `new` too.
+        let Need::Unknown(why) = need(ESTIMATED) else {
+            panic!("the need is not known");
+        };
+        assert!(why.contains("only an estimate"), "{why}");
+        // These two take the search to its limit.
+        let exact: Vec<_> = ESTIMATED.split("\n\n").collect();
+        let grows = |rule: &&&str| {
+            rule.starts_with("rewrite shift_both") || rule.starts_with("rewrite add_one")
+        };
+        let exact: Vec<_> = exact.iter().filter(|rule| !grows(rule)).copied().collect();
+        assert_eq!(need(&exact.join("\n\n")), Need::None);
+        // Without a way to be cheaper alone, the need is shown.
+        let dear: Vec<_> = exact
+            .iter()
+            .filter(|rule| !rule.starts_with("rewrite next"))
+            .copied()
+            .collect();
+        assert_eq!(need(&dear.join("\n\n")), Need::Shown);
     }
 
     /// Q522: an estimate still decides whether a rule is worth a proof, and no warning changes.

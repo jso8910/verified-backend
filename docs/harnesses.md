@@ -380,7 +380,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), and [the compiler applies them](instruction-selection.md#combine-rules), but no harness takes them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), [the compiler applies them](instruction-selection.md#combine-rules), and [the optimization harness](#waiting-because-of-costs) takes them. The selection harness refuses them.
 
 #### Structure of the optimization harness
 
@@ -491,7 +491,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **An answer of the orchestrator** holds only for the area that the question names, also if another agent takes over this area (Q531). If two areas share an idea, each has its own question. In a log from before, an answer counts for the area that the submission had at that line. About a new rule, it holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). A no to removing forbids only that: an earlier yes to replacing stays, and without one, replacing is a question again. A no to replacing forbids both (Q516). This is also so if the author changes the rule before the answer comes.
 - **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each. New rules of one idea with the same outermost operation and the same text of the note [are one question](decisions.md#areas-of-the-optimization-harness) (Q523).
 - **A rule whose idea the orchestrator refused** is still allowed if a rule in scope needs it (Q344). `needed` in the counts includes these rules, and `needed_but_denied` counts them alone.
-- **When a rule needs another one:** only a `combine` rule can. It needs a new rule if it is worthwhile with the whole submission, and not without this one. If the tool does not know whether it is worthwhile without it, the need is not shown, and the answer says so. If a side cannot be written at all without it, the need is shown. The designer decided this on 31 December 2026 (Q549, options a).
+- **When a rule needs another one:** only a `combine` rule can. It needs a new rule if it is worthwhile with the whole submission, and not without this one. If the tool does not know whether it is worthwhile without it, the need is not shown, and the answer says so. The same holds if one of the costs is only an estimate, because the search reached its limit (Q554). If a side cannot be written at all without it, the need is shown. The designer decided this on 31 December 2026 (Q549, options a).
 - **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
 - **Off** is one setting. Then every rule is in scope.
 - **The state** can be saved and read, without anything that needs the model.
@@ -534,7 +534,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted. So the instructions for agents do not offer them yet (`BUILT` in `crates/server/src/prompt/optimization.rs`).
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: switching off accepted rules. The compiler of a measurement applies `combine` rules, so such a submission can be accepted, and the instructions for agents offer them (`BUILT` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
@@ -627,7 +627,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
 
-**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules. The errors about the limit of combining steps are invented there. `check_limits` and `check_expression` in `crates/cli/tests/mc/combines.rs` check that the harness understands those of the real compiler.
+**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules. For the limit of combining steps, it writes what Clang wrote in a real run. `check_limits`, `check_library` and `check_expression` in `crates/cli/tests/mc/combines.rs` check that the harness understands those of the real compiler.
 
 ##### Accepting a submission
 
