@@ -220,6 +220,13 @@ The normal compiler always takes the first rule that fits. So a mistake in the C
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
 | `-test-used-rules=FILE` | Appends the name of each rule that the compiler uses. |
 
+Two more options limit the [combining rules](instruction-selection.md) of one pass, `PreLegalizer` or `PostLegalizer`. The mixes do not use them, but the test `combining_steps` does:
+
+| Option, after `-TRIPLE` | What it does |
+|---|---|
+| `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option there is no limit yet. |
+| `-test-PASS-steps-error` | Reaching this limit is an internal error. It names the last 8 rules: the operation and LLVM's number of the rule, which stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
+
 Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
 
 - **The choice has no state.** It depends on the seed, the function, the operation and its registers. So when `fits` tries a selection, it gets the same answer as the real one later.

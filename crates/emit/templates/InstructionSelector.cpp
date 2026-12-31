@@ -1,11 +1,11 @@
 #include "InstructionSelector.h"
 #include "ABI.h"
 #include "MCTargetDesc/MCTargetDesc.h"
+#include "Operations.h"
 #include "RegisterBankInfo.h"
 #include "RegisterInfo.h"
 #include "Rules.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
-#include "llvm/CodeGen/GlobalISel/MIPatternMatch.h"
 #include "llvm/CodeGen/GlobalISel/Utils.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
@@ -15,70 +15,12 @@
 #include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
-#include "llvm/IR/InstrTypes.h"
 #include "llvm/Support/ErrorHandling.h"
-#include <optional>
-#include <utility>
 
 using namespace llvm;
 using namespace llvm::@ID@;
-using namespace llvm::MIPatternMatch;
 
 namespace {
-
-/// How many operations deep the trees for rules are. Patterns are smaller.
-constexpr unsigned MaxDepth = 4;
-
-RuleOp comparisonOf(CmpInst::Predicate Predicate) {
-  switch (Predicate) {
-  case CmpInst::ICMP_EQ:
-    return RuleOp::Eq;
-  case CmpInst::ICMP_NE:
-    return RuleOp::Ne;
-  case CmpInst::ICMP_ULT:
-    return RuleOp::Ltu;
-  case CmpInst::ICMP_ULE:
-    return RuleOp::Leu;
-  case CmpInst::ICMP_UGT:
-    return RuleOp::Gtu;
-  case CmpInst::ICMP_UGE:
-    return RuleOp::Geu;
-  case CmpInst::ICMP_SLT:
-    return RuleOp::Lts;
-  case CmpInst::ICMP_SLE:
-    return RuleOp::Les;
-  case CmpInst::ICMP_SGT:
-    return RuleOp::Gts;
-  case CmpInst::ICMP_SGE:
-    return RuleOp::Ges;
-  default:
-    llvm_unreachable("not an integer comparison");
-  }
-}
-
-/// An access by its size: as a rule's operation, and to the stack frame.
-struct Access {
-  RuleOp Op;
-  unsigned FrameOpcode;
-};
-
-Access accessOf(const GLoadStore &MI) {
-  bool IsStore = isa<GStore>(MI), IsSigned = isa<GSExtLoad>(MI);
-  switch (MI.getMemSizeInBits().getValue()) {
-  case 8:
-    return IsStore    ? Access{RuleOp::Store8, P_FRAME_STORE8}
-           : IsSigned ? Access{RuleOp::Load8s, P_FRAME_LOAD8S}
-                      : Access{RuleOp::Load8u, P_FRAME_LOAD8U};
-  case 16:
-    return IsStore    ? Access{RuleOp::Store16, P_FRAME_STORE16}
-           : IsSigned ? Access{RuleOp::Load16s, P_FRAME_LOAD16S}
-                      : Access{RuleOp::Load16u, P_FRAME_LOAD16U};
-  case 32:
-    return IsStore ? Access{RuleOp::Store32, P_FRAME_STORE32}
-                   : Access{RuleOp::Load32, P_FRAME_LOAD32};
-  }
-  llvm_unreachable("not legal");
-}
 
 /// Chooses rules for the operations that the legalizer leaves.
 class @ID@InstructionSelector : public InstructionSelector {
@@ -100,17 +42,6 @@ private:
   bool selectAccess(GLoadStore &MI, RuleSelector &Selector);
   bool selectBranch(MachineInstr &MI);
   bool selectCopy(MachineInstr &MI);
-  /// The stack object and the offset in it, if Reg is such an address.
-  std::optional<std::pair<int, int64_t>> frameAddress(Register Reg) const;
-
-  /// The operations that calculate Reg. Their instructions stay where they are
-  /// if something else needs them.
-  Node tree(RuleSelector &Selector, Register Reg, unsigned Depth = MaxDepth);
-  /// The same for the result of MI. Returns nothing if no rule can do that.
-  Node operation(RuleSelector &Selector, MachineInstr &MI, unsigned Depth,
-                 Register Reg = Register());
-  /// The comparison that is true if Reg is not 0.
-  Node condition(RuleSelector &Selector, Register Reg);
 };
 
 } // namespace
@@ -128,118 +59,24 @@ bool @ID@InstructionSelector::becomes(MachineInstr &MI, unsigned Opcode) {
   });
 }
 
-RuleSelector::Node @ID@InstructionSelector::tree(RuleSelector &Selector,
-                                                 Register Reg,
-                                                 unsigned Depth) {
-  const MachineRegisterInfo &MRI = MF->getRegInfo();
-  if (Depth > 0)
-    if (MachineInstr *MI = getDefIgnoringCopies(Reg, MRI))
-      if (Node N = operation(Selector, *MI, Depth - 1, MI->getOperand(0).getReg()))
-        return N;
-  return Selector.value(getSrcRegIgnoringCopies(Reg, MRI));
-}
-
-RuleSelector::Node
-@ID@InstructionSelector::operation(RuleSelector &Selector, MachineInstr &MI,
-                                   unsigned Depth, Register Reg) {
-  auto Operand = [&](unsigned Index) {
-    return tree(Selector, MI.getOperand(Index).getReg(), Depth);
-  };
-  switch (MI.getOpcode()) {
-  case TargetOpcode::G_CONSTANT:
-    return Selector.constant(MI.getOperand(1).getCImm()->getSExtValue(), Reg);
-  // LLVM lets each use of an undefined value read something else, but a proof
-  // gives the operand of a rule one value. No later pass makes new undefined
-  // values where code runs: docs/instruction-selection.md says why.
-  // TODO: Check whether this is still needed with an LLVM that has FREEZE.
-  case TargetOpcode::G_IMPLICIT_DEF:
-    return Selector.constant(0, Reg);
-  case TargetOpcode::G_PTRTOINT:
-  case TargetOpcode::G_INTTOPTR:
-    return Operand(1);
-  case TargetOpcode::G_ICMP: {
-    auto Predicate = CmpInst::Predicate(MI.getOperand(1).getPredicate());
-    return Selector.operation(comparisonOf(Predicate), {Operand(2), Operand(3)},
-                              {}, Reg);
-  }
-  case TargetOpcode::G_SELECT:
-    return Selector.operation(
-        RuleOp::Select,
-        {condition(Selector, MI.getOperand(1).getReg()), Operand(2), Operand(3)},
-        {}, Reg);
-  case TargetOpcode::G_SEXT_INREG: {
-    int64_t Bits = MI.getOperand(2).getImm();
-    if (Bits == 8 || Bits == 16)
-      return Selector.operation(Bits == 8 ? RuleOp::Sext8 : RuleOp::Sext16,
-                                Operand(1), {}, Reg);
-    Node Shift = Selector.constant(32 - Bits);
-    return Selector.operation(
-        RuleOp::Shrs,
-        {Selector.operation(RuleOp::Shl, {Operand(1), Shift}), Shift}, {}, Reg);
-  }
-  case TargetOpcode::G_AND: {
-    // A comparison is 0 or 1 already.
-    const MachineRegisterInfo &MRI = MF->getRegInfo();
-    if (getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) == 1)
-      if (auto *Compare = getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI))
-        return operation(Selector, *Compare, Depth, Compare->getReg(0));
-    break;
-  }
-  }
-  std::optional<RuleOp> Op = operationOf(MI.getOpcode());
-  if (!Op)
-    return nullptr;
-  SmallVector<Node, 3> Operands;
-  for (unsigned Index = 1; Index < MI.getNumOperands(); ++Index)
-    Operands.push_back(Operand(Index));
-  return Selector.operation(*Op, Operands, {}, Reg);
-}
-
-RuleSelector::Node
-@ID@InstructionSelector::condition(RuleSelector &Selector, Register Reg) {
-  Node N = tree(Selector, Reg);
-  if (N->Kind == SelectNode::Operation && isComparison(N->Op))
-    return N;
-  return Selector.operation(RuleOp::Ne, {N, Selector.constant(0)});
-}
-
-std::optional<std::pair<int, int64_t>>
-@ID@InstructionSelector::frameAddress(Register Reg) const {
-  const MachineRegisterInfo &MRI = MF->getRegInfo();
-  int64_t Offset = 0;
-  for (;;) {
-    MachineInstr *MI = getDefIgnoringCopies(Reg, MRI);
-    if (!MI)
-      return std::nullopt;
-    if (MI->getOpcode() == TargetOpcode::G_FRAME_INDEX)
-      return std::pair(MI->getOperand(1).getIndex(), Offset);
-    std::optional<int64_t> Distance;
-    if (MI->getOpcode() == TargetOpcode::G_PTR_ADD)
-      Distance = getIConstantVRegSExtVal(MI->getOperand(2).getReg(), MRI);
-    if (!Distance)
-      return std::nullopt;
-    Offset += *Distance;
-    Reg = MI->getOperand(1).getReg();
-  }
-}
-
 bool @ID@InstructionSelector::selectAccess(GLoadStore &MI,
                                            RuleSelector &Selector) {
+  MachineRegisterInfo &MRI = MF->getRegInfo();
   Register Value = MI.getReg(0);
   auto [Op, FrameOpcode] = accessOf(MI);
-  if (auto Place = frameAddress(MI.getPointerReg())) {
+  if (auto Place = frameAddress(MRI, MI.getPointerReg())) {
     const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
     BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII.get(FrameOpcode))
         .addReg(Value, isa<GStore>(MI) ? RegState() : RegState::Define)
         .addFrameIndex(Place->first)
         .addImm(Place->second)
         .cloneMemRefs(MI);
-    return RBI.constrainGenericRegister(Value, GPRRegClass, MF->getRegInfo());
+    return RBI.constrainGenericRegister(Value, GPRRegClass, MRI);
   }
-  Node Address = tree(Selector, MI.getPointerReg());
+  Node Address = tree(Selector, MRI, MI.getPointerReg());
   if (isa<GStore>(MI))
     return Selector.select(Selector.operation(
-        Op, {Address, tree(Selector, Value)}, &MI.getMMO()));
+        Op, {Address, tree(Selector, MRI, Value)}, &MI.getMMO()));
   return Selector.select(Selector.operation(Op, Address, &MI.getMMO()), Value);
 }
 
@@ -252,8 +89,9 @@ bool @ID@InstructionSelector::selectBranch(MachineInstr &MI) {
     Jump->eraseFromParent();
   }
   RuleSelector Selector(MBB, MBB.end(), MI.getDebugLoc());
-  return Selector.branch(condition(Selector, MI.getOperand(0).getReg()),
-                         *MI.getOperand(1).getMBB(), *Otherwise);
+  Node Condition =
+      condition(Selector, MF->getRegInfo(), MI.getOperand(0).getReg());
+  return Selector.branch(Condition, *MI.getOperand(1).getMBB(), *Otherwise);
 }
 
 /// LLVM may choose any register for a copy that is left to it, but perhaps no
@@ -324,17 +162,17 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
     break;
   default: {
     Register Result = MI.getOperand(0).getReg();
-    if (auto Place = frameAddress(Result)) {
+    MachineRegisterInfo &MRI = MF->getRegInfo();
+    if (auto Place = frameAddress(MRI, Result)) {
       const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
       BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII.get(P_FRAME_ADDR),
               Result)
           .addFrameIndex(Place->first)
           .addImm(Place->second);
-      Done =
-          RBI.constrainGenericRegister(Result, GPRRegClass, MF->getRegInfo());
+      Done = RBI.constrainGenericRegister(Result, GPRRegClass, MRI);
       break;
     }
-    Node N = operation(Selector, MI, MaxDepth);
+    Node N = operation(Selector, MRI, MI);
     Done = N && Selector.select(N, Result);
   }
   }
