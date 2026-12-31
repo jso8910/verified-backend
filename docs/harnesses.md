@@ -232,6 +232,7 @@ When the run has ended for good, its build is deleted. The files beside the log 
 
 - A program that reaches the limit of 20 million instructions is not compared. The agent hears that it was stopped, and the log does not mark it. [Q369](questions.md#the-tool-compile-q369-and-q370) asks what should happen.
 - A failed build is only remembered until the program ends. With `--continue`, the same rules build again. [Q370](questions.md#the-tool-compile-q369-and-q370) asks about this.
+- After a rule was removed or replaced, the compiler can keep a register class that no rule needs any more. Then the number of instructions may differ from the final compiler. `vb trial-rules` [warns about this](generator.md#a-compiler-for-trials), but `compile` does not, and neither does the log.
 - Only the builds of LLVM go through `scripts/heavy.sh`. The compilers and linkers for the library, the C library and the programs do not: up to four run at once, each with a limit of 4 GB. They have a common limit only if the run itself was started with `heavy.sh`.
 - After SIGKILL or a second Ctrl-C, a build of LLVM goes on until it ends or its two hours are over. The next start waits for it, and then builds again, which is fast if little is missing.
 - Two runs with the same name in different folders `VB_RUNS` use the same build, but each has its own lock. They can build again for each other, and the one that ends first deletes the build of the other.
