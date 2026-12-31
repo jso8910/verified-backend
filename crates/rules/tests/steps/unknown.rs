@@ -19,7 +19,7 @@ fn division() -> &'static str {
 
 /// The answer for a rule named `r` on `toymin`, with that fact.
 #[track_caller]
-fn with_division(rule: &str, steps: &str) -> Answer {
+pub fn with_division(rule: &str, steps: &str) -> Answer {
     let rule = format!("rewrite r\n {rule}");
     let proof = format!("proof r\n{}{steps}", division());
     prove(toymin(), &rule, &proof)
@@ -67,7 +67,7 @@ fn a_product_in_halves_with_unknown_values() {
 
 /// In each case, the numbers without their signs are divided. The three other parts of the
 /// proof do not know this.
-const REMS_PROOF: &str = "  case (and (ges $a 0) (ges $b 0))
+pub const REMS_PROOF: &str = "  case (and (ges $a 0) (ges $b 0))
     unknown $q (divu $a $b)
     unknown $r (remu $a $b)
     use division $a $b

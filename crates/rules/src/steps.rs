@@ -210,9 +210,6 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
                 proof.facts.push(fact);
             }
             Some("case") => {
-                if proof.steps.iter().any(|s| matches!(s, Step::Then { .. })) {
-                    return Err(format!("line {number}: `then` and cases are not built yet"));
-                }
                 let case = case(model, rule, &proof, line, below)?;
                 if let Some(Case {
                     condition: None, ..
@@ -688,6 +685,7 @@ mod tests {
                 "line 5: r: `$q` is used before",
             ),
             (used, "case 1\n    then 1", "line 5: r: `then` below a case"),
+            (used, "case 1\n  then 1", "line 5: `then` is for one case"),
             (fact, "then 1", "line 3: f: `then` is no step of a fact"),
             // Other steps.
             (fact, "unknown $q 1", "line 3: f: `unknown` is no step of a"),

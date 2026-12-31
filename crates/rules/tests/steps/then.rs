@@ -7,6 +7,7 @@ use rules::steps::Step;
 use crate::{
     common::{LIMIT, toymin},
     is_unknown, is_wrong, prove, prove_changed, riscv,
+    unknown::{REMS_PROOF, with_division},
 };
 
 /// Enough for each of these steps, and not for the rule without them.
@@ -274,6 +275,43 @@ fn with_facts_and_unknown_values() {
     let result = prove_changed(riscv(), &text, &without, SHORT, |_| {});
     let answer = result.unwrap().answer;
     is_unknown(&answer, "the step from the pattern to `(sub $a");
+}
+
+/// Above the cases, a step counts for each of them.
+#[test]
+fn with_cases() {
+    let rule = "(rems $a $b)\n (sub $a (mul (divs $a $b) $b))";
+    // For a divisor of 0, the pattern has no result.
+    let [right, wrong] = ["(mul (divs $a $b) $b)", "(mul (divu $a $b) $b)"]
+        .map(|product| format!("  then (sub $a {product})\n{REMS_PROOF}"));
+    assert_eq!(with_division(rule, &right), Answer::Proved);
+    let is_named = "the step from the pattern to `(sub $a (mul (divu $a $b) $b))` is wrong";
+    is_unknown(&with_division(rule, &wrong), is_named);
+
+    let absolute = "(select (lts $a 0) (sub 0 $a) $a)
+ (sub (xor $a (shrs $a 31)) (shrs $a 31))";
+    let right = "  then (select (lts 0 $a) $a (sub 0 $a))\n";
+    let cases = "  case (lts $a 0)\n  case else\n";
+    let proof = format!("{right}{cases}");
+    assert_eq!(rewrite(absolute, &proof), Answer::Proved);
+    // Each is right in one case only, so none is.
+    for wrong in ["$a", "(sub 0 $a)"] {
+        let answer = rewrite(absolute, &format!("  then {wrong}\n{cases}"));
+        is_unknown(&answer, &format!("from the pattern to `{wrong}` is wrong"));
+    }
+    // A gap stays one, also if all steps are right.
+    for gap in [
+        "  case (lts $a 0)\n  case (lts 0 $a)\n",
+        "  case $a\n  case $a\n",
+    ] {
+        let answer = rewrite(absolute, &format!("{right}{gap}"));
+        is_unknown(
+            &answer,
+            "the cases do not cover everything, for example not $a = 0x0",
+        );
+    }
+    let wrong = absolute.replace("31)) (shrs $a 31)", "31)) (shrs $a 30)");
+    is_wrong(&rewrite(&wrong, &proof), "");
 }
 
 /// The reader refuses a step below a case, and so does the prover.
