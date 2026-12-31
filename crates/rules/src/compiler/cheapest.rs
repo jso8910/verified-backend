@@ -5,7 +5,7 @@
 //! cheapest of these ways. Only the choice differs: rules match, are inserted and are
 //! replaced by the same functions. docs/decisions.md, "Choosing by the cost of whole
 //! expressions", has the order and what counts.
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use isa_spec::isa_specification::ArchitecturalRegister;
 
@@ -24,8 +24,10 @@ const MAX_STEPS: usize = 1_000_000;
 /// What a [`Selector`] needs only to compare whole expressions.
 pub(super) struct Search {
     /// The operations for which the rules are being compared, the outermost one first.
-    open: Vec<Rc<Described>>,
+    open: Vec<Open>,
     program: Program,
+    /// Whether the expression has unknown constants.
+    has_unknown: bool,
     /// All rules, by [`Prepared::least`]. The order changes no result, but with a good way
     /// early, more rules can be skipped.
     cheap_first: Rc<[usize]>,
@@ -36,7 +38,19 @@ pub(super) struct Search {
     by_rules: HashMap<(Option<Rc<Described>>, Question), Remembered>,
     /// See [`Selector::by_rules`].
     is_strict: bool,
+    /// In which step a strict search looked at an operation for the first time. If there are
+    /// unknown constants, this leaves out all constants: two operations could be the same one.
+    seen: HashMap<Rc<Described>, usize>,
     steps: usize,
+}
+
+/// An operation for which the rules are being compared.
+struct Open {
+    operation: Rc<Described>,
+    /// The step in which this started.
+    since: usize,
+    /// See [`Search::seen`].
+    seen: Option<usize>,
 }
 
 /// The parts of the program that an expression has, by their address, and whether something
@@ -101,7 +115,7 @@ struct Described {
 /// of two operands is no cost, but it decides which instructions come first.
 ///
 /// A search can remember many millions of these, so they are small.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Part {
     /// Its operands follow.
     Operation(Operation),
@@ -118,6 +132,8 @@ enum Part {
     Physical(ArchitecturalRegister),
     /// This tree is a constant.
     Constant(Rc<Tree>),
+    /// See [`Search::seen`].
+    AnyConstant,
     Symbol,
     Label,
     NoResult,
@@ -128,10 +144,12 @@ struct Remembered {
     cases: Vec<Known>,
     /// How many more rewrites were inside each other while looking for them.
     rewrites: usize,
+    /// The steps that looked for them.
+    steps: Range<usize>,
 }
 
 struct Known {
-    /// None if the operation has no unknown constant. Then it is that of the question.
+    /// None if the question has no unknown constant. Then it is the path of whoever asks.
     path: Option<Path>,
     /// Whether there is a way. Otherwise, only [`Searched::left_out`] counts.
     is_done: bool,
@@ -160,6 +178,16 @@ pub struct Case {
     pub used: Used,
 }
 
+/// Why [`Compiler::costs`] has no answer. This is not the same as no way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoCosts {
+    /// The limit of steps. It is the same every time, and says nothing about anything else, so
+    /// only the entry that needs this answer is undecided.
+    Undecided(String),
+    /// See [`Compiler::failure`], which has it too.
+    Failed(String),
+}
+
 impl Way {
     /// The least one is the best.
     fn order(&self) -> (WayCost, usize) {
@@ -185,8 +213,7 @@ impl Compiler<'_> {
     /// symbols, so they may be in a register anyway and cost nothing here. A rule can still
     /// cover them. These must be the same nodes, not equal ones.
     ///
-    /// If the result must be in the register `result`, a copy to it can be necessary. An
-    /// error means that there is no answer, see [`Compiler::failure`].
+    /// If the result must be in the register `result`, a copy to it can be necessary.
     pub fn costs(
         &self,
         is_used: &[bool],
@@ -194,7 +221,7 @@ impl Compiler<'_> {
         shared: &[Rc<Tree>],
         result: Option<ArchitecturalRegister>,
         path: Path,
-    ) -> Result<Vec<Case>, String> {
+    ) -> Result<Vec<Case>, NoCosts> {
         let free = Free::New {
             is_allocated: false,
         };
@@ -204,11 +231,13 @@ impl Compiler<'_> {
         selector.search = Some(Search {
             open: vec![],
             program: Program::new(tree, shared),
+            has_unknown: tree.has_unknown(),
             cheap_first: cheap_first.into(),
             looked: Looked::default(),
             remembered: HashMap::new(),
             by_rules: HashMap::new(),
             is_strict: false,
+            seen: HashMap::new(),
             steps: 0,
         });
         let state = State {
@@ -218,7 +247,11 @@ impl Compiler<'_> {
             inserted: vec![],
             searched: Searched::default(),
         };
-        let outcome = selector.select_root(tree, result, state)?;
+        let outcome = selector.select_root(tree, result, state);
+        let outcome = outcome.map_err(|error| match selector.search().steps > MAX_STEPS {
+            true => NoCosts::Undecided(error),
+            false => NoCosts::Failed(error),
+        })?;
         let done = outcome.done.into_iter().map(|state| Case {
             path: state.path,
             cost: Some(state.searched.cost),
@@ -240,15 +273,32 @@ impl Compiler<'_> {
     }
 
     fn costs_too_much(&self) -> String {
-        self.no_answer("the instructions for an expression cost too much to count".into())
-    }
-
-    /// The search gives up. This is no answer, and not that there is no way.
-    fn no_answer(&self, error: String) -> String {
         self.fail(Failure {
-            error,
+            error: "the instructions for an expression cost too much to count".into(),
             is_late: false,
         })
+    }
+}
+
+impl Search {
+    /// The key for [`Search::seen`].
+    fn seen_as(&self, operation: &Rc<Described>) -> Rc<Described> {
+        match self.has_unknown {
+            true => Rc::new(operation.without_constants()),
+            false => operation.clone(),
+        }
+    }
+
+    fn open(&mut self, operation: &Rc<Described>) {
+        let seen = match self.is_strict {
+            true => self.seen.get(&self.seen_as(operation)).copied(),
+            false => None,
+        };
+        self.open.push(Open {
+            operation: operation.clone(),
+            since: self.steps,
+            seen,
+        });
     }
 }
 
@@ -300,6 +350,22 @@ impl Looked {
 }
 
 impl Described {
+    fn without_constants(&self) -> Self {
+        let parts = self.parts.iter().map(|part| match part {
+            Part::Constant(_) => Part::AnyConstant,
+            part => part.clone(),
+        });
+        Self {
+            parts: parts.collect(),
+            is_copying: self.is_copying,
+        }
+    }
+
+    fn has_unknown(&self) -> bool {
+        let mut parts = self.parts.iter();
+        parts.any(|part| matches!(part, Part::Constant(constant) if constant.has_unknown()))
+    }
+
     /// What must hold for the constants so that both are the same operation. None if they
     /// never are.
     fn same_if(&self, other: &Self) -> Option<Match> {
@@ -397,8 +463,8 @@ impl State {
 }
 
 impl Remembered {
-    /// `has_unknown` says whether the operation has unknown constants.
-    fn new(outcome: &Outcome, has_unknown: bool, rewrites: usize) -> Self {
+    /// `has_unknown` says whether the question has unknown constants.
+    fn new(outcome: &Outcome, has_unknown: bool, rewrites: usize, steps: Range<usize>) -> Self {
         let known = |state: &State, is_done| {
             let mut searched = state.searched;
             // What came back only came back to the operation itself.
@@ -416,6 +482,7 @@ impl Remembered {
         Self {
             cases: done.chain(failed).collect(),
             rewrites,
+            steps,
         }
     }
 
@@ -457,10 +524,10 @@ impl Selector<'_> {
         if search.steps <= MAX_STEPS {
             return Ok(());
         }
-        Err(self.compiler.no_answer(format!(
+        Err(format!(
             "the search for the cheapest instructions took more than {MAX_STEPS} steps, \
              probably because rewrites make the expression larger in several ways"
-        )))
+        ))
     }
 
     /// Ways that started with nothing, after everything until `before`.
@@ -511,7 +578,16 @@ impl Selector<'_> {
         }
         self.count_step()?;
         let next = self.describe(&root, result);
-        let mut question = Question::new(&next, &root, &state);
+        let search = self.search();
+        let start = search.steps;
+        // Whether a way leads back can depend on the constants of what is open. This decides
+        // about last resorts only while the search is strict.
+        let has_unknown = root.has_unknown() || search.is_strict && search.has_unknown;
+        if search.is_strict {
+            let key = search.seen_as(&next);
+            search.seen.entry(key).or_insert(start);
+        }
+        let mut question = Question::new(&next, has_unknown, &state);
         for rewrites in [None, Some(self.rewrites.len())] {
             question.rewrites = rewrites;
             if let Some(outcome) = self.recall(&question, &state) {
@@ -531,7 +607,8 @@ impl Selector<'_> {
             let depth = self.rewrites.len();
             question.rewrites = looked.left_out.is_limited.then_some(depth);
             let rewrites = looked.rewrites - depth;
-            let remembered = Remembered::new(&outcome, root.has_unknown(), rewrites);
+            let steps = start..self.search().steps;
+            let remembered = Remembered::new(&outcome, has_unknown, rewrites, steps);
             self.search().remembered.insert(question, remembered);
         }
         self.after(&state, outcome)
@@ -546,8 +623,16 @@ impl Selector<'_> {
         if question.rewrites.is_none() && rewrites > MAX_REWRITES {
             return None;
         }
-        // Nothing else depends on what is open here. If one of these ways leads back to an
-        // open operation, it is only not cheaper than the rest of it alone.
+        // If one of these ways leads back to an open operation, it is only not cheaper than the
+        // rest of it alone. But in a strict search, what leads back also decides which last
+        // resorts there are. So no operation may be open that these steps looked at. If it was
+        // open during all of them, they did not: such an answer is not remembered.
+        let may_lead_back = |open: &Open| {
+            open.since >= known.steps.start && open.seen.is_some_and(|seen| seen <= known.steps.end)
+        };
+        if search.is_strict && search.open.iter().any(may_lead_back) {
+            return None;
+        }
         search.looked.add(&Looked {
             left_out: LeftOut {
                 is_limited: question.rewrites.is_some(),
@@ -570,7 +655,7 @@ impl Selector<'_> {
         // open is never cheaper than the rest of that way alone.
         let open = self.search().open.iter().enumerate();
         let same: Vec<_> = open
-            .filter_map(|(place, open)| Some((place, open.same_if(next)?)))
+            .filter_map(|(place, open)| Some((place, open.operation.same_if(next)?)))
             .collect();
         let mut back = vec![];
         let mut left = Some(state);
@@ -597,7 +682,7 @@ impl Selector<'_> {
             });
         };
         let path = state.path.clone();
-        self.search().open.push(next.clone());
+        self.search().open(next);
         let mut outcome = self.apply_rules(root, result, state)?;
         if !self.mode.is_copying && !outcome.failed.is_empty() {
             self.fall_back(root, result, &mut outcome)?;
@@ -644,6 +729,11 @@ impl Selector<'_> {
         result: Option<Register>,
         state: State,
     ) -> Result<Outcome, String> {
+        let operation = &self.describe(root, result);
+        // `compare` has opened the operation itself, but not its last resorts. They are other
+        // operations for all constants, so no condition decides this.
+        let innermost = self.search().open.last();
+        let is_new = innermost.is_none_or(|open| open.operation != *operation);
         let has_last_resort = matches!(result, Some(Register::Physical(_)))
             || matches!(
                 root.root(),
@@ -652,14 +742,14 @@ impl Selector<'_> {
                 )
             );
         if !has_last_resort {
-            return self.cheapest_rule(root, result, state);
+            return self.cheapest_rule(operation, root, result, state, is_new);
         }
         if self.search().is_strict {
             // The innermost open operation is this one, or the one that this is a last resort
             // of. There is none around a branch of the program.
             let itself = self.search().open.len().saturating_sub(1);
             let is_inside = !self.rewrites.is_empty();
-            let mut outcome = self.cheapest_rule(root, result, state)?;
+            let mut outcome = self.cheapest_rule(operation, root, result, state, is_new)?;
             for state in &mut outcome.failed {
                 let left_out = state.searched.left_out;
                 state.searched.is_final =
@@ -667,7 +757,7 @@ impl Selector<'_> {
             }
             return Ok(outcome);
         }
-        let alone = self.by_rules(root, result, &state)?;
+        let alone = self.by_rules(operation, root, result, &state, is_new)?;
         let again = |cases: Vec<State>| {
             let cases = cases.into_iter().map(|case| State {
                 path: case.path,
@@ -684,7 +774,7 @@ impl Selector<'_> {
             failed: again(alone.failed),
         };
         for state in with_rules {
-            let mut ways = self.cheapest_rule(root, result, state)?;
+            let mut ways = self.cheapest_rule(operation, root, result, state, is_new)?;
             for state in &mut ways.failed {
                 state.searched.is_final = true;
             }
@@ -706,38 +796,44 @@ impl Selector<'_> {
     /// what was asked before.
     fn by_rules(
         &mut self,
+        operation: &Rc<Described>,
         root: &Rc<Tree>,
         result: Option<Register>,
         state: &State,
+        is_new: bool,
     ) -> Result<Outcome, String> {
-        let operation = self.describe(root, result);
-        let innermost = self.search().open.last().cloned();
-        let around = innermost.filter(|open| *open != operation);
-        let question = (around.clone(), Question::new(&operation, root, state));
+        let innermost = self.search().open.last();
+        let around = innermost
+            .filter(|_| is_new)
+            .map(|open| open.operation.clone());
+        // A way can lead back to the operation around it only for some of its constants.
+        let has_unknown = root.has_unknown() || around.as_ref().is_some_and(|it| it.has_unknown());
+        let question = Question::new(operation, has_unknown, state);
+        let question = (around.clone(), question);
         if let Some(known) = self.search().by_rules.get(&question) {
             return Ok(known.outcome(state));
         }
         let rewrites = std::mem::take(&mut self.rewrites);
         let search = self.search();
-        let open = std::mem::replace(&mut search.open, Vec::from_iter(around));
+        let open = std::mem::take(&mut search.open);
         let looked = std::mem::take(&mut search.looked);
         let remembered = std::mem::take(&mut search.remembered);
         search.is_strict = true;
-        let outcome = self.cheapest_rule(root, result, state.clone().fresh())?;
+        if let Some(around) = &around {
+            search.open(around);
+        }
+        let state = state.clone().fresh();
+        let outcome = self.cheapest_rule(operation, root, result, state, true)?;
         self.rewrites = rewrites;
         let search = self.search();
         search.open = open;
         search.looked = looked;
         search.remembered = remembered;
+        search.seen.clear();
         search.is_strict = false;
-        let answer = Remembered::new(&outcome, root.has_unknown(), 0);
+        let answer = Remembered::new(&outcome, has_unknown, 0, 0..0);
         search.by_rules.insert(question, answer);
         Ok(outcome)
-    }
-
-    fn is_innermost(&mut self, root: &Rc<Tree>, result: Option<Register>) -> bool {
-        let operation = self.describe(root, result);
-        self.search().open.last() == Some(&operation)
     }
 
     fn describe(&mut self, root: &Rc<Tree>, result: Option<Register>) -> Rc<Described> {
@@ -749,18 +845,18 @@ impl Selector<'_> {
     }
 
     /// The cheapest way that starts with a rule for this very operation, or none.
+    /// `is_new` says that it is not open already.
     fn cheapest_rule(
         &mut self,
+        operation: &Rc<Described>,
         root: &Rc<Tree>,
         result: Option<Register>,
         before: State,
+        is_new: bool,
     ) -> Result<Outcome, String> {
         let compiler = self.compiler;
-        // What `compare` looks at is open already. What it falls back to is not.
-        let is_new = !self.is_innermost(root, result);
         if is_new {
-            let open = self.describe(root, result);
-            self.search().open.push(open);
+            self.search().open(operation);
         }
         // The state is what is left if there is no way.
         let mut cases: Vec<(State, Option<Way>)> = vec![(before.clone().fresh(), None)];
@@ -909,10 +1005,10 @@ impl Selector<'_> {
 }
 
 impl Question {
-    fn new(operation: &Rc<Described>, root: &Tree, state: &State) -> Self {
+    fn new(operation: &Rc<Described>, has_unknown: bool, state: &State) -> Self {
         Self {
             operation: operation.clone(),
-            conditions: match root.has_unknown() {
+            conditions: match has_unknown {
                 true => state.path.conditions().to_vec(),
                 false => vec![],
             },

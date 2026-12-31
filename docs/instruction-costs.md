@@ -34,17 +34,22 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 - **`x + 0`** is only left out if the compiler made the addition itself, as for the offset of a load. An addition in the program needs a rule, because the compiler does not leave it out either.
 - **A `select` or a comparison without a rule** takes its last resort, a branch and a copy. First, `by_rules` finds out for which constants rules can write the operation when nothing is around it. For those, only rules count, even if they cannot be used here because they lead back to something around the operation. So the cost does not depend on where the search starts. If two such operations only lead to each other, [each takes its own last resort](decisions.md#choosing-by-the-cost-of-whole-expressions).
 - **No cost at all** is the answer if the rules cannot write the expression. That is also so if every way leads back to itself, or needs more than 20 rewrites inside each other.
-- **No answer** is something else: `Compiler::costs` returns an error, and `Compiler::failure` has it too. This happens after 1,000,000 steps, or if a cost does not fit into 32 bits. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried.
+- **No answer** is something else, and `Compiler::costs` then returns an error:
+  - After 1,000,000 steps, it is `NoCosts::Undecided`. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried. Only the entry that needs this answer is undecided, so `Compiler::failure` does not have the error.
+  - If a cost does not fit into 32 bits, or a question to Z3 has no answer, it is `NoCosts::Failed`. `Compiler::failure` has the error too, and then there is no work list at all.
 
 It would be far too slow to calculate everything again each time:
 
 - A rule is skipped if it alone already costs more than the best way so far. Rules that cost less are tried first.
 - The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
+- While `by_rules` looks for an answer, a way that leads back also decides which last resorts there are. So a remembered result only counts there if the search for it looked at nothing that is open now, and for the same conditions on the unknown constants.
 - A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
 - If a rewrite matches in both orders and only swaps operands of its result, such as `$a ^ $b` and `$b ^ $a`, only the first order is tried. Otherwise, a rewrite that matches its own result has a million results after 20 times.
 - The list of the rules used shares its parts, so an expression that becomes millions of instructions needs little memory.
 
 Rewrites that make an operation larger in several ways reach the limit of steps. The patterns of the hand-written rules do not, and a test checks this for those without symbols, labels and certain registers. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
+
+**A known limit: very deep expressions abort the program.** The search calls itself for each operation inside another one. In a test thread with a stack of 2 MB, 220 operations inside each other worked and 240 did not (31 December 2026). Rewrites count too: 20 of them inside each other, each of which adds 12 levels, are enough. So whoever uses the search for the work list or for the compiler has to solve this first.
 
 ### RV32IM
 
@@ -134,7 +139,7 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
 - `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.
-- `cargo test -p rules --test cheapest` tests the cheapest way to write an expression, with rules in circles, rules that grow, chains up to the limit, and each criterion of the order. `the_least_cost_is_that_of_all_ways` writes random expressions in every way with at most 4 rewrites inside each other, one by one, and compares the least cost. This second program shares no code with the search, except for what one rule costs and whether its condition holds.
+- `cargo test -p rules --test cheapest` tests the cheapest way to write an expression, with rules in circles, rules that grow, chains up to the limit, and each criterion of the order. `the_least_cost_is_that_of_all_ways` writes random expressions in every way with at most 4 rewrites inside each other, one by one, and compares the least cost. `unknown_constants_cost_the_same_as_known_ones` and `the_place_of_an_operation_changes_nothing` check for rules in circles that each constant is in exactly one case, with the cost that it has if it is known. The second program for the least cost shares no code with the search, except for what one rule costs and whether its condition holds.
 
 ### The sizes of ARM's factors
 

@@ -28,7 +28,7 @@ use model::{
 };
 
 pub use crate::paths::{Path, everything};
-pub use cheapest::Case;
+pub use cheapest::{Case, NoCosts};
 use cheapest::{Program, Search, Searched};
 pub use used::Used;
 
