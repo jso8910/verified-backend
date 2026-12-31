@@ -358,6 +358,38 @@ fn select<'a>(
     run.output
 }
 
+/// Which rules of [`test_rules::NESTED`] must apply to a register with these constants
+/// added, from the inside to the outside, and what each of them adds.
+fn nested_rules(constants: &[i64]) -> Vec<(usize, i64)> {
+    let Some((_, inside)) = constants.split_last() else {
+        return vec![];
+    };
+    for index in 0..test_rules::NESTED.len() {
+        // A register also counts as one with 0 added, like any address.
+        let count = if index == 5 { 3 } else { 2 };
+        let (rest, own) = constants.split_at(constants.len().saturating_sub(count));
+        let mut all = vec![0; count - own.len()];
+        all.extend(own);
+        let holds = match (index, &all[..]) {
+            (0, [c, _]) => *c == 45,
+            (1, [_, d]) => *d == 46,
+            (2, [c, d]) => *c == 47 && (50..=60).contains(d),
+            (3, [d, _]) => *d == 48,
+            (4, [c, _]) => *c == 49,
+            (5, [c, d, e]) => *c == 21 && *d >= 22 && *e == 23,
+            _ => unreachable!("a rule without its condition here"),
+        };
+        let sum = all.iter().sum::<i64>();
+        // `ADDI` has 8 bits for its signed number.
+        if holds && (-128..128).contains(&(sum - test_rules::nested_mark(index))) {
+            let mut rules = nested_rules(rest);
+            rules.push((index, sum));
+            return rules;
+        }
+    }
+    nested_rules(inside)
+}
+
 /// A rule must apply only if its condition holds, also for constants that are not in the
 /// outermost operation. Otherwise, a program would be wrong.
 pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
@@ -365,12 +397,8 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
         println!("only {} has rules for this", test_rules::ISA);
         return;
     }
-    let sum = |tree, number| {
-        let number = Tree::constant(Number::Literal(number)).unwrap();
-        Tree::operation(ADD, [tree, number])
-    };
-    // The constants from the inside to the outside, and the rule of `NESTED` for them.
-    // No other constant is as small as the marks of the rules.
+    // The constants from the inside to the outside. None is as small as the marks of the
+    // rules.
     let inner = [44, 45, 46, 47, 48, 49, 50, 45 - 128, 45 + 128, 45 + 65536];
     let outer = [
         44,
@@ -388,34 +416,19 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
     ];
     let mut cases = vec![];
     for c in inner {
-        for d in outer {
-            // The first rule in the file whose condition holds.
-            let expected = [
-                c == 45,
-                d == 46,
-                c == 47 && (50..=60).contains(&d),
-                c == 48,
-                c == 49,
-            ];
-            // `ADDI` has 8 bits for its signed number.
-            let expected = expected.iter().enumerate().position(|(index, holds)| {
-                *holds && (-128..128).contains(&(c + d - test_rules::nested_mark(index)))
-            });
-            cases.push((vec![c, d], expected));
-        }
+        cases.extend(outer.map(|d| vec![c, d]));
     }
     for c in [20, 21, 22, 23] {
         for d in [21, 22, 23, 80] {
-            for e in [21, 22, 23, 24] {
-                let holds = c == 21 && d >= 22 && e == 23;
-                let expected = (holds && c + d + e - test_rules::nested_mark(5) < 128).then_some(5);
-                cases.push((vec![c, d, e], expected));
-            }
+            cases.extend([21, 22, 23, 24].map(|e| vec![c, d, e]));
         }
     }
-    let trees = cases.iter().map(|(constants, _)| {
+    let trees = cases.iter().map(|constants| {
         let register = Tree::Value(Register::Virtual(0));
-        constants.iter().fold(register, |tree, c| sum(tree, *c))
+        constants.iter().fold(register, |tree, number| {
+            let number = Tree::constant(Number::Literal(*number)).unwrap();
+            Tree::operation(ADD, [tree, number])
+        })
     });
     let trees: Vec<_> = trees.collect();
     let output = select(model, tools, "nested-conditions.mir", trees.iter());
@@ -425,36 +438,34 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
     let addition = forms.find(|form| form.name == "ADDI").unwrap();
     let addition = format!(" {} ", names::opcode(addition));
     let mut used = [0; test_rules::NESTED.len()];
-    for ((constants, expected), function) in cases.iter().zip(functions) {
-        let is_addition = |line: &&str| line.contains(&addition);
-        // The last number of the instruction. Flags can follow.
-        let number = |line: &str| {
+    let mut unused = 0;
+    for (constants, function) in cases.iter().zip(functions) {
+        let lines = function.lines().filter(|line| line.contains(&addition));
+        // The last number of each instruction. Flags can follow.
+        let numbers = lines.map(|line| {
             let words = line.split(", ").filter_map(|word| word.trim().parse().ok());
-            words.last()
-        };
-        let last = function
-            .lines()
-            .filter(is_addition)
-            .filter_map(number)
-            .next_back();
-        let found = (0..used.len()).find(|index| last == Some(test_rules::nested_mark(*index)));
-        assert_eq!(found, *expected, "{constants:?}:\n{function}");
-        if let Some(index) = found {
-            // The instructions must also add the right number.
-            let all = function.lines().filter(is_addition).filter_map(number);
-            assert_eq!(
-                all.sum::<i64>(),
-                constants.iter().sum::<i64>(),
-                "{function}"
-            );
-            used[index] += 1;
+            words.last().unwrap()
+        });
+        let numbers: Vec<i64> = numbers.collect();
+        // Each rule has two of these instructions, and the second one says which rule it is.
+        let mut found = vec![];
+        for (position, number) in numbers.iter().enumerate() {
+            let mark = (0..used.len()).find(|index| test_rules::nested_mark(*index) == *number);
+            if let Some(index) = mark {
+                assert!(position > 0, "{constants:?}:\n{function}");
+                found.push((index, numbers[position - 1] + number));
+                used[index] += 1;
+            }
         }
+        assert_eq!(found, nested_rules(constants), "{constants:?}:\n{function}");
+        unused += usize::from(found.is_empty());
     }
     println!(
-        "how often each rule applied, in {} cases: {used:?}",
+        "how often each rule applied: {used:?}, and none in {unused} of {} cases",
         cases.len()
     );
     assert!(used.iter().all(|count| *count > 0), "{used:?}");
+    assert!(unused > 0);
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
