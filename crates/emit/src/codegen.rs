@@ -192,8 +192,6 @@ mod tests {
         Effect, Register, add, constant, fixed_register, read_fixed_register, read_memory, sub,
     };
 
-    use isa_abi::registers::RegisterRole;
-
     use super::*;
 
     /// A call that stores the return address below the stack pointer and does not move it.
@@ -254,8 +252,11 @@ mod tests {
         let mut model = TargetModel::derive(&machine, &abi).unwrap();
         let mut abi = abi.clone();
         let registers = &mut abi.registers;
-        let is_flag = |role: &&RegisterRole| role.register.width == 1;
-        let mut flag = registers.roles.iter().find(is_flag).unwrap().clone();
+        // The ABI reserves both, and only one always has the same value.
+        let mut roles = registers.roles.iter_mut();
+        let flag = roles.find(|role| role.register.width == 1).unwrap();
+        flag.preservation = Preservation::Reserved;
+        let mut flag = flag.clone();
         let flag_name = names::register(&flag);
         flag.name = "hard_wired".into();
         flag.aliases.clear();
