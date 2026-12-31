@@ -13,7 +13,7 @@ use crate::{
     run::{self, Test, compile_c, expected_output, run_all},
     select::{self, Body},
     test_rules,
-    tools::{ElfFile, Tools},
+    tools::{ElfFile, Run, Tools},
 };
 
 /// Both write the same operations better, so no number of steps may make a program wrong.
@@ -303,15 +303,20 @@ fn apply_cheaper(model: &TargetModel, rules: &[&str]) -> Vec<String> {
 
 /// The program after the pass that applies `combine` rules.
 fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
+    let run = run_pass(model, tools, input, options);
+    run.succeeded();
+    run.output
+}
+
+/// The same with the messages of the compiler, which the caller has to look at.
+fn run_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> Run {
     let stop = format!("-stop-after={}-PostLegalizer-combiner", model.names.triple);
     let options = options.iter().map(String::as_str);
     let options: Vec<_> = ["-O2", &stop, "-o", "-"]
         .into_iter()
         .chain(options)
         .collect();
-    let run = tools.llc(&options, input);
-    run.succeeded();
-    run.output
+    tools.llc(&options, input)
 }
 
 /// A function of LLVM IR with three numbers, and what it returns.
@@ -789,6 +794,7 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_ends(model, tools);
     check_expression(model, tools);
     check_costs(model, tools);
+    check_estimates(model, tools);
     check_choice(model, tools);
     check_usual(model, tools);
     check_saturating(model, tools);
@@ -1078,6 +1084,15 @@ const COSTS: &[(&str, &str, &str, bool)] = &[
         "%o = xor i32 %a, 305419777\n %x = and i32 %o, 255\n ret i32 %x",
         true,
     ),
+    // Both users can contain the addition that takes the place of the load.
+    (
+        "load_to_sum",
+        "load_to_sum",
+        "%x = xor i32 %a, 4\n POINTER%l = load i16, ptr %p\n %i = zext i16 %l to i32\n \
+         %q = inttoptr i32 %i to ptr\n %s = load i32, ptr %q\n store i32 %c, ptr %q\n \
+         %r = xor i32 %s, %c\n ret i32 %r",
+        true,
+    ),
     // LLVM uses `%s` again, so the step only adds one operation for two.
     (
         "used_again",
@@ -1105,6 +1120,13 @@ fn check_costs(model: &TargetModel, tools: &Tools) {
         if found != *(if *applies { &with } else { &without }) {
             failures.push(format!("{name}: must apply: {applies}\n{found}"));
         }
+        let check = format!("-{}-test-check-combines", model.names.triple);
+        let checked = run_pass(model, tools, &input, &[&options[..], &[check]].concat());
+        let steps = checked_steps(&checked.errors);
+        let is_right = steps.iter().all(|(_, step)| step.planned == step.real);
+        if !checked.success || steps.is_empty() == *applies || !is_right {
+            failures.push(format!("{name}: {}", checked.errors));
+        }
         // Without a known cost there is no step.
         options.push(format!("-{}-test-cost-steps=1", model.names.triple));
         if run(&options) != without {
@@ -1112,6 +1134,32 @@ fn check_costs(model: &TargetModel, tools: &Tools) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The way of a new search after a limit is only an estimate. So there is no step, also if
+/// the new search has ended.
+fn check_estimates(model: &TargetModel, tools: &Tools) {
+    let body = "%b8 = trunc i32 %b to i8\n %b32 = sext i8 %b8 to i32\n %s = add i32 %b32, %c\n \
+                %s16 = trunc i32 %s to i16\n %s32 = sext i16 %s16 to i32\n \
+                %o = or i32 %s32, %a\n %o8 = trunc i32 %o to i8\n %yes = sext i8 %o8 to i32\n \
+                %x = xor i32 %b, 1000\n %no = shl i32 %x, %c\n %t = xor i32 %a, 342\n \
+                %is = icmp slt i32 %t, 0\n %r = select i1 %is, i32 %yes, i32 %no\n ret i32 %r";
+    let input = tools.write("estimates.ll", &source("estimates", body));
+    let triple = &model.names.triple;
+    // The first search follows 3 rewrites inside each other, and the last new one 2.
+    let mut options = vec![format!("-{triple}-test-cost-rewrites=3")];
+    let without = after_pass(model, tools, &input, &options);
+    options.extend(apply_cheaper(model, &["smaller"]));
+    assert_ne!(after_pass(model, tools, &input, &options), without);
+
+    // Enough for the last search, but not for the first.
+    options.push(format!("-{triple}-test-cost-steps=120"));
+    options.push(format!("-{triple}-test-costs"));
+    let run = run_pass(model, tools, &input, &options);
+    assert!(run.success, "{}", run.errors);
+    let found = " steps and with 2 rewrites: ";
+    assert!(run.errors.contains(found), "{}", run.errors);
+    assert_eq!(run.output, without);
 }
 
 /// Of several results, the cheapest one wins, then the first in the file.

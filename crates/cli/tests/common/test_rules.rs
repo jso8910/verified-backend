@@ -296,6 +296,10 @@ combine load_without_flip
   (load32 (xor $a 4))
   (load32 $a)
 
+combine load_to_sum
+  (load16u (xor $a 4))
+  (add (load16u $a) 4)
+
 combine gives_value
   (add (or $a $b) 36)
   $a
