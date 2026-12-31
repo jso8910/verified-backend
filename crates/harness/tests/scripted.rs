@@ -1285,6 +1285,51 @@ fn a_changed_log_proves_nothing() {
     }
 }
 
+/// A run is for `select` and `rewrite`. Nothing asks the prover about another kind, or the
+/// rule would be stored as one that covers nothing.
+#[test]
+fn a_run_takes_no_combine_rules() {
+    const REFUSED: &str = "This run takes only `select` and `rewrite`";
+    let model = model("toymin");
+    let folder = folder("combine");
+    let run = start_alone(model, &folder);
+    let swapped = "combine swapped\n  (add $a $b)\n  (add $b $a)";
+    let false_one = "combine false\n  (sub $a $b)\n  (sub $b $a)";
+    for rules in [swapped, &format!("{ADD}\n\n{swapped}"), false_one] {
+        for (tool, expected) in [("submit_rule", &[Reason::Format][..]), ("check", &[])] {
+            let error = run.call_json("a", tool, &json!({ "rules": rules }));
+            let error = error.unwrap_err();
+            let error = json!(error).to_string();
+            assert!(error.contains(REFUSED), "{tool}: {error}");
+            let name = if rules == false_one {
+                "false"
+            } else {
+                "swapped"
+            };
+            assert!(error.contains(name), "{error}");
+            let Event::Answered { questions, .. } = lines(&folder).pop().unwrap().event else {
+                panic!("the last line is the answer");
+            };
+            assert!(questions.proofs.is_empty(), "{questions:?}");
+            assert_eq!(reasons(&folder), expected);
+        }
+        assert_eq!(names(&run), [""; 0]);
+    }
+    add(&run, "a", &[ADD]);
+    drop(run);
+
+    // Also not from a log that somebody has changed.
+    let good = fs::read_to_string(log(&folder)).unwrap();
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    let changed = good.replace(&quoted(ADD), &quoted(&swapped.replace("swapped", "add")));
+    assert_ne!(good, changed);
+    fs::write(log(&folder), changed).unwrap();
+    let error = Run::resume(model, &folder, RUN, settings()).err().unwrap();
+    assert!(error.contains(REFUSED), "{error}");
+    fs::write(log(&folder), good).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
+}
+
 /// Everything that the server can read may arrive here, however deeply it is nested.
 #[test]
 fn a_run_continues_after_nested_arguments() {

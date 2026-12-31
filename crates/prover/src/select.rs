@@ -319,7 +319,8 @@ impl<'r> Run<'r> {
     fn prove(mut self, budget: &Budget) -> Result<(), Failure> {
         let pattern = self.start()?;
         let mut after = self.execute()?;
-        self.question.use_facts(Some((&mut after, &self.written)))?;
+        self.question
+            .read_steps(Some((&mut after, &self.written)))?;
         if self.about == About::StackPointer {
             let is_safe = is_safe(self.question.model, &self.stack_pointer);
             return self.show(after, vec![is_safe], &pattern.has_result, budget);
@@ -759,7 +760,7 @@ impl<'r> Run<'r> {
             self.stack_pointer.extend(moved);
         }
 
-        if !self.question.help.uses.is_empty() {
+        if !self.question.help.has_no_steps() {
             for (operand, register) in step.operands.iter().zip(&instruction.registers) {
                 if let (
                     Operand::Register {

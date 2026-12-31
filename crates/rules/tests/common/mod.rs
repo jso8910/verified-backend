@@ -12,7 +12,13 @@ use std::{
 };
 
 use isa_abi::Abi;
-use isa_spec::{isa_specification::Instruction, machine::Machine};
+use isa_spec::{
+    instruction_semantics::{
+        Effect, Register, fixed_register, read_fixed_register, read_register_field, register_field,
+    },
+    isa_specification::Instruction,
+    machine::Machine,
+};
 use model::TargetModel;
 use prover::{Answer, End, NEVER, Search, contradiction, find_inputs, solve};
 use rules::{
@@ -40,6 +46,35 @@ pub fn toyflags() -> Toy {
 
 pub fn toyshort() -> Toy {
     (toy_isas::toyshort::machine(), toy_isas::toyshort::abi())
+}
+
+/// All public ISAs.
+pub fn all() -> [Toy; 8] {
+    [
+        toymin(),
+        toyflags(),
+        toyshort(),
+        (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+        (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+        (isa_lanai::machine(), isa_lanai::abi::abi()),
+        (isa_or1k::machine(), isa_or1k::abi::abi()),
+        (isa_arm::machine(), isa_arm::abi::aapcs32()),
+    ]
+}
+
+/// toyshort where `SETLR` and `MOVLR` use `r3` instead of the return address. So there
+/// are instructions that write and read a register for values without an operand for it.
+pub fn toyshort_with_implicit_r3() -> Toy {
+    let (mut machine, abi) = toyshort();
+    instruction(&mut machine, "setlr").effects = vec![Effect::write_register(
+        fixed_register(Register(3), 3),
+        read_register_field("rs", 32),
+    )];
+    instruction(&mut machine, "movlr").effects = vec![Effect::write_register(
+        register_field("rd"),
+        read_fixed_register(Register(3), 3, 32),
+    )];
+    (machine, abi)
 }
 
 /// A model, or what it can be derived from.
