@@ -340,9 +340,9 @@ const ROUNDS: Leading = Leading {
     ..LEADING
 };
 
-/// Agents `a` and `b` for `add` and `sub`. The submission of `b` waits, then their round ends.
-/// It becomes worthwhile with `add_sub`.
-fn after_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
+/// Agents `a` and `b` for `add` and `sub`. The submission of `b` waits. It becomes worthwhile
+/// with `add_sub`.
+fn in_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
     let mut test = Test::new(name);
     test.options.has_areas = true;
     together(&test, "add_sub", RUNS - 5, OTHERS);
@@ -355,6 +355,12 @@ fn after_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
     note(&run, "b", "idea", "why it helps");
     let answer = submit(&run, "b", rules, json!([])).unwrap();
     assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    (test, run)
+}
+
+/// The same, and then their round ends.
+fn after_a_round(name: &str, rules: &str) -> (Test, Optimization<'static>) {
+    let (test, run) = in_a_round(name, rules);
     end(&run, 0);
     end(&run, 1);
     call(&run, "o", "end_round", json!({})).unwrap();
@@ -476,4 +482,27 @@ fn an_idea_with_a_rule_of_another_area_goes_to_nobody() {
         assert_eq!(run.ideas(agent).unwrap(), []);
         assert!(!news(&run, agent).concat().contains("idea"), "{agent}");
     }
+}
+
+/// Its author heard that it no longer has to wait, but stopped without `accept` (Q546).
+#[test]
+fn an_idea_that_nobody_wanted_goes_to_the_next_round() {
+    let (_test, run) = in_a_round("not-wanted", REGROUPED);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    assert_eq!(state_of_the_idea(&run), "proved");
+    assert!(news(&run, "b").concat().contains("waited because"));
+    end(&run, 0);
+    end(&run, 1);
+    call(&run, "o", "end_round", json!({})).unwrap();
+    begin_area(&run, 2, "more", "(add _ _)", "c");
+    begin_area(&run, 3, "others", "(sub _ _)", "d");
+    assert_eq!(run.ideas("c").unwrap(), []);
+    let expected = [Idea {
+        submission: 1,
+        note: "why it helps".into(),
+    }];
+    assert_eq!(run.ideas("d").unwrap(), expected);
 }

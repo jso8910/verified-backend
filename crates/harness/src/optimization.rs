@@ -271,8 +271,6 @@ struct Submission {
     is_over: bool,
     /// It still waited for the orchestrator then.
     was_asking: bool,
-    /// It has waited because of its costs until after its round, and is proved now.
-    became_worthwhile_alone: bool,
     /// If its agent has it from an earlier round: who had it first.
     first_agent: Option<String>,
 }
@@ -3995,7 +3993,6 @@ impl<'m> Work<'m> {
                     is_accepted: false,
                     is_over: false,
                     was_asking: false,
-                    became_worthwhile_alone: false,
                     first_agent: None,
                 };
                 self.submissions.insert(*call, submission);
@@ -4196,14 +4193,17 @@ impl<'m> Work<'m> {
     }
 
     /// What agents of earlier rounds left that belongs to this area now: submissions with a
-    /// result, those that still waited for the orchestrator (Q467), and those that became
-    /// worthwhile when no agent had their area.
+    /// result, those that still waited for the orchestrator (Q467), and those that waited
+    /// because of their costs and are proved now.
     fn ideas_for(&self, model: &TargetModel, agent: &str, area: &str) -> Vec<u64> {
         let ideas = self.submissions.iter().filter(|(_, left)| {
             let is_proved = matches!(left.state, Progress::Proved { .. });
             let has_result = is_proved && matches!(left.measured, Some(Measurement::Compared(_)));
-            let is_idea = has_result || left.was_asking || left.became_worthwhile_alone;
-            is_idea && self.can_inherit(model, left, agent, area)
+            // Either nobody had its area when that ended, or its author never got a measurement
+            // (Q546).
+            let has_waited = is_proved && left.has_waited && left.measured.is_none();
+            (has_result || has_waited || left.was_asking)
+                && self.can_inherit(model, left, agent, area)
         });
         ideas.map(|(call, _)| *call).collect()
     }
@@ -4274,7 +4274,6 @@ impl<'m> Work<'m> {
             }
             _ => false,
         };
-        submission.became_worthwhile_alone |= is_awake && submission.is_over;
         let (submission, agent) = (&*submission, submission.agent.clone());
         let is_new_end = match to {
             // After its proof, the measurement comes first.
@@ -4462,7 +4461,6 @@ impl Submission {
         self.checked_for = None;
         self.is_over = false;
         self.was_asking = false;
-        self.became_worthwhile_alone = false;
         if matches!(self.state, Progress::Refused { .. }) {
             self.state = Progress::Checking;
         }

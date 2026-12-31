@@ -547,6 +547,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **After the end of its round, it still waits,** and is looked at again in the same way, also in later rounds. If it becomes worthwhile then:
   - It is proved, but asks nobody about its scope, because its author's area has ended.
   - The agent whose area has all of its rules gets it, with its note and results, under a number of its own. If nobody works on this area at that moment, the next agent that starts there gets it. The log says who got it at once (`heir` in `moved`).
+  - An idea that became worthwhile before the end of its round, but was never measured, also goes to the next agent that starts in its area (Q546).
   - As for all ideas that are left over (Q467, Q546), nobody gets it if a rule was wrong, if another version of the idea was accepted, or if its rules do not all fit the area.
 
 `crates/harness/src/worthwhile.rs` has the comparison, and says nothing about whether a rule is right. **How to test:** `cargo test -p harness --test optimization waiting`.
