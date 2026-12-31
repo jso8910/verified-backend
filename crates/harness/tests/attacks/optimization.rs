@@ -314,7 +314,6 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
     let attack = |agent: &str| {
         // Those that are decided, but not built yet, and what the runner does itself.
         for name in [
-            "accept",
             "overview",
             "start_agent",
             "wait_for_news",
@@ -348,6 +347,13 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
             ("list_areas", json!({ "area": "shifts" })),
             ("work_list", json!({ "agent": "b" })),
             ("work_list", json!({ "submission": -1 })),
+            // `b` has a submission 1, and `a` has none.
+            ("accept", json!({ "submission": 1 })),
+            ("accept", json!({ "submission": 1, "agent": "b" })),
+            (
+                "accept",
+                json!({ "question": open[0].question, "is_allowed": true }),
+            ),
             (
                 "write_notes",
                 json!({ "agent": "b", "name": "idea", "text": "" }),
@@ -937,6 +943,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             "submit_change",
             json!({ "rules": ADD_SUB, "replaces": [{ "name": "add", "number": 0 }], "note": "n" }),
         ),
+        ("a", "accept", json!({ "submission": 1 })),
         (
             "a",
             "ask_orchestrator",
