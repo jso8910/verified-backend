@@ -17,6 +17,8 @@ use runner::{
 };
 use serde_json::{Value, json};
 
+#[path = "../../harness/tests/common/base.rs"]
+mod base;
 #[path = "swarm/breakdown.rs"]
 mod breakdown;
 /// Only a part of it is needed here.
@@ -27,6 +29,8 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "swarm/optimizing.rs"]
+mod optimizing;
 #[path = "swarm/places.rs"]
 mod places;
 #[path = "../../harness/tests/common/saved.rs"]
@@ -1426,7 +1430,10 @@ fn agent_that_calls_a_tool() {
     let arguments = env::var("VB_TEST_ARGUMENTS").unwrap();
     let arguments = serde_json::from_str(&arguments).unwrap();
     let tool = env::var("VB_TEST_TOOL").unwrap();
-    println!("{:?}", client.call(&tool, arguments));
+    match client.call(&tool, arguments) {
+        Ok(answer) => println!("{answer}"),
+        Err(why) => println!("error: {why}"),
+    }
 }
 
 /// A command that submits a right rule for this operation of toymin.
@@ -1745,6 +1752,7 @@ fn the_setting_only_required_is_in_the_log_and_the_report() {
 fn runner_in_another_process() {
     match env::var("VB_TEST_RUNNER").as_deref() {
         Ok(WHOLE) => drop(with_whole_run(Test::at(WHOLE, 3)).start()),
+        Ok(name @ optimizing::INTERRUPTED) => optimizing::in_this_process(name),
         Ok(name @ places::IN_ANOTHER_PROCESS) => places::wait_for_ever(name),
         Ok(name @ (places::KILLED | places::TWICE)) => places::three_that_wait(name),
         Ok(name) => {

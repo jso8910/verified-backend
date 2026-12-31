@@ -5,13 +5,14 @@ use programs::measure::Arithmetic;
 use super::*;
 
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
+#[path = "../../../harness/tests/common/base.rs"]
+mod base;
+#[allow(dead_code, reason = "the tests of the harness need more of it")]
 #[path = "../../../harness/tests/common/mod.rs"]
 mod common;
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
 #[path = "../../../harness/tests/common/compiler.rs"]
 mod compiler;
-#[path = "../../../harness/tests/common/finished.rs"]
-mod finished;
 #[path = "../../../../tests/hand_written.rs"]
 mod hand_written;
 
@@ -225,9 +226,8 @@ fn another_program_is_another_version() {
 #[test]
 fn starts_and_continues_up_to_the_agents() {
     let model = common::model("toymin");
-    let logs = common::folder("optimization");
+    let logs = base::base("command");
     let rules = logs.join("rules");
-    finished::finish(model, &logs, "r", harness::Settings::new(common::LIMIT));
     let stand_in = compiler::StandIn::new(model, &logs.join("stand-in"));
     let open = |place: &str, more: &str| {
         let measuring = Measuring {
@@ -239,13 +239,16 @@ fn starts_and_continues_up_to_the_agents() {
             .open(model, &logs, &rules, measuring)
     };
     let refused = |place, more| open(place, more).err().expect("it cannot start");
-    refused("r/a", "--continue");
-    drop(open("r/a", "").unwrap());
-    refused("r/a", "");
-    let run = open("r/a", "--continue").unwrap();
+    refused("run/a", "--continue");
+    drop(open("run/a", "").unwrap());
+    refused("run/a", "");
+    let run = open("run/a", "--continue").unwrap();
     // Another process works on it.
-    refused("r/a", "--continue");
-    let error = parse("r/a", "").unwrap().let_agents_work(&run).unwrap_err();
+    refused("run/a", "--continue");
+    let error = parse("run/a", "")
+        .unwrap()
+        .let_agents_work(&run)
+        .unwrap_err();
     assert!(error.contains("not built yet"), "{error}");
     // Agents of another model have worked on it.
     let began = harness::log::RunnerEvent::Began {
@@ -257,22 +260,22 @@ fn starts_and_continues_up_to_the_agents() {
     };
     run.record_runner(began).unwrap();
     drop(run);
-    let error = refused("r/a", "--continue");
+    let error = refused("run/a", "--continue");
     assert!(error.contains("claude-another-1"), "{error}");
-    drop(open("r/b", "--from r/a").unwrap());
+    drop(open("run/b", "--from run/a").unwrap());
     let first = |name: &str| {
-        let log = fs::read_to_string(logs.join("r").join(name).join("log.jsonl")).unwrap();
+        let log = fs::read_to_string(logs.join("run").join(name).join("log.jsonl")).unwrap();
         log.lines().next().unwrap().to_owned()
     };
     assert!(first("b").contains(r#""from":"a""#));
     assert!(!first("a").contains(r#""from""#));
 
     // A log that another version of the simulator wrote.
-    let log = logs.join("r/a/log.jsonl");
+    let log = logs.join("run/a/log.jsonl");
     let version = &measured_versions(model, &no_programs()).unwrap()["the simulator"];
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains(version));
     fs::write(&log, text.replace(version, "another")).unwrap();
-    let error = refused("r/a", "--continue");
+    let error = refused("run/a", "--continue");
     assert!(error.contains("the simulator"), "{error}");
 }

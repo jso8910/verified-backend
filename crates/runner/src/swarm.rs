@@ -3,8 +3,8 @@
 //! for the events, and [`Work`] for the places.
 //!
 //! - `entries` has the rounds of the selection harness.
-//! - `round` has rounds that get new places while agents work. No harness uses it yet.
-//! - `final_report` has the agent that may use the reserve of the budget. The same.
+//! - `round` has rounds that get new places while agents work, for the optimization.
+//! - `final_report` has the agent that may use the reserve of the budget.
 use std::{
     collections::BTreeSet,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
@@ -13,7 +13,7 @@ use std::{
 };
 
 use harness::{
-    Run,
+    Optimization, Run,
     log::{RunnerEvent, now},
 };
 use server::{Prompt, Role, Server};
@@ -69,6 +69,20 @@ impl Record for Run<'_> {
     }
 }
 
+impl Record for Optimization<'_> {
+    fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
+        self.record_runner(event)
+    }
+
+    fn runner_events(&self) -> Result<Vec<RunnerEvent>, String> {
+        self.runner_events()
+    }
+
+    fn wrong_program(&self) -> Option<String> {
+        self.wrong_program()
+    }
+}
+
 /// What a harness knows about its places. All texts for an LLM come from here.
 pub trait Work: Sync {
     /// What an agent of a place still has to do.
@@ -104,6 +118,12 @@ pub trait Work: Sync {
     /// Which tools the agents of this place have. A server with only one list needs none.
     fn role(&self, _: Place) -> Option<Role> {
         None
+    }
+
+    /// A process of this agent has ended, and the server takes no more calls from it. Nobody
+    /// reads the answers to those that still run.
+    fn process_stopped(&self, _: &str) -> Result<(), Stop> {
+        Ok(())
     }
 }
 
@@ -217,9 +237,9 @@ struct State {
 }
 
 /// Stops the other agents if the thread of one panics.
-struct StopOnPanic<'a, R: Record>(&'a Swarm<'a, R>);
+pub(crate) struct StopOnPanic<'s, 'a, R: Record>(pub &'s Swarm<'a, R>);
 
-impl<R: Record> Drop for StopOnPanic<'_, R> {
+impl<R: Record> Drop for StopOnPanic<'_, '_, R> {
     fn drop(&mut self) {
         if thread::panicking() {
             self.0.stop(Stop::Everyone("the runner crashed".into()));
@@ -457,6 +477,7 @@ impl<'a, R: Record> Swarm<'a, R> {
         self.server.remove(name);
         self.files.forget(name);
         self.stopped_trying(place);
+        work.process_stopped(name)?;
         end
     }
 
@@ -647,6 +668,18 @@ impl<'a, R: Record> Swarm<'a, R> {
         }
     }
 
+    /// Which part of the budget without the reserve is used, and whether the rest is enough for
+    /// another round.
+    pub(crate) fn used(&self) -> (f64, bool) {
+        let state = self.state();
+        let share = self.spent_by_all(&state) / self.allowed(&state);
+        (share, self.left(&state) >= self.budget.for_a_round)
+    }
+
+    fn left(&self, state: &State) -> f64 {
+        self.allowed(state) - self.spent_by_all(state)
+    }
+
     /// Writes into the log how the budget is divided, if a part of it is kept back.
     pub(crate) fn divide_budget(&self) -> Result<(), String> {
         let mut state = self.state();
@@ -748,7 +781,7 @@ impl<'a, R: Record> Swarm<'a, R> {
     }
 
     /// The first reason counts, unless this one is worse.
-    fn stop(&self, stop: Stop) {
+    pub(crate) fn stop(&self, stop: Stop) {
         let mut state = self.state();
         if state
             .stop

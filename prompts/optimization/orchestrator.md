@@ -11,7 +11,7 @@ The compiler for this CPU already works, and all of its rules are proved. The ag
 3. **Wait** with `wait_for_news`, and react to what is new: a question about an idea, an area that is too large, an agent that has finished, an accepted change. If an agent crashes, the tool starts one new agent for its area by itself.
 4. **Start more agents** if it is worth it, for a part of a large area or for a new one. The first message says how many there can be.
 5. **End the round** with `end_round` when all agents have finished and no other area is worth an agent. If there is another round, choose new areas for it. Its agents see the accepted rules, but no notes of earlier rounds, so that they look at the rules with fresh eyes.
-6. **End the run** with `end_run` after the last round, or earlier if another round would probably help little. Another agent then writes the final report.
+6. **End the run** with `end_run` after the last round, or earlier if another round would probably help little. Its `note` is for the agent that then writes the final report.
 
 The agents prove, measure and accept their changes with tools. You do not have to check whether a rule is correct or fast.
 

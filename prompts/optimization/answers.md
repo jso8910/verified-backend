@@ -297,3 +297,79 @@ groups with floating-point arithmetic
 ### all groups
 
 all groups
+
+### stopped leading
+
+the tool stopped before it could answer. Look with `overview` whether it was done
+
+### stopping
+
+the run stops. Stop here
+
+### news ended
+
+The agent of the area {area} has ended: {reason}
+
+### news accepted
+
+Submission {number} of {agent}, in the area {area}, is accepted
+
+### run ended
+
+the run has ended already
+
+### area name
+
+an area needs a name of at most 60 letters, digits, `-` and `_`
+
+### area name taken
+
+there was an area named {area} already. Choose another name
+
+### no area
+
+this round has no area named {area}
+
+### area twice
+
+the area {area} is there twice
+
+### no limits
+
+nobody has said how many agents can start
+
+### no more rounds
+
+there is no other round. End the run with `end_run`
+
+### budget too small
+
+too little of the budget is left for another round. End the run with `end_run`
+
+### no more agents
+
+at most {most} agents can start in one round
+
+### limit too large
+
+the limit must be at least 1 and at most {most}
+
+### agents work
+
+agents still work on these areas: {areas}. Wait for them with `wait_for_news`
+
+### nothing started
+
+no agent has started in this round
+
+### needs agent
+
+each agent counts its own submissions, so also give the agent
+
+### no such submission
+
+{agent} has no submission {number}
+
+### report written
+
+the final report is written already

@@ -16,4 +16,4 @@ mod server;
 
 pub use agents::{Activity, Role};
 pub use prompt::{Prompt, ask_for_note, go_on, optimization, prompt, prompt_for};
-pub use server::{Server, serve, serve_roles, serve_tools};
+pub use server::{Server, serve, serve_optimization, serve_roles, serve_tools};

@@ -5,12 +5,14 @@
 //!
 //! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
 //! A proof is only in the memory: after a restart, what was proved is proved again.
+mod leading;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Arc, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -26,7 +28,7 @@ use crate::{
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
     log::{
-        Asked, BrokenFunction, Event, Limit, Line, Log, Measurement, Notes,
+        Asked, BrokenFunction, ComparedRules, Event, Limit, Line, Log, Measurement, Notes,
         OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
         Questions, Reason, StartRule, Version,
     },
@@ -50,6 +52,8 @@ use crate::{
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
 };
+
+pub use leading::{Job, Leading, Wanted, Worker};
 
 /// How long to wait before the next look whether LLVM is built.
 const MEASURE_AGAIN: Duration = Duration::from_millis(500);
@@ -83,6 +87,7 @@ pub struct Improvement<'m> {
     options: Option<Options>,
     /// The same, if it measures.
     measurer: Option<Measurer<'m>>,
+    outside: Mutex<leading::Outside>,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -109,6 +114,7 @@ pub struct Work<'m> {
     asked: u64,
     /// The proofs of this program, by submission. This does not follow from the log.
     proofs: BTreeMap<u64, Proofs<'m>>,
+    lead: leading::Lead,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
     /// Whether submissions are measured after their proofs.
@@ -127,8 +133,9 @@ struct Proofs<'m> {
 }
 
 struct Agent {
-    /// `None` for the orchestrator.
+    /// `None` for the orchestrator, and for the agent of the final report.
     area: Option<String>,
+    is_reporter: bool,
     /// The first one of those that took over from each other. An idea keeps its name.
     first: String,
     /// The answer to every call, if it works no more.
@@ -140,6 +147,24 @@ struct Agent {
     /// It got all news up to this line, but nobody knows yet whether they arrived. This does
     /// not follow from the log.
     given: u64,
+    /// How many of its processes have stopped. Nobody reads the answers to their calls, so
+    /// these get no news. This does not follow from the log either.
+    stops: u64,
+}
+
+impl Agent {
+    fn new(name: &str, area: Option<String>, is_reporter: bool) -> Self {
+        Self {
+            area,
+            is_reporter,
+            first: name.into(),
+            gone: None,
+            submissions: 0,
+            news: vec![],
+            given: 0,
+            stops: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -223,7 +248,14 @@ enum Item {
     },
     Area,
     AreaStays,
+    // Only for the orchestrator.
     Question(u64),
+    /// No agent works on it any more.
+    AreaEnded {
+        area: String,
+        reason: String,
+    },
+    Accepted(u64),
 }
 
 /// What an agent hears that it did not ask for.
@@ -294,6 +326,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
             questions: BTreeMap::new(),
             asked: 0,
             proofs: BTreeMap::new(),
+            lead: leading::Lead::default(),
             busy: BTreeMap::new(),
             measures: false,
             not_before: None,
@@ -314,6 +347,9 @@ impl<'m> Harness<'m> for Improvement<'m> {
 
     fn tools(own: &Work, agent: &str) -> &'static [Tool] {
         match own.agents.get(agent) {
+            Some(Agent {
+                is_reporter: true, ..
+            }) => tools::REPORTER,
             Some(Agent { area: None, .. }) => tools::ORCHESTRATOR,
             _ => tools::AGENT,
         }
@@ -333,9 +369,15 @@ impl<'m> Harness<'m> for Improvement<'m> {
             return Err(error);
         }
         let is_change = call.is_change();
+        let leads = run.locked()?.own.agents[agent].area.is_none();
+        let stops = run.stops(agent)?;
         let answer = run.answer_tool(number, agent, call, notes)?;
+        if leads {
+            // Only `wait_for_news` has news for it, so that no question is lost in between.
+            return Ok(answer);
+        }
         // The round can end during the call, also if its submission is already in the log.
-        let news = match run.take_news(agent) {
+        let news = match run.take_news(agent, stops) {
             Ok(news) => news,
             // The rules have changed, and only this answer says so.
             Err(_) if matches!(&answer, Answer::Accept(accept) if accept.is_accepted) => vec![],
@@ -373,13 +415,17 @@ impl Improvement<'_> {
         let options = self.options.as_ref();
         options.expect("they are set before anybody gets the optimization")
     }
+
+    fn outside(&self) -> MutexGuard<'_, leading::Outside> {
+        self.outside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl News {
     fn text(self) -> Option<String> {
         match self {
             Self::Text(text) => Some(text),
-            // The orchestrator gets them with `Optimization::news`.
+            // Only the orchestrator gets them, with `wait_for_news`.
             Self::Question(_) => None,
         }
     }
@@ -556,6 +602,7 @@ fn start_from<'m>(
 /// An error if the log has areas or submissions that this version of the tool cannot read.
 fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
     let mut calls = BTreeMap::new();
+    let mut areas = vec![];
     for line in lines {
         let wrong = |line: u64, error: &str| format!("line {} of the log: {error}", line + 1);
         let explain = |error: &str| wrong(line.number, error);
@@ -579,7 +626,7 @@ fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
                     .iter()
                     .try_for_each(|old| read(line.number, &old.text))?;
             }
-            Event::Optimization(Happened::AreasSet { areas }) => {
+            Event::Optimization(happened) if leading::follow_areas(&mut areas, happened) => {
                 Areas::new(model, true, areas.clone()).map_err(|error| explain(&error))?;
             }
             _ => {}
@@ -840,6 +887,22 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
+    /// The process of this agent has stopped, and perhaps another one continues. That one gets
+    /// all news again whose arrival is not sure, and no call of the old one takes them.
+    pub fn process_stopped(&self, agent: &str) -> Result<(), String> {
+        let mut state = self.state()?;
+        if let Some(agent) = state.own.agents.get_mut(agent) {
+            agent.given = 0;
+            agent.stops += 1;
+            state.bell.ring();
+        }
+        Ok(())
+    }
+
+    fn stops(&self, agent: &str) -> Result<u64, String> {
+        Ok(self.state()?.own.agents[agent].stops)
+    }
+
     /// Ends the work of all agents except the orchestrator. What is not proved by then is
     /// refused.
     pub fn end_round(&self) -> Result<(), String> {
@@ -916,14 +979,16 @@ impl<'m> Optimization<'m> {
     /// killed before that, it gets them again.
     pub fn news(&self, agent: &str, wait: Duration) -> Result<Vec<News>, String> {
         self.hear(agent)?;
+        let stops = self.stops(agent)?;
         self.wait_for(wait, || {
-            let news = self.take_news(agent)?;
+            let news = self.take_news(agent, stops)?;
             Ok((!news.is_empty()).then_some(news))
         })
         .map(Option::unwrap_or_default)
     }
 
-    /// Asks again after each change, until there is an answer or this time is over.
+    /// Asks again after each change, until there is an answer or this time is over. An error if
+    /// the runner stops first.
     fn wait_for<T>(
         &self,
         most: Duration,
@@ -934,6 +999,9 @@ impl<'m> Optimization<'m> {
             let count = self.bell.count();
             let left = most.saturating_sub(start.elapsed());
             match ask()? {
+                None if self.harness.outside().is_stopping && !left.is_zero() => {
+                    return Err(text("stopping").into());
+                }
                 None if !left.is_zero() => self.bell.wait(count, left),
                 answer => return Ok(answer),
             }
@@ -952,9 +1020,13 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    fn take_news(&self, agent: &str) -> Result<Vec<News>, String> {
+    /// Nothing for a call of a process that has stopped since `stops` was read.
+    fn take_news(&self, agent: &str, stops: u64) -> Result<Vec<News>, String> {
         let mut state = self.working(agent)?;
         let own = &state.own;
+        if own.agents[agent].stops != stops {
+            return Ok(vec![]);
+        }
         let new = own.unread(agent);
         let news = new.filter_map(|(_, item)| own.show(self.model, item));
         let news: Vec<_> = news.collect();
@@ -974,12 +1046,30 @@ impl<'m> Optimization<'m> {
         call: Call,
         notes: &mut Notes,
     ) -> Result<Answer, String> {
-        let is_orchestrator = self.locked()?.own.agents[agent].area.is_none();
-        Ok(match (is_orchestrator, call) {
+        let (leads, is_reporter) = {
+            let state = self.locked()?;
+            let agent = &state.own.agents[agent];
+            (agent.area.is_none(), agent.is_reporter)
+        };
+        Ok(match (leads, call) {
+            (true, Call::Overview(arguments)) => self.overview(&arguments)?,
             (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
                 self.list_rules(None, pattern.as_deref())?
             }
             (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
+            (true, Call::WriteReport(arguments)) if is_reporter => {
+                self.hand_in(agent, arguments)?
+            }
+            (true, Call::StartAgent(arguments)) if !is_reporter => {
+                self.start_agent(agent, arguments)?
+            }
+            (true, Call::WaitForNews(_)) if !is_reporter => self.wait_for_news(agent)?,
+            (true, Call::ChangeAreas(arguments)) if !is_reporter => {
+                self.change_lists(agent, arguments)?
+            }
+            (true, Call::Decide(arguments)) if !is_reporter => self.answer_question(&arguments)?,
+            (true, Call::EndRound(_)) if !is_reporter => self.leave_round(agent)?,
+            (true, Call::EndRun(arguments)) if !is_reporter => self.end_run(agent, arguments)?,
             (false, Call::Submissions(arguments)) => self.show(number, agent, &arguments)?,
             (false, Call::ListAreas(arguments)) => self.list_areas(agent, &arguments)?,
             (false, Call::ListRules(ListRulesArguments { pattern, others })) => {
@@ -1041,8 +1131,12 @@ impl<'m> Optimization<'m> {
             let is_end = self.working(agent)?.own.shown(call).is_end();
             Ok(is_end.then_some(()))
         })?;
-        let details = self.details(line, call)?;
-        let state = self.working(agent)?;
+        let mut state = self.working(agent)?;
+        self.note_shown(&mut state, line, call)?;
+        Ok(self.whole_submission(&state, call))
+    }
+
+    fn whole_submission(&self, state: &State<'m, Improvement<'m>>, call: u64) -> Answer {
         let submission = &state.own.submissions[&call];
         let replaces = submission.replaced.iter().map(|old| tools::CurrentRule {
             id: RuleId {
@@ -1051,26 +1145,42 @@ impl<'m> Optimization<'m> {
             },
             text: old.text.clone(),
         });
-        Ok(Answer::WholeSubmission(Box::new(WholeSubmission {
-            details,
+        Answer::WholeSubmission(Box::new(WholeSubmission {
+            details: self.details_in(state, call),
             rules: submission.text.clone(),
             replaces: replaces.collect(),
             note: submission.note.clone(),
-        })))
+        }))
     }
 
     /// What the answer to the call `line` says about a submission.
     fn details(&self, line: u64, call: u64) -> Result<SubmissionDetails, String> {
         let mut state = self.state()?;
         // Only what the answer shows, so in the same step.
+        self.note_shown(&mut state, line, call)?;
+        Ok(self.details_in(&state, call))
+    }
+
+    /// Before the author of a submission gets an answer with its result. The orchestrator can
+    /// look at a result without this.
+    fn note_shown(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        line: u64,
+        call: u64,
+    ) -> Result<(), String> {
         if state.own.shows_numbers(call) && state.own.is_new_result(call) {
             let submission = call;
             let happened = Happened::Shown {
                 call: line,
                 submission,
             };
-            self.log(&mut state, happened)?;
+            self.log(state, happened)?;
         }
+        Ok(())
+    }
+
+    fn details_in(&self, state: &State<'m, Improvement<'m>>, call: u64) -> SubmissionDetails {
         let submission = &state.own.submissions[&call];
         let costs = submission.new.iter().filter_map(|(_, rule)| {
             Some(RuleCost {
@@ -1106,7 +1216,7 @@ impl<'m> Optimization<'m> {
             Some(Measurement::Compared(compared)) => Some(measuring::shown(compared)),
             _ => None,
         };
-        Ok(SubmissionDetails {
+        SubmissionDetails {
             submission: submission.number,
             state: state.own.shown(call),
             refused,
@@ -1116,7 +1226,7 @@ impl<'m> Optimization<'m> {
             results,
             costs: costs.collect(),
             not_checked: text("no costs"),
-        })
+        }
     }
 
     fn list_areas(&self, agent: &str, arguments: &ListAreasArguments) -> Result<Answer, String> {
@@ -1183,8 +1293,7 @@ impl<'m> Optimization<'m> {
         agent: &str,
         WriteNotesArguments { name, .. }: WriteNotesArguments,
     ) -> Result<Answer, String> {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-        if name.is_empty() || name.len() > 60 || !name.chars().all(is_plain) {
+        if !leading::is_plain_name(&name) {
             return Err(text("note name").into());
         }
         let mut state = self.working(agent)?;
@@ -2110,7 +2219,8 @@ impl<'m> Work<'m> {
 
     fn orchestrator(&self) -> Option<&String> {
         let mut agents = self.agents.iter();
-        let found = agents.find(|(_, agent)| agent.area.is_none() && agent.gone.is_none());
+        let found = agents
+            .find(|(_, agent)| agent.area.is_none() && !agent.is_reporter && agent.gone.is_none());
         found.map(|(name, _)| name)
     }
 
@@ -2165,6 +2275,13 @@ impl<'m> Work<'m> {
     fn shows_numbers(&self, call: u64) -> bool {
         let measured = &self.submissions[&call].measured;
         matches!(measured, Some(Measurement::Compared(_))) && !self.is_proved_before(call)
+    }
+
+    fn compared(&self, call: u64) -> Option<&ComparedRules> {
+        match &self.submissions[&call].measured {
+            Some(Measurement::Compared(compared)) if self.shows_numbers(call) => Some(compared),
+            _ => None,
+        }
     }
 
     /// Whether no answer has shown the newest result of a submission yet. For an accepted one,
@@ -2317,6 +2434,21 @@ impl<'m> Work<'m> {
             }
             Item::Area => text("news area").into(),
             Item::AreaStays => text("news area stays").into(),
+            Item::AreaEnded { area, reason } => {
+                let area = quoted(std::slice::from_ref(area));
+                fill("news ended", &[("area", &area), ("reason", reason)])
+            }
+            Item::Accepted(call) => {
+                let Submission { agent, area, .. } = &self.submissions[call];
+                let agent = quoted(std::slice::from_ref(agent));
+                let area = quoted(std::slice::from_ref(area));
+                let values: [(&str, &dyn std::fmt::Display); 3] = [
+                    ("number", &number(call)),
+                    ("agent", &agent),
+                    ("area", &area),
+                ];
+                fill("news accepted", &values)
+            }
             Item::Question(question) => {
                 return Some(News::Question(Box::new(self.question(model, *question)?)));
             }
@@ -2370,15 +2502,18 @@ impl<'m> Work<'m> {
         })
     }
 
-    /// The orchestrator gets all open questions again.
+    /// The orchestrator gets all open questions again, and the other news that it has not got.
     fn ask_again(&mut self) {
         let open = self.questions.iter();
-        let open: Vec<_> = open
-            .map(|(number, (line, _))| (*line, Item::Question(*number)))
-            .collect();
+        let open = open.map(|(number, (line, _))| (*line, Item::Question(*number)));
+        let open: Vec<_> = open.collect();
         let name = self.orchestrator().cloned();
         if let Some(agent) = name.and_then(|name| self.agents.get_mut(&name)) {
-            agent.news = open;
+            agent
+                .news
+                .retain(|(_, item)| !matches!(item, Item::Question(_)));
+            agent.news.extend(open);
+            agent.news.sort_by_key(|(line, _)| *line);
         }
     }
 
@@ -2395,9 +2530,7 @@ impl<'m> Work<'m> {
     fn open_question(&mut self, line: u64, question: Question) {
         self.asked += 1;
         self.questions.insert(self.asked, (line, question));
-        if let Some(name) = self.orchestrator().cloned() {
-            self.tell(&name, line, Item::Question(self.asked));
-        }
+        self.tell_orchestrator(line, Item::Question(self.asked));
     }
 
     /// After a change of what is in scope: the submissions that need no answer any more go on.
@@ -2452,6 +2585,9 @@ impl<'m> Work<'m> {
                 self.areas = areas.expect("there is no area to refuse");
             }
             Event::Called { agent, call } => {
+                if let Call::Report(report) = call {
+                    self.add_report(agent, report);
+                }
                 if matches!(call, Call::SubmitChange(_) | Call::WriteNotes(_)) {
                     self.calls.insert(line, call.clone());
                 }
@@ -2462,7 +2598,7 @@ impl<'m> Work<'m> {
                     self.accepts.insert(line, submission);
                 }
             }
-            Event::Changed(change) => self.accepted(model, change.call()),
+            Event::Changed(change) => self.accepted(model, line, change.call()),
             Event::Answered {
                 call,
                 answer,
@@ -2493,14 +2629,20 @@ impl<'m> Work<'m> {
                     self.tell(&agent, line, Item::Ended(*call));
                 }
             }
-            Event::Optimization(happened) => self.follow(model, line, happened),
+            Event::Optimization(happened) => {
+                self.follow_lead(happened);
+                self.follow(model, line, happened);
+            }
+            Event::Runner(event) => self.follow_runner(line, event),
             _ => {}
         }
     }
 
     fn follow(&mut self, model: &TargetModel, line: u64, happened: &Happened) {
         match happened {
-            Happened::AreasSet { areas } => {
+            Happened::AreasSet { .. } | Happened::AgentWanted { .. } => {
+                let mut areas = self.areas.areas().unwrap_or_default().to_vec();
+                leading::follow_areas(&mut areas, happened);
                 let entries = |own: &Self| -> Vec<_> {
                     let agents = own.agents.iter();
                     let agents = agents.filter_map(|(name, agent)| {
@@ -2510,7 +2652,7 @@ impl<'m> Work<'m> {
                     agents.collect()
                 };
                 let before = entries(self);
-                let changed = self.areas.change(model, areas.clone());
+                let changed = self.areas.change(model, areas);
                 changed.expect("they were checked before they were written");
                 for (old, (agent, new)) in before.into_iter().zip(entries(self)) {
                     if old.1 != new {
@@ -2519,15 +2661,12 @@ impl<'m> Work<'m> {
                 }
                 self.look_again(model);
             }
+            Happened::ReportBegan { agent } => {
+                self.agents
+                    .insert(agent.clone(), Agent::new(agent, None, true));
+            }
             Happened::Began { agent, area } => {
-                let new = Agent {
-                    area: area.clone(),
-                    first: agent.clone(),
-                    gone: None,
-                    submissions: 0,
-                    news: vec![],
-                    given: 0,
-                };
+                let new = Agent::new(agent, area.clone(), false);
                 self.agents.insert(agent.clone(), new);
                 if area.is_none() {
                     self.ask_again();
@@ -2552,6 +2691,8 @@ impl<'m> Work<'m> {
                 self.areas.end_round();
                 self.generation += 1;
             }
+            // See `follow_lead`.
+            Happened::RunEnded { .. } | Happened::ReportWritten { .. } => {}
             Happened::NoteWritten { call, agent, name } => {
                 if let Some(Call::WriteNotes(arguments)) = self.calls.get(call) {
                     let key = (agent.clone(), name.clone());
@@ -2660,7 +2801,7 @@ impl<'m> Work<'m> {
     }
 
     /// The rules of a submission are accepted now.
-    fn accepted(&mut self, model: &TargetModel, accept: u64) {
+    fn accepted(&mut self, model: &TargetModel, line: u64, accept: u64) {
         let Some(call) = self.accepts.get(&accept).copied() else {
             return;
         };
@@ -2674,6 +2815,7 @@ impl<'m> Work<'m> {
         submission.is_accepted = true;
         submission.seen = None;
         self.forget_end(call, u64::MAX);
+        self.tell_orchestrator(line, Item::Accepted(call));
         // Its rules have an author now, and the old ones have none any more.
         self.look_again(model);
     }
@@ -2712,12 +2854,10 @@ impl<'m> Work<'m> {
         let before = self.agents.get_mut(old).expect("it works until now");
         before.gone = Some(text("replaced"));
         let after = Agent {
-            area: before.area.clone(),
             first: before.first.clone(),
-            gone: None,
             submissions: before.submissions,
             news: mem::take(&mut before.news),
-            given: 0,
+            ..Agent::new(new, before.area.clone(), before.is_reporter)
         };
         self.agents.insert(new.into(), after);
         for submission in self.submissions.values_mut() {
