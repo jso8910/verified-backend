@@ -693,12 +693,12 @@ const APPLICATIONS: [Application; 10] = [
         repository: "micro-ecc",
         headers: &[""],
         files: &["uECC.c"],
-        // No inline assembly, words of 32 bits, and only the curve P-256.
+        // No inline assembly, words of 32 bits, and only the curve P-192.
         options: &[
             "-DuECC_PLATFORM=0",
             "-DuECC_WORD_SIZE=4",
             "-DuECC_SUPPORTS_secp160r1=0",
-            "-DuECC_SUPPORTS_secp192r1=0",
+            "-DuECC_SUPPORTS_secp256r1=0",
             "-DuECC_SUPPORTS_secp224r1=0",
             "-DuECC_SUPPORTS_secp256k1=0",
             "-DuECC_SUPPORT_COMPRESSED_POINT=0",
