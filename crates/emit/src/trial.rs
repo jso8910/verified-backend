@@ -20,6 +20,13 @@ use crate::{Files, description::Described, emit_with, rules::shared_opcode, temp
 /// What [`Described`] a target was written with, inside its directory.
 const DESCRIBED: &str = "Trial/Described.json";
 
+/// LLVM's source and how it is built.
+const LLVM: [&str; 3] = [
+    include_str!("../../../llvm/revision"),
+    include_str!("../../../llvm/fixed.patch"),
+    include_str!("../../../scripts/build-llvm.sh"),
+];
+
 /// The target of a compiler for trials, and the table for one set of rules.
 pub struct Target {
     /// Without the rules.
@@ -87,7 +94,7 @@ impl Target {
         let name = ("NAME", &*model.names.triple);
         template!("Trial/LoadedRules.inc").fill(&mut files, &[name]);
         let header = template!("Trial/RuleTable.h");
-        let fingerprint = fingerprint(&files, header.text);
+        let fingerprint = fingerprint(&files, header.text, &LLVM);
         header.fill(&mut files, &[id, ("FINGERPRINT", &fingerprint)]);
         Ok(Self {
             files,
@@ -100,19 +107,15 @@ impl Target {
 }
 
 /// Of everything that a library and its compiler must have in common: the target without
-/// the rules, LLVM's source and how it is built. `header` has the place for the result.
-fn fingerprint(files: &Files, header: &str) -> String {
+/// the rules, and `llvm`, which is always [`LLVM`]. `header` has the place for the result.
+fn fingerprint(files: &Files, header: &str, llvm: &[&str; 3]) -> String {
     let mut hash = Hash::default();
     for (path, contents) in files {
         hash.add(path.as_bytes());
         hash.add(contents.as_bytes());
     }
-    for part in [
-        header,
-        include_str!("../../../llvm/revision"),
-        include_str!("../../../llvm/fixed.patch"),
-        include_str!("../../../scripts/build-llvm.sh"),
-    ] {
+    hash.add(header.as_bytes());
+    for part in llvm {
         hash.add(part.as_bytes());
     }
     hash.text()
@@ -304,15 +307,26 @@ struct Entry {
 mod tests {
     use std::collections::BTreeSet;
 
+    use isa_abi::Abi;
+    use isa_spec::machine::Machine;
+
     use super::*;
 
     /// Calls `check` with an ISA that has rules with shared pseudo-instructions, its machine
     /// number and its hand-written rules.
     fn with_rules(check: impl FnOnce(&TargetModel, u16, &RuleSet)) {
         let mut toys = toy_isas::all().into_iter();
-        let (machine, abi) = toys.find(|(m, _)| m.name == "toyflags").unwrap();
-        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let toy = toys.find(|(m, _)| m.name == "toyflags").unwrap();
         let text = include_str!("../../../tests/unproved-rules/toyflags.rules");
+        with_rules_of(toy, text, check);
+    }
+
+    fn with_rules_of(
+        (machine, abi): (Machine, Abi),
+        text: &str,
+        check: impl FnOnce(&TargetModel, u16, &RuleSet),
+    ) {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
         let mut rules = RuleSet::parse(&model, text).unwrap();
         for rule in &mut rules.rules {
             rule.moves_sp = Some(rules::stack_pointer::StackPointer::May);
@@ -467,6 +481,29 @@ mod tests {
         fs::remove_dir_all(&place).unwrap();
     }
 
+    /// LLVM was built with the register class that a rule has added, and other classes have
+    /// their numbers after it.
+    #[test]
+    fn classes_of_old_rules_stay() {
+        let lanai = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let text = include_str!("../../../tests/unproved-rules/lanai.rules");
+        with_rules_of(lanai, text, |model, number, rules| {
+            let with = |rules: &RuleSet, described: &mut _| {
+                Target::with(model, number, rules, "", described).unwrap()
+            };
+            let none = RuleSet { rules: vec![] };
+            let [mut few, mut all] = [Described::default(), Described::default()];
+            with(&none, &mut few);
+            let first = with(rules, &mut all);
+            assert!(few.classes.len() < all.classes.len());
+
+            let fewer = with(&none, &mut all);
+            assert!(fewer.new.is_empty(), "{:?}", fewer.new);
+            assert_eq!(fewer.files, first.files);
+            assert_eq!(fewer.fingerprint, first.fingerprint);
+        });
+    }
+
     /// The names of classes in old descriptions then stand for other registers.
     #[test]
     fn other_instructions_start_again() {
@@ -487,12 +524,30 @@ mod tests {
     #[test]
     fn everything_in_common_counts() {
         let files = |rules: &str| Files::from([("Rules.td".into(), rules.into())]);
+        let other_name = Files::from([("Rules.h".into(), "a".into())]);
+        let llvm = ["a", "b", "c"];
         let all = [
-            fingerprint(&files("a"), "b"),
-            fingerprint(&files("b"), "b"),
-            fingerprint(&files("a"), "a"),
-            fingerprint(&Files::from([("Rules.h".into(), "a".into())]), "b"),
+            fingerprint(&files("a"), "b", &llvm),
+            fingerprint(&files("b"), "b", &llvm),
+            fingerprint(&files("a"), "a", &llvm),
+            fingerprint(&other_name, "b", &llvm),
+            fingerprint(&files("a"), "b", &["x", "b", "c"]),
+            fingerprint(&files("a"), "b", &["a", "x", "c"]),
+            fingerprint(&files("a"), "b", &["a", "b", "x"]),
         ];
         assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
+
+        // And a target has the fingerprint of all of these.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let llvm = ["llvm/revision", "llvm/fixed.patch", "scripts/build-llvm.sh"];
+        let llvm = llvm.map(|path| fs::read_to_string(root.join(path)).unwrap());
+        with_rules(|model, number, rules| {
+            let target = Target::new(model, number, rules, "", &folder("common")).unwrap();
+            let header = template!("Trial/RuleTable.h");
+            let mut files = target.files;
+            files.remove(header.path).unwrap();
+            let expected = fingerprint(&files, header.text, &llvm.each_ref().map(|t| &**t));
+            assert_eq!(target.fingerprint, expected);
+        });
     }
 }
