@@ -7,11 +7,15 @@
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
 //! - [`Optimization`] is the state of a run in which agents look for better rules. It cannot
-//!   measure or accept them yet.
+//!   accept them yet. `measuring` compares them with the accepted rules.
 //! - [`areas`] says which of its agents may change a rule.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+// `tests/common/compiler.rs` names this crate, as in the other tests that use it.
+#[cfg(test)]
+extern crate self as harness;
+
 mod answers;
 pub mod areas;
 #[cfg(test)]
@@ -22,6 +26,7 @@ mod costs;
 mod groups;
 mod instructions;
 pub mod log;
+mod measuring;
 mod optimization;
 mod proved;
 mod review;
@@ -31,6 +36,10 @@ mod run;
 #[allow(dead_code)]
 mod saved;
 mod shared;
+#[cfg(test)]
+#[path = "../tests/common/compiler.rs"]
+#[allow(dead_code)]
+mod stand_in;
 mod texts;
 #[cfg(test)]
 #[path = "../tests/common/times.rs"]
@@ -39,6 +48,7 @@ pub mod tools;
 
 pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
+pub use measuring::Measuring;
 pub use optimization::{News, OpenQuestion, Optimization, Options, Subject};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};

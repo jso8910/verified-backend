@@ -9,8 +9,16 @@
 # hold-program  the compiler waits for the program until this file has disappeared
 # held      exists if it has waited
 # library-errors  the same for the functions that programs can call
+# killed-library  the compiler is killed for them
 # no-link   the linker fails with this text
+# hold-measured  as hold-program, but for the programs of a measurement
+# measuring exists if one has waited
+# killed    the compiler of a measurement is killed
+# killed-INDEX-LEVEL  the same, only for this program of a list
+# crashed   the compiler of a measurement crashes after it has written this text
 # program   what the linker makes
+# with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
+#           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
 set -eu
 place=$(dirname "$(realpath "$0")")
 
@@ -53,12 +61,28 @@ clang)
     to=$(after -o "$@")
     case $to in
     */library-*)
+        if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
             exit 1
         fi
         ;;
     *)
+        case $to in
+        */measured/*)
+            while [ -e "$place/hold-measured" ]; do
+                touch "$place/measuring"
+                sleep 0.02
+            done
+            which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
+            if [ -e "$place/killed" ] || [ -e "$place/killed-$which" ]; then kill -KILL $$; fi
+            if [ -e "$place/crashed" ]; then
+                cat "$place/crashed" >&2
+                ulimit -c 0
+                kill -SEGV $$
+            fi
+            ;;
+        esac
         while [ -e "$place/hold-program" ]; do
             touch "$place/held"
             sleep 0.02
@@ -82,6 +106,7 @@ clang)
     if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
     # LLVM writes a comment after each label.
     {
+        printf '# rules:%s\n' "$(echo "$names" | sed 's/^/ /' | tr -d '\n')"
         printf '\t.type\tmain,@function\nmain: # @main\n'
         for name in $names; do printf '\t%s\n' "$name"; done
         printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper: # @helper\n\t%s\n.Lfunc_end1:\n' "$level"
@@ -92,6 +117,30 @@ ld.lld)
         cat "$place/no-link" >&2
         exit 1
     fi
-    cp "$place/program" "$(after -o "$@")"
+    # The functions of the library must come from the compiler with the same rules.
+    rules=
+    for option; do
+        case $option in
+        *.o)
+            own=$(sed -n 's/^# rules://p' "$option")
+            if [ -n "$rules" ] && [ "$own" != "$rules" ]; then
+                echo "$option was compiled with other rules" >&2
+                exit 1
+            fi
+            rules=$own
+            ;;
+        esac
+    done
+    to=$(after -o "$@")
+    from=$place/program
+    if [ -e "$place/with" ]; then
+        which=$(basename "$to" -linked.elf)
+        for name in $rules; do
+            for file in "$name-$which" "$name"; do
+                if [ -e "$place/with/$file" ]; then from=$place/with/$file; break 2; fi
+            done
+        done
+    fi
+    cp "$from" "$to"
     ;;
 esac

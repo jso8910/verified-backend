@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    Arithmetic, Measure,
+    Arithmetic, Failure, Linked, Measure,
     list::{LEVELS, Outcome, Program, Rules},
 };
 
@@ -110,22 +110,49 @@ impl Compared {
     }
 }
 
-impl Measure<'_> {
-    /// Measures all programs of the list with both sets of rules. `notes` are for the report,
-    /// such as that the compiler for trials can differ from the final one.
-    ///
-    /// Saves the results in the file of [`Self::with_file`], if there is one.
-    ///
-    /// Fails if a group has no programs, or if two groups have the same name.
-    pub fn compare(
-        &self,
-        list: &List,
-        old: &Rules,
-        new: &Rules,
-        mut notes: Vec<String>,
-    ) -> Result<Comparison, String> {
+/// All programs of a list with one set of rules. Whoever compares it several times has to know
+/// that the rules, the compiler, the library functions and the programs are still the same.
+#[derive(Clone, Debug)]
+pub struct Measured {
+    /// Of the list: the group and the name of each program.
+    programs: Vec<(Option<usize>, String)>,
+    outcomes: Vec<[Outcome; 2]>,
+    /// Why the results are not in the file of [`Measure::with_file`], although the numbers are
+    /// right.
+    problem: Option<String>,
+    pub time: Duration,
+}
+
+impl Measured {
+    /// Each with the name of its program and its level. If one is [`Problem::Stopped`], this
+    /// is no result.
+    pub fn failures(&self) -> impl Iterator<Item = (&str, &'static str, &Failure)> {
+        let programs = self.programs.iter().zip(&self.outcomes);
+        programs.flat_map(|((_, name), outcomes)| {
+            let levels = LEVELS.into_iter().zip(outcomes);
+            levels.filter_map(|(level, outcome)| {
+                let failure = outcome.as_ref().and_then(Linked::numbers).err()?;
+                Some((&**name, level, failure))
+            })
+        })
+    }
+
+    /// The same for another comparison: it needed no more time, and no program ran again.
+    pub fn stored(mut self) -> Self {
+        for linked in self.outcomes.iter_mut().flatten().flatten() {
+            linked.run.was_stored = true;
+        }
+        self.time = Duration::ZERO;
+        self
+    }
+}
+
+impl List {
+    /// All programs, each with the index of its group. Fails if a group has no programs, or
+    /// if two groups have the same name.
+    fn programs(&self) -> Result<Vec<(Option<usize>, &Program)>, String> {
         let mut names = BTreeSet::new();
-        for group in &list.groups {
+        for group in &self.groups {
             if group.programs.is_empty() {
                 return Err(format!("the group {} has no programs", group.name));
             }
@@ -133,41 +160,87 @@ impl Measure<'_> {
                 return Err(format!("there are two groups {}", group.name));
             }
         }
-        let grouped = list.groups.iter().enumerate();
+        let grouped = self.groups.iter().enumerate();
         let grouped = grouped.flat_map(|(index, group)| {
             let programs = group.programs.iter();
             programs.map(move |program| (Some(index), program))
         });
-        let others = list.others.iter().map(|program| (None, program));
-        let (groups, programs): (Vec<_>, Vec<_>) = grouped.chain(others).unzip();
-
-        let start = Instant::now();
-        // One after the other, so that a file that both sets make runs only once.
-        let [old, new] = [old, new].map(|rules| {
-            let outcomes = self.programs(&programs, rules);
-            // The numbers are right without the file.
-            let problem = self.save().err();
-            notes.extend(problem.map(|error| format!("the results are not stored: {error}")));
-            outcomes
-        });
-        let time = start.elapsed();
-        let compared = programs.iter().zip(groups).zip(old.into_iter().zip(new));
-        let compared = compared.map(|((program, group), (old, new))| Compared {
-            name: program.name.clone(),
-            group,
-            old,
-            new,
-        });
-        Ok(Comparison::new(
-            &list.groups,
-            compared.collect(),
-            notes,
-            time,
-        ))
+        let others = self.others.iter().map(|program| (None, program));
+        Ok(grouped.chain(others).collect())
     }
 }
 
+impl Measure<'_> {
+    /// Measures all programs of the list with both sets of rules. `notes` are for the report,
+    /// such as that the compiler for trials can differ from the final one. Fails as
+    /// [`Self::measure`] does.
+    pub fn compare(
+        &self,
+        list: &List,
+        old: &Rules,
+        new: &Rules,
+        notes: Vec<String>,
+    ) -> Result<Comparison, String> {
+        // One after the other, so that a file that both sets make runs only once.
+        let old = self.measure(list, old)?;
+        let new = self.measure(list, new)?;
+        Comparison::of(list, &old, &new, notes)
+    }
+
+    /// Measures all programs of the list. One that fails does not stop the others.
+    ///
+    /// Saves the results in the file of [`Self::with_file`], if there is one.
+    ///
+    /// Fails if a group has no programs, or if two groups have the same name.
+    pub fn measure(&self, list: &List, rules: &Rules) -> Result<Measured, String> {
+        let start = Instant::now();
+        let programs = list.programs()?;
+        let only: Vec<_> = programs.iter().map(|(_, program)| *program).collect();
+        Ok(Measured {
+            outcomes: self.programs(&only, rules),
+            problem: self.save().err(),
+            programs: named(&programs),
+            time: start.elapsed(),
+        })
+    }
+}
+
+/// The group and the name of each program.
+fn named(programs: &[(Option<usize>, &Program)]) -> Vec<(Option<usize>, String)> {
+    let programs = programs.iter();
+    programs
+        .map(|(group, p)| (*group, p.name.clone()))
+        .collect()
+}
+
 impl Comparison {
+    /// Fails if one of the two was not measured with this list.
+    pub fn of(
+        list: &List,
+        old: &Measured,
+        new: &Measured,
+        mut notes: Vec<String>,
+    ) -> Result<Self, String> {
+        let programs = named(&list.programs()?);
+        if [old, new].iter().any(|set| set.programs != programs) {
+            return Err("the two sets of rules were measured with other programs".into());
+        }
+        let problems = [old, new]
+            .into_iter()
+            .filter_map(|set| set.problem.as_ref());
+        notes.extend(problems.map(|error| format!("the results are not stored: {error}")));
+        let outcomes = old.outcomes.iter().zip(&new.outcomes);
+        let compared = programs.into_iter().zip(outcomes);
+        let compared = compared.map(|((group, name), (old, new))| Compared {
+            name,
+            group,
+            old: old.clone(),
+            new: new.clone(),
+        });
+        let time = old.time + new.time;
+        Ok(Self::new(&list.groups, compared.collect(), notes, time))
+    }
+
     fn new(groups: &[Group], programs: Vec<Compared>, notes: Vec<String>, time: Duration) -> Self {
         let mut failures = vec![];
         let (mut ran, mut stored) = (0, 0);
@@ -182,9 +255,9 @@ impl Comparison {
                             }
                             linked.numbers().err()
                         }
-                        Err(error) => Some(&**error),
+                        Err(failure) => Some(failure),
                     };
-                    let with = |error| format!("with the {rules} rules, {error}");
+                    let with = |f: &Failure| format!("with the {rules} rules, {}", f.text);
                     failures.extend(failure.map(with));
                 }
             }

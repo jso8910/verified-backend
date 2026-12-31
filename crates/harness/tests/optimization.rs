@@ -28,6 +28,8 @@ mod attacks;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "optimization/measuring.rs"]
+mod measuring;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, versions};
@@ -64,6 +66,7 @@ fn options() -> Options {
         has_areas: true,
         unfinished: 2,
         note_characters: 200,
+        measuring: None,
     }
 }
 

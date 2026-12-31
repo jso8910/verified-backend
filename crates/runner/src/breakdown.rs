@@ -121,6 +121,8 @@ struct Reading<'a> {
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.
     compiler_failures: Vec<(u64, &'a str)>,
+    /// The programs with a wrong result in the measurements of an optimization.
+    wrong_measured: Vec<(u64, String)>,
     /// The programs that `compile` stopped, with their options and the first line of each.
     stopped_programs: BTreeMap<&'a str, u64>,
     unknown_proofs: Vec<UnknownProof<'a>>,
@@ -242,6 +244,7 @@ impl<'a> Reading<'a> {
             search: Search::default(),
             reports: vec![],
             compiler_failures: vec![],
+            wrong_measured: vec![],
             stopped_programs: BTreeMap::new(),
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
@@ -282,7 +285,12 @@ impl<'a> Reading<'a> {
                 let rules = Rc::clone(&self.called(*submission)?.rules);
                 self.ask(Some((*submission, &rules)), questions);
             }
-            // The report of an optimization is not built yet.
+            Event::Optimization(OptimizationEvent::Measured { result, .. }) => {
+                let wrong = result.wrong_results().into_iter();
+                self.wrong_measured
+                    .extend(wrong.map(|program| (line.number, program)));
+            }
+            // The rest of the report of an optimization is not built yet.
             Event::Optimization(_) => {}
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;

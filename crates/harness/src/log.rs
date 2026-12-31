@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use programs::measure::LEVELS;
 use prover::{Method, Times};
 use rules::{Rule, test::About};
 use search::{Compared, Found, Versions};
@@ -187,6 +188,10 @@ pub struct Optimizes {
     pub has_areas: bool,
     /// The rules of the run. All of them have the number of this line, which no call has.
     pub rules: Vec<StartRule>,
+    /// The programs that every submission is measured with, by group and name. All of them
+    /// passed with these rules. `None` if this optimization measures nothing.
+    #[serde(default)]
+    pub programs: Option<Vec<String>>,
     /// What nobody has checked before the start, although it is needed.
     pub not_checked: Vec<String>,
     #[serde(flatten)]
@@ -243,6 +248,11 @@ pub enum OptimizationEvent {
         to: Progress,
         #[serde(flatten)]
         questions: Questions,
+    },
+    /// A proved submission was measured, or nobody can measure it.
+    Measured {
+        submission: u64,
+        result: Measurement,
     },
     /// An agent asks the orchestrator something by itself.
     Asked {
@@ -312,6 +322,197 @@ pub enum Progress {
         /// If the areas refused it.
         areas: Option<Vec<Decision>>,
     },
+}
+
+/// What the programs say about a submission.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measurement {
+    Compared(Box<ComparedRules>),
+    /// LLVM could not be built with the new pseudo-instructions of the submission. The line
+    /// `compiler_failed` before this says why.
+    NotBuilt,
+    /// A problem of the tool or of this computer. The line `compiler_failed` before this says
+    /// which one. These are all programs that failed, because a wrong result must not get lost
+    /// if another program has no result.
+    ToolFailed {
+        failures: Vec<ProgramFailure>,
+    },
+}
+
+impl Measurement {
+    /// See [`ComparedRules::wrong_results`].
+    pub fn wrong_results(&self) -> Vec<String> {
+        match self {
+            Self::Compared(compared) => compared.wrong_results(),
+            Self::ToolFailed { failures } => wrong_among(failures),
+            Self::NotBuilt => vec![],
+        }
+    }
+}
+
+fn wrong_among(failures: &[ProgramFailure]) -> Vec<String> {
+    let failures = failures.iter();
+    let wrong = failures.filter(|failure| failure.problem == ProgramProblem::WrongResult);
+    let wrong = wrong.map(|failure| {
+        let rules = match failure.is_new {
+            true => "the submission",
+            false => "the accepted rules",
+        };
+        format!("{} at {} with {rules}", failure.program, failure.level)
+    });
+    wrong.collect()
+}
+
+/// The accepted rules, and the same with the submission, on all programs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComparedRules {
+    /// How often the accepted rules had changed.
+    pub version: u64,
+    pub programs: Vec<ComparedProgram>,
+    pub groups: Vec<ComparedGroup>,
+    /// The geometric means at `-O2` and `-Os`. `None` if a program failed there.
+    pub totals: [Option<MeanRatios>; 2],
+    /// At `-O2`, at `-Os` and together.
+    pub changed: [ChangedFiles; 3],
+    /// Whether one of the two compilers has a register class that the final one would not
+    /// have. See [`CompilerNote::UnneededClasses`].
+    pub has_unneeded_classes: bool,
+    /// The library functions that compile with the accepted rules, and not with the
+    /// submission. No agent sees them, and nothing follows from them yet (Q439).
+    pub broken_functions: Vec<BrokenFunction>,
+    /// Only for people.
+    pub notes: Vec<String>,
+    /// How often a program ran, and how often a stored result was enough.
+    pub ran: usize,
+    pub stored: usize,
+    pub milliseconds: MeasuringTimes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenFunction {
+    pub name: String,
+    /// It can have paths.
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparedProgram {
+    pub name: String,
+    /// The index in [`ComparedRules::groups`].
+    pub group: Option<usize>,
+    /// At `-O2` and `-Os`, first with the accepted rules and then with the submission.
+    pub levels: [[ProgramResult; 2]; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProgramResult {
+    Numbers {
+        cycles: u64,
+        instructions: u64,
+        /// Of all instructions, with those of the library functions.
+        bytes: u64,
+    },
+    Failed {
+        problem: ProgramProblem,
+        /// Only for people, because it can have paths.
+        why: String,
+    },
+}
+
+/// As [`programs::measure::Problem`], and whose fault it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramProblem {
+    /// The rules do not support something that the program needs.
+    NotBuilt,
+    TooLong,
+    /// All rules are proved, so the tool has a mistake.
+    WrongResult,
+    NoNumbers,
+    /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
+    /// Only in [`Measurement::ToolFailed`].
+    ToolFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComparedGroup {
+    pub name: String,
+    pub is_floating_point: bool,
+    pub levels: [Option<LevelRatios>; 2],
+}
+
+/// New divided by old.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LevelRatios {
+    pub cycles: f64,
+    pub bytes: f64,
+}
+
+/// Over groups. `None` if there is no such group.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeanRatios {
+    pub integer: Option<LevelRatios>,
+    pub floating_point: Option<LevelRatios>,
+    pub all: Option<LevelRatios>,
+}
+
+/// How many linked files are different with the submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFiles {
+    pub files: usize,
+    /// Of so many.
+    pub compared: usize,
+    pub groups: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasuringTimes {
+    /// For both sets of rules: the library, and the functions that programs call.
+    pub prepare: u64,
+    /// 0 if the numbers of the accepted rules were known from another submission.
+    pub accepted: u64,
+    pub submission: u64,
+}
+
+impl ComparedRules {
+    /// Each program that did something wrong, with its level and the rules. Such a submission
+    /// can never be accepted.
+    pub fn wrong_results(&self) -> Vec<String> {
+        wrong_among(&self.failures())
+    }
+
+    pub fn failures(&self) -> Vec<ProgramFailure> {
+        let mut failures = vec![];
+        for program in &self.programs {
+            for (level, sides) in LEVELS.iter().zip(&program.levels) {
+                for (is_new, side) in [false, true].into_iter().zip(sides) {
+                    if let ProgramResult::Failed { problem, why } = side {
+                        failures.push(ProgramFailure {
+                            program: program.name.clone(),
+                            level: (*level).to_owned(),
+                            is_new,
+                            problem: *problem,
+                            why: why.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        failures
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramFailure {
+    pub program: String,
+    pub level: String,
+    /// With the submission.
+    pub is_new: bool,
+    pub problem: ProgramProblem,
+    /// Only for people, because it can have paths.
+    pub why: String,
 }
 
 /// Also reads the line of an old log, which has one contradiction and no list.

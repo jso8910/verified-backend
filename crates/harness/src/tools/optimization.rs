@@ -207,14 +207,22 @@ pub enum SubmissionState {
     WaitsForOrchestrator,
     WaitsForProof,
     BeingProved,
+    /// Only if the optimization measures nothing.
     Proved,
+    WaitsForMeasurement,
+    BeingMeasured,
+    Measured,
+    NotMeasured,
     Refused,
 }
 
 impl SubmissionState {
     /// Whether nothing changes it any more without the agent.
     pub fn is_end(self) -> bool {
-        matches!(self, Self::Proved | Self::Refused)
+        matches!(
+            self,
+            Self::Proved | Self::Measured | Self::NotMeasured | Self::Refused
+        )
     }
 }
 
@@ -230,12 +238,20 @@ pub struct SubmissionLine {
     pub state: SubmissionState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SubmissionDetails {
     pub submission: u64,
     pub state: SubmissionState,
     /// Why it is refused, or empty.
     pub refused: Vec<String>,
+    /// Why it is not measured, although it is proved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_measured: Option<&'static str>,
+    /// Then also the programs with a wrong result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<MeasuredChange>,
     /// A [`super::RuleResult`] for each rule that has one.
     pub results: Value,
     /// The cycles and the size of each new rule, by its name.
@@ -249,8 +265,65 @@ pub struct RuleCost {
     pub cost: String,
 }
 
-/// With all that the agent submitted.
+/// All programs with the submission, compared with the accepted rules. The failures come
+/// first, so that nobody misses them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MeasuredChange {
+    pub failed: Vec<String>,
+    /// New divided by old, over groups of programs.
+    pub totals: Vec<Means>,
+    pub groups: Vec<Means>,
+    pub programs: Vec<MeasuredProgram>,
+    #[serde(rename = "changed_files_at_O2")]
+    pub changed_files_at_o2: ChangedCount,
+    #[serde(rename = "changed_files_at_Os")]
+    pub changed_files_at_os: ChangedCount,
+    pub notes: Vec<&'static str>,
+}
+
+/// New divided by old, or `null` if a program failed. The first two numbers count most.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Means {
+    pub of: String,
+    #[serde(rename = "cycles_at_O2")]
+    pub cycles_at_o2: Option<f64>,
+    #[serde(rename = "bytes_at_Os")]
+    pub bytes_at_os: Option<f64>,
+    #[serde(rename = "cycles_at_Os")]
+    pub cycles_at_os: Option<f64>,
+    #[serde(rename = "bytes_at_O2")]
+    pub bytes_at_o2: Option<f64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MeasuredProgram {
+    pub program: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(rename = "cycles_at_O2")]
+    pub cycles_at_o2: OldNew,
+    #[serde(rename = "bytes_at_Os")]
+    pub bytes_at_os: OldNew,
+    #[serde(rename = "cycles_at_Os")]
+    pub cycles_at_os: OldNew,
+    #[serde(rename = "bytes_at_O2")]
+    pub bytes_at_o2: OldNew,
+}
+
+/// With the accepted rules, and with the submission. `null` if the program failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct OldNew(pub Option<u64>, pub Option<u64>);
+
+/// How many compiled programs are different with the submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ChangedCount {
+    pub changed: usize,
+    pub of: usize,
+    pub in_groups: usize,
+}
+
+/// With all that the agent submitted.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WholeSubmission {
     #[serde(flatten)]
     pub details: SubmissionDetails,
