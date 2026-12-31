@@ -77,7 +77,7 @@ Nothing waits for these before the practice run. The orchestrator is built with 
 - **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
 - **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
 
-**Q411: Does an agent that replaces a crashed one hear again that its limit is near?** Each area has one limit of tokens, which its replacements share. At 80%, the agent hears that it should accept its best submission or leave it. If it crashes afterwards, a new agent takes over the rest.
+**Q411: Does an agent that replaces another one hear again that its limit is near?** Each area has one limit of tokens, which its replacements share. At 80%, the agent hears that it should accept its best submission or leave it. If it crashes afterwards, or its conversation gets too long, a new agent takes over the rest.
 - **(a, recommended by the coordinator)** Yes, right at the start. Otherwise the new agent does not know that its work ends soon, begins new ideas, and good results can be lost. This costs one short message, and is a small change.
 - **(b, recommended by the agent that built it)** No, once for each area, as it is built now. The new agent sees the notes and submissions of the old one anyway.
 
