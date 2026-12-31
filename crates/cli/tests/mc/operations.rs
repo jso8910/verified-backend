@@ -222,7 +222,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         assert_eq!(stays, *has_rule, "{opcode}");
     }
 
-    let library = run::library(tools, "operations-", &[]);
+    let library = run::library(tools);
     for level in ["-O0", "-O2"] {
         let name = format!("operations{level}.mir");
         let arguments = [level, "-start-after=irtranslator", "-verify-machineinstrs"];
@@ -263,7 +263,7 @@ fn check_instructions(isa: &str, tools: &Tools) {
         ],
         _ => return,
     };
-    let program = Path::new(run::PROGRAMS).join("operations.c");
+    let program = Path::new(programs::PROGRAMS).join("operations.c");
     let options = ["-std=gnu17", "-ffreestanding", "-O2", "-S", "-o", "-"];
     let run = tools.clang(&options, &program);
     run.succeeded();
@@ -329,7 +329,7 @@ pub fn check_fixed_point(tools: &Tools) {
         }
     }
     let mut rng = StdRng::seed_from_u64(17);
-    let library = run::library(tools, "fixed-point-", &[]);
+    let library = run::library(tools);
     for level in ["-O0", "-O2"] {
         let name = format!("fixed-point{level}.ll");
         let arguments = [level, "-verify-machineinstrs"];

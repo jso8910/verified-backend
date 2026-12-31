@@ -371,6 +371,41 @@ fn check_words(tools: &Tools) {
     }
 }
 
+/// A word that has to be placed at each possible distance from a conditional branch to
+/// the next block and a jump. Between these two blocks, the words need no jump around them.
+/// A second jump would hide the first from LLVM, which then leaves it out of range.
+pub fn check_words_after_jumps(model: &TargetModel, tools: &Tools) {
+    // No load of a word reaches over more stores. The words fit at the end of a block at
+    // more than eight counts in a row.
+    let counts = (0..1100).step_by(8);
+    let store = "  store volatile i32 %x, ptr %p\n";
+    let functions = counts.clone().map(|count| {
+        format!(
+            "define i32 @f{count}(i32 %x, i32 %y, ptr %p) {{\n\
+             \x20 store volatile i32 %x, ptr @memory\n{}  %c = icmp ult i32 %x, %y\n  \
+             br i1 %c, label %next, label %far\nnext:\n{}  ret i32 2\n\
+             far:\n  store volatile i32 %y, ptr %p\n  ret i32 1\n}}\n",
+            store.repeat(count),
+            store.repeat(150),
+        )
+    });
+    let functions: String = functions.collect();
+    let ir = format!("@memory = global i32 0\n@other = global i32 0\n{functions}");
+    let reach = format!("-{}-test-reach=256", model.names.triple);
+    for level in ["-O0", "-O2"] {
+        let arguments = [level, "-verify-machineinstrs", &reach];
+        let program = run::compile(tools, &format!("after{level}.ll"), &ir, &arguments, &[]);
+        let other = program.symbol("other").unwrap();
+        let mut caller = program.caller();
+        for count in counts.clone() {
+            for (x, y, expected) in [(1, 2, 2), (2, 1, 1)] {
+                let found = run::call(&program, &mut caller, &format!("f{count}"), &[x, y, other]);
+                assert_eq!(found[0], expected, "{level}: {count} stores, {x} < {y}");
+            }
+        }
+    }
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_words(tools);
     if isa == "toyshort" {

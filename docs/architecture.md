@@ -33,12 +33,12 @@ Every part has a document with the same sections: what it does, how it works, wh
 | Which registers the compiler may choose | `crates/rules/src/choices.rs` | [Register choices](register-choices.md) | Built. The random tester and a test of the prover follow it. |
 | Prover | `crates/prover` | [Prover](prover.md) | Single rules. Of proofs in steps, only helper facts |
 | Stored proofs | `crates/proofs`, `crates/source-hash` | [Stored proofs](prover.md#stored-proofs) | Built. The proofs of the hand-written rules are beside their files. |
-| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts and the runner. In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
+| LLM harnesses | `crates/harness`, `crates/server`, `crates/runner`, `prompts` | [Harnesses](harnesses.md) | The selection harness: the state of a run, most tools, the MCP server, the prompts, the runner and [the breakdown of a run](harnesses.md#the-breakdown-of-a-run). In [a practice run](harnesses.md#the-practice-run), Haiku 5.5 covered all required entries of a toy ISA. Tools to run or compare instructions, and steps in proofs, are missing. The optimization harness is not built. |
 | Instruction costs | `isa-spec`, `crates/sim`, `crates/rules` | [Instruction costs](instruction-costs.md) | Tables, simulator, the cost of a rule and [the order of the rules](instruction-selection.md) built. |
 | Changes to LLVM | `llvm/fixed.patch` | [LLVM patch](../llvm/README.md) | Built |
 | Simulator | `crates/sim` | [Simulator](simulator.md) | Built |
 | Toy ISAs | `crates/toy-isas` | [Toy ISAs](toy-isas.md) | Built |
-| Tests of whole programs | `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
+| Tests of whole programs | `crates/programs`, `crates/cli/tests/mc`, `scripts`, `tests` | [Testing](testing.md) | Built |
 
 The command line, `crates/cli`, only connects them. [The README](../README.md#use) shows its commands. A public ISA goes in `targets()` in `crates/cli/src/lib.rs`. The CLI keeps its unseen registry in [the output guard](testing.md#unseen-isas).
 

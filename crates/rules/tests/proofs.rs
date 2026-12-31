@@ -16,10 +16,11 @@ use isa_spec::{
         register_field, select, sub, xor_expr,
     },
     isa_specification::field_in,
+    machine::Machine,
     semantic_matching::MachineState,
 };
 use model::{Base, TargetModel};
-use prover::{Answer, Method, NEVER, contradiction, decide, prove, solve_with};
+use prover::{Answer, Method, NEVER, contradiction, decide, prove, solve, solve_with};
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     Action, Place, RESULT, Rule, RuleSet,
@@ -2496,12 +2497,35 @@ fn a_contradiction_about_the_stack_pointer_is_an_error() {
         "{answer:?}"
     );
 
-    // Only the tester runs this other machine, and cannot. The prover still has the first one.
-    let (mut broken, _) = toymin();
-    let sum = add(constant(0, 16), constant(0, 32));
-    instruction(&mut broken, "addi").effects =
-        vec![Effect::write_register(register_field("rd"), sum)];
+    let broken = with_a_broken("addi");
     model.machine = &broken;
     let error = ask(&model).unwrap_err();
     assert!(prover::is_contradiction(&error), "{error}");
+}
+
+/// toymin with an instruction that nobody can run, because it adds different widths. In a
+/// finished model, only the evaluator uses it. The solver still has the first machine.
+fn with_a_broken(name: &str) -> Machine {
+    let (mut machine, _) = toymin();
+    let sum = add(constant(0, 16), constant(0, 32));
+    instruction(&mut machine, name).effects =
+        vec![Effect::write_register(register_field("rd"), sum)];
+    machine
+}
+
+/// The solver has an example against this rule, but the evaluator cannot run it. So nobody
+/// knows whether the rule is wrong, and the two do not contradict each other (Q240).
+#[test]
+fn an_example_that_cannot_run_is_no_answer() {
+    let (machine, abi) = toymin();
+    let mut model = TargetModel::derive(&machine, &abi).unwrap();
+    let set = RuleSet::parse(&model, "select sum\n (add $a $b)\n SUB rd=$dst ra=$a rb=$b").unwrap();
+    let ask = |model: &TargetModel| solve(model, &set.rules[0], About::Rule, LIMIT);
+    is_wrong(ask(&model), &["instead of"]);
+
+    let broken = with_a_broken("sub");
+    model.machine = &broken;
+    let error = ask(&model).unwrap_err();
+    assert!(error.contains("cannot run a counterexample"), "{error}");
+    assert!(!prover::is_contradiction(&error), "{error}");
 }

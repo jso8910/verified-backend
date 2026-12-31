@@ -29,6 +29,7 @@ use rules::work_list::{State, WorkList};
 use serde_json::json;
 use server::serve;
 
+pub mod breakdown;
 pub mod models;
 mod progress;
 mod report;
@@ -79,11 +80,21 @@ pub struct Settings {
     pub attempts: usize,
     /// How long an interrupted process has to stop by itself.
     pub stop_time: Duration,
+    /// What the program was built from, for the log. `None` if nobody knows it.
+    pub commit: Option<Commit>,
     /// Agents do not get the optional entries that the search can solve. The runner does not
     /// use the search yet, so it changes nothing until then. An optional entry that is an
     /// error is given out all the same, because the compiler would fail.
     pub only_required: bool,
     pub open: Open,
+}
+
+/// A git commit of the tool.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Commit {
+    pub hash: String,
+    /// Whether a source file was not as in the commit.
+    pub is_changed: bool,
 }
 
 /// The settings that the designer has not decided yet, so they have no value here.
@@ -123,6 +134,7 @@ impl Settings {
             stuck_after: Duration::from_secs(5 * 60),
             attempts: 2,
             stop_time: Duration::from_secs(60),
+            commit: None,
             only_required: false,
             open,
         })
@@ -162,6 +174,10 @@ impl Settings {
                     "only_required": self.only_required,
                     "harness": harness,
                     "entries": entries,
+                    // The hash of the tool covers what the search depends on, and not the
+                    // harness.
+                    "versions": search::Versions::current(),
+                    "commit": self.commit,
                 }),
             }),
         }
@@ -492,10 +508,7 @@ impl<'a> Job<'a> {
         };
         let progress = Progress::new(&run.runner_events()?);
         let list = run.work_list()?;
-        let second = progress.rounds.get(1).map(|groups| groups.concat());
-        let second = second.unwrap_or_default();
         let covered = covered(&list);
-        let solved = second.iter().filter(|name| covered.contains(&***name));
         let mut given_up = run.given_up()?;
         given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
@@ -507,11 +520,7 @@ impl<'a> Job<'a> {
             given_up,
             tokens,
             spent: weights.of(tokens),
-            second: SecondAttempts {
-                entries: second.len(),
-                solved: solved.count(),
-                spent: weights.of(progress.tokens(|(round, _)| round == 1)),
-            },
+            second: progress.second_attempts(weights, |name| covered.contains(name)),
             wrong_ends: progress.wrong_ends,
             waits: progress.waits.count,
             spent_with_one_hour: weights.of(progress.tokens_with_one_hour()),
@@ -629,6 +638,7 @@ mod tests {
                 stuck_after: LONG,
                 attempts: 2,
                 stop_time: LONG,
+                commit: None,
                 only_required: false,
                 open: Open { group_size: 1 },
             },

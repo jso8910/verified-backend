@@ -698,6 +698,61 @@ fn a_file_has_rules_of_one_run_at_most() {
     });
 }
 
+/// The answer is still reported, because then nothing else says it.
+#[test]
+fn a_contradiction_that_cannot_be_saved_ends_the_run() {
+    with(&toymin(), |model, versions| {
+        let mut old = prove_all(model, &versions, RULES, LIMIT);
+        old.entries[0].answer = Answer::Wrong;
+        let task = Task {
+            set: &parse(model, RULES),
+            old: Some(&old),
+            again: true,
+            origin: &Origin::HandWritten,
+            limit: LIMIT,
+        };
+        let mut reported = vec![];
+        let result = prove(
+            model,
+            versions,
+            task,
+            |_| Err("the disk is full".into()),
+            |proved| reported.push((proved.rule.name.clone(), proved.contradicts)),
+        );
+        assert_eq!(reported, [("add".into(), Some(Answer::Wrong))]);
+        assert_eq!(result, Err("the disk is full".into()));
+    });
+}
+
+/// Without this, a changed ISA would keep its old hash, and its old proofs would count.
+/// Cargo keeps what the build script printed beside its `OUT_DIR`.
+#[test]
+fn cargo_watches_every_crate_that_counts() {
+    let printed = Path::new(env!("OUT_DIR")).with_file_name("output");
+    let printed = fs::read_to_string(printed).unwrap();
+    let watched = printed.lines().filter_map(|line| {
+        let folder = Path::new(line.strip_prefix("cargo::rerun-if-changed=")?);
+        fs::read_to_string(folder.join("Cargo.toml")).ok()
+    });
+    let watched: Vec<_> = watched.collect();
+    let isas = env!("VB_ISAS").split(' ').step_by(2);
+    // A published crate never changes, so its version in `Cargo.lock` is enough.
+    let lock = fs::read_to_string("../../Cargo.lock").unwrap();
+    let published = |name: &&str| {
+        let name = format!("\nname = \"{name}\"\n");
+        let mut same = lock.split("[[package]]").filter(|p| p.contains(&name));
+        same.any(|package| package.contains("\nsource = \"registry+"))
+    };
+    let prover = env!("VB_PROVER_CRATES").split(' ');
+    let prover: Vec<_> = prover.filter(|name| !published(name)).collect();
+    assert!(prover.contains(&"rules") && prover.contains(&"isa-abi"));
+    for name in isas.chain(prover) {
+        let line = format!("name = \"{name}\"");
+        let is_it = |manifest: &String| manifest.lines().any(|other| other == line);
+        assert!(watched.iter().any(is_it), "{name}: {printed}");
+    }
+}
+
 /// The word comes from what the prover did, and the proof counts like any other.
 #[test]
 fn the_file_says_that_whole_numbers_worked() {

@@ -3,7 +3,7 @@
 //! It is also the only state of a run on disk. A change of the rules is one line,
 //! so it is there completely or not at all, whenever the program is killed.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     iter::Sum,
@@ -23,7 +23,8 @@ use crate::{
     tools::Call,
 };
 
-const FILE: &str = "log.jsonl";
+/// The name of the file in the folder of a run.
+pub const FILE: &str = "log.jsonl";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Line {
@@ -166,6 +167,11 @@ pub struct SearchChecked {
     pub proof_seconds: f64,
     /// For the proofs and the choice.
     pub milliseconds: u64,
+    /// The state of each entry with the rules that are taken, by its name and in the words
+    /// of the answers to agents. No answer says it, because no agent asked. Older logs do
+    /// not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<BTreeMap<String, String>>,
 }
 
 /// A rule of the search that is not in the run.
@@ -520,6 +526,32 @@ pub fn now() -> u64 {
     time.map_or(0, milliseconds)
 }
 
+/// How the log writes a value from a fixed list.
+pub fn word(value: &impl Serialize) -> String {
+    let value = serde_json::to_value(value).expect("the log can write it");
+    value.as_str().expect("it is a word").into()
+}
+
+/// Without the last line, if the program was killed while it wrote it.
+pub fn complete(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n');
+    &bytes[..end.map_or(0, |i| i + 1)]
+}
+
+/// Reads complete lines. The error names the first one that is damaged.
+pub fn parse(complete: &[u8]) -> Result<Vec<Line>, String> {
+    let lines = (0..).zip(complete.split_inclusive(|byte| *byte == b'\n'));
+    let lines = lines.map(|(number, line)| {
+        let damaged = |what: String| format!("line {}: {what}", number + 1);
+        let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
+        match line.number == number {
+            true => Ok(line),
+            false => Err(damaged("a line is missing or was added".into())),
+        }
+    });
+    lines.collect()
+}
+
 pub struct Log {
     file: File,
     next: u64,
@@ -548,22 +580,11 @@ impl Log {
         })?;
         let mut bytes = vec![];
         file.read_to_end(&mut bytes).map_err(explain)?;
-        let complete = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |i| i + 1);
-        if complete < bytes.len() {
-            file.set_len(complete as u64).map_err(explain)?;
+        let complete = complete(&bytes);
+        if complete.len() < bytes.len() {
+            file.set_len(complete.len() as u64).map_err(explain)?;
         }
-        let mut lines: Vec<Line> = vec![];
-        for (number, line) in (0..).zip(bytes[..complete].split_inclusive(|byte| *byte == b'\n')) {
-            let damaged = |what: String| format!("{}: line {}: {what}", path.display(), number + 1);
-            let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
-            if line.number != number {
-                return Err(damaged("a line is missing or was added".into()));
-            }
-            lines.push(line);
-        }
+        let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())

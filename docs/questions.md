@@ -26,4 +26,40 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** Nothing changes, and the documentation names the possible difference.
 - **(c)** It goes on, and the comparison of the two compilers also gets a set of rules with such a class. It then shows whether the code differs, but only for this set.
 
-The next one is Q310.
+## Larger patterns in a run: Q310
+
+**Waits:** the first full run with an LLM, because the search decides what is left for the agents.
+
+**Q310: Does a run also take the proved rules for larger patterns?** Today it takes every rule for one operation, and only counts the larger ones ([decided](decisions.md#the-search-inside-a-run), Q268). An example is `load32 (add $a #c)`, one instruction that adds and loads. [The run with only the search](harnesses.md#the-run-with-only-the-search) shows the effect. I gave its rules together with the larger patterns to `vb work-list`:
+
+| ISA | Larger patterns | Required entries covered now | With them |
+|---|---|---|---|
+| toyshort | 18 | 43 of 54 | 54 |
+| toymin | 9 | 44 | 48 |
+| toymixed | 18 | 50 | 54 |
+| toyflags | 11 | 50 | 54 |
+| RV32IM | 15 | 50 | 54 |
+| OpenRISC | 12 | 50 | 54 |
+
+The entries that they cover are mostly about storing and loading near the stack pointer. No optional entry is covered in addition. Without them, an LLM pays for rules that the search has already found and proved. With them, no required entry is left for the LLM on five of the six ISAs, so a run there only shows what it does with optional entries. Nobody has measured how the larger patterns change the speed of the compiled programs.
+
+- **(a, recommended)** All of them, proved a second time like the others. **ARM is asked again:** it had [2,106 of them](search.md#larger-patterns-and-sequences), and [checking many rules together is slow](harnesses.md#the-run-with-only-the-search).
+- **(b)** Only those that cover an entry which is open without them. This also works for ARM, but the compiler then lacks good rules that the search already has.
+- **(c)** None, as now. They stay a number in the report, and the LLM finds these rules itself.
+
+**Q311: How much time do all proofs of one pattern get together?** The limit is [decided, and the number is not](decisions.md#the-search-inside-a-run). In the run, with 60 seconds for each proof, the slowest pattern with an answer for everything needed 105 seconds (`mul $a #c` on RV32IM, added up from the second proofs). On OpenRISC, the same pattern has 8 rules without an answer, which use up about 8 minutes. On ARM, it [took 33 minutes](search.md) with single instructions alone.
+
+- **(a, recommended)** 10 minutes. This would have changed nothing in the six runs, and stops the case on ARM.
+- **(b)** 5 minutes. It would have stopped the search for this pattern on OpenRISC, perhaps before it found all of the rules that it has now.
+- **(c)** No limit for now.
+
+## Unused functions in the benchmark: Q312
+
+**Waits:** the last measurement of the lengths of the programs, and so the draw of the hidden half. Porting the ten new programs goes on.
+
+**Q312: Does the linker leave out functions that a benchmark program never calls (`--gc-sections`)?** We count the size of the whole `.text` section, and today everything stays in. This matters more with the new programs, because they are libraries: Monocypher has 111 KB on RV32IM (measured by the agent that adds it), and its test uses only a part. Usual embedded projects leave unused functions out: [Embench's own instructions](https://github.com/embench/embench-iot/blob/master/doc/README.md), [Arduino](https://github.com/arduino/ArduinoCore-avr/blob/master/platform.txt) and [the Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk/blob/master/src/rp2_common/pico_standard_link/CMakeLists.txt) have this option (checked on 30 December 2026). Our compiler is already called with `-ffunction-sections`, which it needs.
+
+- **(a, recommended)** Yes, for all programs. The numbers for size then say something about code that is used. Sizes measured before are not comparable any more.
+- **(b)** No. Size also counts code that never runs.
+
+The next one is Q313.
