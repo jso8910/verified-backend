@@ -73,10 +73,11 @@ bool @ID@InstructionSelector::selectAccess(GLoadStore &MI,
         .cloneMemRefs(MI);
     return RBI.constrainGenericRegister(Value, GPRRegClass, MRI);
   }
-  Node Address = tree(Selector, MRI, MI.getPointerReg());
+  OperationReader Reader(Selector, MRI);
+  Node Address = Reader.tree(MI.getPointerReg());
   if (isa<GStore>(MI))
     return Selector.select(Selector.operation(
-        Op, {Address, tree(Selector, MRI, Value)}, &MI.getMMO()));
+        Op, {Address, Reader.tree(Value)}, &MI.getMMO()));
   return Selector.select(Selector.operation(Op, Address, &MI.getMMO()), Value);
 }
 
@@ -89,8 +90,8 @@ bool @ID@InstructionSelector::selectBranch(MachineInstr &MI) {
     Jump->eraseFromParent();
   }
   RuleSelector Selector(MBB, MBB.end(), MI.getDebugLoc());
-  Node Condition =
-      condition(Selector, MF->getRegInfo(), MI.getOperand(0).getReg());
+  Node Condition = OperationReader(Selector, MF->getRegInfo())
+                       .condition(MI.getOperand(0).getReg());
   return Selector.branch(Condition, *MI.getOperand(1).getMBB(), *Otherwise);
 }
 
@@ -172,7 +173,7 @@ bool @ID@InstructionSelector::select(MachineInstr &MI) {
       Done = RBI.constrainGenericRegister(Result, GPRRegClass, MRI);
       break;
     }
-    Node N = operation(Selector, MRI, MI);
+    Node N = OperationReader(Selector, MRI).operation(MI);
     Done = N && Selector.select(N, Result);
   }
   }

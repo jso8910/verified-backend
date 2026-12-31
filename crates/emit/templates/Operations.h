@@ -32,18 +32,26 @@ Access accessOf(const GLoadStore &MI);
 std::optional<std::pair<int, int64_t>>
 frameAddress(const MachineRegisterInfo &MRI, Register Reg);
 
-/// The operations that calculate Reg. Their instructions stay where they are
-/// if something else needs them.
-RuleSelector::Node tree(RuleSelector &Selector, const MachineRegisterInfo &MRI,
-                        Register Reg, unsigned Depth = MaxDepth);
-/// The same for the result of MI. Returns nothing if no rule can do that.
-RuleSelector::Node operation(RuleSelector &Selector,
-                             const MachineRegisterInfo &MRI, MachineInstr &MI,
-                             unsigned Depth = MaxDepth,
-                             Register Reg = Register());
-/// The comparison that is true if Reg is not 0.
-RuleSelector::Node condition(RuleSelector &Selector,
-                             const MachineRegisterInfo &MRI, Register Reg);
+/// Makes the nodes of Selector for LLVM's operations.
+class OperationReader {
+  RuleSelector &Selector;
+  const MachineRegisterInfo &MRI;
+
+public:
+  using Node = RuleSelector::Node;
+
+  OperationReader(RuleSelector &Selector, const MachineRegisterInfo &MRI)
+      : Selector(Selector), MRI(MRI) {}
+
+  /// The operations that calculate Reg. Their instructions stay where they are
+  /// if something else needs them.
+  Node tree(Register Reg, unsigned Depth = MaxDepth);
+  /// The same for the result of MI. Returns nothing if no rule can do that.
+  Node operation(MachineInstr &MI, unsigned Depth = MaxDepth,
+                 Register Reg = Register());
+  /// The comparison that is true if Reg is not 0.
+  Node condition(Register Reg);
+};
 
 } // namespace llvm::@ID@
 

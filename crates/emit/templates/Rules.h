@@ -17,6 +17,7 @@
 #define LLVM_LIB_TARGET_@ID@_RULES_H
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/CodeGen/LiveRegUnits.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -315,9 +316,17 @@ private:
   bool selectByBranch(Node N, Register Result);
   Node opposite(Node Comparison);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
-  /// Puts each value that the rule's replacement uses more than once in a
-  /// register. If the pattern has a `select`, also those that it uses once.
-  /// Returns false if that is not possible.
+  /// Calls Apply with each way in which the rule fits N, until Apply returns
+  /// something. Returns the same, or nothing if no way was left.
+  std::optional<bool>
+  firstMatch(const Rule &R, Node N,
+             function_ref<std::optional<bool>(Match &)> Apply);
+  /// Applies a rule that fits. Returns nothing if another one may still do.
+  /// IsRandom says that the next rule is a random one.
+  std::optional<bool> apply(const Rule &R, Match &M, Register Result,
+                            bool IsRandom);
+  /// Puts each value of the rule's replacement for which all uses must get the
+  /// same number in a register. Returns false if that is not possible.
   bool shareValues(const Rule &R, Match &M);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
   /// Inserts the rule's instructions. Slots has the registers that are known.

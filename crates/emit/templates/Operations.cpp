@@ -61,21 +61,18 @@ Access llvm::@ID@::accessOf(const GLoadStore &MI) {
   llvm_unreachable("not legal");
 }
 
-Node llvm::@ID@::tree(RuleSelector &Selector, const MachineRegisterInfo &MRI,
-                      Register Reg, unsigned Depth) {
+Node OperationReader::tree(Register Reg, unsigned Depth) {
   if (Depth > 0)
     if (MachineInstr *MI = getDefIgnoringCopies(Reg, MRI))
-      if (Node N = operation(Selector, MRI, *MI, Depth - 1,
-                             MI->getOperand(0).getReg()))
+      if (Node N = operation(*MI, Depth - 1, MI->getOperand(0).getReg()))
         return N;
   return Selector.value(getSrcRegIgnoringCopies(Reg, MRI));
 }
 
-Node llvm::@ID@::operation(RuleSelector &Selector,
-                           const MachineRegisterInfo &MRI, MachineInstr &MI,
-                           unsigned Depth, Register Reg) {
+Node OperationReader::operation(MachineInstr &MI, unsigned Depth,
+                                Register Reg) {
   auto Operand = [&](unsigned Index) {
-    return tree(Selector, MRI, MI.getOperand(Index).getReg(), Depth);
+    return tree(MI.getOperand(Index).getReg(), Depth);
   };
   switch (MI.getOpcode()) {
   case TargetOpcode::G_CONSTANT:
@@ -97,8 +94,7 @@ Node llvm::@ID@::operation(RuleSelector &Selector,
   case TargetOpcode::G_SELECT:
     return Selector.operation(
         RuleOp::Select,
-        {condition(Selector, MRI, MI.getOperand(1).getReg()), Operand(2),
-         Operand(3)},
+        {condition(MI.getOperand(1).getReg()), Operand(2), Operand(3)},
         {}, Reg);
   case TargetOpcode::G_SEXT_INREG: {
     int64_t Bits = MI.getOperand(2).getImm();
@@ -114,7 +110,7 @@ Node llvm::@ID@::operation(RuleSelector &Selector,
     // A comparison is 0 or 1 already.
     if (getIConstantVRegSExtVal(MI.getOperand(2).getReg(), MRI) == 1)
       if (auto *Compare = getOpcodeDef<GICmp>(MI.getOperand(1).getReg(), MRI))
-        return operation(Selector, MRI, *Compare, Depth, Compare->getReg(0));
+        return operation(*Compare, Depth, Compare->getReg(0));
     break;
   }
   }
@@ -127,9 +123,8 @@ Node llvm::@ID@::operation(RuleSelector &Selector,
   return Selector.operation(*Op, Operands, {}, Reg);
 }
 
-Node llvm::@ID@::condition(RuleSelector &Selector,
-                           const MachineRegisterInfo &MRI, Register Reg) {
-  Node N = tree(Selector, MRI, Reg);
+Node OperationReader::condition(Register Reg) {
+  Node N = tree(Reg);
   if (N->Kind == SelectNode::Operation && isComparison(N->Op))
     return N;
   return Selector.operation(RuleOp::Ne, {N, Selector.constant(0)});
@@ -153,4 +148,3 @@ llvm::@ID@::frameAddress(const MachineRegisterInfo &MRI, Register Reg) {
     Reg = MI->getOperand(1).getReg();
   }
 }
-
