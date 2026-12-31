@@ -368,4 +368,50 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Keep the rules that complete searches proved, and still name the pattern as not searched. Whether the time runs out depends on how busy the computer is, but a proved rule stays right.
 - **(b)** Leave it. The result for such a pattern is then easy to explain: nothing. But a slow computer loses good rules.
 
-The next one is Q442.
+## Stored proofs with steps: Q442 to Q444
+
+**Waits:** the last part of storing proofs that were made in [steps](harnesses.md#intermediate-steps). The rest is being built. Until the answers, `vb prove` only repeats steps that are in the file already. If the rule has changed, or the proof is not repeated, it stops with an error that names the rule, and changes nothing. In all options, an old proof never counts for a changed rule.
+
+**Q442: How does a person give steps to `vb prove` for a rule file?** [Decided](harnesses.md#intermediate-steps) is only that agents give them in an argument of `submit_rule`, and that the format of rule files stays.
+
+- **(a, recommended)** Not at all for now. Steps get into the file of the proofs through a run, and `vb prove` repeats them. All hand-written rules are proved without steps, except `clmul` on OpenRISC. Nobody has checked whether steps would help there.
+- **(b)** `vb prove ISA FILE --steps STEPS`, once for each proof. Afterwards they are in the file of the proofs.
+- **(c)** A file beside the rules, such as `or1k.steps`, for good.
+
+**Q443: What does `vb prove` do with the stored steps of a rule that has changed?** Today, it proves a changed rule again, and the old line is gone.
+
+- **(a, recommended)** It tries the old steps on the changed rule. The tool makes the claim from the rule alone, so old steps can help and can never prove too much. If they do not fit any more, the answer is an error with the reason, and the steps stay in the file.
+- **(b)** It forgets the steps, and tries the rule without them.
+- **(c)** It stops with an error that names the rule, as until the answer.
+
+**Q444: Do the steps stay in the file if a repeated proof has no answer in time, or ends with an error?** [Today](decisions.md#stored-proofs), the proof is forgotten then, and the rule is refused until it is proved again (Q237).
+
+- **(a, recommended)** Yes, below the line that says "unknown". Otherwise `vb prove` cannot try them again, and they are only in the history of git. The rule is refused in any case.
+- **(b)** No. They are forgotten together with the proof.
+
+## A step in between, `then`: Q445 to Q448
+
+**Waits:** the merge of `then` in proofs (branch `proof-then`). It is built with the recommended options, so an answer (a) for all four changes nothing. With `then B1` and `then B2`, the tool proves three equalities instead of one: from one side of the rule to B1, from B1 to B2, and from B2 to the other side. No option can prove a wrong rule.
+
+**Q445: From which side do several steps start?** The approved form does not say it. In the code, a `rewrite` rule starts with its pattern, and a `select` rule with the result of the instructions.
+
+- **(a, recommended)** Always from the pattern to what replaces it, as in the text of a rule.
+- **(b)** As in the code, so the other way round for `select`.
+
+**Q446: May `then` stand below a `case`?** Above the first case, steps count for all cases, and below a case only for it.
+
+- **(a, recommended)** Yes, both. The first version has only the place above, and refuses the other with "not built yet".
+- **(b)** Only above the first case, for good.
+
+**Q447: What does the method below a `then` count for?** An agent can write `with bits` or `with whole-numbers` below a step. Two `then` make three proofs, so one proof has no line of its own.
+
+- **(a, recommended)** For the proof that ends at this expression. The last proof uses the methods of today. Whoever wants to choose for it too writes the end as one more `then`.
+- **(b)** For the proof that starts at this expression. Then the first proof has no choice.
+- **(c)** One method for all of these proofs.
+
+**Q448: How much of the time limit may the steps use?** If a step has no proof, the tool still asks about the original rule, because only that can show that the rule is wrong. Both share the limit of the rule. For cases, you decided the same question in Q302: at most half for the check.
+
+- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured.
+- **(b)** All that is left. Then more right rules are proved, but some wrong ones are "unknown" instead of "wrong".
+
+The next one is Q449.
