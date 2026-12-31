@@ -24,4 +24,14 @@ You chose micro-ecc (signatures) for the benchmark. A program above 200 million 
 - **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
 - **(c)** Another program instead.
 
-The next one is Q344.
+## A refused rule that another rule needs: Q344
+
+**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
+
+An agent may add a rule that fits no list without asking, if a rule inside its area needs it (Q330.1). The server checks that without an LLM. Your decisions don't say what happens if the orchestrator has already refused the idea of this added rule.
+
+**Q344: May the agent then still add it?**
+- **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
+- **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
+
+The next one is Q345.

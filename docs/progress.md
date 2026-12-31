@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: The draw waits for [Q343](questions.md#the-size-of-micro-ecc-in-the-benchmark-q343), the size of micro-ecc. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: the draw waits for [Q343](questions.md#the-size-of-micro-ecc-in-the-benchmark-q343), the size of micro-ecc. The merge of part C7 waits for [Q344](questions.md#a-refused-rule-that-another-rule-needs-q344). **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
