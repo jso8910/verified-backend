@@ -142,6 +142,8 @@ impl Versions {
 /// computer is, but the time does.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Work {
+    /// For two instructions, all pairs that agree with the pattern for every input, also
+    /// those that are refused or cost too much.
     pub candidates: usize,
     /// Candidates that the solver was asked about.
     pub questions: usize,

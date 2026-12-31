@@ -157,6 +157,8 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 - after that, a line for each pattern with undecided candidates, with their number. So their names are not lost if the search is aborted later.
 - when a shape is searched again, because its best candidates were not enough
 
+For two instructions, the number of candidates counts all pairs that agree with a pattern for every input, also those that are refused or cost too much. `Work::candidates` adds those with one instruction.
+
 For two instructions, each shape is decided before the next one is searched, and the patterns of one shape are decided at the same time. So the time for decisions is added up over all processors.
 
 ### Saved results
@@ -250,6 +252,7 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
   - uses up the time for all proofs of a pattern before, during and after the first one, and expects that no new proof starts, that random inputs still find the wrong candidate, and that another pattern has its own time
   - puts a larger pattern into both rounds, and expects that the time of the first one counts in the second
+  - gives the candidates of a pattern in two parts, and expects that a rule that was proved before is not forgotten behind the first part, and that the time for all proofs counts over both
   - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
   - reads larger patterns on three toy ISAs, and compares all of them with a list. On ARM, it proves eight of them.
