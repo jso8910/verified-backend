@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use programs::measure::Arithmetic;
+
 use super::*;
 
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
@@ -136,6 +138,54 @@ fn no_programs() -> List {
         groups: vec![],
         others: vec![],
     }
+}
+
+#[test]
+fn the_programs_keep_their_groups() {
+    let model = common::model("toymin");
+    let folder = common::folder("programs");
+    // Our own small programs, so that no test needs one of the benchmark.
+    let instructions = benchmark::Instructions {
+        smallest: 1,
+        largest: 1,
+        mean: 1,
+    };
+    let program = |name| benchmark::Program {
+        suite: Suite::C.name(),
+        name,
+        instructions,
+    };
+    let group = |name, arithmetic, programs: &[&'static str]| Group {
+        name,
+        arithmetic,
+        programs: programs.iter().copied().map(program).collect(),
+    };
+    let groups = [
+        group("x", Arithmetic::Integer, &["crc32", "sort"]),
+        group("y", Arithmetic::FloatingPoint, &["bitfields"]),
+    ];
+    let (list, left_out) = programs_of(model, &groups, &folder).unwrap();
+    // The command removes it afterwards.
+    assert!(folder.is_dir());
+    assert_eq!(left_out, [""; 0]);
+    let names = |programs: &[measure::Program]| -> Vec<_> {
+        programs
+            .iter()
+            .map(|program| program.name.clone())
+            .collect()
+    };
+    let groups = list
+        .groups
+        .iter()
+        .map(|group| (&*group.name, names(&group.programs)));
+    let expected = [
+        ("x", vec!["crc32".to_owned(), "sort".to_owned()]),
+        ("y", vec!["bitfields".to_owned()]),
+    ];
+    assert_eq!(groups.collect::<Vec<_>>(), expected);
+    let own = programs::programs().unwrap();
+    let own: Vec<_> = own.iter().map(|file| stem(file).to_owned()).collect();
+    assert_eq!(names(&list.others), own);
 }
 
 /// A program with one file.
