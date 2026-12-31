@@ -146,7 +146,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q383](questions.md#the-test-file-for-unseen-isas-q383). Nothing waits for it, and it needs the designer's own message. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1198,6 +1198,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, passed on by vb-advisor ("95% is good. perhaps at the end you can output a prompt for codex to do some work, and then I can resume Claude on the 7th"): [how the new week is used](decisions.md#order-of-the-work-and-long-tests). About 95% until 3 January, 18:00, is confirmed by the designer's own message at about 1:21: "Yes, use up to about 95% of the new week by 3 January at 18:00." The path of vb-advisor for 95%: 37% on 1 January at 9:00, 66% on 2 January at 9:00, 88% on 3 January at 9:00, 95% at 18:00. More than 3 points above it: nothing new starts. By about 15:00 on 3 January, everything is merged, or pushed with a short handover.
 - 31 December 2026, 1:26, passed on by vb-advisor ("agree" to "Should I send vb-build these five points, plus the rule that only the final joined version gets a complete test and that everything outside those three strict areas gets just one short review?"): [all other parts of phase C may start, with an order](decisions.md#harnesses-for-the-llm), [about 15 points of the new week are for runs with an LLM](decisions.md#order-of-the-work-and-long-tests), and fewer complete tests and reviews (the same page).
 - 31 December 2026, with the recommended answers, passed on by vb-advisor ("all good" to "should I tell vb-build that you choose option a for Q385 and Q386, and option b for Q384 and Q382?"): Q382 b, [`vb prove` and files that a run replaces](decisions.md#stored-proofs). Q384 b, [when the warning about rules that are never used is checked](decisions.md#harnesses-for-the-llm). Q385 a and Q386 a, two details of [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
+- 31 December 2026, the designer's own message: "Q383 b: a fresh agent that does nothing else, before or afterwards, reads only crates/cli/tests/unseen.rs. It answers only yes or no: does the file say anything about the unseen test ISA itself, beyond its name? It names no details. If the answer is yes, change nothing and ask me." The answer was no ([log of exceptions](decisions.md#log-of-exceptions)).
 
 ## 5. Merged pull requests
 
