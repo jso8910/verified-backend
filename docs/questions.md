@@ -268,7 +268,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 ## Continuing a run that was started for named entries: Q427
 
-**Waits:** the merge of one small correction (branch `before-counting-1`), not urgent.
+**Waits:** the merge of one small correction (branch `named-entries`), not urgent.
 
 **Q427: Must `--continue` repeat `--entries`, if the run stopped before its first round?** A run can be started for named entries only, with `--entries`. If it stops before its first round and continues without them, nothing compares them with the log now, as a review of #95 found. After the first round, nobody has to repeat them, and a test checks that. With both options, a run never works on other entries than at its start.
 
