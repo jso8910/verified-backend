@@ -915,6 +915,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
 | 30 December 2026, reported at 16:18 | The coordinator, and once the agent for the benchmark list | The script that checks links in the documentation opened every Markdown file under `docs/`, also in the protected folder. The coordinator ran it before each push of documentation. It would have printed file names and links only for a broken link, and it printed "links ok" when the agent ran it. The agent noticed it in the source of the script, and the script leaves the folder out since then. | No |
 | 30 December 2026, reported at about 19:15 | The reviewer of the protection (#85 and #87) | The output of a test on the server says how many protected files it leaves out, so the reviewer saw this number. It saw no name and no contents. The test is being corrected, so that it does not print the number. | No |
+| 30 December 2026, reported at about 20:47 | The reviewer of the proofs that a run writes (#91) | An error of Cargo printed the name of one file from the folder with the tests of the protection, because its copy of the repository left this folder out. It opened neither the file nor the folder, and saw no contents. | No |
 
 ## Stand-in rules †
 
