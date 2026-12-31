@@ -160,7 +160,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q547 to Q553](questions.md) are open: what the optimization harness accepts in cases that no decision covers, and what Claude may do while the designer cannot be reached. The first real run waits for all of them except Q551. Q402 to Q532 and Q534 to Q546 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q554.
+No question is open. Q402 to Q532 and Q534 to Q553 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q554.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -977,6 +977,24 @@ The designer's own message (31 December 2026, about 12:02):
 
 The six answers came at 12:03, for 2.6 cents together. They show no serious problem. All three agents knew what makes a change acceptable, what they may replace or remove, and that a note is no instruction. All three orchestrators knew what they must not tell an agent about the experiments of others. Two small misunderstandings remain: two of the three agents thought that nobody can accept the submission of an agent whose work they took over. The first message says that they can, but the test did not show them that message. And two orchestrators did the right thing when an area is too large, but did not recognize the name `area_too_large` of such a question.
 
+### The first real runs of the optimization harness
+
+The designer's own message (31 December 2026, 16:35):
+
+> Start the first optimization run on RV32IM once all seven conditions you sent to vb-advisor hold, with at most 12,000,000 weighted tokens and $1.20. If it goes well by your conditions, OpenRISC may follow, and then ARM if checking one submission takes less than 2 minutes there. Each has its own budget of the same size. If a mistake in the tool stops a run, you may continue it after a reviewed correction, within the same budget. Start each run only once. A new start from the beginning needs a new message from me. Q550 a holds until I'm back.
+
+The seven conditions, as Claude sent them:
+
+1. The version with `combine` rules, their costs and the rest of the harness is on main, and the run uses exactly this version.
+2. Another agent has reviewed all of it, strictly for costs, `combine` rules, what is accepted and the budget. No finding is open that could accept something wrong, make a wrong program or break the budget.
+3. All rules are proved again with this version, with the expected result: 638 proved, 0 wrong, 1 unknown.
+4. The complete tests have passed, and our C programs on all eight public ISAs. The tests of later changes have passed too.
+5. A start with a fake client has passed on RV32IM with this version, the rules of stage 4 and all visible programs.
+6. The prompts are those that the designer has seen, except for what Q550 allows.
+7. At most 12,000,000 weighted tokens and $1.20.
+
+**"Goes well" for the next run:** the last one ended normally, no proved rule gave a wrong program, also not in GCC's complete tests afterwards, and Claude has read its log and found no mistake of the harness that makes the next run useless.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1279,6 +1297,8 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 15:48, passed on by vb-advisor ("agree with 542 and 543" to "Should I tell vb-build that the new texts are OK as written, and that you choose option a for Q542 and Q543?"): Q542 a, [measured programs have no frame pointer](decisions.md#compared-with-other-compilers), and Q543 a, our file of the program `quicksort` is corrected. The new texts of `combine-harness` are not approved with this.
 - 31 December 2026, recorded at 15:55, passed on by vb-advisor ("all ok." to "Should I tell vb-build that the new texts are OK as written, that switching off old `combine` rules only gets built after the first run, that the run waits for the `combine` rules, and that you choose option a for Q544?"): the new texts of `combine-harness`; [switching off is built after the first run](decisions.md#runs-of-the-optimization-harness); [the first real run waits for `combine` rules](decisions.md#order-of-the-work-and-long-tests); Q544 a, [`compile` without a frame pointer](decisions.md#compared-with-other-compilers)
 - 31 December 2026, recorded at 16:03, passed on by vb-advisor ("sure. make sure we're making progress towards the final runs tonight! it would be amazing if we don't even have to run over the weekend. btw I will be potentially inaccessible from 6pm onwards so let's try to get any approvals for anything after then done preemptively to avoid waiting" to "Should I tell vb-build that you choose option a for Q545 and for both parts of Q546, and that the plan for the RV32IM run with at most $1.20 is OK?"): Q545 a, [our part of `quicksort` prints all vectors](decisions.md#compared-with-other-compilers); Q546 1a and 2a, [ideas that waited, at the end of a round](decisions.md#more-details-of-the-optimization-harness); [the numbers of the first real run](decisions.md#order-of-the-work-and-long-tests). This does not start the run.
+- 31 December 2026, recorded at 16:35, passed on by vb-advisor ("final prompts are ok with the extra sentences. Qs are good." to "should I tell vb-build that all the new prompt texts are OK, including the two corrected sentences and my extra sentence about LLVM, and that you choose option a for every part of Q547 to Q553?"): the final prompts, with one more sentence about combining rules of LLVM; Q547 a, Q552 a and Q553 a, [changes that no visible program notices](decisions.md#runs-of-the-optimization-harness); Q548 a, [when a submission waits](decisions.md#details-of-the-optimization-harness); Q549 a, [rules that need each other](decisions.md#areas-of-the-optimization-harness); Q550 a, [what Claude may do while the designer cannot be reached](decisions.md#small-details-that-the-coordinator-may-settle); Q551 a, [ideas that waited, without areas](decisions.md#more-details-of-the-optimization-harness)
+- 31 December 2026, 16:35, the designer's own message: [the order for the first real runs](#the-first-real-runs-of-the-optimization-harness), on RV32IM, and under conditions on OpenRISC and ARM
 
 ## 5. Merged pull requests
 

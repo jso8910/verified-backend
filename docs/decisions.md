@@ -1342,6 +1342,8 @@ Decided on 29 December 2026, with approval of [the plan for phase B](progress.md
     - **The first real run, on RV32IM, does not wait for the raise of its budget** (Q407, Q497), nor for the tool that shows where the time goes (31 December 2026, passed on by vb-advisor). The complete final prompts still go to the designer, and the start needs their own message.
       - **Its numbers** (approved on 31 December 2026, passed on by vb-advisor): at most 12,000,000 weighted tokens and $1.20. Haiku 5.5 with medium effort. It starts with the rules of the run `stage4-rv32im`. 3 rounds, at most 4 agents at once and 8 in a round, 400,000 tokens for each area, 1,000,000 for the orchestrator, 1,000,000 kept for the report, and a new round only with 1,200,000 left. The rest is as in [the practice run](progress.md#the-practice-run-of-phase-c).
       - **It waits for `combine` rules** (31 December 2026, passed on by vb-advisor). If a review finds something large, Claude asks again whether it may start without them.
+      - **It is ordered** (31 December 2026, 16:35, [the designer's own message](progress.md#the-first-real-runs-of-the-optimization-harness)), as soon as the seven conditions there hold. OpenRISC and then ARM may follow under conditions, each with its own budget of the same size.
+      - **The complete prompts are approved** (on the same day, passed on by vb-advisor), with one more sentence about combining rules of LLVM that undo a rule.
     - **The practice run on OpenRISC with Haiku** does not wait for `combine` rules, or for choosing by the cost of whole expressions, because its results do not count. Like every run of phase C, it needs the designer's own message.
     - All open questions about these parts are collected now, so that the designer can answer them together.
     - Accepting changes starts in the night to 31 December, also while the designer sleeps. Parts that need an answer are left out until it comes, with a clear error in their place.
@@ -1678,6 +1680,10 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
   - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor). This holds even if the orchestrator refused the idea of this rule before, and the report counts these cases (Q344, the same day).
 - A rule that the orchestrator allowed counts as inside the area, so it can also bring a needed rule with it (Q330.2, the same day).
   - This also holds for an author's rule that was accepted only because another rule needed it (30 December 2026, Q352, passed on by vb-advisor). The server checks the need each time.
+  - **When a rule needs one outside of the area** (Q549, option a for all three parts, 31 December 2026, passed on by vb-advisor):
+    - Only `combine` rules can need another rule, because only their costs show it.
+    - If the tool does not know whether the rule inside is worthwhile without the other one, the need is not shown. If the rules cannot write one side at all without the other one, it is shown.
+    - If the need ends before the submission is accepted, `accept` refuses it.
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 
 **These restrictions are a trial, and not final.** They may turn out to be too complicated, or make the results worse.
@@ -1707,6 +1713,14 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
   - **Switching off counts as removing** (Q534, option a, 31 December 2026, passed on by vb-advisor). An accepted `combine` rule is switched off if a new rule makes it useless for some of its constants, and it may still help for others. Then the submission is refused, and the answer names the rule and the constants. The agent can submit it again together with a narrower rule. Not built.
     - **Switching off gets built after the first run on RV32IM** (31 December 2026, passed on by vb-advisor), with Q513 and Q534. Until then, an accepted `combine` rule that is no longer cheaper stays in the rules. The compiler compares the costs before each step, so it does not use the rule where it does not help. Q512 is needed for the first run: a change that makes the cost of an accepted rule unknown waits.
   - **Removing an accepted `combine` or `rewrite` rule is refused for now** (Q535, option a, 31 December 2026, passed on by vb-advisor), because the tool cannot compare what is left. The answer says so. If a visible program notices, the measurement decides.
+- **The other cases that no visible program notices** (Q547, Q552 and Q553, option a for every part, 31 December 2026, passed on by vb-advisor). All rules are proved in any case, so this is only about useless rules:
+  - **A new rule with unknown costs is refused,** and the answer says why. This holds for every `rewrite` rule, and for a `select` rule if the solver had no answer. It also holds if the number is only [an estimate](#costs-before-the-proof), because the search for costs reached its limit. The tool marks estimates for this.
+  - **A new `select` rule for something that the other rules cannot write at all is accepted,** because it covers something new.
+  - **For new and removed `select` rules, the four numbers count that the compiler compares, in its order:** cycles, additional registers, bytes, changed flags. So the answer fits what the compiler does.
+  - **Replacing a `select` rule at equal cost is refused.** The new rule is compared with the accepted rules including the old one.
+  - **If one of several new rules saves nothing, the submission is refused,** and the answer names this rule. The others can be submitted again without it.
+  - **Two new `select` rules of the same cost in one submission are refused,** and the answer says that one of them is enough.
+  - **A known gap:** a new `combine` rule that does exactly what an accepted one does, with another name, is accepted for now, because the tool cannot compare two `combine` rules yet. The compiler then uses only one of them.
 
 **Which programs must pass:**
 
@@ -1767,6 +1781,8 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 - **A waiting rule that becomes worthwhile is only proved** (Q399). The agent asks for the measurement if it wants one.
   - **`accept NUMBER` asks for it** (Q511, option a, 31 December 2026, passed on by vb-advisor). It waits up to two minutes, as after changes of other rules. Then it is refused once and shows the numbers, because the agent has not seen any. Not built.
 - **If a submission makes the cost of an accepted `combine` rule unknown, the submission waits,** and the answer names the accepted rule (Q512, option a, 31 December 2026, passed on by vb-advisor). Not built.
+  - **It waits only if it caused this** (Q548, option 1a, 31 December 2026, passed on by vb-advisor). If the cost is unknown without the submission too, it does not wait.
+- **A submission also waits if a `combine` rule has an operation that no selection rule covers alone,** in its pattern or its replacement (Q548, option 2a, 31 December 2026, passed on by vb-advisor). The answer names the operation. This also holds if the submission removes the last rule for an operation that an accepted `combine` rule needs. If the missing rule arrives later, the tool looks again.
 - **If a rule that was switched off becomes worthwhile again,** its author, or else the agent of its area, and the orchestrator hear it, with the text of the rule (Q513, option a, 31 December 2026, passed on by vb-advisor). Someone submits it again, and it is proved and measured like any other. Not built.
 - **A new `select` rule waits only if it costs more for all of its constants** (Q514, option a, 31 December 2026, passed on by vb-advisor). At equal cost it goes on, and it is refused if no visible program notices it (Q286). `combine` rules are different, because the compiler takes a `select` rule only where it is the cheapest. Not built.
   - **It is compared only with rules that can be used wherever it can** (Q527, option a, 31 December 2026, passed on by vb-advisor), as for the warning that a rule is never used. For example, a rule that changes the flags does not count for one that leaves them alone. The choice stays exactly like that of the warning (Q530, option a, 31 December 2026, passed on by vb-advisor). So a rule with a temporary register does not count for a new one that can take the stack pointer. Then a dearer rule can go on, and the proof and the measurement still decide. Not built.
@@ -1846,6 +1862,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 - **Two areas of one run never have the same name,** also not in different rounds (Q463, 31 December 2026), because notes and the final report name an area only by its name. The tool asks for another name.
 - **Ideas of agents that have stopped** (Q467, 31 December 2026): every submission that has a result of the programs, or that still waited for the orchestrator, but none with a wrong result, and none if another version of the same idea was accepted. The new agent whose list covers all of its rules gets it at its start. If nobody's list does, it is only in the overview and the report.
   - **This also holds for an idea that waited because of its cost and became worthwhile before its author ended** (Q546, options 1a and 2a, 31 December 2026, passed on by vb-advisor), with the same two exceptions. Not built.
+  - **Without areas, such an idea goes to the first agent that works, by name** (Q551, option a, 31 December 2026, passed on by vb-advisor).
   - The orchestrator's instructions (step 5) then say: "Its agents see the accepted rules, and ideas for their own area that were left over, with their notes. They see no other notes of earlier rounds, so that they look at the rules with fresh eyes."
 - **If the orchestrator works no more, questions of agents stay open,** and the report lists them (Q468, 31 December 2026). The agent gets one fixed sentence at once: "nobody can answer this question any more, so go on with other ideas". The same holds for `ask_orchestrator`.
 - **As many threads as agents work on submissions in the background** (Q471, 31 December 2026). `check` and `accept` prove in the agent's own call, besides these threads.
@@ -2126,6 +2143,13 @@ Decided on 30 December 2026, the designer's own message. An exception to the fir
 - It does not hold for what counts as proved, what is accepted, total budgets, the hidden half, the unseen ISA, or anything that makes a check weaker.
 - These details go in the daily list too.
 - The designer sees the complete final prompts before the first run.
+
+**For the first real runs, while the designer cannot be reached** (Q550, option a, 31 December 2026, passed on by vb-advisor and in the designer's own message: "Q550 a holds until I'm back"). It holds only for the optimization runs that they have ordered:
+
+1. For a question about what a run accepts, Claude takes the strictest option: the one that refuses or waits.
+2. If a review shows that a sentence in a prompt is false, Claude corrects this sentence, and changes nothing else in the prompts.
+3. Claude writes each case down in [the open questions](questions.md) with the reason. The designer decides afterwards. If they decide otherwise, the results of the run say so.
+4. It never holds for what counts as proved, total budgets, the hidden half, the unseen ISA or the limits of the computers. If such a question comes up, the run waits.
 
 ## Open
 
