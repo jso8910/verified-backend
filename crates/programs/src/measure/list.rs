@@ -18,8 +18,9 @@ pub struct Program {
     pub clang: Vec<String>,
     /// Options for the linker.
     pub linker: Vec<String>,
-    /// As for [`crate::check`].
-    pub expected: Option<Result<Vec<u8>, String>>,
+    /// What it should print, or why this is not known. It is never left open: otherwise, new
+    /// rules could change the output and nobody would notice.
+    pub expected: Result<Vec<u8>, String>,
     /// Limits, and how it runs.
     pub options: Options,
 }
@@ -75,7 +76,7 @@ impl Measure<'_> {
     fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
         let named = |error| format!("{} at {level}: {error}", program.name);
         let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
-        let mut run = self.run(&file, program.options, program.expected.as_ref());
+        let mut run = self.run(&file, program.options, Some(&program.expected));
         // No ratio is possible with 0.
         if run.cost.as_ref().is_ok_and(|cost| cost.cycles == 0) || size == 0 {
             run.cost = run.cost.and(Err("the size or the cycles are 0".to_owned()));

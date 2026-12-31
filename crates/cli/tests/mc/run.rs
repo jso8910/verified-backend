@@ -13,23 +13,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cli::benchmark;
 use isa_spec::{
     instruction_semantics::{Effect, constant, register_field, select},
     isa_specification::Undefined,
 };
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, ONLY_USED, Output, PROGRAMS, c_files, entries, host_output, in_parallel, options_of,
-    programs, run_limited, stem,
+    FAR_CALLS, ONLY_USED, Output, PROGRAMS, host_output, in_parallel, options_of, programs,
+    run_limited, stem,
+    suites::{
+        self, Suite, limits,
+        lists::{Excuse, excuse_of},
+    },
 };
-use sim::{Caller, Exit, Options, Program, Reason, Simulator};
+use sim::{Caller, Exit, Program, Reason, Simulator};
 
 use crate::{
     codegen::return_mir,
-    suites::{LEFT_OUT, excuse_of, read_lists},
+    suites::{downloaded, read_lists},
     tools::{
-        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
+        ElfFile, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
         undefined_values,
     },
     unread::wrong_marks,
@@ -216,6 +219,19 @@ pub fn compile_file(
     }
 }
 
+/// Compiles a program of others at a level.
+pub fn compile_program(
+    tools: &Tools,
+    kind: &str,
+    program: &suites::Program,
+    level: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let prefix = format!("{kind}-{}{level}-", program.name);
+    let options = [&[level], &program.clang()[..]].concat();
+    let compile = |file: &PathBuf| compile_file(tools, &prefix, file, &options);
+    program.files.iter().map(compile).collect()
+}
+
 /// Where source code from others is: in the directory that `variable` names, or
 /// else in the one that the scripts use.
 fn source(variable: &str, usual: &str) -> PathBuf {
@@ -297,18 +313,6 @@ const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
 /// Easy to recognize in a wrong result, and no address of a program.
 const MEANINGLESS: u128 = 0x5bad_f00d;
 
-/// How many instructions a program may run, unless it is known to need more.
-pub const USUAL_STEPS: u64 = 500_000_000;
-
-/// The limits for programs that are known to run long. All others get less, so that
-/// a program that hangs stops soon.
-const LARGE: Options = Options {
-    max_steps: 4_000_000_000,
-    max_time: Duration::from_secs(45 * 60),
-    records_executed: false,
-    has_interrupts: false,
-};
-
 struct Qemu {
     command: &'static str,
     /// The ELF number of the ISA. That of the generated target is another one.
@@ -362,10 +366,7 @@ impl Machine {
     ) -> Result<Exit, String> {
         match self {
             Self::Simulator { compares_versions } => {
-                let mut options = match is_large {
-                    true => LARGE,
-                    false => Options::steps(USUAL_STEPS),
-                };
+                let mut options = limits(is_large);
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
                 let run = |simulator| {
@@ -877,53 +878,30 @@ pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     run_all(isa, model, tools, "C", &tests)
 }
 
-/// Runs the programs of Embench, which check their results themselves.
+/// Runs the programs of Embench.
 pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
-    let embench = source("VB_EMBENCH", "embench/embench-iot");
-    let [support, sources] = ["support", "src"].map(|name| embench.join(name));
-    let own = Path::new(PROGRAMS).with_file_name("embench");
-    let include = format!("-I{}", support.display());
-    let mut programs = entries(&sources).unwrap();
-    programs.retain(|path| path.is_dir());
-    let names: Vec<_> = programs.iter().map(|path| stem(path)).collect();
-    benchmark::check_programs("Embench", &names).unwrap();
-    let list = include_str!("../../../../tests/embench/left-out.txt");
-    let left_out = read_lists(isa, model, "Embench", &[(LEFT_OUT, list)], &names);
-    let common = [
-        own.join("board.c"),
-        support.join("main.c"),
-        support.join("beebsc.c"),
-    ];
+    let suite = Suite::Embench;
+    let (kind, programs) = (suite.name(), downloaded(suite));
+    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
+    let left_out = read_lists(isa, model, kind, suite.left_out(), &names);
     let mut tests = vec![];
     for level in ["-O2", "-Os"] {
-        let options = [
-            level,
-            "-w",
-            "-DWARMUP_HEAT=1",
-            "-DGLOBAL_SCALE_FACTOR=1",
-            &include,
-        ];
-        let compile = |prefix: &str, files: &[PathBuf]| {
-            let prefix = format!("embench{level}-{prefix}");
-            let objects = compile_c(tools, &prefix, files, &options);
-            objects.into_iter().collect::<Result<Vec<_>, _>>()
-        };
-        let common = compile("", &common).unwrap();
-        for program in &programs {
-            let program_name = stem(program);
-            let objects = compile(&format!("{program_name}-"), &c_files(program).unwrap());
-            let name = format!("{program_name}{level}");
-            let excuse = excuse_of(&left_out, program_name, level);
+        let objects = in_parallel(&programs, |program| {
+            compile_program(tools, kind, program, level)
+        });
+        for (program, objects) in programs.iter().zip(objects) {
+            let name = format!("{}{level}", program.name);
+            let excuse = excuse_of(&left_out, &program.name, level);
             tests.push(Test {
                 excuse: excuse.or_else(|| tools.excuse(&name)),
                 name,
-                objects: objects.map(|objects| [objects, common.clone()].concat()),
-                expected: Some(Ok(vec![])),
-                options: &[ONLY_USED],
+                objects,
+                expected: program.expected(tools, "Embench-"),
+                options: program.linker,
                 is_large: false,
                 note: String::new(),
             });
         }
     }
-    run_all(isa, model, tools, "Embench", &tests)
+    run_all(isa, model, tools, kind, &tests)
 }

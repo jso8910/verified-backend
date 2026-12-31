@@ -551,7 +551,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 #### Measuring a change
 
-**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and the real list of the benchmark is not connected. Nobody has measured a benchmark program with it: its tests use only invented programs and one linked program of the simulator's tests, and three programs of `tests/c` ran once by hand.
+**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and nothing gives it the names of benchmark programs. Which ones are visible is [an open question](questions.md) (Q402). Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
 
 **What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
 
@@ -565,15 +565,18 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 **How it works:**
 
-- The caller gives everything: the programs, their options and limits, whether they run with simulated interrupts, the compiler with each set of rules, and the compiled library functions. The code knows no other programs, so it cannot name one of the hidden half. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
+- **`named` makes the programs from names** that the caller gives, each with its suite. It uses the same code as [the tests of a finished compiler](testing.md): the files, the options, the expected output, the lists of programs that cannot work on an ISA, and the limits. An unknown name is an error, and there is no way to ask for all programs. If a program cannot work on the ISA, the caller gets the reason instead of the program. The programs run [without simulated interrupts](decisions.md#harnesses-for-the-llm).
+- The caller gives the rest too: the groups, the compiler with each set of rules, and the compiled library functions. `Measure` knows no other programs, so it cannot name one of the hidden half.
+- **Each program has an expected output,** also if it is empty. So a changed output is always a failure, and never only a changed number. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
 - **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
 - Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
-- **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. **A measurement of the hidden half must not use a file,** because the cycles of its single programs [must not exist](decisions.md#test-programs) before the last run.
+- **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole, after each set of rules and also between programs if the last time was more than 30 seconds ago. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. Only one `Measure` may have the file at a time: with two, the last one that saves wins, and the results of the other are lost. If its folder does not exist, that is an error before anything runs.
+- **A measurement of the hidden half needs more care, and that is not built.** The numbers of its single programs [must not exist](decisions.md#test-programs) before the last run, so it must not use a file with results. That is not enough. The folders of `Tools` keep object files and linked files with the names of the programs, so they must be deleted at the end, also after an error or a panic. `Comparison` and its report have names, ratios and errors of single programs, and counts of files, groups and runs, and the time. Only the geometric means over all, integer and floating-point groups may be shown.
 - A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
 
-**How to test.** `cargo test -p programs`, without LLVM: scripts stand in for Clang and the linker. The tests change each part of the key, compare the means with numbers calculated by hand, let programs fail in every way, cut off the file with the results, and look for names of a half that the code did not get.
+**How to test.** `cargo test -p programs`, without LLVM: scripts stand in for Clang and the linker. The tests change each part of the key, compare the means with numbers calculated by hand, let programs fail in every way, also with another output or no code at all, cut off the file with the results, let two threads write it at once, stop before it is saved at the end, and look for names of a half that the code did not get.
 
 Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `crc32`, `sha256` and `sort` of `tests/c`, with and without the rule `shl_constant`. The size and the executed instructions were the same as from [`compile`](#compiling-a-program) in all 12 cases. No other ISA was tried, and this is not a test that stays.
 
