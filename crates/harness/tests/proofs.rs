@@ -16,7 +16,14 @@ use saved::{RULES, RUN, found, save};
 type Target = &'static TargetModel<'static>;
 
 fn resume(model: Target, folder: &Path) -> Run<'static> {
-    Run::resume(model, folder, RUN, Settings::new(LIMIT)).unwrap()
+    Run::resume(
+        model,
+        folder,
+        RUN,
+        &folder.join("rules"),
+        Settings::new(LIMIT),
+    )
+    .unwrap()
 }
 
 /// A run that has these rules from the search. The agent `a` has all entries.

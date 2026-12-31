@@ -1280,7 +1280,13 @@ fn a_run_with_only_the_search_cannot_continue_with_agents() {
     assert!(test.seen(FIRST, 0, "id").is_none());
     assert_eq!(test.events(), []);
     // The search can still go on, and refuses only runs with agents.
-    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, harness());
+    let run = harness::Run::resume(
+        model("toymin"),
+        &test.folder,
+        RUN,
+        &test.folder.join("rules"),
+        harness(),
+    );
     assert_eq!(run.unwrap().runner_events().unwrap(), []);
 }
 
@@ -1293,7 +1299,13 @@ fn a_run_that_stops_before_its_first_agent_continues() {
     let error = test.start().unwrap_err();
     assert!(error.contains("no entry named nothing"), "{error}");
     assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
-    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
+    let run = harness::Run::resume(
+        model("toymin"),
+        &test.folder,
+        RUN,
+        &test.folder.join("rules"),
+        test.harness.clone(),
+    );
     let rules = test.folder.join("rules");
     let error = run
         .unwrap()

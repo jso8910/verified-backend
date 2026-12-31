@@ -80,6 +80,21 @@ pub struct Versions {
     pub z3: String,
 }
 
+/// For a message. Whoever needs the whole hash finds it in the log or in the saved result.
+impl fmt::Display for Versions {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Self {
+            specification,
+            tool,
+            z3,
+        } = self;
+        let short = |hash: &str| hash.chars().take(12).collect::<String>();
+        let specification = specification.as_deref().map(short);
+        let specification = specification.unwrap_or("of an unknown version".into());
+        write!(f, "tool {}, isa-spec {specification}, {z3}", short(tool))
+    }
+}
+
 /// The result for one pattern.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Compared {

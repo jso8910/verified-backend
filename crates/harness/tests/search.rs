@@ -110,7 +110,7 @@ fn measure() {
     );
     drop(run);
     let start = Instant::now();
-    let run = Run::resume(model, &folder, RUN, settings()).unwrap();
+    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).unwrap();
     time("continue", start);
     let start = Instant::now();
     let missing = run
@@ -136,7 +136,7 @@ fn start(model: Target, folder: &Path) -> Run<'static> {
 }
 
 fn resume(model: Target, folder: &Path) -> Run<'static> {
-    Run::resume(model, folder, RUN, settings()).unwrap()
+    Run::resume(model, folder, RUN, &folder.join("rules"), settings()).unwrap()
 }
 
 fn log(folder: &Path) -> std::path::PathBuf {
@@ -369,7 +369,7 @@ fn a_wrong_rule_ends_the_run() {
     let last = lines(&folder).pop().unwrap().event;
     assert!(matches!(last, Event::Contradicted(why) if why.rule.contains("XOR")));
     assert_eq!(
-        Run::resume(model, &folder, RUN, settings()).err(),
+        Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).err(),
         Some(error)
     );
 }
@@ -594,7 +594,8 @@ fn takes_larger_patterns_too() {
     let expected: Vec<_> = NAMES.into_iter().chain(["lbu"]).collect();
     assert_eq!(names(&run), expected);
     let checked = checked(&folder);
-    assert_eq!(checked.questions.proofs.len(), 6);
+    // Nothing is asked about the second rule with the same name.
+    assert_eq!(checked.questions.proofs.len(), 5);
     let [left_out] = &checked.left_out[..] else {
         panic!("{:?}", checked.left_out);
     };

@@ -50,7 +50,7 @@ pub fn search(
     let logs = default_folder()?;
     let settings = harness::Settings::new(limit);
     let run = match is_continued {
-        true => Run::resume(model, &logs, name, settings)?,
+        true => Run::resume(model, &logs, name, Path::new(RULES), settings)?,
         false => Run::start(model, &logs, name, settings)?,
     };
     let versions = versions(model).map_err(|error| error.to_string())?;
