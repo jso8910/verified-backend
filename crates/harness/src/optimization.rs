@@ -681,6 +681,10 @@ fn start_from<'m>(
         rules: start_rules(model, lines, from)?,
         programs: options.measuring.as_ref().map(Measuring::names),
         numbers: vec![],
+        left_out: options
+            .measuring
+            .as_ref()
+            .map_or(vec![], |chosen| chosen.left_out.clone()),
         not_checked: match options.measuring {
             Some(_) => vec![],
             None => vec!["whether all programs are right with these rules".into()],
@@ -3404,6 +3408,7 @@ mod tests {
             has_areas: true,
             rules: vec![],
             programs: None,
+            left_out: vec![],
             numbers: vec![],
             not_checked: vec![],
             questions: Questions::default(),

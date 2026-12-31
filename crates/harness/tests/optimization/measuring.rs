@@ -103,6 +103,7 @@ impl Test {
         let measuring = Some(Measuring {
             compiler: stand_in.compiler.clone(),
             list,
+            left_out: vec!["fourth: too large".into()],
         });
         let options = Options {
             has_areas: false,

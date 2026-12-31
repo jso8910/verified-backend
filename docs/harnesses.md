@@ -520,7 +520,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished` and `--note-characters` have the decided values if they are not given.
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **This file does not exist before the halves are chosen, and without it, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
-3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It prints which of them cannot work on this ISA, and leaves them out.
+3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
 
 The log and all other files are in the folder `NAME`, inside the folder of `RUN`. Another optimization of `RUN` starts with the rules of `RUN` again, and sees nothing of the first one.

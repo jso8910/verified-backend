@@ -239,6 +239,7 @@ fn starts_and_continues_up_to_the_agents() {
         let measuring = Measuring {
             compiler: stand_in.compiler.clone(),
             list: no_programs(),
+            left_out: vec!["x: needs more".into()],
         };
         parse(place, more)
             .unwrap()
@@ -275,6 +276,7 @@ fn starts_and_continues_up_to_the_agents() {
     };
     assert!(first("b").contains(r#""from":"a""#));
     assert!(!first("a").contains(r#""from""#));
+    assert!(first("a").contains(r#""left_out":["x: needs more"]"#));
 
     // A log that another version of the simulator wrote.
     let log = logs.join("run/a/log.jsonl");

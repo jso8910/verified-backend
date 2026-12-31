@@ -181,10 +181,19 @@ impl Options {
         let removed = fs::remove_dir_all(&folder);
         let (list, left_out) = list?;
         removed.map_err(|error| at(&folder, error))?;
-        for why in left_out {
+        for why in &left_out {
             eprintln!("not measured: {why}");
         }
-        let run = self.open(model, &logs, Path::new(RULES), Measuring { compiler, list })?;
+        let run = self.open(
+            model,
+            &logs,
+            Path::new(RULES),
+            Measuring {
+                compiler,
+                list,
+                left_out,
+            },
+        )?;
         self.let_agents_work(&run)
     }
 

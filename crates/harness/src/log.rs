@@ -199,6 +199,9 @@ pub struct Optimizes {
     /// What each of them needs with these rules, at `-O2` and `-Os`.
     #[serde(default)]
     pub numbers: Vec<[ProgramResult; 2]>,
+    /// Why other programs cannot be measured on this ISA.
+    #[serde(default)]
+    pub left_out: Vec<String>,
     /// What nobody has checked before the start, although it is needed.
     pub not_checked: Vec<String>,
     #[serde(flatten)]
