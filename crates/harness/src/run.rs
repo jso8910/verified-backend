@@ -23,15 +23,14 @@ use search::{Progress, Usable};
 pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
-    compiler::{Compiler, Failed, Trials, run_of},
-    log::{CompilerNote, Event, Notes, Reason},
+    log::{Event, Notes, Reason},
     proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
     shared::{End, Harness, Shared, State, Step, files_of, proofs_in, write_whole},
     tools::{
-        Answer, Attempt, Building, Call, Changed, CheckArguments, CompileArguments, CurrentRule,
-        EntryDetails, ForOthers, Level, Overview, ProblemKind, ReportProblemArguments, Reported,
-        RuleId, RuleWarning, WorkListArguments,
+        Answer, Attempt, Call, Changed, CheckArguments, CurrentRule, EntryDetails, ForOthers,
+        Overview, ProblemKind, ReportProblemArguments, Reported, RuleId, RuleWarning,
+        WorkListArguments,
     },
 };
 
@@ -210,19 +209,6 @@ impl<'m> Run<'m> {
         Ok(missing)
     }
 
-    /// Deletes the build of LLVM, if there is one, after the last call. If that fails, only
-    /// the log says so.
-    pub fn remove_compiler(&self) -> Result<(), String> {
-        let Some(trials) = &self.trials else {
-            return Ok(());
-        };
-        let (failed, removed) = trials.remove_build();
-        for why in failed.into_iter().chain(removed.err()) {
-            self.compiler_failed(None, why, None)?;
-        }
-        Ok(())
-    }
-
     /// The same for a run that stops before its work is done. It does not end, and the
     /// next call of this or of [`Self::finish`] replaces the files.
     pub fn write_unfinished(
@@ -335,139 +321,6 @@ impl<'m> Run<'m> {
             missing: missing.into_iter().cloned().collect(),
             warnings: warnings_of(&state.own.list, |name| state.rules.number_of(name)),
         }))
-    }
-
-    /// Lets agents use `compile`. Its files are in a folder beside the log.
-    pub fn with_compiler(mut self, compiler: Compiler) -> Self {
-        let folder = self.folder.join("compiler");
-        self.trials = Some(Trials::new(self.model, folder, compiler));
-        self
-    }
-
-    /// Starts to build the compiler with the rules that are there before the agents start. A
-    /// failure is only in the log, because agents can work without `compile`.
-    pub fn prepare_compiler(&self) -> Result<(), String> {
-        let Some(trials) = &self.trials else {
-            return Ok(());
-        };
-        let rules = self.state()?.rules.clone();
-        let mut notes = vec![];
-        let prepared = trials.prepare(&set_of(&rules.marked()), rules.version(), &mut notes);
-        self.note_compiler(None, notes)?;
-        match prepared {
-            // Agents hear what is wrong with the rules when they call `compile`.
-            Ok(()) | Err(Failed::Agent(_)) => Ok(()),
-            Err(
-                Failed::Tool(why)
-                | Failed::Build(why)
-                | Failed::BuildAgain(why)
-                | Failed::WrongResult { why, .. },
-            ) => self.compiler_failed(None, why, None),
-        }
-    }
-
-    fn compile(&self, call: u64, arguments: &CompileArguments) -> Result<Answer, String> {
-        let trials = self.trials.as_ref();
-        let trials = trials.ok_or(include_str!(
-            "../../../prompts/selection/compile/no-compiler.txt"
-        ))?;
-        // Only what is proved and added.
-        let rules = {
-            let state = self.state()?;
-            match state.why_ended() {
-                Some(why) => return Err(why),
-                None => state.rules.clone(),
-            }
-        };
-        let mut notes = vec![];
-        let set = set_of(&rules.marked());
-        let answer = trials.compile(&set, rules.version(), arguments, &mut notes);
-        self.note_compiler(Some(call), notes)?;
-        let failed = match answer {
-            Ok(answer) => return Ok(answer),
-            Err(failed) => failed,
-        };
-        let (what, why) = match failed {
-            Failed::Agent(why) => return Err(why),
-            Failed::Tool(why) => (
-                include_str!("../../../prompts/selection/compile/tool-failed.txt"),
-                why,
-            ),
-            Failed::Build(why) => (
-                include_str!("../../../prompts/selection/compile/build-failed.txt"),
-                why,
-            ),
-            Failed::BuildAgain(why) => {
-                self.compiler_failed(Some(call), why, None)?;
-                return Ok(Answer::Building(Building::again()));
-            }
-            Failed::WrongResult {
-                program,
-                level,
-                why,
-            } => return Err(self.stop_for(call, &program, level, why)?),
-        };
-        self.compiler_failed(Some(call), why, None)?;
-        Err(what.into())
-    }
-
-    /// Stops the run, because all rules of the wrong program are proved, so the tool has a
-    /// mistake. Returns what everybody gets as an answer until somebody continues the run.
-    fn stop_for(
-        &self,
-        call: u64,
-        program: &str,
-        level: Level,
-        why: String,
-    ) -> Result<String, String> {
-        let option = level.option();
-        let reason = include_str!("../../../prompts/selection/compile/wrong-result.txt")
-            .replace("{program}", program)
-            .replace("{option}", option);
-        // First the log, so that nobody misses it.
-        self.compiler_failed(Some(call), why, Some(run_of(program, level)))?;
-        let end = &mut self.locked()?.history.end;
-        if end.is_none() {
-            *end = Some(End::WrongProgram(reason.clone()));
-        }
-        Ok(reason)
-    }
-
-    /// Why the run has stopped, if a compiled program gave a wrong result. Then a person must
-    /// look at it, before it continues.
-    pub fn wrong_program(&self) -> Option<String> {
-        match &self.locked().ok()?.history.end {
-            Some(End::WrongProgram(reason)) => Some(reason.clone()),
-            _ => None,
-        }
-    }
-
-    fn note_compiler(&self, call: Option<u64>, notes: Vec<CompilerNote>) -> Result<(), String> {
-        for note in notes {
-            let mut state = self.locked()?;
-            // The compiler is made again when the run continues, with the same rules.
-            if let CompilerNote::UnneededClasses { version, .. } = &note
-                && state.history.warned == Some(*version)
-            {
-                continue;
-            }
-            state.record(self.model, Event::CompilerNoted { call, note })?;
-        }
-        Ok(())
-    }
-
-    fn compiler_failed(
-        &self,
-        call: Option<u64>,
-        why: String,
-        wrong_program: Option<String>,
-    ) -> Result<(), String> {
-        let event = Event::CompilerFailed {
-            call,
-            why,
-            wrong_program,
-        };
-        self.locked()?.log.append(event).map(|_| ())
     }
 
     /// Makes a change of the rules, if everything about it is right. Nobody waits for
