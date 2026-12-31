@@ -100,6 +100,16 @@ while ! grep -qF '"working":[]' "$seen/wait_for_news" 2>/dev/null; do
 done
 "#;
 
+/// Waits for news with a question. The end of an agent can come before it.
+const WAIT_FOR_QUESTION: &str = r#"
+call wait_for_news '{}'
+until grep -qF '"question":' "$seen/wait_for_news"; do
+    # Then nobody is left who could ask.
+    ! grep -qF '"working":[]' "$seen/wait_for_news" || exit 97
+    call wait_for_news '{}'
+done
+"#;
+
 /// Answers the question in the last news.
 fn decide(answer: &str) -> String {
     format!(
@@ -192,9 +202,10 @@ fn an_orchestrator_leads_its_agents() {
     let orchestrator = [
         &*start_agent("sums", &["(add _ _)", "(sub _ _)"]),
         &start_agent("shifts", &["(shl _ _)", "(shl _ #_)"]),
-        "call wait_for_news '{}'\n",
+        WAIT_FOR_QUESTION,
         &decide("outside_of_area"),
-        "touch \"$steps/refused\"\ncall wait_for_news '{}'\n",
+        "touch \"$steps/refused\"\n",
+        WAIT_FOR_QUESTION,
         &format!("call change_areas '{change}'\n"),
         &start_agent("late", &["(shl _ #_)"]),
         &decide("in_scope"),
