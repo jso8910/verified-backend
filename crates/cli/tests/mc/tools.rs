@@ -134,13 +134,16 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// The option for `llc` with which reaching the limit of combining steps is an error, so
-    /// that our tests notice it. Users do not. Nothing if `options` have a limit of their own.
-    pub fn fails_at_limit(&self, options: &[&str]) -> Option<String> {
+    /// The options for `llc` with which reaching the limit of combining steps, or of the
+    /// search for the cheapest instructions, is an error, so that our tests notice it. Users
+    /// do not. One is not there if `options` have a limit of their own.
+    pub fn fails_at_limit(&self, options: &[&str]) -> Vec<String> {
         let architecture = self.triple().split('-').next().unwrap();
-        let limit = format!("-{architecture}-test-PostLegalizer-steps");
-        let is_chosen = options.iter().any(|option| option.starts_with(&limit));
-        (!is_chosen).then(|| format!("{limit}-error"))
+        let limits =
+            ["PostLegalizer", "cost"].map(|what| format!("-{architecture}-test-{what}-steps"));
+        let is_free = |limit: &String| !options.iter().any(|option| option.starts_with(limit));
+        let limits = limits.into_iter().filter(is_free);
+        limits.map(|limit| format!("{limit}-error")).collect()
     }
 
     /// Options for `llc` that print the machine code for `undefined_values`.

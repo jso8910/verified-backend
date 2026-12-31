@@ -1,6 +1,6 @@
 # Instruction costs
 
-**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The tool calculates the cost of a rule, and [the order of the rules](instruction-selection.md#applying-rules) uses it. The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
+**State: approved on 29 December 2026, and built in part.** `isa-spec` has the tables, and the simulator counts cycles. The compiler [chooses by them](instruction-selection.md#applying-rules). The average sizes of ARM's factors are not in the table yet. [Costs of instructions](decisions.md#costs-of-instructions) has the decision.
 
 ## What it does
 
@@ -24,17 +24,18 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 
 ### The cheapest way to write an expression
 
-**State: only Rust can do this, and only tests use it.** The compiler and the work list still take [the first rule that applies](instruction-selection.md#applying-rules).
+**State: built.** The compiler [selects instructions](instruction-selection.md#applying-rules) this way, and [the work list](work-list.md#how-it-is-decided) predicts it. The search exists twice: `RuleSelector::Search` in `Rules.cpp`, and `crates/rules/src/compiler/cheapest.rs`. The test `work_list` compares both.
 
-`crates/rules/src/compiler/cheapest.rs` tries every rule for an operation. The values that a rule needs are written in the cheapest way too, and the cheapest of all these ways wins, [in the decided order](decisions.md#choosing-by-the-cost-of-whole-expressions). `RuleCost::with` in `cost.rs` is the only place that has this order. Which rules match and what they need comes from the same functions as [the work list](work-list.md#how-it-is-decided).
+The search tries every rule for an operation. The values that a rule needs are written in the cheapest way too, and the cheapest of all these ways wins, [in the decided order](decisions.md#choosing-by-the-cost-of-whole-expressions). `RuleCost` in `cost.rs` has this order, and `orderOf` in `Rules.cpp` compares the same numbers from the compiler's table.
 
-- **Unknown constants:** the answer is a list of cases with a cost for each. Each case has some of the constants, and together they have all. So the costs of two expressions can be compared for every constant: ask about the second one for each case of the first.
+- **Unknown constants:** only the tool has them. The answer is a list of cases with a cost for each. Each case has some of the constants, and together they have all. So the costs of two expressions can be compared for every constant: ask about the second one for each case of the first.
 - **Values with other uses** cost nothing for whoever only uses them. This includes constants and symbols. The caller says which parts of the expression these are.
 - **A value in a register** costs nothing either. Only if the result must be in a certain register, it needs a copy.
 - **`x + 0`** is only left out if the compiler made the addition itself, as for the offset of a load. An addition in the program needs a rule, because the compiler does not leave it out either.
 - **A `select` or a comparison without a rule** takes its last resort, a branch and a copy. First, `by_rules` finds out for which constants rules can write the operation when nothing is around it. For those, only rules count, even if they cannot be used here because they lead back to something around the operation. So the cost does not depend on where the search starts. If two such operations only lead to each other, [each takes its own last resort](decisions.md#choosing-by-the-cost-of-whole-expressions).
 - **No cost at all** is the answer if the rules cannot write the expression. That is also so if every way leads back to itself, or needs more than 20 rewrites inside each other.
-- **No answer** is something else: `Compiler::costs` returns an error, and `Compiler::failure` has it too. This happens after 1,000,000 steps, or if a cost does not fit into 32 bits. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried.
+- **Whether there is a way at all** is a simpler question. If only this matters, as in `Compiler::has_way`, the first way is taken. With several unknown constants, this is much faster, because their costs would give a case for each combination.
+- **No answer** is something else, and only in the tool: `Compiler::costs` returns an error, and `Compiler::failure` has it too. The compiler [goes on after the limit](instruction-selection.md#applying-rules). This happens after 1,000,000 steps, or if a cost does not fit into 32 bits. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried.
 
 It would be far too slow to calculate everything again each time:
 

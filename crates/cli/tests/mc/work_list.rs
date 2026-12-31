@@ -8,7 +8,7 @@ use std::{
 };
 
 use ::rules::{
-    compiler::{Answer, Compiler, Free, Register, Tree, everything},
+    compiler::{Case, Compiler, Free, Register, Tree, everything},
     number::{Constants, Number},
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
@@ -388,17 +388,26 @@ fn predicate(comparison: Comparison) -> &'static str {
     }
 }
 
-/// The instructions of the rules that an answer names. One that LLVM needs twice
-/// can be there once, if two operands are equal.
-fn instructions(compiler: &Compiler, answer: &Answer) -> BTreeSet<String> {
+/// The cheapest way to write a tree without unknown constants. Its parts with several uses
+/// may be in a register already.
+fn cheapest(compiler: &Compiler, tree: &Rc<Tree>, reused: &[Rc<Tree>]) -> Case {
+    let is_used = vec![true; compiler.rules().count()];
+    let cases = compiler.costs(&is_used, tree, reused, None, everything(0));
+    let [case] = <[_; 1]>::try_from(cases.unwrap()).unwrap();
+    case
+}
+
+/// The instructions of the rules that write a tree. One that LLVM needs twice can be there
+/// once, if two operands are equal.
+fn instructions(compiler: &Compiler, case: &Case) -> BTreeSet<String> {
     let model = compiler.model;
     let mut all = BTreeSet::new();
-    for used in &answer.used {
+    for used in case.used.iter() {
         let Some(index) = used else {
             all.insert("P_SELECT".into());
             continue;
         };
-        let rule = compiler.rules().nth(*index).unwrap();
+        let rule = compiler.rules().nth(index).unwrap();
         if rule.is_pseudo(model) {
             all.insert(names::pseudo(&rule.name));
             continue;
@@ -472,10 +481,7 @@ fn costs(errors: &str) -> HashMap<&str, (Found, usize)> {
 }
 
 /// The same from the search of the work list.
-fn expected_costs(compiler: &Compiler, tree: &Rc<Tree>) -> Found {
-    let is_used = vec![true; compiler.rules().count()];
-    let cases = compiler.costs(&is_used, tree, &reused(tree), None, everything(0));
-    let [case] = <[_; 1]>::try_from(cases.unwrap()).unwrap();
+fn expected_costs(compiler: &Compiler, case: &Case) -> Found {
     let name = |index: Option<usize>| match index {
         Some(index) => compiler.rules().nth(index).unwrap().name.clone(),
         None => "P_SELECT".into(),
@@ -676,8 +682,18 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             None => trees.shared(),
         };
         let count = trees.constants;
-        let general =
-            ask(&compiler, &tree, count).unwrap_or_else(|error| panic!("{tree:?}: {error}"));
+        let general = compiler.has_way(&is_used, tree.clone(), count);
+        let general = general.unwrap_or_else(|error| panic!("{tree:?}: {error}"));
+        // No entry of the work list has more constants, and this would take long.
+        if count == 1 {
+            let chosen = ask(&compiler, &tree, count).unwrap();
+            assert_eq!(
+                chosen.failed.is_empty(),
+                general.failed.is_empty(),
+                "{tree:?}"
+            );
+            assert!(chosen.undecided.is_empty(), "{tree:?}");
+        }
         assert!(general.undecided.is_empty(), "{tree:?}");
         let bad = general.failed.iter().take(2).cloned();
         let mut examples: Vec<_> = bad.map(|example| (example, true)).collect();
@@ -697,10 +713,10 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             assert!(fails || !is_bad, "{tree:?}");
             assert!(!fails || !general.failed.is_empty(), "{tree:?}");
             let reusing = trees.reuse(&tree);
-            cases.push((tree, answer));
+            cases.push((tree, fails));
             if !reused(&reusing).is_empty() {
                 let answer = ask(&compiler, &reusing, 0).unwrap();
-                cases.push((reusing, answer));
+                cases.push((reusing, !answer.failed.is_empty()));
             }
         }
     }
@@ -711,20 +727,33 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let found = selected(&run.output, RuleNumbers::get(isa, model));
     assert_eq!(found.len(), cases.len());
     let [mut good, mut bad] = [0; 2];
-    for (index, ((tree, answer), found)) in cases.iter().zip(found).enumerate() {
-        let fails = !answer.failed.is_empty();
-        // The compiler may still find another way than a rewrite that is wrong.
-        if fails && answer.is_rewrite_wrong {
-            continue;
+    let mut ways = vec![];
+    for (index, ((tree, fails), found)) in cases.iter().zip(found).enumerate() {
+        let tree = Rc::new(tree.clone());
+        let reused = reused(&tree);
+        let way = cheapest(&compiler, &tree, &reused);
+        assert_eq!(found.is_none(), *fails, "f{index}: {tree:?}");
+        if let Some(found) = found {
+            let own = instructions(&compiler, &way);
+            // Each of these is calculated once, but only if the way needs its value.
+            let mut all = own.clone();
+            for part in &reused {
+                all.extend(instructions(&compiler, &cheapest(&compiler, part, &reused)));
+            }
+            assert!(
+                own.is_subset(&found) && found.is_subset(&all),
+                "f{index}: {tree:?}\n{found:?}\n{own:?}\n{all:?}"
+            );
+            good += 1;
+        } else {
+            bad += 1;
         }
-        let expected = (!fails).then(|| instructions(&compiler, answer));
-        assert_eq!(found, expected, "f{index}: {tree:?}");
-        *if fails { &mut bad } else { &mut good } += 1;
+        ways.push(way);
     }
     let mut wrong = vec![];
     let mut most_steps = 0;
     let mut compared = 0;
-    for (index, (tree, _)) in cases.iter().enumerate() {
+    for (index, ((tree, _), way)) in cases.iter().zip(&ways).enumerate() {
         if !is_seen(tree, DEPTH) {
             continue;
         }
@@ -732,7 +761,7 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         let name = format!("f{index}");
         let (found, steps) = &costs[&*name];
         most_steps = most_steps.max(*steps);
-        let expected = expected_costs(&compiler, &Rc::new(tree.clone()));
+        let expected = expected_costs(&compiler, way);
         if *found != expected {
             wrong.push(format!(
                 "{name}: {tree:?}\n  compiler: {found:?}\n  work list: {expected:?}"

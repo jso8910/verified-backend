@@ -609,7 +609,6 @@ fn emit_inc(
 const UNKNOWN_COST: RuleCost = RuleCost {
     covered: Reverse(0),
     fixed: Reverse(0),
-    is_rewrite: true,
     cost: Cost {
         cycles: 0,
         registers: 0,
@@ -618,12 +617,11 @@ const UNKNOWN_COST: RuleCost = RuleCost {
     },
 };
 
-/// The numbers in the order of `RuleCost` in `Rules.h`. The table has `IsRewrite` already.
+/// The numbers in the order of `RuleCost` in `Rules.h`.
 fn emit_cost(cost: &RuleCost, position: usize) -> String {
     let RuleCost {
         covered: Reverse(covered),
         fixed: Reverse(fixed),
-        is_rewrite: _,
         cost:
             Cost {
                 cycles,
@@ -1297,7 +1295,8 @@ mod tests {
     }
 
     /// The compiler can also copy with a rule for nested additions, as if 0 was added
-    /// each time, or with one that has its constant first.
+    /// each time, or with one that has its constant first. It takes the cheapest one, but there
+    /// is room for the longest one.
     #[test]
     fn a_branch_has_the_bytes_of_copies_by_additions() {
         let mut toys = toy_isas::all().into_iter();
@@ -1322,11 +1321,11 @@ mod tests {
         let not_for_0 = longer("(add (add $a #c) #d)", "c == 5 && d == -5");
         let cases: [(&[&str], _, _); 10] = [
             (&[plain], Some("plain"), Some(6 + 2)),
-            (&[plain, &nested], Some("longer"), Some(6 + 4)),
+            (&[plain, &nested], Some("plain"), Some(6 + 4)),
             (&[&nested], Some("longer"), Some(6 + 4)),
-            (&[plain, &deeper], Some("longer"), Some(6 + 4)),
+            (&[plain, &deeper], Some("plain"), Some(6 + 4)),
             (&[&swapped], Some("longer"), Some(6 + 4)),
-            (&[plain, &outer_swapped], Some("longer"), Some(6 + 4)),
+            (&[plain, &outer_swapped], Some("plain"), Some(6 + 4)),
             (&[plain, &inner_swapped], Some("plain"), Some(6 + 2)),
             (&[&inner_swapped], None, None),
             (&[plain, &not_for_0], Some("plain"), Some(6 + 2)),

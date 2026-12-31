@@ -3,7 +3,9 @@
 //! This follows `RuleSelector` in `Rules.cpp` step by step, with the same names.
 //! There, each constant is known. Here, it is a calculation with unknown
 //! constants, and a [`Path`] has the values for which everything went the same way
-//! so far. Where a rule applies only to some of them, the path splits.
+//! so far. Where a rule applies only to some of them, the path splits. There, a search
+//! compares first and then the best way is written. Here, both are one, because nothing
+//! is inserted.
 //!
 //! The compiler reads trees of operations that end in registers. An operand of
 //! the program that no pattern looks into is always such a register, so a tree
@@ -29,7 +31,7 @@ use model::{
 
 pub use crate::paths::{Path, everything};
 pub use cheapest::Case;
-use cheapest::{Program, Search, Searched};
+use cheapest::{Chosen, Program, Search, Searched};
 pub use used::Used;
 
 use crate::{
@@ -47,15 +49,9 @@ use crate::{
 const ADD: Operation = Operation::Binary(Binary::Add);
 
 /// So many rewrites inside each other are not followed further, also in the compiler.
+// TODO: Q423, part 1, is open: whether there is also a limit for all rewrites of one
+// question. There was one of 40. Now only the limit of steps stops the search.
 pub const MAX_REWRITES: usize = 20;
-/// The same for all rewrites that one question leads to. One that adds in small
-/// steps can lead to many, each with several operands.
-const MAX_FOLLOWED: usize = 40;
-/// If one of them has happened so often with the same constants, nothing ever
-/// changes. A condition on constants could not end this.
-const MAX_REPEATS: usize = 5;
-/// More copies than this inside each other never end. No rule needs this many.
-const MAX_COPIES: usize = 20;
 
 /// A register in the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -147,7 +143,7 @@ fn equal(a: &Number, b: &Number) -> Number {
 }
 
 /// How far LLVM is with pseudo-instructions. Later, fewer rules apply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stage {
     /// They will still be expanded, and no flag is in use between two
     /// instructions.
@@ -180,7 +176,6 @@ struct State {
     used: Used,
     /// The instructions so far, if [`Mode::counts_values`].
     inserted: Vec<Inserted>,
-    /// If [`Selector::search`] is there.
     searched: Searched,
 }
 
@@ -247,7 +242,8 @@ struct Asked {
     unknowns: usize,
 }
 
-/// A case that needs more rewrites than this follows.
+/// A case without a way, where one was left out because it needs more rewrites than
+/// this and the compiler follow.
 #[derive(Debug)]
 pub struct Undecided {
     /// The rewrites that led to each other, the first one first.
@@ -255,7 +251,7 @@ pub struct Undecided {
     pub example: Constants,
 }
 
-/// Rewrites that surely never end, at least for some constants.
+/// Rewrites that lead back to each other, at least for some constants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endless {
     /// Each one leads to the next, and the last one to the first.
@@ -264,21 +260,37 @@ pub struct Endless {
     pub example: Constants,
 }
 
+impl Endless {
+    /// What to tell the author of these rules.
+    pub fn text(cycle: &[String]) -> String {
+        let names: Vec<_> = cycle.iter().map(|name| format!("`{name}`")).collect();
+        match &names[..] {
+            [name] => format!("the rewrite {name} leads back to itself"),
+            _ => format!(
+                "the rewrites {} lead back to each other, in this order",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
 /// What happens to a tree.
 #[derive(Debug, Default)]
 pub struct Answer {
     /// Constants for which no rule helps, in one example for each case.
     pub failed: Vec<Constants>,
-    /// Where rewrites were not followed any further. This could not be decided.
+    /// The first rewrites that lead back to each other, if `failed` has something. They can
+    /// be the reason.
+    pub endless: Option<Endless>,
+    /// Where there is no way, but some rewrites were not followed any further.
     pub undecided: Vec<Undecided>,
+    /// Why the search has no answer at all, if it gave up. Then the rest is empty.
+    pub gave_up: Option<String>,
     /// Whether it needs a branch around a copy.
     pub uses_branch: bool,
     /// Rules that match, but nobody knows whether they may move the stack pointer. So the
     /// compiler does not use them for that.
     pub unanswered: BTreeSet<usize>,
-    /// Whether some of `failed` are about the replacement of a rewrite. The
-    /// compiler can still find another way then, which the list does not accept.
-    pub is_rewrite_wrong: bool,
     /// If the tree has no unknown constants: the rules whose instructions the
     /// compiler inserts, in this order, and `None` for a branch around a copy.
     /// `Compiler::rules` has them in the same order. A test compares this with
@@ -290,7 +302,7 @@ pub struct Answer {
 }
 
 /// What a selector may do.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Mode {
     makes_registers: bool,
     is_allocated: bool,
@@ -312,87 +324,25 @@ struct Selector<'c> {
     /// Which rules there are.
     is_used: &'c [bool],
     mode: Mode,
-    /// How many copies are inside each other.
-    copies: usize,
     next_register: u32,
     /// The rewrites that led to the current operation.
     rewrites: Vec<Followed>,
-    /// How many there were in total.
-    followed: usize,
-    /// The first rewrites that surely lead back to each other.
+    /// The first rewrites that lead back to each other.
     endless: Option<Endless>,
+    /// The first rewrites that were too many inside each other.
+    limited: Option<Vec<String>>,
+    /// Whether a last resort only needed rules for a branch and a copy.
+    lacks_branch: bool,
+    /// Whether to go on as if there were some, see [`Selector::add_branch`].
+    assumes_branch: bool,
     answer: Answer,
-    /// If it compares whole expressions, instead of taking the first rule that applies.
-    search: Option<Search>,
+    search: Search,
 }
 
-/// A rewrite, and everything that decides what the compiler does with it.
-#[derive(Clone)]
+/// A rewrite, and how many operations were open when it was followed.
 struct Followed {
     index: usize,
-    constants: BTreeMap<String, Number>,
-    root: Rc<Tree>,
-    result: Option<Register>,
-    free: Vec<ArchitecturalRegister>,
-    is_copying: bool,
-}
-
-impl Followed {
-    /// Whether the compiler does exactly the same again for these constants. New registers
-    /// can have other numbers, but nothing depends on those.
-    fn is_same(&self, other: &Self, constants: &Constants) -> bool {
-        let mut renamed = vec![];
-        self.index == other.index
-            && self.free == other.free
-            && self.is_copying == other.is_copying
-            && is_same_tree(&self.root, &other.root, &mut renamed, &mut |a, b| {
-                let [a, b] = [a, b].map(|number| number.evaluate(constants));
-                // Only 32 bits count.
-                matches!((a, b), (Ok(a), Ok(b)) if a as i32 == b as i32)
-            })
-            && match (self.result, other.result) {
-                (Some(a), Some(b)) => is_same_register(a, b, &mut renamed),
-                (a, b) => a == b,
-            }
-    }
-}
-
-/// Whether two trees are the same. `renamed` has the pairs of registers that stand for each
-/// other so far. `is_same_number` compares two constants.
-fn is_same_tree(
-    a: &Tree,
-    b: &Tree,
-    renamed: &mut Vec<(u32, u32)>,
-    is_same_number: &mut impl FnMut(&Number, &Number) -> bool,
-) -> bool {
-    match (a, b) {
-        (Tree::Operation(a, first), Tree::Operation(b, second)) => {
-            let mut pairs = first.iter().zip(second);
-            a == b
-                && first.len() == second.len()
-                && pairs.all(|(a, b)| is_same_tree(a, b, renamed, is_same_number))
-        }
-        (Tree::Value(a), Tree::Value(b)) => is_same_register(*a, *b, renamed),
-        (Tree::Constant(a), Tree::Constant(b)) => is_same_number(a, b),
-        (Tree::Symbol, Tree::Symbol) | (Tree::Label, Tree::Label) => true,
-        _ => false,
-    }
-}
-
-fn is_same_register(a: Register, b: Register, renamed: &mut Vec<(u32, u32)>) -> bool {
-    match (a, b) {
-        (Register::Virtual(a), Register::Virtual(b)) => {
-            let known = renamed.iter().find(|(old, new)| *old == a || *new == b);
-            match known {
-                Some(pair) => *pair == (a, b),
-                None => {
-                    renamed.push((a, b));
-                    true
-                }
-            }
-        }
-        _ => a == b,
-    }
+    open: usize,
 }
 
 fn value_in(slot: Option<Register>) -> Rc<Tree> {
@@ -530,8 +480,8 @@ impl<'a> Prepared<'a> {
 
     /// Every way in which the pattern can stand for a tree, in the order in which
     /// the compiler tries them. `program` has the parts of the tree that the compiler has
-    /// not made itself, if this is known.
-    fn matches(&self, root: &Rc<Tree>, program: Option<&Program>) -> Result<Vec<Match>, String> {
+    /// not made itself.
+    fn matches(&self, root: &Rc<Tree>, program: &Program) -> Result<Vec<Match>, String> {
         let mut matches = vec![];
         for swaps in 0..1u32 << self.commuting.len() {
             let start = vec![Match::default()];
@@ -545,7 +495,7 @@ impl<'a> Prepared<'a> {
         &self,
         pattern: &Node,
         tree: &Rc<Tree>,
-        program: Option<&Program>,
+        program: &Program,
         swaps: u32,
         so_far: Vec<Match>,
     ) -> Result<Vec<Match>, String> {
@@ -588,11 +538,10 @@ impl<'a> Prepared<'a> {
                 }
                 // An offset of 0 is left out. The compiler does this only for additions
                 // that it makes itself: one in the program has a register, and its
-                // instructions are there anyway. The work list leaves it out there too, and
-                // has an entry for it.
+                // instructions are there anyway.
                 let mut choices = vec![(None, tree.clone())];
                 if let Some((base, offset)) = with_offset(tree)
-                    && !program.is_some_and(|program| program.has(tree))
+                    && !program.has(tree)
                 {
                     let is_zero = equal(offset, &Number::Literal(0));
                     let is_other = equal(&is_zero, &Number::Literal(0));
@@ -779,13 +728,31 @@ impl<'a> Compiler<'a> {
         result: Option<ArchitecturalRegister>,
         free: &Free,
     ) -> Result<Answer, String> {
-        let mut selector = self.selector(is_used, &tree, free);
-        let free = match free {
-            Free::New { .. } => vec![],
-            Free::Only(registers, _) => registers.clone(),
+        let tree = Rc::new(tree);
+        let mut selector = self.selector(is_used, &tree, &[], free);
+        let path = everything(constants);
+        let path = match limits {
+            Some(limits) => {
+                let [path, _] = selector.split(path, limits)?;
+                path.ok_or("no constants meet the condition")?
+            }
+            None => path,
         };
-        selector.run(tree, constants, limits, result, free)?;
-        Ok(selector.answer)
+        let mut outcome = match selector.run(&tree, result, path) {
+            Ok(outcome) => outcome,
+            error => return selector.answer(&tree, error),
+        };
+        // Only for what has no way otherwise, because nobody knows what this branch costs.
+        if selector.lacks_branch {
+            selector.assumes_branch = true;
+            for state in std::mem::take(&mut outcome.failed) {
+                match selector.run(&tree, result, state.path) {
+                    Ok(more) => outcome.extend(more),
+                    error => return selector.answer(&tree, error),
+                }
+            }
+        }
+        selector.answer(&tree, Ok(outcome))
     }
 
     /// Counts the new values that the instructions for an access to the stack frame need
@@ -798,14 +765,67 @@ impl<'a> Compiler<'a> {
         constants: usize,
         result: Option<ArchitecturalRegister>,
     ) -> Result<Answer, String> {
-        let mut selector = self.selector(is_used, &tree, &Free::New { is_allocated: true });
+        let tree = Rc::new(tree);
+        let mut selector = self.selector(is_used, &tree, &[], &Free::New { is_allocated: true });
         selector.mode.counts_values = true;
-        selector.run(tree, constants, None, result, vec![])?;
-        Ok(selector.answer)
+        selector.search.named = usize::MAX;
+        let outcome = selector.run(&tree, result, everything(constants));
+        selector.answer(&tree, outcome)
     }
 
-    /// Rewrites that surely lead back to each other, if a tree leads to some. A tree for
-    /// which this is not certain has none.
+    /// For which constants there is a way at all, for any registers. This is much faster than
+    /// [`Compiler::select`] if a tree has several unknown constants: the costs of each one
+    /// can depend on its value, and then every combination is a case of its own.
+    pub fn has_way(
+        &self,
+        is_used: &[bool],
+        tree: Tree,
+        constants: usize,
+    ) -> Result<Answer, String> {
+        let free = Free::New {
+            is_allocated: false,
+        };
+        let tree = Rc::new(tree);
+        let mut selector = self.selector(is_used, &tree, &[], &free);
+        selector.search.takes_any = true;
+        let outcome = selector.run(&tree, None, everything(constants));
+        selector.answer(&tree, outcome)
+    }
+
+    /// For which constants rules can write the result of a rewrite, if it applies to the
+    /// root of this tree.
+    pub fn check_result(
+        &self,
+        is_used: &[bool],
+        index: usize,
+        tree: Tree,
+        constants: usize,
+    ) -> Result<Answer, String> {
+        let free = Free::New {
+            is_allocated: false,
+        };
+        let prepared = &self.rules[index];
+        let tree = Rc::new(tree);
+        let mut selector = self.selector(is_used, &tree, &[], &free);
+        selector.search.takes_any = true;
+        let mut outcome = Outcome::default();
+        let mut left = Some(everything(constants));
+        for found in prepared.matches(&tree, &selector.search.program)? {
+            let Some(path) = left else { break };
+            let [yes, no] = self.split_by_rule(path, index, &found)?;
+            left = no;
+            if let Some(path) = yes {
+                let into = prepared.rule.into.map(Register::Physical);
+                match selector.follow(index, into, &found, State::new(path, vec![])) {
+                    Ok(more) => outcome.extend(more),
+                    error => return selector.answer(&tree, error),
+                }
+            }
+        }
+        selector.answer(&tree, Ok(outcome))
+    }
+
+    /// Rewrites that lead back to each other, if a tree leads to some.
     pub fn endless(
         &self,
         tree: Tree,
@@ -816,14 +836,26 @@ impl<'a> Compiler<'a> {
             is_allocated: false,
         };
         let is_used = vec![true; self.rules.len()];
-        let mut selector = self.selector(&is_used, &tree, &free);
+        let tree = Rc::new(tree);
+        let mut selector = self.selector(&is_used, &tree, &[], &free);
+        // As soon as something has a way, the compiler does not need to go around.
+        // TODO: Q410, part 2, is open: whether such rewrites are refused also if another rule
+        // has a way.
+        selector.search.takes_any = true;
         // An error is no answer to this question, and says nothing against what came
         // before it.
-        let _ = selector.run(tree, constants, None, result, vec![]);
+        let _ = selector.run(&tree, result, everything(constants));
         selector.endless
     }
 
-    fn selector<'c>(&'c self, is_used: &'c [bool], tree: &Tree, free: &Free) -> Selector<'c> {
+    /// `shared` is as in [`Compiler::costs`]. The caller must keep the tree, see [`Program`].
+    fn selector<'c>(
+        &'c self,
+        is_used: &'c [bool],
+        tree: &Rc<Tree>,
+        shared: &[Rc<Tree>],
+        free: &Free,
+    ) -> Selector<'c> {
         let (makes_registers, is_allocated, stage) = match free {
             Free::New { is_allocated } => (true, *is_allocated, Stage::BeforeExpansion),
             Free::Only(_, stage) => (false, true, *stage),
@@ -839,13 +871,24 @@ impl<'a> Compiler<'a> {
                 stage,
                 counts_values: false,
             },
-            copies: 0,
             next_register: 1 << 16,
             rewrites: vec![],
-            followed: 0,
             endless: None,
+            limited: None,
+            lacks_branch: false,
+            assumes_branch: false,
             answer: Answer::default(),
-            search: None,
+            search: Search::new(
+                match is_allocated {
+                    // The compiler makes an access to the stack frame itself.
+                    true => Program::default(),
+                    false => Program::new(tree, shared),
+                },
+                match free {
+                    Free::New { .. } => vec![],
+                    Free::Only(registers, _) => registers.clone(),
+                },
+            ),
         }
     }
 
@@ -875,46 +918,43 @@ impl<'a> Compiler<'a> {
         let prepared = &self.rules[index];
         let (tree, path) = self.own_program(index)?;
         let tree = Rc::new(tree);
-        let Tree::Operation(root, _) = &*tree else {
-            return Ok(None);
-        };
-        let Some(mut path) = path else {
+        let Some(path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        let others = self.rules[..index].iter().enumerate();
-        let others = others.filter(|(_, other)| {
-            // Later, when that one cannot apply any more, this one still can.
-            let is_earlier = other.latest < prepared.latest;
-            other.rule.serves(*root)
-                && other.rule.into.is_none()
-                && !is_earlier
-                && is_wide(other.rule)
+        // Later, when another one cannot apply any more, this one still can.
+        let others = self.rules.iter().enumerate();
+        let is_used = others.map(|(number, other)| {
+            number == index || other.latest >= prepared.latest && is_wide(other.rule)
         });
-        let others: Vec<_> = others
-            .map(|(number, other)| (number, other.matches(&tree, None)))
-            .collect();
-        // Most rules have an example that every earlier rule leaves to them. Then the loop
-        // below would also end without a reason, after many questions to the solver. If
-        // there is none, or a rule cannot be compared, only the loop decides.
-        let is_left = |example: &Constants| {
-            others.iter().all(|(number, matches)| {
-                let applies = |found: &Match| self.holds(found, Some(*number), example);
-                matches.as_ref().is_ok_and(|all| !all.iter().any(applies))
-            })
+        let is_used: Vec<_> = is_used.collect();
+        let is_best = |tree: &Rc<Tree>, path: Path| -> Result<bool, String> {
+            let free = Free::New {
+                is_allocated: false,
+            };
+            let mut selector = self.selector(&is_used, tree, &[], &free);
+            selector.search.named = 1;
+            let outcome = match selector.run(tree, prepared.rule.into, path) {
+                // Nobody knows, so there is nothing to warn about.
+                Err(_) if selector.search.gave_up.is_some() => return Ok(true),
+                outcome => outcome?,
+            };
+            let mut ways = outcome.done.iter();
+            let is_first = |chosen: Chosen| chosen.rule == index;
+            Ok(ways.any(|state| state.searched.outermost.is_some_and(is_first)))
         };
-        if !self.asks_everything && path.examples().any(is_left) {
-            return Ok(None);
-        }
-        for (number, matches) in others {
-            for found in matches? {
-                match self.split_by_rule(path, number, &found)? {
-                    [_, Some(rest)] => path = rest,
-                    [_, None] if self.can_reverse(index)? => return Ok(None),
-                    [_, None] => return Ok(Some("another rule always comes first".into())),
+        // Most rules are the best for an example, and this needs no solver.
+        if !self.asks_everything {
+            for example in path.examples() {
+                let known = Rc::new(with_values(&tree, example)?);
+                if is_best(&known, everything(0))? {
+                    return Ok(None);
                 }
             }
         }
-        Ok(None)
+        if is_best(&tree, path)? || self.can_reverse(index)? {
+            return Ok(None);
+        }
+        Ok(Some("there is always a better way without it".into()))
     }
 
     /// The program that a rule's pattern describes, and for which constants the rule
@@ -1091,6 +1131,18 @@ fn tree_of(pattern: &Node, constants: &[String], slots: &[String]) -> Result<Tre
     })
 }
 
+/// The same tree for these values of its constants.
+fn with_values(tree: &Tree, values: &Constants) -> Result<Tree, String> {
+    Ok(match tree {
+        Tree::Operation(operation, operands) => {
+            let operands = operands.iter().map(|operand| with_values(operand, values));
+            Tree::operation(*operation, operands.collect::<Result<Vec<_>, _>>()?)
+        }
+        Tree::Constant(number) => Tree::Constant(literal(number.evaluate(values)?)),
+        Tree::Value(_) | Tree::Symbol | Tree::Label => tree.clone(),
+    })
+}
+
 /// The pseudo-instruction for a rule, once every slot has a register.
 fn pseudo_inserted(
     prepared: &Prepared,
@@ -1150,51 +1202,88 @@ fn step_inserted(
 }
 
 impl Selector<'_> {
-    /// Selects instructions for a whole tree, see [`Compiler::select`]. `free` has the only
-    /// registers that it can take, if it makes no new ones.
-    fn run(
-        &mut self,
-        tree: Tree,
-        constants: usize,
-        limits: Option<&Number>,
-        result: Option<ArchitecturalRegister>,
-        free: Vec<ArchitecturalRegister>,
-    ) -> Result<(), String> {
-        let mut path = Some(everything(constants));
-        if let Some(limits) = limits {
-            [path, _] = self.split(path.take().expect("just made"), limits)?;
-        }
-        let path = path.ok_or("no constants meet the condition")?;
-        let state = State {
-            path,
-            free,
-            used: Used::default(),
-            inserted: vec![],
-            searched: Searched::default(),
+    /// What [`Compiler::select`] says about it.
+    fn answer(self, tree: &Rc<Tree>, outcome: Result<Outcome, String>) -> Result<Answer, String> {
+        let mut answer = self.answer;
+        let outcome = match outcome {
+            Err(_) if self.search.gave_up.is_some() => {
+                return Ok(Answer {
+                    gave_up: self.search.gave_up,
+                    ..Answer::default()
+                });
+            }
+            outcome => outcome?,
         };
-        let tree = Rc::new(tree);
-        let outcome = self.select_root(&tree, result, state)?;
         if let ([state], false) = (&*outcome.done, tree.has_unknown()) {
-            self.answer.used = state.used.iter().collect();
+            answer.used = state.used.iter().collect();
         }
-        if self.mode.counts_values {
-            let stored = match &*tree {
-                Tree::Operation(Operation::Store(_), operands) => match *operands[1] {
-                    Tree::Value(register) => Some(register),
-                    _ => None,
-                },
+        let stored = match &**tree {
+            Tree::Operation(Operation::Store(_), operands) => match *operands[1] {
+                Tree::Value(register) => Some(register),
                 _ => None,
-            };
-            for state in &outcome.done {
+            },
+            _ => None,
+        };
+        for state in &outcome.done {
+            answer.uses_branch |= state.searched.uses_branch;
+            if self.mode.counts_values {
                 let values = frame_values::count(&state.inserted, stored);
-                let most = self.answer.most.as_ref();
+                let most = answer.most.as_ref();
                 if most.is_none_or(|(most, _)| values.count > most.count) {
-                    self.answer.most = Some((values, state.path.example().clone()));
+                    answer.most = Some((values, state.path.example().clone()));
                 }
             }
         }
-        self.fail(outcome.failed);
-        Ok(())
+        for state in outcome.failed {
+            let example = state.path.example().clone();
+            match &self.limited {
+                Some(chain) if state.searched.is_limited() => answer.undecided.push(Undecided {
+                    chain: chain.clone(),
+                    example,
+                }),
+                _ => answer.failed.push(example),
+            }
+        }
+        if !answer.failed.is_empty() {
+            answer.endless = self.endless;
+        }
+        Ok(answer)
+    }
+
+    /// The cheapest instructions for a whole tree.
+    fn run(
+        &mut self,
+        tree: &Rc<Tree>,
+        result: Option<ArchitecturalRegister>,
+        path: Path,
+    ) -> Result<Outcome, String> {
+        let mut outcome = Outcome {
+            done: vec![],
+            failed: vec![State::new(path, self.search.free.clone())],
+        };
+        let makes_registers = self.mode.makes_registers;
+        for (makes_new, saves_registers) in [(false, false), (true, false), (false, true)] {
+            let is_tried = match (makes_new, saves_registers) {
+                // `selectWithFew`: a way that needs no new register wins. This changes only
+                // how many values there are.
+                // TODO: Q410, part 1, is open: whether it wins against a cheaper one.
+                (false, false) => !makes_registers || self.mode.counts_values,
+                (true, _) => makes_registers,
+                // `select`: the cheapest way may take more registers than there are.
+                // TODO: Q410, part 4, is open: whether there is this second search.
+                (false, true) => !makes_registers && !self.search.free.is_empty(),
+            };
+            if !is_tried {
+                continue;
+            }
+            self.mode.makes_registers = makes_new;
+            self.search.restart(saves_registers);
+            for state in std::mem::take(&mut outcome.failed) {
+                outcome.extend(self.select_root(tree, result, state.fresh())?);
+            }
+        }
+        self.mode.makes_registers = makes_registers;
+        Ok(outcome)
     }
 
     fn select_root(
@@ -1210,25 +1299,6 @@ impl Selector<'_> {
                 let result = result.map_or_else(|| self.new_virtual(), Register::Physical);
                 self.select(tree, Some(result), state)
             }
-        }
-    }
-
-    /// Notes if the compiler was at this rewrite before, with everything the same. It
-    /// does the same every time, so it never gets out of there.
-    fn look_for_cycle(&mut self, next: &Followed, example: &Constants) {
-        // If something failed or was given up, the compiler may not get here at all.
-        let is_certain = !self.answer.is_rewrite_wrong && self.answer.undecided.is_empty();
-        let mut before = self.rewrites.iter();
-        if let Some(start) = before.position(|old| old.is_same(next, example))
-            && is_certain
-            && self.endless.is_none()
-        {
-            let cycle = self.rewrites[start..].iter();
-            let cycle = cycle.map(|step| self.compiler.rules[step.index].rule.name.clone());
-            self.endless = Some(Endless {
-                cycle: cycle.collect(),
-                example: example.clone(),
-            });
         }
     }
 
@@ -1248,11 +1318,6 @@ impl Selector<'_> {
         compiler.split(path, found, None, question)
     }
 
-    fn fail(&mut self, cases: Vec<State>) {
-        let examples = cases.iter().map(|state| state.path.example().clone());
-        self.answer.failed.extend(examples);
-    }
-
     fn new_virtual(&mut self) -> Register {
         self.next_register += 1;
         Register::Virtual(self.next_register)
@@ -1270,9 +1335,9 @@ impl Selector<'_> {
     /// `RuleSelector::branch`, which needs no jump after it here.
     fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Outcome, String> {
         let opposite = Rc::new(reversed(tree));
-        let mut outcome = self.apply_rules(tree, None, state)?;
+        let mut outcome = self.apply(tree, None, state)?;
         self.retry(&mut outcome, |this, state| {
-            this.apply_rules(&opposite, None, state)
+            this.apply(&opposite, None, state)
         })?;
         Ok(outcome)
     }
@@ -1314,9 +1379,6 @@ impl Selector<'_> {
         result: Option<Register>,
         state: State,
     ) -> Result<Outcome, String> {
-        if self.search.is_some() {
-            return self.cheapest(tree, result, state);
-        }
         let root = root_of(tree);
         let is_copy = matches!(*root, Tree::Operation(Operation::Copy, _));
         let is_virtual = !matches!(result, Some(Register::Physical(_)));
@@ -1329,27 +1391,7 @@ impl Selector<'_> {
                 failed: vec![],
             });
         }
-        self.copies += usize::from(is_copy);
-        if self.copies > MAX_COPIES {
-            return Err("a copy that needs the same copy again".into());
-        }
-        let start = state.clone();
-        let mut outcome = self.apply_rules(&root, result, state)?;
-        if !self.mode.is_copying && !outcome.failed.is_empty() {
-            self.fall_back(&root, result, &mut outcome)?;
-        }
-        // New registers never run out, so the cases need not stay apart, except to count
-        // their values.
-        if self.mode.makes_registers
-            && !self.mode.counts_values
-            && outcome.failed.is_empty()
-            && let [first, ..] = &mut *outcome.done
-        {
-            let used = std::mem::take(&mut first.used);
-            outcome.done = vec![State { used, ..start }];
-        }
-        self.copies -= usize::from(is_copy);
-        Ok(outcome)
+        self.cheapest(tree, result, state)
     }
 
     /// What `select` does if no rule applies.
@@ -1366,7 +1408,7 @@ impl Selector<'_> {
             let sum = vec![operands[0].clone(), Tree::small(0)];
             let sum = Rc::new(Tree::Operation(ADD, sum));
             self.mode.is_copying = true;
-            self.retry(outcome, |this, state| this.apply_rules(&sum, result, state))?;
+            self.retry(outcome, |this, state| this.apply(&sum, result, state))?;
             self.mode.is_copying = false;
         }
         match operation {
@@ -1377,7 +1419,7 @@ impl Selector<'_> {
                         failed: vec![state],
                     });
                 };
-                let first = this.apply_rules(&opposite(root), Some(register), state)?;
+                let first = this.apply(&opposite(root), Some(register), state)?;
                 let value = Rc::new(Tree::Value(register));
                 let xor = Operation::Binary(Binary::Xor);
                 let negated = Rc::new(Tree::Operation(xor, vec![value, Tree::small(1)]));
@@ -1402,9 +1444,7 @@ impl Selector<'_> {
                     operands[1].clone(),
                 ];
                 let other = Rc::new(Tree::Operation(Operation::Select, other));
-                self.retry(outcome, |this, state| {
-                    this.apply_rules(&other, result, state)
-                })?;
+                self.retry(outcome, |this, state| this.apply(&other, result, state))?;
                 self.retry(outcome, |this, state| {
                     this.select_by_branch(operands, state)
                 })
@@ -1433,7 +1473,6 @@ impl Selector<'_> {
     /// The values that the branch needs. The branch itself is another entry of
     /// the list.
     fn select_by_branch(&mut self, operands: &[Rc<Tree>], state: State) -> Result<Outcome, String> {
-        self.answer.uses_branch = true;
         let Tree::Operation(_, compared) = &*operands[0] else {
             unreachable!("the condition is a comparison");
         };
@@ -1459,86 +1498,7 @@ impl Selector<'_> {
                 this.select(value, Some(register), state)
             })?;
         }
-        for state in &mut outcome.done {
-            state.used.push(None);
-        }
-        if self.search.is_some() {
-            outcome = self.then(outcome, |this, state| this.add_branch(&operands[0], state))?;
-        }
-        Ok(outcome)
-    }
-
-    fn apply_rules(
-        &mut self,
-        root: &Rc<Tree>,
-        result: Option<Register>,
-        state: State,
-    ) -> Result<Outcome, String> {
-        if self.search.is_some() {
-            return self.apply(root, result, state);
-        }
-        let compiler = self.compiler;
-        let mut outcome = Outcome::default();
-        let State {
-            mut path,
-            free,
-            used,
-            inserted,
-            searched,
-        } = state;
-        for (index, prepared) in compiler.rules.iter().enumerate() {
-            if !self.can_write(index, root, result)? {
-                continue;
-            }
-            for found in prepared.matches(root, None)? {
-                let slots = self.known_slots(prepared, &found, result);
-                let is_usable = match prepared.rule.action {
-                    Action::Select(_) => self.is_usable(prepared, &slots, &free),
-                    Action::Rewrite(_) => true,
-                    Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
-                };
-                if !is_usable {
-                    continue;
-                }
-                let [yes, no] = compiler.split_by_rule(path, index, &found)?;
-                if let Some(path) = yes {
-                    let state = State {
-                        path,
-                        free: free.clone(),
-                        used: used.clone(),
-                        inserted: inserted.clone(),
-                        searched,
-                    };
-                    outcome.extend(match &prepared.rule.action {
-                        Action::Rewrite(node) => {
-                            let next = Followed {
-                                index,
-                                constants: found.constants.clone(),
-                                root: root.clone(),
-                                result,
-                                free: state.free.clone(),
-                                is_copying: self.mode.is_copying,
-                            };
-                            self.rewrite(next, node, &found, state)?
-                        }
-                        Action::Select(_) => self.emit(index, &found, slots, state)?,
-                        Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
-                    });
-                }
-                match no {
-                    Some(rest) => path = rest,
-                    None => return Ok(outcome),
-                }
-            }
-        }
-        outcome.failed.push(State {
-            path,
-            free,
-            used,
-            inserted,
-            searched,
-        });
-        Ok(outcome)
+        self.then(outcome, |this, state| this.add_branch(&operands[0], state))
     }
 
     /// Whether a rule for this operation exists now, and its result can be there. Its
@@ -1571,7 +1531,7 @@ impl Selector<'_> {
         let sp = Register::Physical(model.abi.registers.stack_pointer);
         if result == Some(sp) && !prepared.rule.may_move_sp()? {
             if prepared.rule.moves_sp == Some(StackPointer::Unknown)
-                && !prepared.matches(root, self.program())?.is_empty()
+                && !prepared.matches(root, &self.search.program)?.is_empty()
             {
                 self.answer.unanswered.insert(index);
             }
@@ -1685,6 +1645,9 @@ impl Selector<'_> {
     /// `insert`: after register allocation, an operand that an instruction
     /// changes is copied first. For a pseudo-instruction, this happens when it is
     /// inserted, and again for its own instructions when it is expanded.
+    ///
+    /// These copies are real instructions, also between two new registers: LLVM does not
+    /// join registers any more.
     fn copy_changed(
         &mut self,
         rule: usize,
@@ -1710,7 +1673,7 @@ impl Selector<'_> {
                 };
                 // `keeps_apart` has refused such registers, because LLVM is told so.
                 assert!(!slots[..prepared.slots.inputs].contains(&to));
-                let value = value_in(slots[input]);
+                let value = copy_of(&value_in(slots[input]));
                 outcome = self.then(outcome, |this, state| this.select(&value, to, state))?;
                 slots[input] = to;
             }
@@ -1747,7 +1710,7 @@ impl Selector<'_> {
                 if step.operands.iter().any(is_read) {
                     return Err(changes_what_it_reads(prepared));
                 }
-                let value = value_in(from);
+                let value = copy_of(&value_in(from));
                 outcome = self.then(outcome, |this, state| match prepared.pseudo.is_some() {
                     true => this.copy_inside(&value, to, stage, state),
                     false => this.select(&value, to, state),
@@ -1797,68 +1760,16 @@ impl Selector<'_> {
         Ok(outcome)
     }
 
-    /// Selects the replacement of a rewrite.
-    fn rewrite(
-        &mut self,
-        next: Followed,
-        replacement: &Node,
-        found: &Match,
-        state: State,
-    ) -> Result<Outcome, String> {
-        let compiler = self.compiler;
-        let index = next.index;
-        let name = &compiler.rules[index].rule.name;
-        self.look_for_cycle(&next, state.path.example());
-        self.followed += 1;
-        if self.rewrites.len() >= MAX_REWRITES || self.followed > MAX_FOLLOWED {
-            let example = state.path.example();
-            let known = |constants: &BTreeMap<String, Number>| -> Result<Vec<_>, String> {
-                constants.values().map(|c| c.evaluate(example)).collect()
-            };
-            let current = known(&found.constants)?;
-            let mut repeats = 0;
-            for other in &self.rewrites {
-                repeats += usize::from(other.index == index && known(&other.constants)? == current);
-            }
-            if repeats >= MAX_REPEATS {
-                return Err(format!("the rewrite `{name}` leads back to itself forever"));
-            }
-            // Once there were too many in total, every other one stops here too.
-            let mut undecided = self.answer.undecided.iter();
-            let is_new = match self.rewrites.len() >= MAX_REWRITES {
-                true => !undecided.any(|other| other.chain.last() == Some(name)),
-                false => undecided.next().is_none(),
-            };
-            if is_new {
-                let chain = self.rewrites.iter().map(|other| other.index).chain([index]);
-                let names = chain.map(|index| compiler.rules[index].rule.name.clone());
-                self.answer.undecided.push(Undecided {
-                    chain: names.collect(),
-                    example: example.clone(),
-                });
-            }
-            return Ok(Outcome::default());
-        }
-        let mut outcome = self.replace(next, replacement, found, state)?;
-        // Another branch or comparison can hide that a rewrite does not work. It is
-        // a mistake all the same.
-        if self.mode.makes_registers && !self.mode.is_allocated && !outcome.failed.is_empty() {
-            self.answer.is_rewrite_wrong = true;
-            self.fail(std::mem::take(&mut outcome.failed));
-        }
-        Ok(outcome)
-    }
-
     /// Calculates the replacement and selects it.
     fn replace(
         &mut self,
-        next: Followed,
+        index: usize,
         replacement: &Node,
+        result: Option<Register>,
         found: &Match,
         state: State,
     ) -> Result<Outcome, String> {
         let compiler = self.compiler;
-        let (index, result) = (next.index, next.result);
         let name = &compiler.rules[index].rule.name;
         let mut numbers = vec![];
         replacement.visit(&mut |node| {
@@ -1883,7 +1794,8 @@ impl Selector<'_> {
                 ));
             }
         }
-        self.rewrites.push(next);
+        let open = self.search.open_count();
+        self.rewrites.push(Followed { index, open });
         let (shared, failed) = self.share_values(index, replacement, found, state)?;
         let mut outcome = Outcome {
             done: vec![],

@@ -21,6 +21,7 @@ use rules::{
     cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, Operation},
+    work_list::{State, WorkList},
 };
 
 use common::Target;
@@ -763,7 +764,14 @@ fn a_search_with_too_many_steps_has_no_answer() {
         let tree = Rc::new(Tree::operation(SUB, [register(0), register(1)]));
         let is_used = vec![true; rules.rules.len()];
         let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
-        assert_no_answer(&compiler, answer, "took more than 1000000 steps");
+        let reason = "took more than 1000000 steps";
+        assert_no_answer(&compiler, answer, reason);
+        // Only the entry is not decided, and not the whole list.
+        let list = WorkList::new(model, rules).unwrap();
+        let entry = list.entries.iter().find(|entry| entry.name == "`sub`");
+        let entry = entry.unwrap();
+        assert_eq!(entry.state, State::Open);
+        assert!(entry.problem.as_ref().unwrap().contains(reason));
     });
 }
 

@@ -935,8 +935,8 @@ impl<'a> Review<'a> {
             .select(self.is_used, tree, constants, None, None, &free)
     }
 
-    /// The state of an entry and what is wrong with it. Also adds rewrites that
-    /// may never end, and accesses to the stack frame whose values cannot be counted.
+    /// The state of an entry and what is wrong with it. Also adds rewrites that were not
+    /// followed to their end, and accesses to the stack frame whose values cannot be counted.
     fn state(&self, wanted: &Wanted, unknown: &mut Unknown) -> (State, Option<String>) {
         let Unknown {
             undecided,
@@ -963,12 +963,16 @@ impl<'a> Review<'a> {
                 undecided.entry(last).or_insert_with(|| chain_of(case));
             }
             if let Some(example) = answer.failed.first() {
-                return Err(example_of(text, constants, example));
+                let mut problem = example_of(text, constants, example);
+                if let Some(Endless { cycle, .. }) = &answer.endless {
+                    problem += &format!(". Here, {}", Endless::text(&unique(cycle)));
+                }
+                return Err(problem);
             }
-            match answer.undecided.first() {
-                Some(case) if wanted.entry.is_required => Err(gave_up(text, constants, case)),
-                Some(case) => {
-                    why_undecided.get_or_insert_with(|| gave_up(text, constants, case));
+            match why_no_answer(answer, text, constants) {
+                Some(why) if wanted.entry.is_required => Err(why),
+                Some(why) => {
+                    why_undecided.get_or_insert(why);
                     Ok(())
                 }
                 None => Ok(()),
@@ -1019,7 +1023,8 @@ impl<'a> Review<'a> {
             }
             return (bad, Some(problem));
         }
-        // The compiler tries no other rule after a rewrite.
+        // The compiler does without a rewrite whose result no rule can write. It is a mistake
+        // all the same.
         let rewrites = self.rules().filter(|(_, rule)| {
             let is_rewrite = match rule.action {
                 Action::Rewrite(_) => true,
@@ -1083,10 +1088,9 @@ impl<'a> Review<'a> {
                 place(example)
             )));
         }
-        if let Some(case) = answer.undecided.first() {
+        if let Some(why) = why_no_answer(&answer, &task.text, &constants) {
             return Err(format!(
-                "{}. Fewer rewrites, or fewer rules for different constants, can help",
-                gave_up(&task.text, &constants, case)
+                "{why}. Fewer rewrites, or fewer rules for different constants, can help"
             ));
         }
         match answer.failed.first() {
@@ -1102,15 +1106,16 @@ impl<'a> Review<'a> {
         }
     }
 
-    /// Selects the program that a rewrite is for, also with constants as its
-    /// operands.
+    /// Selects the result of a rewrite for the program that it is for, also with constants
+    /// as its operands.
     fn check_rewrite(
         &self,
         index: usize,
         mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
     ) -> Result<(), String> {
         for (tree, constants) in programs_of(self.compiler, index)? {
-            let answer = self.select(tree, constants.len())?;
+            let answer =
+                (self.compiler).check_result(self.is_used, index, tree, constants.len())?;
             is_decided(&answer, "", &constants)?;
         }
         Ok(())
@@ -1182,7 +1187,7 @@ fn programs_of(compiler: &Compiler, index: usize) -> Result<Vec<(Tree, Vec<Strin
     programs.collect()
 }
 
-/// Rewrites that surely lead back to each other, so the compiler never finishes.
+/// Rewrites that surely lead back to each other, so they help nobody.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cycle {
     /// The names of the rules, each one once, in the order in which they lead to each
@@ -1194,9 +1199,17 @@ pub struct Cycle {
     pub values: Option<String>,
 }
 
+/// Each name once, in the same order.
+fn unique(names: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let names = names.iter().filter(|name| seen.insert(*name));
+    names.cloned().collect()
+}
+
 /// Follows every rewrite, also those for operations that nothing covers yet. Rewrites
 /// that may end are not in the answer, however long they take: the list calls such an
-/// entry undecided, and some of them never end either.
+/// entry undecided. Neither are those after which another rule has a way, because the
+/// compiler takes that one.
 pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
     let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
@@ -1211,9 +1224,8 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
             else {
                 continue;
             };
-            let mut seen = BTreeSet::new();
-            let mut rules = cycle;
-            rules.retain(|name| seen.insert(name.clone()));
+            let rules = unique(&cycle);
+            let seen: BTreeSet<_> = rules.iter().cloned().collect();
             let is_known = |old: &Cycle| old.rules.iter().cloned().collect::<BTreeSet<_>>() == seen;
             if !cycles.iter().any(is_known) {
                 cycles.push(Cycle {
@@ -1310,7 +1322,7 @@ impl WorkList {
         }
         let undecided = unknown.undecided.into_iter().map(|(rule, chain)| Warning {
             rule,
-            text: format!("the tool {chain}. If no condition ends it, the compiler never finishes"),
+            text: format!("the tool {chain}. The compiler does not follow them any further either"),
         });
         let mut warnings = review.warnings()?;
         warnings.extend(undecided);
@@ -1595,15 +1607,23 @@ fn example_of(text: &str, constants: &[String], example: &Constants) -> String {
 }
 
 /// Why it is not known whether the rules cover a case.
-fn gave_up(text: &str, constants: &[String], case: &Undecided) -> String {
-    let values = values_of(constants, &case.example);
+/// If the search has no answer, at least for some constants.
+fn why_no_answer(answer: &Answer, text: &str, constants: &[String]) -> Option<String> {
+    let (values, why) = match (&answer.gave_up, answer.undecided.first()) {
+        (Some(why), _) => (None, format!("has no answer: {why}")),
+        (None, Some(case)) => {
+            let values = values_of(constants, &case.example);
+            (values, chain_of(case))
+        }
+        (None, None) => return None,
+    };
     let place = [Some(text.to_owned()), values].into_iter().flatten();
     let place: Vec<_> = place.filter(|part| !part.is_empty()).collect();
     let place = match place.is_empty() {
         true => String::new(),
         false => format!(", for example {}", place.join(", ")),
     };
-    format!("not decided{place}. The tool {}", chain_of(case))
+    Some(format!("not decided{place}. The tool {why}"))
 }
 
 fn chain_of(case: &Undecided) -> String {

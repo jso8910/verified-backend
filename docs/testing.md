@@ -215,11 +215,14 @@ These rules are not proved, and exist only for these tests. No program uses thos
 
 ### Random mixes of rules
 
-The normal compiler always takes the first rule that fits. So a mistake in the C++ templates can stay hidden if it shows only when rules meet in an unusual order. `random_mixes` in `crates/cli/tests/mc/mixes.rs` compiles the C programs again with hidden options of the generated compiler, and compares what they print with the same programs on this computer. These tests look for mistakes in our C++ code. They are no evidence that [proved rules work together](trust.md#why-proved-rules-also-work-together).
+The normal compiler always takes [the cheapest way](instruction-selection.md#applying-rules). So a mistake in the C++ templates can stay hidden if it shows only when rules meet in an unusual order. `random_mixes` in `crates/cli/tests/mc/mixes.rs` compiles the C programs again with hidden options of the generated compiler, and compares what they print with the same programs on this computer. These tests look for mistakes in our C++ code. They are no evidence that [proved rules work together](trust.md#why-proved-rules-also-work-together).
 
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-seed=N` | Picks at random among the rules that fit. |
+| `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. |
+| `-test-cost-steps=N` | The search for the cheapest instructions of an expression has at most N steps. |
+| `-test-cost-steps-error` | Reaching this limit is an internal error. Tests that run programs or functions use this, so they fail at the usual limit. |
 | `-test-registers=N` | Only N registers can have values. Without optimization, this only limits the registers for our own code after register allocation. |
 | `-test-frame-bytes=N` | Each stack frame is N bytes larger. A function without a frame gets none. |
 | `-test-reach=N` | Jumps and branches reach at most N bytes. |
@@ -235,9 +238,9 @@ Three more options are for the [combining rules](instruction-selection.md). `PAS
 
 Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
 
-- **The choice has no state.** It depends on the seed, the function, the operation and its registers. So when `fits` tries a selection, it gets the same answer as the real one later.
-- **Rewrites end,** because only four choices inside one another are random. After that, the normal order applies.
-- **If only some registers are free, the normal order applies,** because a random rule could need more than there are.
+- **The choice has no state.** It depends on the seed, the function, the operation and its registers. So it can be repeated.
+- **Rewrites end,** because only four choices inside one another are random. After that, the cheapest way is taken.
+- **If only some registers are free, the cheapest way is taken,** because a random rule could need more than there are.
 - **Two errors are allowed:** too few registers for a function, which is a known error of LLVM, if the option limits the registers (LLVM's last search for registers then has no limits, because it otherwise gives up with another error), and [too many long jumps to one target](calls-and-frames.md#after-register-allocation), if the option limits the reach. Such a case is skipped, and the test prints how many there were for each error. A crash or any other error is never skipped, and the test fails if all mixes were skipped.
 - **A failure prints one command that repeats it.** `VB_SEEDS=FIRST..END` tests other seeds.
 - **The test prints the rules that no mix used.** Skipped mixes do not count. A used rule did not always run: LLVM can remove its code later.

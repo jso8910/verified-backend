@@ -22,8 +22,8 @@ use crate::{
 };
 
 /// What instructions cost. This is the only place that says how these numbers are added and
-/// compared: field by field, and the least one is best. All have 32 bits. The compiler does not
-/// add costs yet. When it does, it needs the same width, so that both refuse the same sums.
+/// compared: field by field, and the least one is best. All have 32 bits, as in the compiler,
+/// so that both refuse the same sums.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cost {
     /// See [`Rule::cost`].
@@ -49,40 +49,27 @@ impl Cost {
     }
 }
 
-/// The numbers of a rule, compared like [`Cost`]. docs/instruction-selection.md explains
-/// the order.
+/// The numbers of a rule, or of a way to write a whole expression that starts with it,
+/// compared like [`Cost`]. docs/instruction-selection.md explains the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RuleCost {
-    /// How many operations, constants and symbols of the program it replaces.
+    /// Of the rule, or of all instructions of the way together. The cost of a rewrite is that
+    /// of its result, which is not known here. So it is 0 for the rule alone.
+    pub cost: Cost,
+    /// How many operations, constants and symbols of the program the rule replaces.
     pub covered: Reverse<usize>,
     /// How many of its operands and results are a certain number or register, or the same
     /// register again.
-    pub fixed: Reverse<usize>,
-    /// The cost of a rewrite is that of its result, which is not known here. So `cost` is 0
-    /// and says nothing about it.
-    pub is_rewrite: bool,
-    pub cost: Cost,
-}
-
-/// One way to write a whole expression, compared like [`Cost`]. If the compiler chooses by
-/// this order one day, it replaces that of [`RuleCost`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct WayCost {
-    /// Of all instructions together.
-    pub cost: Cost,
-    /// Of the outermost rule, as in [`RuleCost`].
-    pub covered: Reverse<usize>,
     pub fixed: Reverse<usize>,
 }
 
 impl RuleCost {
     /// The way that starts with this rule, if everything else that it needs costs this much:
     /// its operands, or the result of a rewrite. None if the sum is too large.
-    pub fn with(&self, others: Cost) -> Option<WayCost> {
-        Some(WayCost {
+    pub fn with(&self, others: Cost) -> Option<Self> {
+        Some(Self {
             cost: self.cost.checked_add(others)?,
-            covered: self.covered,
-            fixed: self.fixed,
+            ..*self
         })
     }
 }

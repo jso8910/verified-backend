@@ -719,13 +719,16 @@ fn rewrites_of_optional_operations_need_rules() {
     passes(toymin(), &[swap, constant].join("\n"));
     assert_eq!(missing(swap), ["`bswap`"]);
     assert_eq!(missing(&[constant, swap].join("\n")), [""; 0]);
+    // The result of `rotr_8` has no way, but the other rule does.
+    let rotr_8 = "rewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n";
+    let both = [constant, rotr_8, swap].join("\n");
+    assert_eq!(missing(&both), [""; 0]);
     let refused = [
         // Another number, and one of the two.
         constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 9\n"),
         constant.replace("(rotr $a #c)\n", "(rotr $a #c)\n if c == 8\n"),
-        // A replacement that needs a rule itself, also if another rule fits.
+        // A replacement that needs a rule itself.
         "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n".into(),
-        format!("{constant}\nrewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n"),
         // Two rewrites into each other.
         "rewrite rotr\n (rotr $a #c)\n (rotl $a #(-c & 31))\n\n\
          rewrite rotl\n (rotl $a #c)\n (rotr $a #(-c & 31))\n"
@@ -747,11 +750,10 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(select("", "$dst"), [""; 0]);
     assert_eq!(select(" -> sp", "sp"), ["`bswap`"]);
 
-    // The compiler tries no other rule after a rewrite, so one that does not work
-    // spoils an operation with a rule for any operands.
-    let rotr_8 = "rewrite rotr_8\n (rotr $a 8)\n (rotl $a 24)\n";
+    // A rewrite that does not work is an error for its own operation, also if a rule for any
+    // operands is there.
     let found = missing(&[general, rotr_8, swap].join("\n"));
-    assert_eq!(found, ["`rotr`", "`bswap`"]);
+    assert_eq!(found, ["`rotr`"]);
     let rotl_a = "rewrite rotl_a\n (rotl $a $b)\n (fshl $a $a $b)\n";
     let rotl_b = "rewrite rotl_b\n (rotl $a $b)\n \
         (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))\n";
@@ -759,12 +761,12 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
     assert!(missing(add).contains(&"`add`".into()));
-    // These go around forever only if the operand is 7. The list does not look at
-    // what they calculate.
+    // These lead back only if the operand is 7. That does not count, and the other rule has a
+    // way there too. The list does not look at what they calculate.
     let mins = "rewrite mins\n (mins $a $b)\n (add $a $b)\n\n\
                 rewrite mins_7\n (mins $a #c)\n if c == 7\n (mins #c $a)\n";
     let abs = "rewrite abs\n (abs $a)\n (mins $a 1)\n";
-    assert_eq!(missing(&[mins, abs].join("\n")), ["`mins`", "`abs`"]);
+    assert_eq!(missing(&[mins, abs].join("\n")), [""; 0]);
     // A calculation that fails stops the compiler. The random tester can miss it.
     let shift = |limit: &str| {
         format!(
@@ -782,10 +784,17 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(rotl.name, "`rotl`");
     let problem = rotl.problem.as_deref().unwrap();
     assert!(problem.contains("shifts a number by"), "{problem}");
-    // These end, but only after more steps than the list follows. A required entry is
-    // open then, and an optional one is undecided. Both show where it gave up.
-    let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n \
-        (add (add $a 100000) #(c - 100000))\n";
+    // This ends, but only after more rewrites than the list and the compiler follow. That
+    // changes nothing, because each constant can also be in a register.
+    let rotl_c = "rewrite rotl_c\n (rotl $a #c)\n if c > 0\n (rotl $a #(c - 1))\n";
+    assert_eq!(missing(&[rotl_b, rotl_c].join("\n")), [""; 0]);
+
+    // Without a rule for constants, no other way is left. A required entry is open then,
+    // and an optional one is undecided. Both show where the list gave up.
+    let basic = basic.split("\n\n");
+    let basic = basic.filter(|rule| !rule.starts_with("select constant\n"));
+    let basic = basic.collect::<Vec<_>>().join("\n\n");
+    let add = "rewrite add_big\n (add $a #c)\n (add (xor $a 1) #c)\n";
     let open = errors(&model, &format!("{basic}\n{add}"));
     let add = open.iter().find(|entry| entry.name == "`add`").unwrap();
     assert_eq!(add.state, Coverage::Open);
@@ -796,9 +805,13 @@ fn rewrites_of_optional_operations_need_rules() {
     let end = format!("The tool {gave_up} `add_big` 21 times");
     assert!(problem.ends_with(&end), "{problem}");
 
-    let rotl_c = "rewrite rotl_c\n (rotl $a #c)\n if c > 0\n (rotl $a #(c - 1))\n";
-    let all = format!("{basic}\n{rotl_b}\n{rotl_c}");
-    assert_eq!(errors(&model, &all).len(), 0);
+    let with = |condition: &str| {
+        format!(
+            "{basic}\nselect rotl_b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n\n\
+             rewrite rotl_c\n (rotl $a #c)\n{condition} (rotl (xor $a 1) #c)\n"
+        )
+    };
+    let all = with("");
     let chain = format!("the tool {gave_up} `rotl_c` 21 times");
     let warnings = warnings(&model, &all);
     let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
@@ -817,16 +830,20 @@ fn rewrites_of_optional_operations_need_rules() {
     let covered = text.lines().find(|line| line.starts_with("Covered: "));
     assert!(!covered.unwrap().contains("`rotl`"), "{text}");
     assert!(text.contains(&format!("  `rotl`: {problem}.")), "{text}");
-    // Something that surely fails is an error all the same.
-    let broken = format!("{all}\nrewrite rotl_7\n (rotl $a 7)\n (mul $a 128)\n");
+    // Something that surely fails is an error all the same: this ends at a constant without a
+    // way, but only if it starts near it.
+    let broken = with(" if c != 0x1234567\n").replace("$a 1) #c)", "$a 1) #(c - 1))");
     let broken = errors(&model, &broken);
+    let rotl = broken.iter().find(|entry| entry.name == "`rotl`").unwrap();
+    assert_eq!(rotl.state, Coverage::Broken);
+    let problem = rotl.problem.as_deref().unwrap();
     assert!(
-        broken.iter().any(|entry| entry.state == Coverage::Broken),
-        "{broken:?}"
+        problem.contains("no rule applies for #c = 0x12345"),
+        "{problem}"
     );
 }
 
-/// Only what surely never ends. No other rules are there, so nothing covers any entry.
+/// Only what surely leads back, where no other rule helps. Nothing covers any entry.
 #[test]
 fn finds_rewrites_that_lead_back_to_themselves() {
     let (machine, abi) = toymin();
@@ -863,6 +880,14 @@ fn finds_rewrites_that_lead_back_to_themselves() {
         ),
         // Only for one operand.
         (rule("a", "(mins $a #c)\n if c == 7", "(mins #c $a)"), "a"),
+        // For another constant than 7, something else fails first.
+        (
+            rule("a", "(rotl $a #c)", "(or (rotr $a #c) (rotl $a #c))")
+                + &*rule("b", "(rotr $a #c)", "(mul $a #c)")
+                + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n"
+                + "select mul\n (mul $a #c)\n if c == 7\n ADD rd=$dst ra=$a rb=$a\n",
+            "a",
+        ),
         // The value that is used twice gets a new register each time.
         (
             rule("a", "(fshl $a $b $c)", "(fshr (add $b $b) $b $b)")
@@ -887,16 +912,12 @@ fn finds_rewrites_that_lead_back_to_themselves() {
         // The second one has no constants of its own, so it looks the same each time.
         rule("a", "(rotl $a #c)\n if c > 0", "(rotr $a #(c - 1))")
             + &*rule("b", "(rotr $a $b)", "(rotl $a $b)"),
-        // It ends at another rule, which is tried first.
+        // Another rule can write it, also with constants.
         rule("a", "(rotl $a $b)", "(rotl $a $b)")
-            + "select b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n",
-        // Something else fails first, for all constants or for some of them. The list
-        // refuses such a rewrite later, with the reason.
+            + "select b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n"
+            + "select c\n (value #c)\n LUI rd=$dst imm=0\n",
+        // Something else fails first. The list refuses such a rewrite later, with the reason.
         rule("a", "(rotl $a $b)", "(or (mul $a $b) (rotl $a $b))"),
-        rule("a", "(rotl $a #c)", "(or (rotr $a #c) (rotl $a #c))")
-            + &*rule("b", "(rotr $a #c)", "(mul $a #c)")
-            + "select or\n (or $a $b)\n OR rd=$dst ra=$a rb=$b\n"
-            + "select mul\n (mul $a #c)\n if c == 7\n ADD rd=$dst ra=$a rb=$a\n",
     ] {
         assert_eq!(names(&text), [""; 0], "{text}");
     }
@@ -959,7 +980,7 @@ fn other_rewrites_need_rules() {
     is_open(constant, &with_low(&bad), "a constant", "#c = 0x");
     // The compiler never uses the bad one if a rule for all constants is there.
     let unused = format!("{basic}\n{bad}");
-    assert_eq!(missing(&model, &unused), [""; 0]);
+    assert_eq!(missing(&model, &unused), ["a constant"]);
     let warnings = warnings(&model, &unused);
     let is_unused = |w: &Warning| w.rule == "halves" && w.text.contains("never used");
     assert!(warnings.iter().any(is_unused), "{warnings:?}");
@@ -986,9 +1007,16 @@ fn other_rewrites_need_rules() {
     assert_eq!(missing(&model, &instead_of("", &good)), [""; 0]);
     let bad = format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n");
     is_open("", &bad, "a branch on `ltu`", "`other_branch`");
-    // The compiler can swap the operands, so this never ends.
+    // The compiler can swap the operands, so this leads back. It matters only if the constant
+    // cannot be in a register.
     let endless = format!("{branch}(branch (gtu #c $a) @l)\n");
-    is_open("", &endless, "a branch on `ltu`", "leads back to itself");
+    assert_eq!(missing(&model, &instead_of("", &endless)), [""; 0]);
+    is_open(
+        constant,
+        &endless,
+        "a branch on `ltu`",
+        "leads back to itself",
+    );
 }
 
 /// A rule is hidden only if earlier ones take all of its constants. One constant decides
@@ -1025,7 +1053,7 @@ fn one_constant_decides_whether_a_rule_is_hidden() {
         (&["", "c == 0x1234567", "c != 7"], &["r1", "r2"]),
     ] {
         let warnings = warnings(&model, &set(conditions));
-        let expected = "it is never used: another rule always comes first";
+        let expected = "it is never used: there is always a better way without it";
         let warnings = warnings.iter().filter(|warning| warning.text == expected);
         let names: Vec<_> = warnings.map(|warning| &*warning.rule).collect();
         assert_eq!(names, hidden, "{conditions:?}");
@@ -1527,7 +1555,8 @@ fn rules_after_expansion() {
     fp_first.registers.roles[..8].rotate_right(1);
     let far_jump = "the address of a far jump";
     assert_eq!(list(&abi, &symbols(&one("r4"))).0, [""; 0]);
-    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [far_jump]);
+    // Then a copy brings it from the other register to `r4`.
+    assert_eq!(list(&abi, &symbols(&one("r0"))).0, [""; 0]);
     assert_eq!(list(&abi, &symbols(&one("r7"))).0, [far_jump]);
     assert_eq!(list(&fp_first, &symbols(&one("r4"))).0, [far_jump]);
     assert_eq!(list(&fp_first, &symbols(&one("r7"))).0, [far_jump]);
@@ -2539,32 +2568,18 @@ fn order(model: &TargetModel, text: &str) -> Vec<String> {
 }
 
 /// For each criterion, the first rule wins only because of it: the next criterion
-/// says the opposite, and so does the order of the file.
+/// says the opposite, and so does the order of the file. Here, everything that a rule needs
+/// is in registers.
 #[test]
 fn each_criterion_goes_before_the_next_one() {
     let multiply = "MUL rd=$t rm=$a rs=$b\nADD_R rd=$dst rn=$t rm=$b";
     let long = "UMULL rdlo=$t rdhi=$dst rm=$a rs=$b";
     for (criterion, first, second) in [
-        (
-            "operations, constants and symbols",
-            "select first\n(add (add $a $b) $c)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$dst rn=$t rm=$c",
-            "select second\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
-        ),
-        (
-            "fixed values and registers",
-            "rewrite first\n(add $a $a)\n(shl $a 1)",
-            "select second\n(add $a $b)\nADD_R rd=$dst rn=$a rm=$b",
-        ),
-        (
-            "no rewrite",
-            "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
-            "rewrite second\n(sub $a $b)\n(add $a (sub 0 $b))",
-        ),
         // 4 cycles and one more register, or 5 cycles.
         (
             "cycles",
-            &format!("select first\n(sub $a $b)\n{long}"),
-            &format!(
+            &*format!("select first\n(sub $a $b)\n{long}"),
+            &*format!(
                 "select second\n(sub $a $b)\n{}\nADD_R rd=$dst rn=$u rm=$b",
                 multiply.replace("$dst", "$u")
             ),
@@ -2594,6 +2609,16 @@ fn each_criterion_goes_before_the_next_one() {
             "flags",
             "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",
             "select second\n(sub $a $b)\nSUBS_R rd=$dst rn=$a rm=$b",
+        ),
+        (
+            "operations, constants and symbols",
+            "select first\n(add (add $a $b) $c)\nADD_R rd=$dst rn=$a rm=$b",
+            "select second\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
+        ),
+        (
+            "fixed values and registers",
+            "select first\n(add $a $a)\nADD_R rd=$dst rn=$a rm=$a",
+            "select second\n(add $a $b)\nADD_R rd=$dst rn=$a rm=$b",
         ),
     ] {
         let text = format!("{second}\n\n{first}");
@@ -2757,7 +2782,6 @@ fn costs_of_whole_expressions_compare_field_by_field() {
         let rule = RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
-            is_rewrite: false,
             cost: cost(own),
         };
         rule.with(cost(others))

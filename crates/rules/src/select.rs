@@ -9,7 +9,7 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet, Step,
+    Node, Operand, Rule, RuleSet, Step,
     cost::{Cost, RuleCost},
     number::Constants,
     operation::Operation,
@@ -124,9 +124,9 @@ pub fn holds_numbers(
 }
 
 impl Rule {
-    /// The compiler tries the rule with the least value first, and of equal ones
-    /// the first in the file. Many rules share the `decoder`, because making it takes
-    /// long.
+    /// The compiler tries the rule with the least value first, and of equal ones the first
+    /// in the file. If the values that a rule needs are in registers, that one is the best.
+    /// Many rules share the `decoder`, because making it takes long.
     pub fn priority(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<RuleCost, String> {
         let mut covered = self.pattern.size();
         let mut fixed = usize::from(self.into.is_some());
@@ -147,16 +147,11 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
-        let is_rewrite = match self.action {
-            Action::Select(_) => false,
-            Action::Rewrite(_) | Action::Combine(_) => true,
-        };
         let number =
             |count: usize| u32::try_from(count).map_err(|_| "it costs too much".to_string());
         Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
-            is_rewrite,
             cost: Cost {
                 cycles: self.cost_with(model, decoder)?,
                 registers: number(Registers::new(model, self)?.additional(model, self)?)?,

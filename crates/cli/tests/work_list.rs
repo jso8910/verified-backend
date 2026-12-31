@@ -136,8 +136,9 @@ fn core_entries() {
             ),
             (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
             (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
-            // Rules that need the missing one do not work either.
-            (&["select xor"], "", &["`xor`", "`eq`", "`ne`"]),
+            // Rules that need the missing one do not work either. For `ne`, the compiler
+            // branches, as without any rule.
+            (&["select xor"], "", &["`xor`", "`eq`"]),
             // Only one of the rules for a kind of comparison is left out, or all.
             (&["select branch_eq"], "", &[]),
             (
@@ -571,24 +572,34 @@ fn addresses_that_need_a_branch() {
     .unwrap();
 }
 
-/// Counting keeps the cases of the first constant apart, and follows the rewrites of the
-/// second one again for each. No other entry needs so many. If counting gives up, the list
-/// must not say that the rules are complete.
+/// Entries of the list are about one operation, but an access to the stack frame is made of
+/// several. So here it needs one more rewrite inside each other than any entry, which is one
+/// more than the limit. If counting gives up, the list must not say that the rules are
+/// complete. Only the number of rewrites matters here, not what these calculate.
 #[test]
 fn values_that_cannot_be_counted() {
-    let mut rules = without(&text("toyshort"), &["select constant"]);
-    rules += "\n\nrewrite step\n (value #c)\n if c >= -133 && c <= -129\n (sub #(c + 1) 1)\n\n\
-              rewrite far\n (load8u (add sp #c))\n (load8u (add (sub #(c - 133) -133) sp))\n";
-    for rest in 0..8 {
-        rules += &format!(
-            "\nselect pool{rest}\n (value #c)\n if (c & 7) == {rest} && (c < -133 || c > -129)\n \
-             LDPC rd=$dst target=pool(c)\n"
-        );
-    }
+    let others = [
+        "select constant",
+        "select load8u",
+        "select load8u_offset",
+        "select add",
+    ];
+    let rules = without(&text("toyshort"), &others)
+        + "\n\nselect pool\n (value #c)\n if (c & 1) == 0\n LDPC rd=$dst target=pool(c)\n\n\
+           rewrite odd\n (value #c)\n if (c & 1) == 1 && (c < 0 || c > 100)\n \
+           (sub #(c + 1) 1)\n\n\
+           rewrite load8u\n (load8u $a)\n (rotl (load8s $a) 17)\n\n\
+           rewrite rotl_more\n (rotl $a #c)\n if c > 0\n (rotl (xor $a 1) #(c - 1))\n\n\
+           rewrite rotl_0\n (rotl $a 0)\n (xor $a 1)\n\n\
+           rewrite add\n (add $a $b)\n (or $a $b)\n";
     with_model("toyshort", |model, _| {
         let list = list(model, &rules);
         let entry = list.errors().next().expect("one is open");
-        assert_eq!(errors(&list), ["`load8u` at any distance from `sp`"]);
+        let far = [
+            "`load8u` at any distance from `sp`",
+            "`load8u` at any distance from `r7`",
+        ];
+        assert_eq!(errors(&list), far);
         let problem = entry.problem.as_ref().unwrap();
         let start = "its new values cannot be counted: not decided";
         assert!(problem.starts_with(start), "{problem}");
@@ -641,9 +652,12 @@ fn entries_after_expansion() {
          LDR_I_PCREL rd=$t offset=pool(c)\n CMP_R rn=$t rm=$t\n \
          ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$dst rn=$sum rm=$t";
     let reads_again = format!("{reads_again}\n\n{adds}");
-    // For distances from the stack pointer, these two together come before it.
+    // The same in the only rule for a sum of two registers.
+    let only_sum = "select add\n (add $a $b)\n MOV_I rd=$t imm=0\n CMP_R rn=$t rm=$t\n \
+         ADD_R_COND rd=$t -> $sum rn=$t rm=$a cond=eq\n ADD_R rd=$x rn=$sum rm=$t\n \
+         ADD_R rd=$dst rn=$x rm=$b";
+    let only_sum = format!("{only_sum}\n\n{adds}");
     let from_sp = ["select add_sp_overwritten", "select add_sp_multiplied"];
-    let with_one_of_them = [late, from_sp[0]];
     check(
         "arm7tdmi",
         &[
@@ -653,22 +667,11 @@ fn entries_after_expansion() {
             (&and(&[late, with_flags]), adds, &["a copy of a register"]),
             // `$t` and `$dst` of this one are one register, so nothing is copied.
             (&clean, adds, &[]),
+            // The compiler can do without this rule, and calculates the number first.
+            (&and(&[&[late], &from_sp[..]].concat()), &reads_again, &[]),
             (
-                &and(&[late]),
-                &reads_again,
-                &["`add` at any distance from `r11`"],
-            ),
-            (
-                &and(&with_one_of_them),
-                &reads_again,
-                &[
-                    "`add` at any distance from `sp`",
-                    "`add` at any distance from `r11`",
-                ],
-            ),
-            (
-                &and(&[&[late], &from_sp[..]].concat()),
-                &reads_again,
+                &and(&[&[late, "select add"], &from_sp[..]].concat()),
+                &only_sum,
                 &[
                     "`add` at any distance from `sp`",
                     "`add` at any distance from `r11`",
@@ -697,9 +700,10 @@ fn optional_entries() {
         &[
             // The compiler can do without this one.
             (&["select mul"], "", &[]),
-            // Without this one it tries `geu`, whose rewrite needs `ltu` again.
-            (&["select ltu"], "", &["`ltu`", "`leu`", "`gtu`", "`geu`"]),
-            (&["select ne_zero"], "", &["`ne`"]),
+            // Nor without these, although the rewrites for the other comparisons only lead
+            // back to each other then. It branches, or calculates the opposite.
+            (&["select ltu"], "", &[]),
+            (&["select ne_zero"], "", &[]),
         ],
     );
     with_model("rv32im", |model, _| {
@@ -757,7 +761,11 @@ fn warnings_about_unused_rules() {
             sub("").replace("sub_c", "other"),
             sub("\n if c > 5")
         );
-        assert!(warning(&two, "sub_c").unwrap().contains("another rule"));
+        assert!(
+            warning(&two, "sub_c")
+                .unwrap()
+                .contains("always a better way")
+        );
         let never = warning(&sub("\n if c > 5 && c < 5"), "sub_c").unwrap();
         assert!(never.contains("no constants"), "{never}");
         // The compiler also tries operands in the other order.
@@ -770,7 +778,7 @@ fn warnings_about_unused_rules() {
         ];
         assert_eq!(warning(&two.join("\n"), "one"), None);
         let covered = warning(&two.join("\n"), "other").unwrap_or_default();
-        assert!(covered.contains("another rule"), "{covered}");
+        assert!(covered.contains("always a better way"), "{covered}");
         // Neither LLVM nor a replacement makes these.
         let clmul = "rewrite clmul\n (clmul $a $b)\n (xor $a $b)\n";
         assert!(warning(clmul, "clmul").unwrap().contains("never makes"));

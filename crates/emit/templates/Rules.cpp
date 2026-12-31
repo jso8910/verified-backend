@@ -49,6 +49,15 @@ cl::opt<std::string>
 cl::opt<bool> TestCosts("@NAME@-test-costs", cl::Hidden,
                         cl::desc("Print the cost and the rules of each expression"));
 
+/// How many steps are allowed for one expression: operations that the search looks at,
+/// and rules that it tries there. Then it takes the best way so far.
+/// TODO: the number is open. It is the one of the work list.
+constexpr unsigned UsualSteps = 1'000'000;
+cl::opt<unsigned> MaxSteps("@NAME@-test-cost-steps", cl::Hidden, cl::init(UsualSteps),
+                           cl::desc("How many steps are allowed for an expression"));
+cl::opt<bool> FailsAtLimit("@NAME@-test-cost-steps-error", cl::Hidden,
+                           cl::desc("Stop if an expression needs more steps"));
+
 cl::list<std::string>
     TestCombines("@NAME@-test-combines", cl::Hidden, cl::CommaSeparated,
                  cl::desc("Names of `combine` rules to apply, for tests"));
@@ -72,14 +81,9 @@ cl::opt<unsigned, true>
     TestReach("@NAME@-test-reach", cl::Hidden, cl::location(Conditions.Reach),
               cl::desc("How many bytes jumps and branches reach at most"));
 
-/// How many random choices can be inside one another. After that, the normal
-/// order applies. `vb generate` has checked that rewrites end with it, but in
-/// another order they can lead back to each other.
+/// How many random choices can be inside one another. After that, the cost decides.
+/// Nothing is remembered for random ones, so more of them would take long.
 constexpr unsigned MaxRandomDepth = 4;
-
-/// So many steps are allowed for one expression: operations that the search looks at, and
-/// rules that it tries there. Then it takes the best way so far.
-constexpr unsigned MaxSteps = 1'000'000;
 
 /// So many rewrites inside each other are not followed further. The work list has the
 /// same number.
@@ -366,6 +370,10 @@ RuleSelector::Node RuleSelector::value(Register Reg) {
   return add(std::move(N));
 }
 
+RuleSelector::Node RuleSelector::copyOf(Register Reg) {
+  return operation(RuleOp::Copy, value(Reg));
+}
+
 RuleSelector::Node RuleSelector::constant(int64_t Number, Register Reg,
                                           bool IsShared) {
   SelectNode N{SelectNode::Constant};
@@ -480,17 +488,15 @@ static bool needsOneValue(const Rule &R, unsigned Index,
   return Uses >= (HasSelect ? 1 : 2) && Value.Kind != SelectNode::Constant;
 }
 
-bool RuleSelector::shareValues(const Rule &R, Match &M) {
+bool RuleSelector::shareValues(const Rule &R, Match &M,
+                               function_ref<bool(Node, Register)> Put) {
   for (auto [Index, Value] : enumerate(M.Values)) {
-    if (!needsOneValue(R, Index, *Value))
+    if (!needsOneValue(R, Index, *Value) || Value->Kind == SelectNode::Value)
       continue;
     // Operations from another replacement have no register yet.
-    Register Reg = Value->Reg;
-    if (!Reg) {
-      Reg = newRegister();
-      if (!Reg || !select(Value, Reg))
-        return false;
-    }
+    Register Reg = Value->Reg ? Value->Reg : newRegister();
+    if (!Reg || !Put(Value, Reg))
+      return false;
     Value = value(Reg);
   }
   return true;
@@ -541,39 +547,17 @@ RuleSelector::Node RuleSelector::opposite(Node Comparison) {
   return operation(infoOf(Comparison->Op).Opposite, Comparison->Children);
 }
 
-/// Leaves a select to @ID@TargetLowering, which can create blocks.
-bool RuleSelector::selectByBranch(Node N, Register Result) {
-  Node Condition = N->Children[0];
-  SmallVector<MachineOperand, 5> Operands = {
-      MachineOperand::CreateImm(unsigned(Condition->Op))};
-  for (Node Value : {N->Children[1], N->Children[2], Condition->Children[0],
-                     Condition->Children[1]}) {
-    if (Operands.size() > 2 && Value->Kind == SelectNode::Constant) {
-      Operands.push_back(MachineOperand::CreateImm(Value->Number));
-      continue;
-    }
-    Register Reg = Value->Reg;
-    if (!Reg && !select(Value, Reg = newRegister()))
-      return false;
-    Operands.push_back(MachineOperand::CreateReg(Reg, /*isDef=*/false));
-  }
-  const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
-  BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
-      .add(Operands);
-  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
-  for (const MachineOperand &Operand : Operands)
-    if (Operand.isReg())
-      RegisterBankInfo::constrainGenericRegister(Operand.getReg(), GPRRegClass,
-                                                 MRI);
-  return RegisterBankInfo::constrainGenericRegister(Result, GPRRegClass, MRI);
-}
-
 /// The operation that calculates N.
 RuleSelector::Node RuleSelector::rootOf(Node N) {
   // One that something else calculates too only has to be copied.
   if (N->Kind == SelectNode::Value || (N->Reg && N->IsShared))
-    return operation(RuleOp::Copy, value(N->Reg));
+    return copyOf(N->Reg);
   return N->Kind == SelectNode::Operation ? N : operation(RuleOp::Value, N);
+}
+
+/// A copy, as an addition of 0.
+RuleSelector::Node RuleSelector::addition(Node Copy) {
+  return operation(RuleOp::Add, {Copy->Children[0], constant(0)});
 }
 
 /// 1 minus the result of a comparison.
@@ -607,28 +591,6 @@ bool RuleSelector::changes(Register Reg) {
 
 const TestConditions &llvm::@ID@::testConditions() { return Conditions; }
 
-/// The random choice depends only on the seed, the function, and what to select
-/// with which registers. So `fits` gets the same order as the real selection
-/// later, which can be at another place in the function.
-///
-/// If only some registers are free, the normal order stays. A random rule could
-/// need more than there are, and the compiler finds that out too late.
-bool RuleSelector::isRandom() const {
-  return Seed.getNumOccurrences() && RandomDepth < MaxRandomDepth &&
-         (MakesRegisters || Free.empty());
-}
-
-void RuleSelector::shuffle(MutableArrayRef<uint16_t> Order, Node N,
-                           Register Result) const {
-  stable_hash Place =
-      stable_hash_combine(Seed, stable_hash_name(MBB.getParent()->getName()),
-                          hashOf(*N), Result.id());
-  llvm::sort(Order, [&](uint16_t A, uint16_t B) {
-    return std::pair(stable_hash_combine(Place, A), A) <
-           std::pair(stable_hash_combine(Place, B), B);
-  });
-}
-
 std::optional<bool> RuleSelector::firstMatch(
     const Rule &R, Node N, function_ref<std::optional<bool>(Match &)> Apply) {
   unsigned Commuting = 0;
@@ -646,69 +608,6 @@ std::optional<bool> RuleSelector::firstMatch(
         return Done;
   } while (Swaps);
   return std::nullopt;
-}
-
-std::optional<bool> RuleSelector::apply(const Rule &R, Match &M,
-                                        Register Result, bool IsRandom) {
-  if (R.IsRewrite) {
-    bool Done = shareValues(R, M) && select(replacement(R, 0, M), Result);
-    // Without free registers, another rule may still fit.
-    if (!Done && IsRandom && !IsTrial && !MakesRegisters)
-      return std::nullopt;
-    if (Done && !IsTrial)
-      noteUse(R);
-    return Done;
-  }
-  // Those that are known already. Other values are copied or calculated.
-  SmallVector<Register, 8> Slots(R.NumSlots);
-  for (auto [Slot, Value] : enumerate(M.Values))
-    if (Value->Reg && allows(R, Slot, Value->Reg))
-      Slots[Slot] = Value->Reg;
-  bool HasNoRegister = !MakesRegisters && Free.empty();
-  // The real selection may have registers, and then takes this rule.
-  bool EndsTrial = IsTrial && Seed.getNumOccurrences();
-  if ((IsCopying || HasNoRegister) &&
-      is_contained(ArrayRef(Slots).take_front(M.Values.size()), Register())) {
-    if (EndsTrial)
-      return false;
-    return std::nullopt;
-  }
-  if (R.ResultSlot != NoSlot)
-    setSlot(R, R.ResultSlot, Result, Slots);
-  if (!keepsApart(R, Slots))
-    return std::nullopt;
-  if (HasNoRegister && is_contained(Slots, Register())) {
-    if (EndsTrial)
-      return false;
-    return std::nullopt;
-  }
-  if (IsTrial)
-    return true;
-  noteUse(R);
-  return emit(R, M, Slots);
-}
-
-bool RuleSelector::applyRules(Node N, Register Result) {
-  SmallVector<uint16_t> Ordered(RulesByOperation[unsigned(N->Op)]);
-  bool IsRandom = isRandom();
-  if (IsRandom)
-    shuffle(Ordered, N, Result);
-  SaveAndRestore Depth(RandomDepth, RandomDepth + 1);
-  if (!PreferredRule.empty())
-    std::stable_partition(
-        Ordered.begin(), Ordered.end(), [](uint16_t Index) {
-          return Rules[Index].Name == StringRef(PreferredRule);
-        });
-  for (uint16_t Index : Ordered) {
-    const Rule &R = Rules[Index];
-    if (!canHold(R, Result))
-      continue;
-    std::optional<bool> Done = firstMatch(
-        R, N, [&](Match &M) { return apply(R, M, Result, IsRandom); });
-    if (Done)
-      return *Done;
-  }
-  return false;
 }
 
 /// Whether a `combine` rule applies. Nothing compares the costs of both sides yet,
@@ -861,6 +760,9 @@ Cost costOf(const Rule &R) {
   return {C.Cycles, C.Registers, C.Bytes, C.Flags};
 }
 
+/// Whether a hidden option for tests names this rule. Then it wins if it has a way.
+bool isPreferred(const Rule &R) { return R.Name == StringRef(PreferredRule); }
+
 /// The node is in a register, or something else puts it there.
 bool isThere(const SelectNode &N) {
   return N.Kind == SelectNode::Value || (N.Reg && N.IsShared);
@@ -931,22 +833,6 @@ bool onlySwaps(const Rule &R, Nodes A, Nodes B) {
          (areDifferent(A) && areDifferent(B) && givesSame(R, 0, 0, A, B));
 }
 
-/// The rules for an operation. If its values cost nothing, the first one is the best.
-ArrayRef<uint16_t> cheapFirst(RuleOp Op) {
-  static const std::vector<std::vector<uint16_t>> Sorted = [] {
-    std::vector<std::vector<uint16_t>> All;
-    for (ArrayRef<uint16_t> Indexes : RulesByOperation) {
-      All.emplace_back(Indexes);
-      llvm::sort(All.back(), [](uint16_t A, uint16_t B) {
-        return orderOf(Rules[A], costOf(Rules[A])) <
-               orderOf(Rules[B], costOf(Rules[B]));
-      });
-    }
-    return All;
-  }();
-  return Sorted[unsigned(Op)];
-}
-
 /// What a choice needs in registers: both values, and what the condition compares.
 std::array<const SelectNode *, 4> partsOfChoice(const SelectNode *Choice) {
   ArrayRef<const SelectNode *> Compared = Choice->Children[0]->Children;
@@ -981,37 +867,55 @@ class RuleSelector::Search {
     LeftOut Left;
     /// How many more rewrites were inside each other while looking for it.
     unsigned Rewrites;
+    /// The steps that looked for it.
+    unsigned Start, End;
     /// Which registers are still free.
     SmallVector<Register, 0> Free;
   };
 
-  /// The operations for which rules are being compared, the outermost one first.
-  SmallVector<const Description *, 16> Open;
+  /// An operation for which rules are being compared.
+  struct OpenOperation {
+    const Description *Parts;
+    /// The step in which this started.
+    unsigned Since;
+    /// See Seen.
+    std::optional<unsigned> Seen;
+  };
+
+  /// The outermost one first.
+  SmallVector<OpenOperation, 16> Open;
   Looked Look;
   using Answers = std::unordered_map<Description, Known, HashOfDescription>;
   Answers Remembered;
   /// See canWrite.
   std::unordered_map<Description, bool, HashOfDescription> ByRules;
   bool IsStrict = false;
+  /// In which step a strict search looked at an operation for the first time.
+  std::unordered_map<Description, unsigned, HashOfDescription> Seen;
   /// How many rewrites are being followed inside each other.
   unsigned Rewrites = 0;
+  /// How many random choices are inside one another.
+  unsigned RandomDepth = 0;
   unsigned Steps = 0;
+  /// Whether the way that takes the fewest free registers is the best.
+  const bool SavesRegisters;
 
 public:
-  explicit Search(RuleSelector &Selector) : Selector(Selector) {}
+  explicit Search(RuleSelector &Selector, bool SavesRegisters = false)
+      : Selector(Selector), SavesRegisters(SavesRegisters) {}
 
   /// The best way to write N, or null.
   const Way *best(Node N, Register Result);
-  /// The same for a branch if Condition is true. If only one that branches if it is not
-  /// true can be written, IsOpposite says so.
-  const Way *bestBranch(Node Condition, Node Label, bool &IsOpposite);
-
-  /// Lists the rules of a way in the order of their instructions.
-  static void print(const Way &W, raw_ostream &OS);
-  unsigned steps() const { return Steps; }
+  /// The same for a branch. If only one with the opposite condition can be written,
+  /// IsOpposite says so.
+  const Way *bestBranch(Node Branch, bool &IsOpposite);
 
 private:
   bool isOver() const { return Steps > MaxSteps; }
+  bool isRandom() const;
+  SmallVector<uint16_t> orderFor(const Question &Q) const;
+  const Way *search(function_ref<Found()> Find);
+  static void print(const Way &W, raw_ostream &OS);
   Question ask(Node Root, Register Result);
   void describe(Node N, Description &Parts, SmallVectorImpl<Node> &Operations,
                 SmallVectorImpl<Register> &Registers);
@@ -1019,10 +923,11 @@ private:
   const Way *make(Way W);
   Found cheapest(Node N, Register Result);
   std::optional<Found> recall(Question &Q);
+  void open(const Description &Parts);
   Found compare(const Question &Q);
   Found fallBack(const Question &Q, LeftOut Left);
   Found byBranch(Node Choice, LeftOut Left);
-  Found branch(Node Condition, Node Label, LeftOut Left, bool &IsOpposite);
+  Found branch(Node Branch, LeftOut Left, bool &IsOpposite);
   Found apply(const Question &Q, LeftOut Left);
   bool canWrite(const Question &Q);
   Found cheapestRule(const Question &Q);
@@ -1155,7 +1060,7 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
       return {&Here};
     // Only a rule may copy the stack pointer.
     Found Copy = compare(
-        ask(Selector.operation(RuleOp::Copy, Selector.value(N->Reg)), Result));
+        ask(Selector.copyOf(N->Reg), Result));
     if (!Copy.Best)
       return Copy;
     Way Copied;
@@ -1164,15 +1069,18 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
   }
   ++Steps;
   Question Q = ask(Selector.rootOf(N), Result);
-  if (std::optional<Found> Answer = recall(Q))
-    return *Answer;
+  bool IsRandom = isRandom();
+  if (!IsRandom)
+    if (std::optional<Found> Answer = recall(Q))
+      return *Answer;
+  unsigned Start = Steps;
   Looked Outside = std::exchange(Look, Looked{{}, Rewrites});
   Found Answer = compare(Q);
   Looked Inside = std::exchange(Look, Outside);
   Look.Left.add(Inside.Left);
   Look.Rewrites = std::max(Look.Rewrites, Inside.Rewrites);
   // Otherwise, there can be a better way when the outer operation is not open.
-  if (Inside.Left.BackTo >= Open.size()) {
+  if (!IsRandom && Inside.Left.BackTo >= Open.size()) {
     if (Inside.Left.IsLimited)
       Q.Parts.front() = partOf(RewritesPart, Rewrites);
     // What came back only came back to the operation itself.
@@ -1180,6 +1088,8 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
         Answer.Best,
         {SIZE_MAX, Answer.Left.IsLimited},
         Inside.Rewrites - Rewrites,
+        Start,
+        Steps,
         SmallVector<Register, 0>(ArrayRef(Selector.Free))};
   }
   return Answer;
@@ -1200,6 +1110,14 @@ RuleSelector::Search::recall(Question &Q) {
     unsigned Most = Rewrites + K.Rewrites;
     if (!IsLimited && Most > MaxRewrites)
       continue;
+    // If this way leads back to an open operation, it is only not cheaper than the rest of
+    // it alone. But in a strict search, what leads back also decides which last resorts
+    // there are. So no operation may be open that these steps looked at. If it was open
+    // during all of them, they did not: such an answer is not remembered.
+    if (IsStrict && any_of(Open, [&](const OpenOperation &Other) {
+          return Other.Since >= K.Start && Other.Seen && *Other.Seen <= K.End;
+        }))
+      continue;
     Look.Left.IsLimited |= IsLimited;
     Look.Rewrites = std::max(Look.Rewrites, Most);
     Selector.Free.assign(K.Free.begin(), K.Free.end());
@@ -1208,16 +1126,26 @@ RuleSelector::Search::recall(Question &Q) {
   return std::nullopt;
 }
 
+void RuleSelector::Search::open(const Description &Parts) {
+  std::optional<unsigned> First;
+  if (IsStrict)
+    if (auto Place = Seen.find(Parts); Place != Seen.end())
+      First = Place->second;
+  Open.push_back({&Parts, Steps, First});
+}
+
 /// Looks for the best way to write an operation, first with rules.
 RuleSelector::Search::Found
 RuleSelector::Search::compare(const Question &Q) {
+  if (IsStrict)
+    Seen.try_emplace(Q.Parts, Steps);
   // Costs are never negative, so a way that comes back to an operation that is still
   // open is never cheaper than the rest of that way alone.
   auto *Same = find_if(
-      Open, [&](const Description *Other) { return *Other == Q.Parts; });
+      Open, [&](const OpenOperation &Other) { return *Other.Parts == Q.Parts; });
   if (Same != Open.end())
     return leaveOut({size_t(Same - Open.begin())});
-  Open.push_back(&Q.Parts);
+  open(Q.Parts);
   Found Answer = apply(Q, {});
   if (!Selector.IsCopying && !Answer.Best && !Answer.IsFinal)
     Answer = fallBack(Q, Answer.Left);
@@ -1246,9 +1174,7 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
     // An instruction that copies may not be able to name a register such as the
     // stack pointer, where one that adds can.
     Selector.IsCopying = true;
-    Node Sum = Selector.operation(RuleOp::Add,
-                                  {N->Children[0], Selector.constant(0)});
-    Found Answer = apply(ask(Sum, Q.Result), Left);
+    Found Answer = apply(ask(Selector.addition(N), Q.Result), Left);
     Selector.IsCopying = false;
     if (Answer.Best)
       return By(Way::ByAddition, Answer.Best);
@@ -1321,12 +1247,15 @@ RuleSelector::Search::Found RuleSelector::Search::byBranch(Node Choice,
   bool IsOpposite;
   SelectNode Label;
   Label.Kind = SelectNode::Label;
-  Found Branch = branch(Selector.operation(Condition->Op, Compared),
-                        Selector.add(std::move(Label)), Left, IsOpposite);
+  Found Branch = branch(
+      Selector.operation(RuleOp::Branch,
+                         {Selector.operation(Condition->Op, Compared),
+                          Selector.add(std::move(Label))}),
+      Left, IsOpposite);
   if (!Branch.Best)
     return Branch;
   Node Copy =
-      Selector.operation(RuleOp::Copy, Selector.value(Selector.newVirtual()));
+      Selector.copyOf(Selector.newVirtual());
   Found Copied = cheapest(Copy, Selector.newVirtual());
   if (!Copied.Best)
     return Copied;
@@ -1336,19 +1265,16 @@ RuleSelector::Search::Found RuleSelector::Search::byBranch(Node Choice,
 }
 
 RuleSelector::Search::Found
-RuleSelector::Search::branch(Node Condition, Node Label, LeftOut Left,
-                             bool &IsOpposite) {
+RuleSelector::Search::branch(Node Branch, LeftOut Left, bool &IsOpposite) {
   IsOpposite = false;
-  Found Answer = apply(
-      ask(Selector.operation(RuleOp::Branch, {Condition, Label}), Register()),
-      Left);
+  Found Answer = apply(ask(Branch, Register()), Left);
   if (Answer.Best || Answer.IsFinal)
     return Answer;
   IsOpposite = true;
-  Node Opposite = Selector.opposite(Condition);
-  return apply(
-      ask(Selector.operation(RuleOp::Branch, {Opposite, Label}), Register()),
-      Answer.Left);
+  Node Opposite = Selector.operation(
+      RuleOp::Branch,
+      {Selector.opposite(Branch->Children[0]), Branch->Children[1]});
+  return apply(ask(Opposite, Register()), Answer.Left);
 }
 
 /// The cheapest way with a rule for this very operation. If there is none, the caller
@@ -1391,11 +1317,12 @@ RuleSelector::Search::apply(const Question &Q, LeftOut Left) {
 /// is only taken if it depends on nothing that is open. Otherwise, two operations that
 /// only lead to each other would each have a way if the other one has none. So neither
 /// has one, and each takes its own last resort.
+/// TODO: Q412 is open: whether it may also take the last resort of the other one.
 ///
 /// Nothing that was found before may be used, because the answer would then depend on
 /// what was asked before.
 bool RuleSelector::Search::canWrite(const Question &Q) {
-  const Description *Around = Open.empty() ? nullptr : Open.back();
+  const Description *Around = Open.empty() ? nullptr : Open.back().Parts;
   if (Around && *Around == Q.Parts)
     Around = nullptr;
   Description Asked = Q.Parts;
@@ -1410,39 +1337,84 @@ bool RuleSelector::Search::canWrite(const Question &Q) {
   SaveAndRestore Before(Selector.Free);
   Looked Outside = std::exchange(Look, {});
   Answers Others = std::exchange(Remembered, {});
-  SmallVector<const Description *, 16> Outer = std::exchange(Open, {});
+  auto Outer = std::exchange(Open, {});
   if (Around)
-    Open.push_back(Around);
+    open(*Around);
   bool CanWrite = cheapestRule(Q).Best;
   Open = std::move(Outer);
   Remembered = std::move(Others);
+  Seen.clear();
   Look = Outside;
   ByRules.emplace(std::move(Asked), CanWrite);
   return CanWrite;
+}
+
+/// Whether a hidden option for tests makes the choice of the next rule random.
+///
+/// If only some registers are free, the cost decides. A random rule could take those that
+/// the rest of the expression needs.
+bool RuleSelector::Search::isRandom() const {
+  return Seed.getNumOccurrences() && RandomDepth < MaxRandomDepth && !IsStrict &&
+         (Selector.MakesRegisters || Selector.Free.empty());
+}
+
+/// The rules for an operation, in the order in which to try them. The table has them by
+/// their own cost. So if the values cost nothing, the first one is the best.
+///
+/// A random order depends only on the seed, the function, and what to select.
+SmallVector<uint16_t>
+RuleSelector::Search::orderFor(const Question &Q) const {
+  SmallVector<uint16_t> Order(RulesByOperation[unsigned(Q.Root->Op)]);
+  if (isRandom()) {
+    stable_hash Place = stable_hash_combine(
+        Seed, stable_hash_name(Selector.MBB.getParent()->getName()),
+        hashOf(*Q.Root), Q.Result.id());
+    llvm::sort(Order, [&](uint16_t A, uint16_t B) {
+      return std::pair(stable_hash_combine(Place, A), A) <
+             std::pair(stable_hash_combine(Place, B), B);
+    });
+  }
+  if (!PreferredRule.empty())
+    std::stable_partition(Order.begin(), Order.end(), [](uint16_t Index) {
+      return isPreferred(Rules[Index]);
+    });
+  return Order;
 }
 
 /// The cheapest way that starts with a rule for this very operation, or none.
 RuleSelector::Search::Found
 RuleSelector::Search::cheapestRule(const Question &Q) {
   // What `compare` looks at is open already. What it falls back to is not.
-  bool IsNew = Open.empty() || *Open.back() != Q.Parts;
+  bool IsNew = Open.empty() || *Open.back().Parts != Q.Parts;
   if (IsNew)
-    Open.push_back(&Q.Parts);
+    open(Q.Parts);
   Found Answer;
+  bool IsRandom = isRandom();
+  SaveAndRestore Depth(RandomDepth, RandomDepth + IsRandom);
   SmallVector<Register, 16> Before = Selector.Free, After = Before;
-  for (uint16_t Index : cheapFirst(Q.Root->Op)) {
+  // Whether a way with this rule that leaves so many registers is better than the best.
+  auto IsBetter = [&](const Rule &R, const Cost &Sum, size_t Left) {
+    if (!Answer.Best)
+      return true;
+    const Way &Best = *Answer.Best;
+    if (SavesRegisters && Left != After.size())
+      return Left > After.size();
+    return orderOf(R, Sum) < orderOf(*Best.Outer, Best.Sum);
+  };
+  for (uint16_t Index : orderFor(Q)) {
     const Rule &R = Rules[Index];
     // The values can only add to the cost of the rule.
     auto CanWin = [&] {
-      if (!Answer.Best)
-        return true;
       // Any way answers canWrite. After too many steps, it does here too.
-      return !IsStrict && !isOver() &&
-             orderOf(R, costOf(R)) <
-                 orderOf(*Answer.Best->Outer, Answer.Best->Sum);
+      bool IsEnough = IsStrict || isOver() || IsRandom ||
+                      (Answer.Best && isPreferred(*Answer.Best->Outer));
+      return !Answer.Best ||
+             (!IsEnough && IsBetter(R, costOf(R), Before.size()));
     };
     if (!CanWin())
       break;
+    // TODO: Q410, part 3, is open: what still counts after too many steps. Without
+    // rewrites, each step goes to a smaller expression, so the search ends soon.
     if ((isOver() && R.IsRewrite) || !Selector.canHold(R, Q.Result))
       continue;
     SmallVector<Match, 2> Tried;
@@ -1467,9 +1439,7 @@ RuleSelector::Search::cheapestRule(const Question &Q) {
                                : insertRule(R, M, Slots);
       if (!Next.Best) {
         Answer.Left.add(Next.Left);
-      } else if (!Answer.Best ||
-                 orderOf(R, Next.Best->Sum) <
-                     orderOf(*Answer.Best->Outer, Answer.Best->Sum)) {
+      } else if (IsBetter(R, Next.Best->Sum, Selector.Free.size())) {
         Answer.Best = Next.Best;
         After = Selector.Free;
       }
@@ -1492,30 +1462,22 @@ RuleSelector::Search::insertRule(const Rule &R, const Match &M,
   W.Swaps = M.Swaps;
   W.Sum = costOf(R);
   LeftOut Left;
-  for (unsigned Slot = 0; Slot < R.NumSlots; ++Slot) {
-    Node N = Slot < M.Values.size() ? M.Values[Slot] : nullptr;
-    bool IsKnown = Slots[Slot].isValid();
-    if (!IsKnown && !Selector.fillSlot(R, Slot, Slots))
-      return {};
-    if (!N)
-      continue;
-    if (IsKnown && isThere(*N)) {
-      W.Parts.push_back(nullptr);
-      continue;
-    }
-    // One in a register that does not fit is copied.
-    if (!IsKnown && N->Reg)
-      N = Selector.operation(RuleOp::Copy, Selector.value(N->Reg));
-    if (!addPart(W, cheapest(N, Slots[Slot]), Left))
-      return {nullptr, Left};
-  }
-  if (!addCopies(R, SmallVector<Register, 8>(Slots.begin(), Slots.end()), W, Left))
+  auto Add = [&](Node N, Register Reg, bool IsKnown) {
+    if (!IsKnown || !isThere(*N))
+      return addPart(W, cheapest(N, Reg), Left);
+    W.Parts.push_back(nullptr);
+    return true;
+  };
+  if (!Selector.fillSlots(R, M, Slots, Add) ||
+      !addCopies(R, SmallVector<Register, 8>(Slots.begin(), Slots.end()), W,
+                 Left))
     return {nullptr, Left};
   return {make(std::move(W))};
 }
 
 /// The copies that RuleSelector::insert adds after register allocation, when the rule is
-/// inserted and when it is expanded.
+/// inserted and when it is expanded. They are real instructions, also between two new
+/// registers: LLVM does not join registers any more.
 bool RuleSelector::Search::addCopies(const Rule &R,
                                      SmallVector<Register, 8> Slots, Way &W,
                                      LeftOut &Left) {
@@ -1523,7 +1485,7 @@ bool RuleSelector::Search::addCopies(const Rule &R,
   if (MF.getRegInfo().isSSA())
     return true;
   auto Copy = [&](Register From, Register To) {
-    Found Part = cheapest(Selector.value(From), To);
+    Found Part = cheapest(Selector.copyOf(From), To);
     if (Part.Best)
       addCost(W.Sum, Part.Best->Sum);
     else
@@ -1576,6 +1538,8 @@ bool RuleSelector::Search::addCopies(const Rule &R,
 
 /// The cheapest way that starts with a rewrite. One with more rewrites inside each other
 /// than the limit does not count.
+/// TODO: Q410, part 2, is open: whether one whose result no rule can write is an error,
+/// also if there is another way.
 RuleSelector::Search::Found
 RuleSelector::Search::follow(const Rule &R, Match M, Register Result) {
   if (Rewrites >= MaxRewrites)
@@ -1586,35 +1550,47 @@ RuleSelector::Search::follow(const Rule &R, Match M, Register Result) {
   W.Outer = &R;
   W.Swaps = M.Swaps;
   LeftOut Left;
-  for (auto [Index, Value] : enumerate(M.Values)) {
-    if (!needsOneValue(R, Index, *Value) || Value->Kind == SelectNode::Value)
-      continue;
-    Register Reg = Value->Reg ? Value->Reg : Selector.newRegister();
-    if (!Reg)
-      return {};
-    if (!addPart(W, cheapest(Value, Reg), Left))
-      return {nullptr, Left};
-    Value = Selector.value(Reg);
-  }
-  if (!addPart(W, cheapest(Selector.replacement(R, 0, M), Result), Left))
+  auto Add = [&](Node Value, Register Reg) {
+    return addPart(W, cheapest(Value, Reg), Left);
+  };
+  if (!Selector.shareValues(R, M, Add) ||
+      !addPart(W, cheapest(Selector.replacement(R, 0, M), Result), Left))
     return {nullptr, Left};
   return {make(std::move(W))};
 }
 
 const RuleSelector::Way *RuleSelector::Search::best(Node N, Register Result) {
-  SaveAndRestore Before(Selector.Free);
-  SaveAndRestore Searching(Selector.IsSearching, true);
-  return cheapest(N, Result).Best;
+  return search([&] { return cheapest(N, Result); });
 }
 
+const RuleSelector::Way *RuleSelector::Search::bestBranch(Node Branch,
+                                                          bool &IsOpposite) {
+  return search([&] { return branch(Branch, {}, IsOpposite); });
+}
+
+/// Runs a search without a trace in the selector.
 const RuleSelector::Way *
-RuleSelector::Search::bestBranch(Node Condition, Node Label,
-                                 bool &IsOpposite) {
+RuleSelector::Search::search(function_ref<Found()> Find) {
   SaveAndRestore Before(Selector.Free);
   SaveAndRestore Searching(Selector.IsSearching, true);
-  return branch(Condition, Label, {}, IsOpposite).Best;
+  const Way *Best = Find().Best;
+  StringRef Function = Selector.MBB.getParent()->getName();
+  if (FailsAtLimit && isOver())
+    internalError("an expression needs too many steps", Function);
+  if (TestCosts) {
+    errs() << "costs " << Function << " in " << Steps << " steps:";
+    if (Best) {
+      const Cost &C = Best->Sum;
+      errs() << ' ' << C.Cycles << ' ' << C.Registers << ' ' << C.Bytes << ' '
+             << C.Flags;
+      print(*Best, errs());
+    }
+    errs() << '\n';
+  }
+  return Best;
 }
 
+/// Lists the rules of a way in the order of their instructions.
 void RuleSelector::Search::print(const Way &W, raw_ostream &OS) {
   if (W.Kind != Way::InRegister)
     for (const Way *Part : W.Parts)
@@ -1624,20 +1600,6 @@ void RuleSelector::Search::print(const Way &W, raw_ostream &OS) {
     OS << ' ' << W.Outer->Name;
   if (W.Kind == Way::ByBranch)
     OS << " P_SELECT";
-}
-
-/// Prints the best way that Find returns, for a test.
-void RuleSelector::printCosts(function_ref<const Way *(Search &)> Find) {
-  Search Search(*this);
-  const Way *W = Find(Search);
-  errs() << "costs " << MBB.getParent()->getName() << " in " << Search.steps()
-         << " steps:";
-  if (W) {
-    errs() << ' ' << W->Sum.Cycles << ' ' << W->Sum.Registers << ' '
-           << W->Sum.Bytes << ' ' << W->Sum.Flags;
-    Search::print(*W, errs());
-  }
-  errs() << '\n';
 }
 
 /// Whether the result of the rule can be there now. This does not look at its pattern.
@@ -1672,24 +1634,21 @@ bool RuleSelector::fitsRegisters(const Rule &R, const Match &M, Register Result,
 
 bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
                           MachineBasicBlock &False) {
-  if (TestCosts)
-    printCosts([&](Search &Search) {
-      bool IsOpposite;
-      Node Label = target(MachineOperand::CreateMBB(&True));
-      return Search.bestBranch(Condition, Label, IsOpposite);
-    });
-  SaveAndRestore Nested(IsNested, true);
   auto Branch = [&](Node Condition, MachineBasicBlock &Target) {
     Node Label = target(MachineOperand::CreateMBB(&Target));
-    return applyRules(operation(RuleOp::Branch, {Condition, Label}),
-                      Register());
+    return operation(RuleOp::Branch, {Condition, Label});
   };
-  MachineBasicBlock *Rest = &False;
-  if (!Branch(Condition, True)) {
-    if (!Branch(opposite(Condition), False))
-      return false;
-    Rest = &True;
+  MachineBasicBlock *Target = &True, *Rest = &False;
+  Search Search(*this);
+  bool IsOpposite;
+  const Way *W = Search.bestBranch(Branch(Condition, True), IsOpposite);
+  if (!W)
+    return false;
+  if (IsOpposite) {
+    Condition = opposite(Condition);
+    std::swap(Target, Rest);
   }
+  write(*W, Branch(Condition, *Target), Register());
   if (!MBB.isLayoutSuccessor(Rest))
     BuildMI(MBB, Position, DL,
             MBB.getParent()->getSubtarget().getInstrInfo()->get(JUMP))
@@ -1698,61 +1657,142 @@ bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
 }
 
 bool RuleSelector::select(Node N, Register Result) {
-  if (TestCosts && !IsNested)
-    printCosts([&](Search &Search) { return Search.best(N, Result); });
-  SaveAndRestore Nested(IsNested, true);
-  N = rootOf(N);
-  if (applyRules(N, Result))
-    return true;
-
-  if (IsCopying)
-    return false;
-  if (N->Op == RuleOp::Copy) {
-    // An instruction that copies may not be able to name a register such as the
-    // stack pointer, where one that adds can.
-    IsCopying = true;
-    bool Done =
-        applyRules(operation(RuleOp::Add, {N->Children[0], constant(0)}),
-                   Result);
-    IsCopying = false;
-    if (Done)
+  // With only some free registers, the cheapest way may take more than there are, and
+  // another one less.
+  // TODO: Q410, part 4, is open: whether there is this second search.
+  for (bool SavesRegisters : {false, true}) {
+    if (SavesRegisters && (MakesRegisters || Free.empty()))
+      break;
+    Search Search(*this, SavesRegisters);
+    if (const Way *W = Search.best(N, Result)) {
+      write(*W, N, Result);
       return true;
+    }
   }
-  if (isComparison(N->Op)) {
-    Register Opposite = newRegister();
-    if (applyRules(opposite(N), Opposite))
-      return select(negated(Opposite), Result);
-    return select(choice(N), Result);
-  }
-  if (N->Op == RuleOp::Select)
-    return applyRules(oppositeChoice(N), Result) ||
-           selectByBranch(N, Result);
-  // Perhaps only a copy can write the result's register.
-  if (!Result.isPhysical())
-    return false;
-  Register Value = newRegister();
-  return Value && select(N, Value) && select(value(Value), Result);
+  return false;
+}
+
+bool RuleSelector::withoutRegisters(function_ref<bool()> Do) {
+  SaveAndRestore NoVirtual(MakesRegisters, false);
+  SmallVector<Register, 16> Kept;
+  std::swap(Free, Kept);
+  bool Done = Do();
+  std::swap(Free, Kept);
+  return Done;
 }
 
 bool RuleSelector::fits(Node N, Register Result) {
-  SaveAndRestore Trial(IsTrial, true), NoVirtual(MakesRegisters, false);
-  SmallVector<Register, 16> Kept;
-  std::swap(Free, Kept);
-  bool Fits = select(N, Result);
-  std::swap(Free, Kept);
-  return Fits;
+  return withoutRegisters([&] { return Search(*this).best(N, Result); });
 }
 
-bool RuleSelector::selectAsTried(Node N, Register Result) {
-  if (!Seed.getNumOccurrences() || !MakesRegisters)
-    return select(N, Result);
-  const MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
-  bool Fits = fits(N, Result);
-  unsigned Before = MRI.getNumVirtRegs();
-  bool Done = select(N, Result);
-  if (Fits && (!Done || MRI.getNumVirtRegs() != Before))
-    reportFatalUsageError("fits and select choose different rules");
-  return Done;
+bool RuleSelector::selectWithFew(Node N, Register Result) {
+  // TODO: Q410, part 1, is open: whether a way without another register wins against a
+  // cheaper one.
+  return withoutRegisters([&] { return select(N, Result); }) ||
+         select(N, Result);
+}
+
+/// Inserts the instructions of a way. This names the same nodes and takes the registers in
+/// the same order as the search, so the same ones are free for each part.
+void RuleSelector::write(const Way &W, Node N, Register Result) {
+  if (W.Kind == Way::InRegister) {
+    if (!W.Parts.empty())
+      return write(*W.Parts[0], copyOf(N->Reg), Result);
+    if (N->Reg == Result)
+      return;
+    MachineFunction &MF = *MBB.getParent();
+    BuildMI(MBB, Position, DL,
+            MF.getSubtarget().getInstrInfo()->get(TargetOpcode::COPY), Result)
+        .addReg(N->Reg);
+    for (Register Reg : {N->Reg, Result})
+      RegisterBankInfo::constrainGenericRegister(Reg, GPRRegClass,
+                                                 MF.getRegInfo());
+    return;
+  }
+  N = rootOf(N);
+  switch (W.Kind) {
+  case Way::InRegister:
+    llvm_unreachable("handled above");
+  case Way::ByRule:
+    return writeRule(W, N, Result);
+  case Way::ByAddition:
+    return write(*W.Parts[0], addition(N), Result);
+  case Way::ByOpposite: {
+    Register Opposite = newRegister();
+    write(*W.Parts[0], opposite(N), Opposite);
+    return write(*W.Parts[1], negated(Opposite), Result);
+  }
+  case Way::BySelect:
+    return write(*W.Parts[0], choice(N), Result);
+  case Way::ByOppositeSelect:
+    return write(*W.Parts[0], oppositeChoice(N), Result);
+  case Way::ByBranch:
+    return writeByBranch(W, N, Result);
+  case Way::ByCopy: {
+    Register Value = newRegister();
+    write(*W.Parts[0], N, Value);
+    return write(*W.Parts[1], value(Value), Result);
+  }
+  }
+}
+
+void RuleSelector::writeRule(const Way &W, Node N, Register Result) {
+  const Rule &R = *W.Outer;
+  Match M(R);
+  M.Swaps = W.Swaps;
+  bool Fits = match(R, 0, N, M);
+  auto *Part = W.Parts.begin();
+  if (R.IsRewrite) {
+    Fits = Fits && shareValues(R, M, [&](Node Value, Register Reg) {
+             // One with a register is selected on its own.
+             if (!Value->Reg)
+               write(**Part, Value, Reg);
+             ++Part;
+             return true;
+           });
+    if (Fits)
+      write(**Part, replacement(R, 0, M), Result);
+  } else {
+    SmallVector<Register, 8> Slots;
+    Fits = Fits && fitsRegisters(R, M, Result, Slots) &&
+           fillSlots(R, M, Slots, [&](Node Value, Register Reg, bool IsKnown) {
+             if (!IsKnown)
+               write(**Part, Value, Reg);
+             ++Part;
+             return true;
+           });
+    if (Fits)
+      emit(R, M, Slots);
+  }
+  if (!Fits)
+    internalError(Twine("the rule ") + R.Name + " does not fit any more",
+                  MBB.getParent()->getName());
+  noteUse(R);
+}
+
+/// Leaves a select to @ID@TargetLowering, which can create blocks.
+void RuleSelector::writeByBranch(const Way &W, Node N, Register Result) {
+  SmallVector<MachineOperand, 5> Operands = {
+      MachineOperand::CreateImm(unsigned(N->Children[0]->Op))};
+  for (auto [Value, Part] : zip_equal(partsOfChoice(N), W.Parts)) {
+    if (Operands.size() > 2 && Value->Kind == SelectNode::Constant) {
+      Operands.push_back(MachineOperand::CreateImm(Value->Number));
+      continue;
+    }
+    Register Reg = Value->Reg;
+    if (!Reg)
+      write(*Part, Value, Reg = newRegister());
+    Operands.push_back(MachineOperand::CreateReg(Reg, /*isDef=*/false));
+  }
+  const TargetSubtargetInfo &STI = MBB.getParent()->getSubtarget();
+  BuildMI(MBB, Position, DL, STI.getInstrInfo()->get(P_SELECT), Result)
+      .add(Operands);
+  MachineRegisterInfo &MRI = MBB.getParent()->getRegInfo();
+  for (const MachineOperand &Operand : Operands)
+    if (Operand.isReg())
+      RegisterBankInfo::constrainGenericRegister(Operand.getReg(), GPRRegClass,
+                                                 MRI);
+  RegisterBankInfo::constrainGenericRegister(Result, GPRRegClass, MRI);
 }
 
 Register RuleSelector::newRegister() {
@@ -1795,23 +1835,31 @@ bool RuleSelector::fillSlot(const Rule &R, unsigned Slot,
   return true;
 }
 
-bool RuleSelector::emit(const Rule &R, const Match &M,
-                        MutableArrayRef<Register> Slots) {
+bool RuleSelector::fillSlots(const Rule &R, const Match &M,
+                             MutableArrayRef<Register> Slots,
+                             function_ref<bool(Node, Register, bool)> Put) {
   for (unsigned Slot = 0; Slot < R.NumSlots; ++Slot) {
-    if (Slots[Slot])
-      continue;
-    if (!fillSlot(R, Slot, Slots))
+    bool IsKnown = Slots[Slot].isValid();
+    if (!IsKnown && !fillSlot(R, Slot, Slots))
       return false;
     if (Slot >= M.Values.size())
       continue;
     Node N = M.Values[Slot];
-    if (!select(N->Reg ? value(N->Reg) : N, Slots[Slot]))
+    // One in a register that does not fit is copied.
+    if (!IsKnown && N->Reg)
+      N = copyOf(N->Reg);
+    if (!Put(N, Slots[Slot], IsKnown))
       return false;
   }
+  return true;
+}
+
+void RuleSelector::emit(const Rule &R, const Match &M,
+                        ArrayRef<Register> Slots) {
   if (!R.PseudoOpcode) {
     for (const RuleStep &Step : R.Steps)
       emitStep(Step, Slots, M);
-    return true;
+    return;
   }
 
   const MCInstrDesc &Desc =
@@ -1828,7 +1876,6 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
   insert(Desc, Operands, M.Memory, R.Changes);
-  return true;
 }
 
 void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
@@ -1912,7 +1959,7 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
     auto Reads = [&](const MachineOperand &Operand) {
       return Operand.isReg() && Operand.isUse() && Operand.getReg() == Result;
     };
-    if (count_if(Operands, Reads) > 1 || !select(value(Input), Result))
+    if (count_if(Operands, Reads) > 1 || !select(copyOf(Input), Result))
       internalError("no rule can copy a register that an instruction changes "
                     "without changing others",
                     MF.getName());
