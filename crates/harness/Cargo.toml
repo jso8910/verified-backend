@@ -16,8 +16,10 @@ model.workspace = true
 prover.workspace = true
 rules.workspace = true
 schemars.workspace = true
+search.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+source-hash.workspace = true
 
 [dev-dependencies]
 isa-abi.workspace = true

@@ -39,10 +39,13 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Search for simple rules | Deterministic | No | 4 |
 | Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |
 | Which agent works on which missing rule | Deterministic, from a fixed table | Yes, for the selection harness | 4 |
+| When a group of missing rules is given out, and whether it still needs an agent | Deterministic, from the work list | Yes, for the selection harness | 4 |
+| Whether an agent has covered all of its entries | Deterministic, from the work list. The answers of `submit_rule`, `remove_rule` and `work_list` say it. | Yes, for the selection harness | 4 |
 | Whether a submitted rule is added | Deterministic. It must be proved. | Yes, for the selection harness | 4 |
 | What the first message says about the registers, byte order and alignment of an ISA | Deterministic, from the specification and the ABI | Yes, for the selection harness | 4 |
 | Which agent makes a call, and who may call at all | Deterministic, from the connection. Nothing that an LLM writes counts. | Yes, for the selection harness | 4 |
 | How long a submission or a report can be, and how many calls an agent can make at once | Deterministic, settings of a run | Yes, for the selection harness | 4 |
+| How many instructions a rule can have, and how long its name can be | Deterministic, [fixed](rules.md) | Yes | 4 |
 | Budget, rate limits, restarts and logs | Deterministic. [The runner](harnesses.md#the-runner) counts tokens and starts, stops and replaces agents. | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |
 | `combine` rules for one ISA | **LLM** | No | 6 |

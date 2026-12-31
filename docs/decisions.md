@@ -313,7 +313,7 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 
 - **A rule that passed only near its own numbers gets a notice** that says so, in `vb check-rules` and `vb prove`. It is no error. The LLM sees it too, with the explanation that it is no error and that the proof decides. In the tests of the prover, the solver then finds more inputs, as for rules with fewer than 100.
 - **Both tests share the time:** each gets half of it, and if one ends early, the other may use the rest. `vb prove` says if one of them was not finished.
-- **Normal inputs stop early for a narrow condition** (30 December 2026, Q256, passed on by vb-advisor). If the inputs near the numbers of the rule are finished, the normal ones stop after 5,000 skipped ones if fewer than 5 passed. That is the same ratio of 1,000 to 1. The rule then gets the notice that it was tested only near its numbers. Not built.
+- **Normal inputs stop early for a narrow condition** (30 December 2026, Q256, passed on by vb-advisor). If the inputs near the numbers of the rule are finished, the normal ones stop after 5,000 skipped ones if fewer than 5 passed. That is the same ratio of 1,000 to 1. The rule then gets the notice that it was tested only near its numbers. Built.
 
 ### A fact about division
 
@@ -1206,7 +1206,7 @@ Decided on 29 December 2026. Not built.
   - **An overview first:** the size, the number of executed instructions, the names of all used rules without their authors, and the names of the functions. With the argument `function`, the answer has the assembly of this function. It has at most 100,000 characters.
   - **If a rule needs a new build of LLVM,** it runs in the background. The answer says explicitly that the build has started and that the result will be ready later, or the agent is told when it is ready. If the build fails, the agent hears that too. With the argument `wait`, a call waits for the build, for at most two minutes (30 December 2026, Q267, passed on by vb-advisor).
   - **The code that compiles, links and runs a program** gets a crate of its own, which our tests use too.
-- **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Not built. It is needed before the next run with an LLM.
+- **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Built, except that the runner does not use the search yet. So agents get no optional entries that it can solve, and the setting makes no difference. It is needed before the next run with an LLM.
   - The prompt says: "Write rules only for your own entries. `work_list` also shows those of other agents."
   - The prompt says: "Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission." This replaces "for one entry at a time".
   - The prompt says: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it."
@@ -1478,7 +1478,7 @@ Decided on 29 December 2026. The attacks for unproved rules, broken input and ac
 
 **A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
-**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). Not built. The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
+**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). Built. The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
 
 Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), because the first attacks found gaps:
 

@@ -4,7 +4,7 @@
 //! Only the prover says that a rule is right. Random inputs, which
 //! [`prover::decide`] tries first, sort out most of the wrong ones.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -13,37 +13,73 @@ use std::{
     time::{Duration, Instant},
 };
 
+use isa_spec::isa_specification::DecodeIndex;
 use model::TargetModel;
 use prover::{Answer, NEVER, decide};
 use rules::{
     Node, Operand, Rule,
-    number::{Constants, Number},
+    number::{Constants, Number, NumberOperator},
+    test::Failure,
 };
 
 /// What is known about the candidates for one pattern.
 #[derive(Clone, Debug, Default)]
 pub struct Judged {
     /// The best ones first. Each applies to constants that those before it do not
-    /// apply to.
+    /// apply to. If it is not for one single constant, only others like it count.
     pub proved: Vec<Rule>,
     /// The solver did not decide these in time, or cannot describe them, with the
     /// reason. They are neither right nor wrong.
     pub undecided: Vec<(Rule, String)>,
-    pub wrong: usize,
+    /// The places of the wrong ones among the candidates of the group.
+    pub wrong: Vec<usize>,
     /// Not decided, because a better one is proved for the same constants.
     pub unneeded: usize,
+    /// How many candidates the solver was asked about.
+    pub questions: usize,
+    /// Whether the proved rules apply to all constants that were tried.
+    pub is_complete: bool,
     pub time: Duration,
 }
 
-/// Decides about groups of candidates, several at the same time. All candidates of
-/// a group have the same pattern. `limit` is for the solver and one candidate.
+/// The rules for one pattern.
+#[derive(Clone, Debug, Default)]
+pub struct Group {
+    /// Rules that this has proved before. They are not proved again.
+    pub proved: Vec<Rule>,
+    pub candidates: Vec<Rule>,
+}
+
+impl Group {
+    pub fn new(candidates: Vec<Rule>) -> Self {
+        Self {
+            proved: vec![],
+            candidates,
+        }
+    }
+}
+
+/// Decides about groups of candidates, several at the same time. `limit` is for the
+/// solver and one candidate.
 ///
 /// An error means that the prover or the random tester has a mistake.
 pub fn judge(
     model: &TargetModel,
-    groups: Vec<Vec<Rule>>,
+    groups: &[Group],
     limit: Duration,
     threads: usize,
+) -> Result<Vec<Judged>, String> {
+    judge_and_say(model, groups, limit, threads, &|_, _| ())
+}
+
+/// Like [`judge`]. Calls `end` with the index of each group and its result, as soon as
+/// it is decided.
+pub fn judge_and_say(
+    model: &TargetModel,
+    groups: &[Group],
+    limit: Duration,
+    threads: usize,
+    end: &(dyn Fn(usize, &Judged) + Sync),
 ) -> Result<Vec<Judged>, String> {
     let next = AtomicUsize::new(0);
     let has_failed = AtomicBool::new(false);
@@ -57,6 +93,9 @@ pub fn judge(
                         break;
                     };
                     let result = judge_group(model, group, limit);
+                    if let Ok(judged) = &result {
+                        end(index, judged);
+                    }
                     has_failed.fetch_or(result.is_err(), Ordering::Relaxed);
                     let mut results = results.lock().expect("no other thread has crashed");
                     results.insert(index, result);
@@ -68,67 +107,126 @@ pub fn judge(
     results.into_values().collect()
 }
 
-fn judge_group(model: &TargetModel, group: &[Rule], limit: Duration) -> Result<Judged, String> {
+fn judge_group(model: &TargetModel, group: &Group, limit: Duration) -> Result<Judged, String> {
     let start = Instant::now();
     let mut judged = Judged::default();
-    let mut rules: Vec<_> = group.iter().collect();
-    rules.sort_by_cached_key(|rule| quality(model, rule));
+    let decoder = model.machine.isa.decode_index();
+    // A candidate has its place, and a proved rule has none.
+    let known = group.proved.iter().map(|rule| (rule, None));
+    let candidates = group.candidates.iter().enumerate();
+    let candidates = candidates.map(|(place, rule)| (rule, Some(place)));
+    let rules = known.chain(candidates);
+    let rules = rules.map(|(rule, place)| Ok((quality(model, &decoder, rule)?, rule, place)));
+    let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
+    rules.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|(_, rule, place)| (rule, place))
+        .collect();
     let mut missing = rules
         .first()
-        .map_or(vec![], |rule| constants(&rule.pattern));
-    for rule in rules {
+        .map_or(vec![], |(rule, _)| constants(&rule.pattern));
+    // A rule for one single constant can be for one that is not among them.
+    let single: BTreeSet<_> = rules.iter().filter_map(|(rule, _)| only(rule)).collect();
+    for (name, value) in single {
+        let constants = Constants::from([(name.clone(), value)]);
+        if !missing.contains(&constants) && missing.first().is_none_or(|all| all.len() == 1) {
+            missing.push(constants);
+        }
+    }
+    // The same without rules for one single constant. A few of these can cover every
+    // constant that is tried, but not all that a more general rule is for.
+    let mut missing_in_general = missing.clone();
+    for (rule, place) in rules {
+        let is_general = only(rule).is_none();
         let applies = |constants: &Constants| rule.applies(model, constants);
         // Without any constants, one proved rule is enough.
-        let mut is_needed = judged.proved.is_empty();
-        for constants in &missing {
+        let mut proved = judged.proved.iter();
+        let mut is_needed = proved.all(|known| is_general && only(known).is_some());
+        let all = match is_general {
+            true => &missing_in_general,
+            false => &missing,
+        };
+        for constants in all {
             is_needed = is_needed || applies(constants)?;
         }
         if !is_needed {
             judged.unneeded += 1;
             continue;
         }
-        let decision = match decide(model, rule, None, limit) {
-            Err(error) if error == NEVER => {
-                judged.wrong += 1;
-                continue;
-            }
-            decision => decision,
-        };
-        let decision = decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-        match decision.answer {
-            Answer::Proved => {
-                let mut left = vec![];
-                for constants in missing {
-                    if !applies(&constants)? {
-                        left.push(constants);
-                    }
+        let answer = if let Some(place) = place {
+            let decision = match decide(model, rule, None, limit) {
+                Err(error) if error == NEVER => {
+                    judged.wrong.push(place);
+                    continue;
                 }
-                missing = left;
+                decision => decision,
+            };
+            let decision =
+                decision.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
+            // An example from random inputs needs no solver.
+            judged.questions += usize::from(!matches!(decision.tested, Err(Failure::Example(_))));
+            if let Answer::Wrong(_) = decision.answer {
+                judged.wrong.push(place);
+            }
+            decision.answer
+        } else {
+            Answer::Proved
+        };
+        match answer {
+            Answer::Proved => {
+                let without = |all: Vec<Constants>| {
+                    let mut left = vec![];
+                    for constants in all {
+                        if !applies(&constants)? {
+                            left.push(constants);
+                        }
+                    }
+                    Ok::<_, String>(left)
+                };
+                missing = without(missing)?;
+                if is_general {
+                    missing_in_general = without(missing_in_general)?;
+                }
                 judged.proved.push(rule.clone());
             }
-            Answer::Wrong(_) => judged.wrong += 1,
+            Answer::Wrong(_) => {}
             Answer::Unknown(open) => judged.undecided.push((rule.clone(), open.reason)),
             Answer::Unsupported(reason) => judged.undecided.push((rule.clone(), reason)),
         }
     }
+    judged.is_complete = !judged.proved.is_empty() && missing.is_empty();
     judged.time = start.elapsed();
     Ok(judged)
 }
 
-/// The least one is tried first. Instructions have no costs yet, so what counts is
-/// the size of the code, then how many registers and flags the rule changes besides
-/// its result, and then how many numbers and other operands its instructions have.
-///
-/// This is the one place to use costs instead.
-fn quality(model: &TargetModel, rule: &Rule) -> impl Ord + use<> {
+/// The least one is tried first. This is the order of the compiler, and then the one
+/// with the fewest numbers and other operands.
+fn quality(
+    model: &TargetModel,
+    decoder: &DecodeIndex,
+    rule: &Rule,
+) -> Result<impl Ord + use<>, String> {
     let operands = || rule.steps().iter().flat_map(|step| &step.operands);
     let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
-    (
-        rule.bytes(model),
-        rule.changes(model).len(),
+    let priority = rule.priority(model, decoder);
+    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
+    Ok((
+        priority,
         operands().filter(is_fixed).count(),
         operands().count(),
-    )
+    ))
+}
+
+/// The constant and the value that it must have, if this is the rule's condition.
+fn only(rule: &Rule) -> Option<(&String, i64)> {
+    match rule.condition.as_ref()? {
+        Number::Binary(NumberOperator::Equal, constant, value) => match (&**constant, &**value) {
+            (Number::Constant(name), Number::Literal(value)) => Some((name, *value)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Values for the constants of a pattern, to see for which of them a rule applies.
@@ -144,6 +242,20 @@ fn constants(pattern: &Node) -> Vec<Constants> {
     if names.is_empty() {
         return vec![];
     }
+    let all = tried(names.len()).into_iter().map(|values| {
+        let named = names.iter().cloned().zip(values);
+        named
+            .map(|(name, value)| (name, i64::from(value as i32)))
+            .collect()
+    });
+    all.filter(|constants| has_result(pattern, constants))
+        .collect()
+}
+
+/// Values for this many constants, about 200 of each. Only the first one gets every
+/// value. The others are small, and not 0 together with the first one: a field without
+/// any bits has no result, so nothing would be known about rules for 0.
+pub fn tried(count: usize) -> Vec<Vec<u32>> {
     let powers = (0..32).map(|bit| 1u32 << bit);
     let near = powers.flat_map(|power| [power - 1, power, power + 1, !power, power.wrapping_neg()]);
     let mut values: Vec<_> = near
@@ -152,20 +264,12 @@ fn constants(pattern: &Node) -> Vec<Constants> {
         .collect();
     values.sort_unstable();
     values.dedup();
-    let all = values.iter().enumerate().map(|(index, value)| {
-        let named = names.iter().enumerate().map(|(place, name)| {
-            // Only the first one gets every value. The others are small.
-            let value = if place == 0 {
-                *value
-            } else {
-                (index % 32) as u32
-            };
-            (name.clone(), i64::from(value as i32))
-        });
-        named.collect()
-    });
-    all.filter(|constants| has_result(pattern, constants))
-        .collect()
+    let all = values.into_iter().enumerate();
+    all.map(|(index, value)| {
+        let others = (1..count).map(|_| ((index + 1) % 32) as u32);
+        [value].into_iter().chain(others).collect()
+    })
+    .collect()
 }
 
 /// Whether the pattern has a result for these constants and some small registers.
@@ -208,10 +312,14 @@ mod tests {
             "ADDI rd=$dst ra=$a imm=15",
         ];
         let right = "ADDI rd=$dst ra=$a imm=16";
-        let groups = [wrong.map(rule).concat(), rule(right)].into();
-        let judged = judge(&model, groups, Duration::ZERO, 1).unwrap();
-        let counts = |judged: &Judged| (judged.wrong, judged.undecided.len());
+        let groups = [wrong.map(rule).concat(), rule(right)].map(Group::new);
+        let judged = judge(&model, &groups, Duration::ZERO, 1).unwrap();
+        let counts = |judged: &Judged| (judged.wrong.len(), judged.undecided.len());
         let counts: Vec<_> = judged.iter().map(counts).collect();
         assert_eq!(counts, [(wrong.len(), 0), (0, 1)]);
+        // Each wrong one is named by its place among the candidates.
+        let mut places = judged[0].wrong.clone();
+        places.sort_unstable();
+        assert_eq!(places, [0, 1, 2]);
     }
 }

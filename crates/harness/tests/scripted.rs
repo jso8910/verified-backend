@@ -17,7 +17,7 @@ use harness::{
 use model::TargetModel;
 use rules::{
     RuleSet,
-    work_list::{Section, State},
+    work_list::{Entry, Section, State},
 };
 use serde_json::{Value, json};
 
@@ -316,6 +316,15 @@ fn divides_the_entries_of_every_isa() {
         for most in [1, 7, usize::MAX] {
             let groups = groups(&entries, most);
             assert!(groups.iter().all(|group| (1..=most).contains(&group.len())));
+            let has = |group: &[String], is_it: fn(&Entry) -> bool| {
+                let mut found = entries.iter().filter(|entry| is_it(entry));
+                found.any(|entry| group.contains(&entry.name))
+            };
+            let is_mixed = |group: &Vec<String>| {
+                has(group, harness::is_in_frame) && has(group, harness::is_general_access)
+            };
+            assert!(!groups.iter().any(is_mixed), "{}", machine.name);
+            assert!(groups.iter().any(|group| has(group, harness::is_in_frame)));
             let given: Vec<_> = groups.into_iter().flatten().collect();
             assert_eq!(given.len(), all.len(), "{}", machine.name);
             assert_eq!(given.into_iter().collect::<BTreeSet<_>>(), all);
@@ -1728,6 +1737,14 @@ fn refusals_say_what_to_do_next() {
     );
     assert_eq!(submit(&run, "a", &[SUB, ADD]).refused, [taken]);
     run.assign("b", &["`sub`".into()]).unwrap();
+    // This agent could not replace the old rule.
+    let sub_as_add = SUB.replace("select sub", "select add");
+    assert_eq!(
+        submit(&run, "b", &[&sub_as_add]).refused,
+        [
+            "there is already a rule named `add`, for entries of other agents. Give yours another name"
+        ]
+    );
     let other = submit(&run, "b", &[SUB, XOR]);
     assert_eq!(other.refused.len(), 1);
     assert!(other.refused[0].ends_with("Leave it out"), "{other:?}");
@@ -1779,6 +1796,188 @@ fn refusals_say_what_to_do_next() {
     let attempts = serde_json::to_value(entry(&run, "a constant").attempts).unwrap();
     assert_eq!(attempts[0]["error"], late.unwrap_err());
     assert_eq!(attempts[0].get("answer"), None);
+}
+
+/// In the practice run, three agents sent the same rules again and again, because each answer
+/// named only a part of what was wrong.
+#[test]
+fn a_refusal_names_all_problems() {
+    let folder = folder("all_problems");
+    let run = start(model("toymin"), &folder);
+    run.assign("a", &["`add`".into(), "`sub`".into(), "`eq`".into()])
+        .unwrap();
+    run.assign("b", &["`xor`".into(), "a constant".into()])
+        .unwrap();
+    let old = add(&run, "a", &[ADD, SUB]).number.unwrap();
+    add(&run, "b", &[CONSTANT]);
+    let own = |name: &str| {
+        format!(
+            "there is already a rule named `{name}`, with the number {old}. If yours is better, \
+             name the old one in `replaces`. Otherwise, give yours another name"
+        )
+    };
+    let same = "is for none of your entries. The submission is refused for the same reasons \
+                without it.";
+    // Two names, a rule of somebody else with a name that is taken, and one with a free name.
+    let or = WRONG.replace("XOR", "OR");
+    let refused = submit(&run, "a", &[ADD, CONSTANT, &or, SUB]);
+    assert_eq!(
+        refused.refused,
+        [
+            own("add"),
+            own("sub"),
+            "there is already a rule named `constant`, and yours is for none of your entries."
+                .into(),
+            format!("`or` {same}"),
+        ]
+    );
+    let last = reasons(&folder);
+    assert_eq!(last, [Reason::Names, Reason::NotYours]);
+
+    // Also together with an entry that would break. The rule that would prevent it is needed.
+    let breaks = submit(&run, "a", &[EQ, &or, ADD]);
+    let has = |part: &str| breaks.refused.iter().any(|text| text.contains(part));
+    assert_eq!(breaks.refused.len(), 3, "{breaks:?}");
+    assert!(has("`ne` would break") && has(&format!("`or` {same}")) && has("named `add`"));
+    let needed = submit(&run, "a", &[EQ, XOR, ADD]);
+    assert_eq!(needed.refused, [own("add")]);
+
+    // With a wrong rule, or a rule to replace that does not exist.
+    let wrong = WRONG.replace("select or", "select sub");
+    let wrong = submit(&run, "a", &[&wrong, ADD]);
+    assert_eq!(wrong.refused.len(), 3, "{wrong:?}");
+    assert!(wrong.refused[1..] == [own("add"), own("sub")] && !wrong.rules.is_empty());
+    let nothing = RuleId {
+        name: "nothing".into(),
+        number: 1,
+    };
+    assert_eq!(
+        replace(&run, "a", &[&nothing], &[ADD]).refused,
+        ["there is no rule named `nothing`".into(), own("add")]
+    );
+    assert_eq!(names(&run), ["add", "sub", "constant"]);
+}
+
+/// An agent that leaves out what its submission needs gets further away from the solution.
+#[test]
+fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
+    let run = start(model("toymin"), &folder("partly_needed"));
+    run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
+    run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
+        .unwrap();
+    run.assign("c", &["a constant".into()]).unwrap();
+    let rewrite = "rewrite xor\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
+    let or = WRONG.replace("XOR", "OR");
+    let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
+    let old = id("xor", &add(&run, "a", &[XOR]));
+    let refused = |rules: &[&str]| {
+        let answer = replace(&run, "a", &[&old], rules);
+        assert!(!answer.is_done, "{answer:?}");
+        answer.refused
+    };
+    let has = |refused: &[String], part: &str| refused.iter().any(|text| text.contains(part));
+    let same = |name: &str| {
+        format!(
+            "`{name}` is for none of your entries. The submission is refused for the same \
+             reasons without it."
+        )
+    };
+    let leave_out = |name: &str| {
+        format!(
+            "the rule `{name}` is for none of your entries, and the rest of the submission does \
+             not need it. Leave it out"
+        )
+    };
+
+    // The rewrite needs all three, and one is missing.
+    let two = refused(&[rewrite, SUB, &or]);
+    assert_eq!(two[..2], [same("sub"), same("or")]);
+    assert!(two.len() == 3 && has(&two, "`xor` would"), "{two:?}");
+    assert!(!has(&two, "Leave it out"));
+    assert!(!has(
+        &refused(&[rewrite, SUB, &or, and]),
+        "none of your entries"
+    ));
+
+    // The submission is right without these, also without both together.
+    let better = XOR.replace("select xor", "select better");
+    assert_eq!(
+        refused(&[&better, SUB, &or]),
+        [leave_out("sub"), leave_out("or")]
+    );
+    // This one is what is wrong, and then it is not alone.
+    let endless = "rewrite swap\n  (or $a $b)\n  (or $b $a)";
+    let alone = refused(&[&better, endless]);
+    assert_eq!(alone[0], leave_out("swap"));
+    assert!(alone.len() == 2 && has(&alone, "leads back to itself"));
+    let more = refused(&[endless, EQ]);
+    assert_eq!(more[0], "`swap` is for none of your entries.");
+    assert!(has(&more, "`xor` would no longer"), "{more:?}");
+
+    // The rewrite needs one of two that do the same, so only one of them can go.
+    add(&run, "b", &[&or, and]);
+    add(&run, "c", &[CONSTANT]);
+    let twice = SUB.replace("select sub", "select twice");
+    assert_eq!(refused(&[rewrite, SUB, &twice]), [leave_out("sub")]);
+}
+
+/// Without this, an agent whose rules were accepted did not know that it was finished: the
+/// entries were covered before, so none of them changed.
+#[test]
+fn each_answer_says_if_the_agent_is_finished() {
+    let run = start(model("toymin"), &folder("finished"));
+    run.assign("a", &["`add`".into(), "`sub`".into()]).unwrap();
+    run.assign("b", &["`or`".into()]).unwrap();
+    let is_finished = |agent: &str| {
+        let details = run.call_json(agent, "work_list", &json!({ "entry": "`add`" }));
+        let details = serde_json::to_value(details.unwrap()).unwrap();
+        let all = overview(&run, agent, json!({})).all_yours_are_covered;
+        assert_eq!(details["all_yours_are_covered"], all);
+        // Another part of the list does not change the answer.
+        let frame = overview(&run, agent, json!({ "section": "frame" }));
+        assert_eq!(frame.all_yours_are_covered, all);
+        all
+    };
+    assert!(!add(&run, "a", &[ADD]).all_yours_are_covered);
+    assert!(!is_finished("a"));
+    assert!(!submit(&run, "a", &[ADD]).all_yours_are_covered);
+    assert!(add(&run, "a", &[SUB]).all_yours_are_covered);
+    assert!(is_finished("a") && !is_finished("b") && !is_finished("nobody"));
+    // Nothing changes for any entry, and the rule can be removed again.
+    let more = add(&run, "a", &[&ADD.replace("select add", "select more")]);
+    assert!(more.all_yours_are_covered && more.entries.is_empty());
+    assert!(submit(&run, "a", &[ADD]).all_yours_are_covered);
+    let removed = change(
+        &run,
+        "a",
+        "remove_rule",
+        json!({ "rule": id("more", &more) }),
+    );
+    assert!(removed.is_done && removed.all_yours_are_covered);
+}
+
+/// An agent can call `remove_rule` with exactly what the warning says.
+#[test]
+fn a_warning_names_the_rule_with_its_number() {
+    let run = start_alone(model("toymin"), &folder("warning"));
+    let plain = "select plain\n  (load32 $a)\n  LW rd=$dst imm=0 ra=$a";
+    let general = "select general\n  (load32 (add $a #c))\n  LW rd=$dst imm=c ra=$a";
+    let first = add(&run, "a", &[plain]);
+    assert_eq!(first.warnings, []);
+    // The new rule has another number than the one that is never used now.
+    let second = add(&run, "a", &[general]);
+    let [warning] = &second.warnings[..] else {
+        panic!("{:?}", second.warnings);
+    };
+    assert_eq!(warning.rule, id("plain", &first));
+    assert!(warning.text.starts_with("it is never used"));
+    assert_eq!(overview(&run, "a", json!({})).warnings, second.warnings);
+    let again = add(&run, "a", &[&plain.replace("plain", "again")]);
+    assert_eq!(again.warnings[0].rule, id("again", &again));
+    let shown = serde_json::to_value(warning).unwrap();
+    let removed = change(&run, "a", "remove_rule", json!({ "rule": shown["rule"] }));
+    assert!(removed.is_done, "{removed:?}");
+    assert_eq!(names(&run), ["general", "again"]);
 }
 
 #[test]
