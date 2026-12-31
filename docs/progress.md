@@ -160,9 +160,9 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-**Open:** [Q555 and Q556](questions.md#what-llvm-asks-about-the-processor), about what LLVM asks about the processor. The first real runs do not wait for them.
+**Open:** [Q555 to Q557](questions.md#what-llvm-asks-about-the-processor), about what LLVM asks about the processor. The first real runs do not wait for them.
 
-Q402 to Q532 and Q534 to Q554 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q557.
+Q402 to Q532 and Q534 to Q554 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q558.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

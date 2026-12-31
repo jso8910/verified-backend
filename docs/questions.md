@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-The next question is Q557.
+The next question is Q558.
 
 ## What LLVM asks about the processor
 
@@ -22,3 +22,8 @@ The next question is Q557.
 
 - a) From the ISA description and the ABI. **Recommended:** the answers are the same for every set of rules, so measurements of two sets compare only the rules. A trial compiler reads its rules from a file, so its built-in answers could not follow them. The disadvantage is that LLVM can choose an address for which a rule is missing. The program is still right, but needs one more instruction.
 - b) From the rules. The answers always fit the compiler, but each accepted rule can change the loops of all programs, and trial compilers need a way to load the answers with the rules.
+
+**Q557. Do we also switch on LLVM's pass LoopTermFold?** It removes the counter of a loop and compares with the address of the end instead. The decision names four answers, and this is a fifth setting. It needs nothing from the ISA description. Checked in the source: it is off by default, and RISC-V, MIPS and AVR switch it on. Measured on RV32IM for the loop `s += a[i] * b[i]`, with a trial written by hand: 8 instructions in each round today and also with the four answers, and 7 with this pass, as many as LLVM's RISC-V backend. In five small functions together, there are 81 instructions today, 79 with the four answers, 78 with the pass too, and 82 with only the pass. The means of the benchmark follow.
+
+- a) Yes, for all ISAs, if the benchmark gets faster on average with it, and on none of the four real ISAs slower. **Recommended.**
+- b) No, only the four answers. The example stays at 8.
