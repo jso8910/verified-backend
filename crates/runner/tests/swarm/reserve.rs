@@ -291,9 +291,15 @@ fn only_a_raise_continues_what_an_estimate_stopped() {
         }
     };
     let silent = print(&[begun("session")]) + "hang\n";
+    // The first agent stops the others. One that ends before `claude.sh` has written its ID
+    // would not count, and its next process would be the silent one again.
+    let after_others = |step: &str| {
+        let others = of_round[1..].iter().map(|agent| format!(" {agent}.0/id"));
+        format!("wait_for{}\n{step}", others.collect::<String>())
+    };
 
     let test = test("reserve_lower_count", 2);
-    test.step(FIRST, 0, &lower(95));
+    test.step(FIRST, 0, &after_others(&lower(95)));
     of_round[1..]
         .iter()
         .for_each(|agent| test.step(agent, 0, &silent));
@@ -326,7 +332,7 @@ fn only_a_raise_continues_what_an_estimate_stopped() {
 
     // The same for the whole budget, which the report used up.
     let test = super::test("reserve_lower_count_of_report", 2);
-    test.step(FIRST, 0, &working(100, 70));
+    test.step(FIRST, 0, &after_others(&working(100, 70)));
     of_round[1..]
         .iter()
         .for_each(|agent| test.step(agent, 0, &silent));

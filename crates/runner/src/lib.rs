@@ -27,7 +27,10 @@ use harness::{
 };
 use model::TargetModel;
 use proofs::Versions;
-use rules::work_list::{State, WorkList};
+use rules::{
+    RuleSet,
+    work_list::{State, WorkList},
+};
 use serde_json::json;
 use server::{Server, serve};
 
@@ -417,6 +420,13 @@ impl<'a> Job<'a> {
         interrupts.end_at_second(|| {
             self.check_client()?;
             self.check_usage(&interrupts)?;
+            if self.entries.is_some() {
+                // Before the search, which can take long. Rules change no names.
+                self.check_names(&WorkList::new(
+                    self.model,
+                    &RuleSet::parse(self.model, "")?,
+                )?)?;
+            }
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
             let run = self.with_compiler(run);
             let budget = self.settings.budget;
@@ -544,6 +554,16 @@ impl<'a> Job<'a> {
         }
     }
 
+    /// Otherwise, nobody would work on it, and the run would end all the same.
+    fn check_names(&self, list: &WorkList) -> Result<(), String> {
+        let is_known = |name: &&String| list.entries.iter().any(|e| e.name == **name);
+        let mut names = self.entries.iter().flatten();
+        match names.find(|name| !is_known(name)) {
+            Some(name) => Err(format!("the work list has no entry named {name}")),
+            None => Ok(()),
+        }
+    }
+
     /// Writes [`RunnerEvent::Began`].
     fn record_start(
         &self,
@@ -653,11 +673,7 @@ impl<'a> Job<'a> {
         let list = run.work_list()?;
         match &self.entries {
             Some(entries) => {
-                // Otherwise, nobody would work on it, and the run would end all the same.
-                let is_known = |name: &&String| list.entries.iter().any(|e| e.name == **name);
-                if let Some(name) = entries.iter().find(|name| !is_known(name)) {
-                    return Err(format!("the work list has no entry named {name}"));
-                }
+                self.check_names(&list)?;
                 let covered = covered(&list);
                 let open = entries.iter().filter(|name| !covered.contains(&***name));
                 Ok(open.cloned().collect())

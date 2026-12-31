@@ -614,10 +614,18 @@ fn hidden_programs_stay_hidden() {
             assert_eq!(answer, expected, "{question}");
         }
     }
-    // Every answer, error and note in the log, also after a program that fails.
+    // Every answer, error and note in the log, also after a program that fails. Nobody asks
+    // for a name there, so not even one may be in these lines.
+    let asked = lines(&folder).len();
     stand_in.write("errors", "error: in function 'f': no\n");
     call(&run, json!({ "wait": true })).unwrap_err();
-    for line in lines(&folder) {
+    let lines = lines(&folder);
+    assert!(lines.len() > asked);
+    for line in &lines[asked..] {
+        let text = json!(line.event).to_string();
+        assert!(!HIDDEN.iter().any(|name| text.contains(name)), "{text}");
+    }
+    for line in lines {
         let text = json!(line.event).to_string();
         assert!(!text.contains(TEXT), "{text}");
         let named = HIDDEN.iter().filter(|name| text.contains(**name)).count();
