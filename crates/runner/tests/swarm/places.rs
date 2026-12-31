@@ -1,5 +1,8 @@
 //! Rounds that get new places while agents work, with a small client that adds them.
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use harness::Run;
 use runner::{
@@ -154,6 +157,29 @@ fn open(test: &Test) -> Run<'static> {
     run.unwrap()
 }
 
+/// As a harness does it, when the designer allows a larger budget. Without it, a run that its
+/// budget stopped does not go on.
+fn raise(test: &mut Test, budget: f64) {
+    record_raise(test, budget, test.settings.budget);
+    test.settings.budget = budget;
+}
+
+fn record_raise(test: &Test, budget: f64, previous: f64) {
+    let settings = harness::log::RunnerSettings {
+        budget,
+        previous_budget: Some(previous),
+        options: Value::Null,
+    };
+    let began = RunnerEvent::Began {
+        version: VERSION.into(),
+        model: MODEL.into(),
+        cache: "5m".into(),
+        variables: vec![],
+        settings: Some(settings),
+    };
+    open(test).record_runner(began).unwrap();
+}
+
 /// Adds the places that are not there yet, each with its limit. The text is the number.
 fn add_all(round: &Places, limits: &[f64]) -> Result<(), Stop> {
     for (number, limit) in limits.iter().enumerate().skip(round.added().len()) {
@@ -250,7 +276,7 @@ fn a_place_can_come_while_others_work() {
 }
 
 #[test]
-fn more_places_than_workers_wait_in_order() {
+fn more_places_than_workers_wait() {
     let test = test("places_wait", 2);
     let outside = "round1-group1-agent1";
     // It works all the time, beside the two others.
@@ -278,9 +304,14 @@ fn more_places_than_workers_wait_in_order() {
     });
     assert_eq!(result, Ok(()));
     assert_eq!(test.ends(), [DONE; 7]);
-    // The one outside can start before or after the first of the others.
+    // The one outside can start before or after the others.
     let mut agents = test.agents();
     agents.retain(|agent| agent != outside);
+    // The two workers take the places in order, but one can be slower until its agent starts.
+    // `waiting_places_start_in_their_order` has only one that is free.
+    agents[..2].sort();
+    assert_eq!(agents[..2], [SECOND, "round1-group3-agent1"]);
+    agents.sort();
     assert_eq!(
         agents,
         [2, 3, 4, 5, 6, 7].map(|n| format!("round1-group{n}-agent1"))
@@ -290,6 +321,22 @@ fn more_places_than_workers_wait_in_order() {
         count.trim().parse::<usize>().unwrap()
     });
     assert_eq!(most.max(), Some(2));
+}
+
+/// One worker has the first place all the time, so the other one takes the rest.
+#[test]
+fn waiting_places_start_in_their_order() {
+    let test = test("places_order", 2);
+    let all = [1, 2, 3, 4, 5, 6].map(|n| format!("round1-group{n}-agent1"));
+    let wait = format!("wait_for {}.0\n{}", all[5], finished("done"));
+    test.step(FIRST, 0, &wait);
+    let result = work(&test, |round| {
+        add(round, MOST, "first")?;
+        round.wait_until(|| has_started(&test, FIRST))?;
+        add_all(round, &[MOST; 6])
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(test.agents(), all);
 }
 
 /// Workers wait while nobody works, until somebody says that nothing more comes.
@@ -344,7 +391,7 @@ fn a_continued_place_keeps_its_limit() {
     test.step(FIRST, 0, &working(100, 10));
     let stopped = work(&test, |round| add_all(round, &[250.0]));
     assert_eq!(stopped, Err(Stop::BudgetUsed));
-    test.settings.budget = 1e9;
+    raise(&mut test, 1e9);
     // The count of the session includes the first process.
     let mut messages = vec![begun("session")];
     messages.extend(answer("b", 100, 0));
@@ -412,7 +459,7 @@ fn a_round_starts_only_after_the_one_before() {
         round.wait_until(|| false)
     });
     assert_eq!(stopped, Err(Stop::BudgetUsed));
-    test.settings.budget = 1e9;
+    raise(&mut test, 1e9);
     refused(&test, 1, MOST);
     assert_eq!(work(&test, |round| add_all(round, &[MOST])), Ok(()));
     let second = work_in_round(&test, 1, MOST, |round| {
@@ -445,7 +492,7 @@ fn a_place_that_waits_is_kept_when_the_budget_ends() {
     assert_eq!(test.agents(), [FIRST]);
     assert_eq!(places(&test).len(), 2);
 
-    test.settings.budget = 1e9;
+    raise(&mut test, 1e9);
     assert_eq!(work(&test, |round| add_all(round, &limits)), Ok(()));
     assert_eq!(test.agents(), [FIRST, SECOND]);
     assert_eq!(places(&test).len(), 2);
@@ -611,6 +658,82 @@ fn a_place_can_be_dropped_while_its_worker_waits() {
     assert_eq!(test.ends(), ["nobody needs it", DONE]);
 }
 
+/// Fails instead of waiting for ever.
+fn until_ended(round: &Places, places: &[Place]) -> Result<(), Stop> {
+    let start = Instant::now();
+    round.wait_until(|| {
+        assert!(start.elapsed() < LONG, "nobody tries again");
+        places.iter().all(|place| round.has_ended(*place))
+    })
+}
+
+/// A process that is refused, and nobody knows until when.
+fn refused_without_end(last: &str) -> String {
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 100, 0));
+    messages.extend([result("a"), limited(None)]);
+    format!("last='{last}'\n{}hang\n", print(&messages))
+}
+
+/// Everybody waits for the first one that tries again. It can be one whose place was dropped.
+#[test]
+fn dropped_places_do_not_keep_the_others_waiting() {
+    let mut test = test("places_dropped_guess", 6);
+    test.settings.retry_after = Duration::from_secs(1);
+    test.step(FIRST, 0, &refused_without_end(""));
+    let is_paused = |event: &RunnerEvent| matches!(event, RunnerEvent::Paused { .. });
+    let result = work(&test, |round| {
+        let first = add(round, MOST, "first")?;
+        round.wait_until(|| test.place(is_paused).is_some())?;
+        for _ in 0..5 {
+            add(round, MOST, "more")?;
+        }
+        thread::sleep(Duration::from_millis(300));
+        round.drop_waiting("nobody needs it")?;
+        until_ended(round, &[first])
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(test.agents(), [FIRST]);
+}
+
+/// The last count of the refused process reaches the limit, so it does not try again.
+#[test]
+fn a_used_up_place_does_not_keep_the_others_waiting() {
+    let test = test("places_limit_guess", 1);
+    let last = ended("interrupted", 400, 0).to_string();
+    test.step(FIRST, 0, &refused_without_end(&last));
+    let result = work(&test, |round| {
+        let places = [add(round, 300.0, "first")?, add(round, MOST, "second")?];
+        until_ended(round, &places)
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(test.ends(), [LIMIT_USED, DONE]);
+
+    // The same in the selection harness.
+    let mut test = Test::new("groups_limit_guess", 2);
+    test.settings.open.group_size = 1;
+    test.settings.entry_limit = 300.0;
+    test.step(FIRST, 0, &refused_without_end(&last));
+    let ended = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !ended.load(Ordering::SeqCst) {
+                if start.elapsed() > LONG {
+                    // Nothing else ends the threads that wait.
+                    eprintln!("nobody tries again");
+                    std::process::exit(1);
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let outcome = test.start();
+        ended.store(true, Ordering::SeqCst);
+        outcome.unwrap();
+    });
+    assert!(test.agents().contains(&"round1-group2-agent1".into()));
+}
+
 #[test]
 fn a_round_waits_for_all_places_of_the_one_before() {
     let mut test = test("places_closed_and_open", 1);
@@ -629,7 +752,7 @@ fn a_round_waits_for_all_places_of_the_one_before() {
         let stopped = work(&test, |round| add_all(round, &[MOST; 2]));
         assert_eq!(stopped, Err(Stop::BudgetUsed));
     });
-    test.settings.budget = 1e9;
+    raise(&mut test, 1e9);
     let early = work_in_round(&test, 1, MOST, |_| panic!("the round begins"));
     assert!(matches!(early, Err(Stop::Everyone(_))), "{early:?}");
     assert_eq!(work(&test, |_| panic!("it is closed")), Ok(()));
@@ -648,7 +771,7 @@ fn a_stopped_round_is_not_closed() {
         Ok(())
     });
     assert_eq!(stopped, Err(Stop::BudgetUsed));
-    test.settings.budget = 1e9;
+    raise(&mut test, 1e9);
     assert_eq!(work(&test, |round| add_all(round, &[MOST; 2])), Ok(()));
     assert_eq!(test.agents(), [FIRST, SECOND]);
 }

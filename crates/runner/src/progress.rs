@@ -17,6 +17,8 @@ pub struct Progress {
     pub divided: Option<Budget>,
     pub budget_raises: Vec<(f64, f64)>,
     pub budget_stopped: bool,
+    /// Then not even the final report goes on, unless the budget is raised.
+    pub reserve_used: bool,
     /// The entries that somebody chose for the run, instead of those that are errors.
     pub named: BTreeSet<String>,
     /// The optional entries that agents get because of the search.
@@ -102,7 +104,8 @@ pub enum Told {
     No,
     /// The next process gets the message.
     Next,
-    /// It is in a session, like every message with which a process has started.
+    /// It is in a session, like every message with which a process has started. An agent that
+    /// takes over afterwards does not get it. Whether it should is open (Q411).
     Yes,
 }
 
@@ -146,6 +149,7 @@ impl Progress {
                     if let Some(previous) = settings.previous_budget {
                         self.budget_raises.push((previous, settings.budget));
                         self.budget_stopped = false;
+                        self.reserve_used = false;
                     }
                 }
                 self.began = Some(Began {
@@ -279,6 +283,10 @@ impl Progress {
                 }
             }
             RunnerEvent::BudgetStopped => self.budget_stopped = true,
+            RunnerEvent::ReserveUsed => {
+                self.budget_stopped = true;
+                self.reserve_used = true;
+            }
             RunnerEvent::Message { .. } | RunnerEvent::Stopped { .. } => {}
         }
     }

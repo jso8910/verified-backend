@@ -488,8 +488,10 @@ pub enum RunnerEvent {
         for_a_round: f64,
     },
     /// The budget stopped the run, which can go on with a larger one. If there is a reserve,
-    /// this is the budget without it, except while an agent writes the final report.
+    /// this is the budget without it.
     BudgetStopped,
+    /// The same for the whole budget, while an agent wrote the final report.
+    ReserveUsed,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },
     /// No agent starts any more. What remains is to end the run.
