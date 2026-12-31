@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q319](questions.md#an-answer-about-the-stack-pointer-that-was-only-not-supported-q319), whether "not supported" can contradict a later answer, [Q320](questions.md#how-the-10-minutes-for-a-pattern-are-counted-q320), how the 10 minutes for a pattern are counted, and [Q321](questions.md#many-larger-patterns-on-an-isa-q321), what a run does with very many larger patterns. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q319](questions.md#an-answer-about-the-stack-pointer-that-was-only-not-supported-q319), whether "not supported" can contradict a later answer, [Q320](questions.md#how-the-10-minutes-for-a-pattern-are-counted-q320), how the 10 minutes for a pattern are counted, [Q321](questions.md#many-larger-patterns-on-an-isa-q321), what a run does with very many larger patterns, and [Q322](questions.md#proofs-that-depend-on-the-memory-in-use-q322), proofs that depend on the memory in use. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

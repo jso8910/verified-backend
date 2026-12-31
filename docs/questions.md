@@ -40,4 +40,15 @@ It is [decided](decisions.md#the-search-inside-a-run) that a run takes the rules
 - **(b)** Above the limit, it takes only those that cover an entry which would be open otherwise. Then no option is needed, but useful rules are left out.
 - **(c)** It always takes all of them, on ARM too.
 
-The next one is Q322.
+## Proofs that depend on the memory in use: Q322
+
+**Waits:** nothing yet. It should be answered before runs whose results count, because two equal runs could otherwise get different rules by chance.
+
+As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits. Claude checked this in the source of our version of Z3 (`MEMLIMIT` in `qfbv_tactic.cpp`). So a rule can be proved when it is alone, and get no answer in time beside other proofs. The agent that found this showed it with one rule of a test: 19 milliseconds alone, and no answer in 60 seconds beside a thread that holds memory, in 8 of 8 runs (Claude has not repeated this). **It never makes a wrong rule look proved.** A run proves several rules at once in one process, so it probably happens there too. The [three tries](decisions.md#the-search-inside-a-run) for each rule help only partly. Nobody knows yet how many real rules this concerns.
+
+**Q322: What do we do about it?**
+- **(a, recommended)** Leave it for now, and say it in the documentation of the prover. An agent measures how many answers change for our hand-written rules and those of the search when memory is held. If any does, Claude asks again, with numbers for b and c.
+- **(b)** Each rule is proved in a process of its own. Then the memory of other proofs does not matter. The extra time is not measured.
+- **(c)** We give Z3 a fixed order of its steps, without this limit. Other proofs could get slower. This is not measured either.
+
+The next one is Q323.
