@@ -1990,9 +1990,11 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 1. with the rules at the start of the run
 2. with the rules after the run
 3. with our hand-written rules
-4. with a mature compiler: LLVM's own backend for RV32IM, ARM and Lanai, and GCC for OpenRISC, because LLVM has no backend for it. [Q532](questions.md) asks how we get this GCC.
+4. with a mature compiler: LLVM's own backend for RV32IM, ARM and Lanai, and GCC for OpenRISC, because LLVM has no backend for it.
 
 - **The same C library in all versions.**
+- **GCC for OpenRISC** (Q532, option a, 31 December 2026, passed on by vb-advisor) is the package `or1k-elf-gcc` 15.2.0-1 of Arch Linux, with its signature checked, unpacked into a folder of its own beside our LLVM. Nothing is installed in the system. It uses the installed `or1k-elf-binutils`, through GCC's option `-B`.
+- **These comparisons need no further permission,** also with the rules that exist already, because no LLM runs. They wait for the work that the first real run needs.
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
 - [The comparison with GCC on the unseen ISA](#compared-with-gcc) stays as decided.
