@@ -28,4 +28,18 @@ The number of bytes decides between ways with equally many cycles and additional
 
 Nobody has checked yet whether (a) changes the order of any hand-written rule.
 
-The next one is Q341.
+## Rules that fit no area: Q341 and Q342
+
+**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) (part C7), probably tomorrow. The rest of the module is being built meanwhile.
+
+You decided that a rule that fits no list belongs to its author until the end of the round, if the orchestrator allowed the idea (Q288). Two cases are open.
+
+**Q341: What happens if another agent wants to replace or remove such a rule during the round?** The table of the decision says that the orchestrator decides about everything that is in no list. The text says that changing rules of another area is refused. Neither names this case.
+- **(a, recommended)** The orchestrator decides. "Belongs to its author" then only means that the author need not ask again. Nothing changes without a decision, and the orchestrator can say no.
+- **(b)** The server refuses it, as for a rule in another area.
+
+**Q342: The author replaces such a rule by one that also fits no list. Is that allowed without the orchestrator?**
+- **(a, recommended)** Only if the outermost operation stays the same, as for all versions of one idea. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked.
+- **(b)** Always. Then an author could turn an allowed rule into any other one that fits no list, and nobody would look at it.
+
+The next one is Q343.
