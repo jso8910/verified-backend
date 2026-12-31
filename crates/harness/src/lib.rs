@@ -10,6 +10,7 @@
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod compiler;
 mod groups;
 mod instructions;
 pub mod log;
@@ -21,6 +22,7 @@ mod run;
 mod times;
 pub mod tools;
 
+pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use proved::{Change, NotProved, rules_after};
 pub use review::{missing, work_list};

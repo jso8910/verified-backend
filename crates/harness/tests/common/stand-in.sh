@@ -1,0 +1,90 @@
+#!/bin/sh
+# In place of LLVM's build and its programs, for the tests of `compile`. The name says which
+# one this is. Everything is in the folder of the stand-in, which is the one of this file:
+#
+# builds    a line for each build that has begun
+# hold      a build waits until this file has disappeared
+# no-build  a build fails with this text
+# errors    the compiler fails for the program with this text
+# library-errors  the same for the functions that programs can call
+# no-link   the linker fails with this text
+# program   what the linker makes
+set -eu
+place=$(dirname "$(realpath "$0")")
+
+# The value after the last option $1.
+after() {
+    wanted=$1
+    shift
+    value=
+    while [ $# -gt 0 ]; do
+        if [ "$1" = "$wanted" ] && [ $# -gt 1 ]; then value=$2; fi
+        shift
+    done
+    echo "$value"
+}
+
+case $(basename "$0") in
+build.sh)
+    echo "$$" >>"$place/builds"
+    while [ -e "$place/hold" ]; do sleep 0.02; done
+    if [ -e "$place/no-build" ]; then
+        cat "$place/no-build" >&2
+        exit 1
+    fi
+    build=$place/build
+    mkdir -p "$build/bin"
+    ln -sf ../../clang ../../ld.lld "$build/bin"
+    target=$(realpath "$1"/*)
+    # The object has the fingerprint, as a real one.
+    cp "$target/Trial/RuleTable.h" "$build/Rules.o"
+    cat >"$build/compile_commands.json" <<JSON
+[{ "directory": "$build", "command": "$place/library -c x -o Rules.o",
+   "file": "$target/Rules.cpp", "output": "Rules.o" }]
+JSON
+    ;;
+library)
+    # The library is the text of the table.
+    cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
+    ;;
+clang)
+    to=$(after -o "$@")
+    case $to in
+    */library-*)
+        if [ -e "$place/library-errors" ]; then
+            cat "$place/library-errors" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        if [ -e "$place/errors" ]; then
+            cat "$place/errors" >&2
+            exit 1
+        fi
+        ;;
+    esac
+    rules= used= level=
+    for option; do
+        case $option in
+        -*-test-used-rules=*) used=${option#*=} ;;
+        -*-rules=*) rules=${option#*=} ;;
+        -O?) level=$option ;;
+        esac
+    done
+    # As if the program needed every rule. They are after `{"`, each in one table.
+    names=$(grep '^constexpr Rule ' "$rules" | grep -o '{"[^"]*"' | tr -d '{"' || true)
+    if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
+    {
+        printf '\t.type\tmain,@function\nmain:\n'
+        for name in $names; do printf '\t%s\n' "$name"; done
+        printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper:\n\t%s\n.Lfunc_end1:\n' "$level"
+    } >"$to"
+    ;;
+ld.lld)
+    if [ -e "$place/no-link" ]; then
+        cat "$place/no-link" >&2
+        exit 1
+    fi
+    cp "$place/program" "$(after -o "$@")"
+    ;;
+esac

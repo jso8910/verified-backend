@@ -23,11 +23,15 @@ use serde_json::{Value, json};
 
 mod attacks;
 mod common;
+mod compile;
+#[path = "common/compiler.rs"]
+mod compiler;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, model_within};
+use compiler::{PROGRAM, StandIn, rv32im};
 use times::time_in;
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
@@ -2132,6 +2136,9 @@ fn no_agent_sees_a_time_or_a_method() {
             Ok(Answer::Ran(_)) => "ran",
             Ok(Answer::Change(changed)) if changed.is_done => "change",
             Ok(Answer::Change(_)) => "refusal",
+            Ok(Answer::Compiled(_)) => "compiled",
+            Ok(Answer::Function(_)) => "function",
+            Ok(Answer::Building(_)) => "building",
             Ok(Answer::Report(_)) => "report",
             Err(_) => "error",
         });
@@ -2182,6 +2189,17 @@ fn no_agent_sees_a_time_or_a_method() {
         "{answer}"
     );
 
+    let StandIn { compiler, .. } = StandIn::new(rv32im(), &folder.join("stand-in"));
+    let run = start(rv32im(), &folder.join("compile")).with_compiler(compiler);
+    for arguments in [
+        json!({ "program": "?" }),
+        json!({ "program": PROGRAM }),
+        json!({ "program": PROGRAM, "wait": true }),
+        json!({ "program": PROGRAM, "function": "main" }),
+    ] {
+        ask(&run, "compile", arguments);
+    }
+
     let model = model("toymin");
     let run = start_alone(model, &folder.join("rest"));
     let report = |kind: &str| json!({ "kind": kind, "entry": "`or`", "text": "?" });
@@ -2214,10 +2232,13 @@ fn no_agent_sees_a_time_or_a_method() {
     run.finish(&folder.join("rules")).unwrap();
     ask(&run, "submit_rule", json!({ "rules": SUB }));
     let all = [
+        "building",
         "change",
         "check",
+        "compiled",
         "entry",
         "error",
+        "function",
         "instructions",
         "ran",
         "refusal",
@@ -2230,8 +2251,12 @@ fn no_agent_sees_a_time_or_a_method() {
     let descriptions = json!(harness::tools::descriptions()).to_string();
     assert_eq!(time_in(&descriptions), None);
     let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../prompts/selection");
-    for file in fs::read_dir(prompts).unwrap() {
-        let file = file.unwrap().path();
+    let folders = [&prompts, &prompts.join("compile")].map(|folder| fs::read_dir(folder).unwrap());
+    let files = folders
+        .into_iter()
+        .flatten()
+        .map(|file| file.unwrap().path());
+    for file in files.filter(|path| path.is_file()) {
         let text = fs::read_to_string(&file).unwrap();
         assert_eq!(time_in(&text), None, "{}", file.display());
     }

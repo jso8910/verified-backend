@@ -1,0 +1,684 @@
+//! What the tool `compile` does: it compiles a sample program with the rules of the run,
+//! and runs it in the simulator.
+//!
+//! - The compiler is one for trials, see [`emit::trial`]. It loads the rules from a small
+//!   library, so LLVM is built again only if a rule needs a new pseudo-instruction.
+//! - Such a build is a program of its own in the background. It holds a lock until it ends,
+//!   so there is never a second one for the same run, also after this program was killed.
+//! - Everything else happens one call at a time.
+//!
+//! The files are in a folder beside the log. No tool shows them, and an error for an agent
+//! never has a path or a message that nobody has looked at: see [`Failed`].
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use emit::trial::{self, Outcome, Target};
+use model::TargetModel;
+use nix::{
+    sys::signal::{Signal, killpg},
+    unistd::Pid,
+};
+use programs::{
+    ElfFile, Output, Tools, check, compile_file, functions, host_output, in_parallel,
+    library_files, link, load, options_of, outside, programs, stem,
+};
+use rules::RuleSet;
+use sim::{Options, Reason, Simulator};
+
+use crate::tools::{Answer, Building, CompileArguments, Compiled, FunctionAssembly, Level};
+
+/// A program that runs longer is stopped.
+const MOST_INSTRUCTIONS: u64 = 20_000_000;
+/// How long a call with `wait` waits for a build.
+const WAIT: Duration = Duration::from_secs(120);
+/// Between two looks at a build.
+const PAUSE: Duration = Duration::from_millis(200);
+/// How long the assembly in an answer can be.
+const MOST_CHARACTERS: usize = 100_000;
+/// How many errors of the compiler an answer shows.
+const MOST_ERRORS: usize = 20;
+/// The time for a build after it has got its place in `heavy.sh`. It is a guess.
+const BUILD_LIMIT: &str = "2h";
+
+/// How a run gets its compiler.
+#[derive(Clone)]
+pub struct Compiler {
+    /// Of the ELF files for this target.
+    pub machine_number: u16,
+    /// LLVM's source, which has compiler-rt.
+    pub source: PathBuf,
+    /// The folder that `command` makes. It is deleted when the run has ended for good.
+    pub build: PathBuf,
+    /// Builds LLVM with the targets in this folder.
+    pub command: Arc<dyn Fn(&Path) -> Command + Send + Sync>,
+    /// What a program prints on this computer, compiled without our rules.
+    pub expected: Arc<dyn Fn(&Tools, &Path) -> Expected + Send + Sync>,
+}
+
+type Expected = Result<Vec<u8>, String>;
+
+impl Compiler {
+    /// The usual one for the run with this name: a build of its own beside all others.
+    pub fn of_run(name: &str, machine_number: u16) -> Result<Self, String> {
+        let root = outside("VB_ROOT", "llvm-verified-backend")?;
+        let name = format!("run-{name}");
+        let build = root.join("build").join(&name);
+        let scripts = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts"));
+        let command = move |targets: &Path| {
+            let mut command = Command::new(scripts.join("heavy.sh"));
+            command
+                .args(["timeout", "--kill-after=30", BUILD_LIMIT])
+                .arg(scripts.join("build-llvm.sh"))
+                .arg("--targets")
+                .arg(targets)
+                .args([&name, "clang", "lld"]);
+            command
+        };
+        Ok(Self {
+            machine_number,
+            source: root,
+            build,
+            command: Arc::new(command),
+            expected: Arc::new(|tools, file| {
+                host_output(tools, stem(file), &[file.to_owned()], &[])
+            }),
+        })
+    }
+}
+
+/// Why there is no result.
+#[derive(Debug)]
+pub enum Failed {
+    /// What the agent hears. It has no path.
+    Agent(String),
+    /// A mistake of the tool or a problem of this computer. Only the log says what, because
+    /// the text can have paths.
+    Tool(String),
+    /// LLVM could not be built. Only the log says why, too.
+    Build(String),
+    /// The compiled program did something else than it should, although all rules are
+    /// proved. The run stops.
+    WrongResult {
+        program: String,
+        level: Level,
+        /// Also only for the log.
+        why: String,
+    },
+}
+
+/// Everything without a kind of its own is no mistake of the agent.
+impl From<String> for Failed {
+    fn from(why: String) -> Self {
+        Self::Tool(why)
+    }
+}
+
+/// The compiler of a run.
+pub struct Trials<'m> {
+    model: &'m TargetModel<'m>,
+    compiler: Compiler,
+    folder: PathBuf,
+    simulator: OnceLock<Result<Simulator<'m>, String>>,
+    work: Mutex<Work>,
+}
+
+#[derive(Default)]
+struct Work {
+    build: Option<Child>,
+    /// The rules for which the last build began, by their version, and why it failed.
+    tried: Option<(u64, Option<String>)>,
+    made: Option<Made>,
+    /// What programs print on this computer.
+    expected: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// What all programs need with the same rules.
+struct Made {
+    /// Of the rules.
+    version: u64,
+    /// The options that load the rules.
+    options: [String; 2],
+    /// The functions that programs can call.
+    objects: Vec<PathBuf>,
+    /// Those that do not compile, with the errors.
+    failed: Vec<(String, String)>,
+}
+
+impl Work {
+    fn stop_build(&mut self) {
+        if let Some(mut build) = self.build.take()
+            && let Ok(None) = build.try_wait()
+            && let Ok(id) = i32::try_from(build.id())
+        {
+            // It has a group of its own, and nobody has waited for it yet, so this is no other.
+            let _ = killpg(Pid::from_raw(id), Signal::SIGTERM);
+            let _ = build.wait();
+        }
+    }
+}
+
+impl Drop for Work {
+    /// A build without its run would only use up the computer. The next start goes on with it.
+    fn drop(&mut self) {
+        self.stop_build();
+    }
+}
+
+impl<'m> Trials<'m> {
+    /// `folder` belongs only to this.
+    pub fn new(model: &'m TargetModel<'m>, folder: PathBuf, compiler: Compiler) -> Self {
+        Self {
+            model,
+            compiler,
+            folder,
+            simulator: OnceLock::new(),
+            work: Mutex::default(),
+        }
+    }
+
+    /// `rules` are all rules of the run, and `version` changes with them.
+    pub fn compile(
+        &self,
+        rules: &RuleSet,
+        version: u64,
+        arguments: &CompileArguments,
+    ) -> Result<Answer, Failed> {
+        let file = find(&arguments.program)?;
+        let wait = if arguments.wait { WAIT } else { Duration::ZERO };
+        let start = Instant::now();
+        loop {
+            let mut work = self.work();
+            if self.is_ready(&mut work, rules, version)? {
+                return self.program(&mut work, &file, arguments);
+            }
+            drop(work);
+            if start.elapsed() >= wait {
+                return Ok(Answer::Building(Building::default()));
+            }
+            thread::sleep(PAUSE);
+        }
+    }
+
+    fn work(&self) -> MutexGuard<'_, Work> {
+        // After a crash, only a result can be missing.
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts a build if these rules need one, so that agents seldom wait for it.
+    pub fn prepare(&self, rules: &RuleSet, version: u64) -> Result<(), Failed> {
+        self.is_ready(&mut self.work(), rules, version).map(|_| ())
+    }
+
+    /// Deletes the build of LLVM, after the run has ended for good. The generated files and
+    /// the rules stay.
+    pub fn remove_build(&self) -> Result<(), String> {
+        let mut work = self.work();
+        work.stop_build();
+        work.made = None;
+        // Without a target, no build of this run has ever begun.
+        if !self.targets().exists() {
+            return Ok(());
+        }
+        let build = &self.compiler.build;
+        let Some(_lock) = self.lock()? else {
+            return Err(format!("{} is still being built", build.display()));
+        };
+        remove(&self.complete())?;
+        match fs::remove_dir_all(build) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(build, error)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Exists after a build that has ended well, until the next one begins.
+    fn complete(&self) -> PathBuf {
+        self.folder.join("complete")
+    }
+
+    fn targets(&self) -> PathBuf {
+        self.folder.join("targets")
+    }
+
+    /// Prepares everything that all programs need with these rules. If LLVM must be built
+    /// for that, starts it, and returns false until it has ended.
+    fn is_ready(&self, work: &mut Work, rules: &RuleSet, version: u64) -> Result<bool, Failed> {
+        let complete = self.complete();
+        if let Some(build) = &mut work.build {
+            let ended = build.try_wait().map_err(|error| error.to_string())?;
+            let Some(status) = ended else {
+                return Ok(false);
+            };
+            work.build = None;
+            match status.success() {
+                true => fs::write(&complete, "").map_err(|error| at(&complete, error))?,
+                false => {
+                    let log = fs::read(self.folder.join("build.log")).unwrap_or_default();
+                    let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]);
+                    if let Some((_, why)) = &mut work.tried {
+                        *why = Some(format!("{status}: {log}"));
+                    }
+                }
+            }
+        }
+        if work
+            .made
+            .as_ref()
+            .is_some_and(|made| made.version == version)
+        {
+            return Ok(true);
+        }
+        // Everything below changes files that a build uses, also one of an earlier start.
+        let Some(lock) = self.lock()? else {
+            return Ok(false);
+        };
+        let targets = self.targets();
+        let directory = targets.join(&self.model.names.id);
+        let target = Target::new(
+            self.model,
+            self.compiler.machine_number,
+            rules,
+            "",
+            &directory,
+        );
+        let target = target.map_err(|error| {
+            let error = without_paths(&error);
+            Failed::Agent(format!(
+                "the compiler cannot use the current rules: {error}"
+            ))
+        })?;
+        // The programs of a build that was stopped can be older than the target.
+        let why = if complete.exists() {
+            let library = self.folder.join("rules.so");
+            // The old library disappears.
+            work.made = None;
+            match trial::build(&target, &directory, &self.compiler.build, &library)? {
+                Outcome::Library(library) => {
+                    work.made = Some(self.make(library.path(), version)?);
+                    return Ok(true);
+                }
+                Outcome::BuildAgain(why) => why,
+            }
+        } else {
+            "there is no complete build".to_owned()
+        };
+        if let Some((tried, reason)) = &work.tried
+            && *tried == version
+        {
+            let reason = reason.as_ref().unwrap_or(&why);
+            return Err(Failed::Build(reason.clone()));
+        }
+        remove(&complete)?;
+        emit::write(&directory, &target.files).map_err(|error| at(&directory, error))?;
+        work.build = Some(self.start_build(&targets, lock)?);
+        work.tried = Some((version, None));
+        Ok(false)
+    }
+
+    /// None if a build of this run goes on, whoever started it.
+    fn lock(&self) -> Result<Option<File>, String> {
+        fs::create_dir_all(&self.folder).map_err(|error| at(&self.folder, error))?;
+        let path = self.folder.join("lock");
+        let mut options = OpenOptions::new();
+        let file = options.read(true).append(true).create(true).open(&path);
+        let file = file.map_err(|error| at(&path, error))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(at(&path, error)),
+        }
+    }
+
+    /// The build has the lock as its input, so it keeps it until all of its programs have
+    /// ended, also if this program is killed.
+    fn start_build(&self, targets: &Path, lock: File) -> Result<Child, String> {
+        let path = self.folder.join("build.log");
+        let log = File::create(&path).map_err(|error| at(&path, error))?;
+        let errors = log.try_clone().map_err(|error| at(&path, error))?;
+        let mut command = (self.compiler.command)(targets);
+        command.stdin(lock).stdout(log).stderr(Stdio::from(errors));
+        let child = command.process_group(0).spawn();
+        child.map_err(|error| format!("cannot start {command:?}: {error}"))
+    }
+
+    fn tools(&self) -> Result<Tools, String> {
+        let triple = self.model.names.triple.clone();
+        Tools::new(
+            self.compiler.build.join("bin"),
+            triple,
+            self.folder.join("files"),
+        )
+    }
+
+    /// Compiles the functions that programs can call, always at -O2, as our tests do.
+    fn make(&self, library: &Path, version: u64) -> Result<Made, String> {
+        let tools = self.tools()?;
+        let rules = format!("-{}-rules={}", tools.triple(), library.display());
+        let options = ["-mllvm".to_owned(), rules];
+        let files = library_files(&self.compiler.source)?;
+        let compiled = in_parallel(&files, |file| {
+            let options = [&options[0], &options[1], "-O2"];
+            compile_file(&tools, "library-", file, Output::Object, &options)
+        });
+        let mut made = Made {
+            version,
+            options: options.clone(),
+            objects: vec![],
+            failed: vec![],
+        };
+        for (file, compiled) in files.iter().zip(compiled) {
+            match compiled {
+                Ok((object, _)) => made.objects.push(object),
+                Err(errors) => made.failed.push((stem(file).to_owned(), errors)),
+            }
+        }
+        Ok(made)
+    }
+
+    fn program(
+        &self,
+        work: &mut Work,
+        file: &Path,
+        arguments: &CompileArguments,
+    ) -> Result<Answer, Failed> {
+        let Work { made, expected, .. } = work;
+        let made = made.as_ref().ok_or_else(|| "nothing is made".to_owned())?;
+        let tools = self.tools()?;
+        let level = arguments.level;
+        let used = tools.path("used-rules");
+        remove(&used)?;
+        let note = format!("-{}-test-used-rules={}", tools.triple(), used.display());
+        let compile = |output| {
+            let [first, second] = &made.options;
+            let options = [first, second, "-mllvm", &note, level.option()];
+            let options = [&options, options_of(file)].concat();
+            let compiled = compile_file(&tools, "", file, output, &options);
+            compiled.map_err(|errors| not_compiled(stem(file), &errors))
+        };
+        let (assembly, _) = compile(Output::Assembly)?;
+        let assembly = fs::read_to_string(&assembly).map_err(|error| at(&assembly, error))?;
+        let functions = functions(&assembly);
+        let names: Vec<_> = functions
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        if let Some(wanted) = &arguments.function {
+            let found = functions.into_iter().find(|(name, _)| name == wanted);
+            let (name, lines) = found.ok_or_else(|| {
+                let names = names.join(", ");
+                Failed::Agent(format!(
+                    "the compiled program has no such function. Small functions can become a \
+                     part of others. It has: {names}"
+                ))
+            })?;
+            let (assembly, lines_left_out) = shorten(&lines, MOST_CHARACTERS);
+            return Ok(Answer::Function(FunctionAssembly {
+                function: name.to_owned(),
+                assembly,
+                lines_left_out,
+            }));
+        }
+        let (object, _) = compile(Output::Object)?;
+        let program = link(&tools, stem(file), &[object], &made.objects, &[]);
+        let program = program.map_err(|errors| not_linked(&errors, &made.failed))?;
+        let size = ElfFile::read(&program)?.text.len();
+        let instructions = self.run(&tools, file, level, &program, expected)?;
+        let used = match fs::read_to_string(&used) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(at(&used, error).into()),
+        };
+        let rules: BTreeSet<_> = used.lines().map(str::to_owned).collect();
+        Ok(Answer::Compiled(Compiled {
+            program: stem(file).to_owned(),
+            level,
+            size,
+            instructions,
+            stopped: instructions
+                .is_none()
+                .then(|| format!("the program was stopped after {MOST_INSTRUCTIONS} instructions")),
+            rules: rules.into_iter().collect(),
+            functions: names,
+        }))
+    }
+
+    /// How many instructions a program runs, or None if it runs too long. Compares what it
+    /// prints with the output on this computer.
+    fn run(
+        &self,
+        tools: &Tools,
+        file: &Path,
+        level: Level,
+        program: &Path,
+        expected: &mut BTreeMap<PathBuf, Vec<u8>>,
+    ) -> Result<Option<u64>, Failed> {
+        let wrong = |why| Failed::WrongResult {
+            program: stem(file).to_owned(),
+            level,
+            why,
+        };
+        let simulator = self.simulator.get_or_init(|| {
+            let simulator = Simulator::new(self.model.machine, self.model.abi)?;
+            Ok(simulator.with_syntax(&self.model.syntax))
+        });
+        let program = load(simulator.as_ref().map_err(Clone::clone)?, program)?;
+        let exit = match program.run_with(Options::steps(MOST_INSTRUCTIONS)) {
+            Ok(exit) => exit,
+            Err(failure) if failure.reason == Reason::StepLimit => return Ok(None),
+            Err(failure) => return Err(wrong(failure.to_string())),
+        };
+        if !expected.contains_key(file) {
+            let output = (self.compiler.expected)(tools, file)?;
+            expected.insert(file.to_owned(), output);
+        }
+        let expected = Ok(expected[file].clone());
+        check(&exit, Some(&expected)).map_err(wrong)?;
+        Ok(Some(exit.steps))
+    }
+}
+
+/// The sample program with this name. Any other name gets the same answer, before anything
+/// makes a path of it.
+fn find(name: &str) -> Result<PathBuf, Failed> {
+    let files = programs()?;
+    let names: Vec<_> = files.iter().map(|file| stem(file)).collect();
+    match names.iter().position(|known| *known == name) {
+        Some(index) => Ok(files[index].clone()),
+        None => Err(Failed::Agent(format!(
+            "there is no sample program with this name. The programs are: {}",
+            names.join(", ")
+        ))),
+    }
+}
+
+/// If the compiler says clearly that it cannot translate something, the agent sees where.
+/// So it is while required entries are open. Everything else, such as a crash, is a mistake of
+/// the tool.
+fn not_compiled(program: &str, errors: &str) -> Failed {
+    match unsupported(errors) {
+        Some(errors) => Failed::Agent(format!(
+            "`{program}` does not compile with the current rules: {errors}"
+        )),
+        None => Failed::Tool(errors.to_owned()),
+    }
+}
+
+/// `failed` are the functions of the library that do not compile, with the errors.
+fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
+    let reasons = failed.iter().map(|(name, errors)| {
+        let errors = unsupported(errors)?;
+        Some(format!("{name}: {errors}"))
+    });
+    match reasons.collect::<Option<Vec<_>>>() {
+        Some(reasons) if !reasons.is_empty() => Failed::Agent(format!(
+            "the program needs functions of the C library that do not compile with the current \
+             rules: {}",
+            shown(&reasons)
+        )),
+        _ => {
+            let failed = failed
+                .iter()
+                .map(|(name, errors)| format!("\n{name}: {errors}"));
+            Failed::Tool(format!("{errors}{}", failed.collect::<String>()))
+        }
+    }
+}
+
+/// The errors of the compiler about what it does not support, without paths. None if it
+/// crashed or reports anything else.
+fn unsupported(errors: &str) -> Option<String> {
+    let lines = errors.lines().filter_map(|line| line.split_once("error: "));
+    let lines: BTreeSet<_> = lines.map(|(_, error)| without_paths(error)).collect();
+    let is_clear = |line: &String| line.contains("is not supported");
+    let is_crash = errors.contains(" crashed, ");
+    let lines: Vec<_> = lines.into_iter().collect();
+    (!is_crash && !lines.is_empty() && lines.iter().all(is_clear)).then(|| shown(&lines))
+}
+
+/// The first errors, and how many more there are.
+fn shown(errors: &[String]) -> String {
+    let first = &errors[..errors.len().min(MOST_ERRORS)];
+    let more = match errors.len() - first.len() {
+        0 => String::new(),
+        more => format!("\nand {more} more"),
+    };
+    first.join("\n") + more.as_str()
+}
+
+/// Replaces everything that looks like the path of a file on this computer. Divisions and
+/// words such as "and/or" stay.
+fn without_paths(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || "'\"`:;,()<>".contains(c);
+    let mut result = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('/') {
+        let (before, path) = rest.split_at(start);
+        result.push_str(before);
+        let length = path.find(ends).unwrap_or(path.len());
+        let (path, after) = path.split_at(length);
+        let is_inside = before.ends_with(|c: char| c.is_ascii_alphanumeric());
+        let is_path = path.len() > 1 && !is_inside || path[1..].contains('/');
+        result.push_str(if is_path { "(a file)" } else { path });
+        rest = after;
+    }
+    result + rest
+}
+
+/// As many whole lines as fit, and how many are left out.
+fn shorten(lines: &[&str], most: usize) -> (String, usize) {
+    let mut left = most;
+    let fits = |line: &&&str| {
+        let length = line.chars().count() + 1;
+        let fits = length <= left;
+        left -= length.min(left);
+        fits
+    };
+    let shown: Vec<_> = lines.iter().take_while(fits).copied().collect();
+    (shown.join("\n"), lines.len() - shown.len())
+}
+
+/// Removes a file, if it is there.
+fn remove(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(path, error)),
+        _ => Ok(()),
+    }
+}
+
+fn at(path: &Path, error: io::Error) -> String {
+    format!("{}: {error}", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(failed: Failed) -> String {
+        match failed {
+            Failed::Agent(text) => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_sample_programs_have_a_name() {
+        assert!(find("crc32").unwrap().ends_with("tests/c/crc32.c"));
+        let answer = |name| agent(find(name).unwrap_err());
+        let expected = answer("nothing");
+        assert!(expected.contains("crc32, ") && !expected.contains('/'));
+        // The first two are in Embench and TACLeBench, the third is the runtime.
+        let names = [
+            "picojpeg",
+            "statemate",
+            "runtime",
+            "",
+            "crc32.c",
+            "../c/crc32",
+            "./crc32",
+            "CRC32",
+            "crc32\0",
+            "qemu",
+            "/etc/passwd",
+        ];
+        for name in names {
+            assert_eq!(answer(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn answers_have_no_paths() {
+        for (text, expected) in [
+            ("/home/me/a.c:3:1: error", "(a file):3:1: error"),
+            ("in '/home/me/a b'", "in '(a file) b'"),
+            ("-I/home/me -L=/x/y", "-I(a file) -L=(a file)"),
+            ("../me/a.c", "..(a file)"),
+            ("a / b and/or 7/2", "a / b and/or 7/2"),
+        ] {
+            assert_eq!(without_paths(text), expected);
+        }
+    }
+
+    #[test]
+    fn only_clear_errors_are_for_agents() {
+        let clear = "/home/me/a.c:7:1: error: in function 'f': this operation is not supported: \
+                     G_ADD\n1 error generated.\n";
+        let text = agent(not_compiled("a", clear));
+        assert!(text.ends_with("rules: in function 'f': this operation is not supported: G_ADD"));
+        let internal = "error: internal error in /home/me\n";
+        for errors in ["", internal, &format!("{clear}{internal}")] {
+            let failed = not_compiled("a", errors);
+            assert!(matches!(failed, Failed::Tool(_)), "{failed:?}");
+        }
+        let crash = format!("/bin/clang [] crashed, signal 6: {clear}");
+        assert!(matches!(not_compiled("a", &crash), Failed::Tool(_)));
+
+        let undefined = "ld.lld: error: undefined symbol: g\n>>> referenced by /home/me/a.o";
+        assert!(matches!(not_linked(undefined, &[]), Failed::Tool(_)));
+        let failed = ("g".to_owned(), clear.to_owned());
+        let text = agent(not_linked(undefined, std::slice::from_ref(&failed)));
+        assert!(
+            text.contains("g: in function 'f'") && !text.contains('/'),
+            "{text}"
+        );
+        let crashed = [failed, ("h".to_owned(), crash)];
+        assert!(matches!(not_linked(undefined, &crashed), Failed::Tool(_)));
+    }
+
+    #[test]
+    fn long_assembly_ends_after_a_whole_line() {
+        let lines = ["f:", "\tadd", "\tret"];
+        assert_eq!(shorten(&lines, 100), ("f:\n\tadd\n\tret".into(), 0));
+        assert_eq!(shorten(&lines, 8), ("f:\n\tadd".into(), 1));
+        assert_eq!(shorten(&lines, 7), ("f:".into(), 2));
+        // Nothing after a line that is left out.
+        assert_eq!(shorten(&["f:", "a long line", "b"], 6), ("f:".into(), 2));
+    }
+}

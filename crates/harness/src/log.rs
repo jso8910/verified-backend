@@ -119,6 +119,17 @@ pub enum Event {
         /// If the call is over a limit that only its rules show, also of `check`.
         limit: Option<Limit>,
     },
+    /// Why `compile` did not work, although the agent did nothing wrong. No tool shows it,
+    /// because it can have paths of this computer. The agent only hears that it is so.
+    CompilerFailed {
+        /// The line of the call. None for what happens before the agents start or after
+        /// the end.
+        call: Option<u64>,
+        why: String,
+        /// The sample program that did something else than it should, if that is what
+        /// happened. The run stops then, and can continue later.
+        wrong_program: Option<String>,
+    },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
 }

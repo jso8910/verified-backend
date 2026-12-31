@@ -1,0 +1,335 @@
+//! The tool `compile`, with [`StandIn`] in place of LLVM. A test on the server uses the real one.
+use std::time::Instant;
+
+use harness::tools::{Compiled, FunctionAssembly};
+
+use super::{
+    compiler::{PROGRAM, StandIn, rv32im},
+    *,
+};
+
+const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst rs1=$a rs2=$b";
+const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst rs1=$a rs2=$b";
+const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst rs1=$a rs2=$b";
+/// The first rule with a pseudo-instruction, so LLVM must be built for it.
+const BRANCH: &str = "select branch_eq\n  (branch (eq $a $b) @l)\n  BEQ rs1=$a rs2=$b target=@l";
+
+/// A run in which the agent `a` has all entries, with a stand-in beside it.
+fn with_stand_in(name: &str) -> (Run<'static>, StandIn, PathBuf) {
+    let folder = folder(name);
+    let stand_in = StandIn::new(rv32im(), &folder.join("stand-in"));
+    let run = start_alone(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    (run, stand_in, folder)
+}
+
+/// Every answer is checked for paths of this computer.
+fn call(run: &Run, more: Value) -> Result<Answer, String> {
+    let mut arguments = json!({ "program": PROGRAM });
+    let all = arguments.as_object_mut().unwrap();
+    all.extend(more.as_object().unwrap().clone());
+    let answer = run.call_json("a", "compile", &arguments);
+    let text = json!(answer).to_string();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+    for path in [root.unwrap().to_str().unwrap(), "/home", "target/"] {
+        assert!(!text.contains(path), "{text}");
+    }
+    answer
+}
+
+fn compiled(run: &Run) -> Compiled {
+    match call(run, json!({ "wait": true })) {
+        Ok(Answer::Compiled(compiled)) => compiled,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn function(run: &Run, more: Value) -> FunctionAssembly {
+    match call(run, more) {
+        Ok(Answer::Function(function)) => function,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn is_building(run: &Run) -> bool {
+    match call(run, json!({})) {
+        Ok(Answer::Building(building)) => {
+            assert!(!building.is_ready && building.note.contains("has started"));
+            true
+        }
+        Ok(Answer::Compiled(_)) => false,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What only the log says about failures, and the wrong program.
+fn failures(folder: &Path) -> Vec<(String, Option<String>)> {
+    let failures = lines(folder)
+        .into_iter()
+        .filter_map(|line| match line.event {
+            Event::CompilerFailed {
+                why, wrong_program, ..
+            } => Some((why, wrong_program)),
+            _ => None,
+        });
+    failures.collect()
+}
+
+/// Until the condition holds.
+fn wait_for(is_done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < LIMIT);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn shows_a_program_and_its_functions() {
+    let (run, stand_in, folder) = with_stand_in("compile-shows");
+    add(&run, "a", &[ADD, SUB]);
+    assert!(!submit(&run, "a", &[WRONG]).is_done);
+    let answer = compiled(&run);
+    assert_eq!((&*answer.program, answer.size), (PROGRAM, 592));
+    assert_eq!((answer.instructions, answer.stopped), (Some(395), None));
+    // Only proved rules, without their authors.
+    assert_eq!(answer.rules, ["add", "sub"]);
+    assert_eq!(answer.functions, ["main", "helper"]);
+
+    let main = function(&run, json!({ "function": "main" }));
+    assert_eq!(main.assembly, "main:\n\tadd\n\tsub");
+    assert_eq!((&*main.function, main.lines_left_out), ("main", 0));
+    for (level, option) in [(None, "-O2"), (Some("-O2"), "-O2"), (Some("-Os"), "-Os")] {
+        let mut arguments = json!({ "function": "helper" });
+        if let Some(level) = level {
+            arguments["level"] = level.into();
+        }
+        let helper = function(&run, arguments);
+        assert_eq!(helper.assembly, format!("helper:\n\t{option}"));
+    }
+    let error = call(&run, json!({ "function": "nothing" })).unwrap_err();
+    assert!(error.contains("main, helper"), "{error}");
+    assert!(call(&run, json!({ "level": "-O3" })).is_err());
+
+    // A program of the benchmark is no other name than one that does not exist.
+    let unknown = |name: &str| call(&run, json!({ "program": name })).unwrap_err();
+    let expected = unknown("nothing");
+    for name in ["picojpeg", "statemate", "runtime", "../c/crc32", "crc32.c"] {
+        assert_eq!(unknown(name), expected);
+    }
+    assert_eq!(stand_in.builds().len(), 1);
+    assert_eq!(failures(&folder), []);
+}
+
+/// The compiler loads other rules, unless LLVM does not know a pseudo-instruction yet.
+#[test]
+fn builds_llvm_only_if_a_rule_needs_it() {
+    let (run, stand_in, folder) = with_stand_in("compile-builds");
+    run.prepare_compiler().unwrap();
+    assert_eq!(compiled(&run).rules, [""; 0]);
+    add(&run, "a", &[ADD]);
+    assert!(!is_building(&run));
+    let added = add(&run, "a", &[SUB]);
+    assert_eq!(compiled(&run).rules, ["add", "sub"]);
+    assert_eq!(stand_in.builds().len(), 1);
+
+    stand_in.write("hold", "");
+    add(&run, "a", &[BRANCH]);
+    assert!(is_building(&run) && is_building(&run));
+    // The others go on, also with rules.
+    let other = SUB.replace("sub\n", "sub_again\n");
+    replace(&run, "a", &[&id("sub", &added)], &[&other]);
+    // Several agents at once.
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| assert!(is_building(&run)));
+        }
+        scope.spawn(|| assert_eq!(compiled(&run).rules, ["add", "branch_eq", "sub_again"]));
+        wait_for(|| stand_in.builds().len() == 2);
+        thread::sleep(Duration::from_millis(100));
+        stand_in.remove("hold");
+    });
+    assert_eq!(stand_in.builds().len(), 2);
+    assert_eq!(failures(&folder), []);
+}
+
+/// Also after the program was stopped or killed.
+#[test]
+fn only_one_build_of_a_run_goes_on() {
+    let (run, stand_in, folder) = with_stand_in("compile-one-build");
+    // A build of an earlier start that was killed still has the lock.
+    let place = folder.join(RUN).join("compiler");
+    fs::create_dir_all(&place).unwrap();
+    let lock = fs::File::create(place.join("lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(is_building(&run) && is_building(&run));
+    assert_eq!(stand_in.builds().len(), 0);
+    drop(lock);
+    stand_in.write("hold", "");
+    wait_for(|| is_building(&run) && stand_in.builds().len() == 1);
+
+    // A build ends with its run, and nobody takes what it has left for a complete one.
+    drop(run);
+    let build = Path::new("/proc").join(&stand_in.builds()[0]);
+    wait_for(|| !build.exists());
+    let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    wait_for(|| is_building(&run) && stand_in.builds().len() == 2);
+    stand_in.remove("hold");
+    compiled(&run);
+
+    // A complete one is used again.
+    drop(run);
+    let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    compiled(&run);
+    assert_eq!(stand_in.builds().len(), 2);
+    assert_eq!(failures(&folder), []);
+}
+
+#[test]
+fn a_failed_build_waits_for_other_rules() {
+    let (run, stand_in, folder) = with_stand_in("compile-no-build");
+    stand_in.write("no-build", "SECRET /home/me/x.cpp\n");
+    for _ in 0..2 {
+        let error = call(&run, json!({ "wait": true })).unwrap_err();
+        assert!(
+            error.contains("the build of the compiler failed"),
+            "{error}"
+        );
+        assert!(!error.contains("SECRET"), "{error}");
+    }
+    assert_eq!(stand_in.builds().len(), 1);
+    let failures = failures(&folder);
+    assert!(failures[0].0.contains("SECRET") && failures[0].1.is_none());
+    stand_in.remove("no-build");
+    add(&run, "a", &[ADD]);
+    assert_eq!(compiled(&run).rules, ["add"]);
+    assert_eq!(stand_in.builds().len(), 2);
+}
+
+#[test]
+fn says_whose_mistake_a_failure_is() {
+    const UNSUPPORTED: &str = "/home/me/a.c:1:1: error: in function 'f': this operation is not \
+                               supported: G_MUL\n";
+    let (run, stand_in, folder) = with_stand_in("compile-failures");
+    compiled(&run);
+    // A missing rule, also for a function that the program calls.
+    stand_in.write("errors", UNSUPPORTED);
+    let error = call(&run, json!({})).unwrap_err();
+    assert!(
+        error.contains("in function 'f'") && error.contains("G_MUL"),
+        "{error}"
+    );
+    stand_in.remove("errors");
+    stand_in.write("library-errors", UNSUPPORTED);
+    stand_in.write("no-link", "ld.lld: error: undefined symbol: g\n");
+    add(&run, "a", &[ADD]);
+    let error = call(&run, json!({})).unwrap_err();
+    assert!(
+        error.contains("C library") && error.contains("G_MUL"),
+        "{error}"
+    );
+    assert_eq!(failures(&folder), []);
+
+    // An error inside of the compiler. The run goes on.
+    stand_in.write("errors", "error: SECRET in /home/me\n");
+    let error = call(&run, json!({})).unwrap_err();
+    assert!(error.contains("Your rules are not the reason"), "{error}");
+    assert!(!error.contains("SECRET"), "{error}");
+    let failures = failures(&folder);
+    assert!(failures[0].0.contains("SECRET") && failures[0].1.is_none());
+    add(&run, "a", &[SUB]);
+}
+
+/// All rules are proved, so the tool has a mistake.
+#[test]
+fn a_wrong_result_stops_the_run_until_somebody_continues_it() {
+    let (run, stand_in, folder) = with_stand_in("compile-wrong");
+    add(&run, "a", &[ADD]);
+    let right = fs::read(stand_in.place.join("output")).unwrap();
+    stand_in.write("output", "SECRET");
+    let error = call(&run, json!({ "wait": true })).unwrap_err();
+    assert!(
+        error.contains("`crc32`") && error.contains("-O2"),
+        "{error}"
+    );
+    assert!(run.has_wrong_program() && !error.contains("SECRET"));
+    let refused = run.call_json("a", "submit_rule", &json!({ "rules": SUB }));
+    assert_eq!(refused.unwrap_err(), error);
+    assert_eq!(run.finish(&folder.join("rules")).unwrap_err(), error);
+    assert!(!folder.join("rules").exists());
+    let failures = failures(&folder);
+    assert_eq!(failures.len(), 1);
+    assert!(failures[0].0.contains("SECRET"));
+    assert_eq!(failures[0].1.as_deref(), Some("crc32 at -O2"));
+
+    drop(run);
+    stand_in.write("output", right);
+    let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    assert!(!run.has_wrong_program());
+    assert_eq!(compiled(&run).rules, ["add"]);
+    add(&run, "a", &[SUB]);
+}
+
+#[test]
+fn stops_a_program_without_an_end() {
+    let (run, stand_in, folder) = with_stand_in("compile-endless");
+    let mut program = fs::read(stand_in.place.join("program")).unwrap();
+    // The first instruction jumps to itself.
+    program[0x1000..0x1004].copy_from_slice(&0x0000_006f_u32.to_le_bytes());
+    stand_in.write("program", program);
+    let answer = compiled(&run);
+    assert_eq!(answer.instructions, None);
+    assert!(answer.stopped.unwrap().contains("20000000"));
+    assert_eq!(failures(&folder), []);
+}
+
+/// The generated files and the rules stay.
+#[test]
+fn deletes_the_build_after_the_end() {
+    let (run, stand_in, folder) = with_stand_in("compile-end");
+    let build = &stand_in.compiler.build;
+    let targets = folder.join(RUN).join("compiler/targets");
+    add(&run, "a", &[ADD]);
+    compiled(&run);
+    run.write_unfinished(&folder.join("rules")).unwrap();
+    assert!(build.exists());
+    run.finish(&folder.join("rules")).unwrap();
+    assert!(!build.exists() && targets.exists());
+    assert!(call(&run, json!({})).is_err());
+    assert!(!build.exists());
+    assert_eq!(failures(&folder), []);
+}
+
+/// The files of `compile` are beside the log, and no other tool shows them.
+#[test]
+fn no_tool_reads_the_files_of_the_compiler() {
+    let (run, stand_in, folder) = with_stand_in("compile-files");
+    stand_in.write("no-build", "SECRET");
+    call(&run, json!({ "wait": true })).unwrap_err();
+    let log = folder.join(RUN).join("compiler/build.log");
+    assert!(fs::read_to_string(&log).unwrap().contains("SECRET"));
+    for path in [
+        log.to_str().unwrap(),
+        "compiler/build.log",
+        "../compiler/build.log",
+    ] {
+        for (tool, arguments) in [
+            ("work_list", json!({ "entry": path })),
+            ("find_instructions", json!({ "name": path })),
+            ("check", json!({ "rules": path })),
+            ("submit_rule", json!({ "rules": path })),
+            ("compile", json!({ "program": path })),
+            ("compile", json!({ "program": PROGRAM, "function": path })),
+            (
+                "report_problem",
+                json!({ "kind": "general", "entry": path, "text": "?" }),
+            ),
+        ] {
+            let answer = json!(run.call_json("a", tool, &arguments)).to_string();
+            assert!(!answer.contains("SECRET"), "{tool}: {answer}");
+        }
+    }
+    for entry in [json!({}), json!({ "entry": "`add`" })] {
+        let answer = json!(run.call_json("a", "work_list", &entry)).to_string();
+        assert!(!answer.contains("SECRET"), "{answer}");
+    }
+}

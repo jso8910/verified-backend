@@ -103,6 +103,8 @@ struct Reading<'a> {
     not_read: Vec<Refusal<'a>>,
     search: Search<'a>,
     reports: Vec<Report<'a>>,
+    /// Of `compile`, with their lines.
+    compiler_failures: Vec<(u64, &'a str)>,
     unknown_proofs: Vec<UnknownProof<'a>>,
     /// The rules of the run that needed steps of the proof helper, in the proof that let them
     /// in or in a repeated one. The steps stay in the log.
@@ -196,6 +198,8 @@ enum End<'a> {
     /// reason.
     Stopped(u64, &'a str),
     Contradicted(u64, &'a str),
+    /// With the line, and with the name of the program that gave a wrong result.
+    WrongProgram(u64, &'a str),
     Finished,
 }
 
@@ -216,6 +220,7 @@ impl<'a> Reading<'a> {
             not_read: vec![],
             search: Search::default(),
             reports: vec![],
+            compiler_failures: vec![],
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
             late_questions: 0,
@@ -357,6 +362,14 @@ impl<'a> Reading<'a> {
             }
             Event::Contradicted(why) => {
                 self.end = End::Contradicted(line.number, &why.reason);
+            }
+            Event::CompilerFailed {
+                why, wrong_program, ..
+            } => {
+                self.compiler_failures.push((line.number, why));
+                if let Some(program) = wrong_program {
+                    self.end = End::WrongProgram(line.number, program);
+                }
             }
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,
