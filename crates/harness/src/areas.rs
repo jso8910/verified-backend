@@ -10,8 +10,7 @@
 //! 3. calls [`Areas::record`] once, when the areas refused the submission or when its rules
 //!    were accepted.
 //!
-//! The decisions are in "Areas of the optimization harness" in docs/decisions.md. The two
-//! places marked OPEN here wait for the designer.
+//! The decisions are in "Areas of the optimization harness" in docs/decisions.md.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
@@ -259,8 +258,8 @@ impl Areas {
             Edit::Replace { old, new } => {
                 let of_old = self.check_rule(submission, old);
                 let mut of_new = self.check_rule(submission, new);
-                // OPEN (Q342): whether an author needs the orchestrator for a new version of
-                // a rule that fits no list. Here only if its outermost operation is another.
+                // An author needs the orchestrator for a new version of a rule that fits no
+                // list only if its outermost operation is another (Q342).
                 if of_new == Decision::Ask
                     && of_old == Decision::InScope(Allowed::Author)
                     && outermost(old) == outermost(new)
@@ -297,8 +296,7 @@ impl Areas {
             (None, Some(author)) if author == submission.agent => {
                 Decision::InScope(Allowed::Author)
             }
-            // OPEN (Q341): what happens if another agent wrote the rule in this round. Here
-            // the orchestrator decides, as for every rule that fits no list.
+            // Also if another agent wrote the rule in this round (Q341).
             (None, _) => Decision::Ask,
         }
     }

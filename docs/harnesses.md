@@ -383,10 +383,10 @@ Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the l
 - **Off** is one setting. Then every rule is in scope.
 - **The state** can be saved and read, without anything that needs the model.
 
-**Two cases are open,** and marked OPEN in the code. Both are about a rule that fits no list, in the round in which it was accepted. For now, the code does this:
+**A rule that fits no list,** in the round in which it was accepted:
 
-- **Another agent wants to change it** (Q341): the orchestrator decides.
-- **Its author replaces it by one with another outermost operation** that fits no list either (Q342): the orchestrator decides. With the same operation, it is allowed.
+- **Another agent wants to replace or remove it** (Q341): the orchestrator decides.
+- **Its author replaces it by one that fits no list either** (Q342): allowed if the outermost operation stays the same. Otherwise the orchestrator decides.
 
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 

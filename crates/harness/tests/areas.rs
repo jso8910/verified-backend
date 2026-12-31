@@ -367,10 +367,11 @@ fn until_the_end_of_the_round() {
     };
     assert_eq!(ask(&areas, "author", &remove), AUTHOR);
     assert_eq!(ask(&areas, "author", &to_same), AUTHOR);
-    // OPEN (Q342).
+    // Another operation is a new question (Q342).
     assert_eq!(ask(&areas, "author", &to_different), Decision::Ask);
-    // OPEN (Q341). The other agent has the same area.
+    // Another agent needs the orchestrator, also with the same area (Q341).
     assert_eq!(ask(&areas, "other", &remove), Decision::Ask);
+    assert_eq!(ask(&areas, "other", &to_same), Decision::Ask);
 
     // After a crash, another agent continues.
     areas.take_over("author", "heir");
@@ -395,6 +396,26 @@ fn until_the_end_of_the_round() {
 
 fn sums<'a>(edits: &'a [Edit<'a>]) -> Submission<'a> {
     by("agent", "sums", "idea", edits)
+}
+
+/// They count as the same operation (Q342).
+#[test]
+fn an_author_swaps_a_comparison() {
+    let model = toy();
+    let mut areas = on(model);
+    let less = rule(model, "less", "(lts $a $b)");
+    let greater = rule(model, "greater", "(gts $a 1)");
+    areas.decide("idea", &less, true);
+    let add = [Edit::Add(&less)];
+    let submission = by("author", "large", "idea", &add);
+    let decisions = decide(&areas, &submission);
+    areas.record(&submission, &decisions).unwrap();
+    let edits = [Edit::Replace {
+        old: &less,
+        new: &greater,
+    }];
+    let found = decide(&areas, &by("author", "large", "later", &edits));
+    assert_eq!(found, [AUTHOR]);
 }
 
 #[test]
