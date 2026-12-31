@@ -14,6 +14,7 @@ use programs::measure::{
 };
 
 use crate::{
+    accepting::{bytes, cycles},
     compiler::{Compiler, Failed, Side, Trials, Which, unsupported},
     log::{
         ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, CompilerNote, LevelRatios,
@@ -347,20 +348,6 @@ fn shown_failure(failure: &ProgramFailure) -> String {
         shown += &format!(": {errors}");
     }
     shown
-}
-
-fn cycles(result: &ProgramResult) -> Option<u64> {
-    match result {
-        ProgramResult::Numbers { cycles, .. } => Some(*cycles),
-        ProgramResult::Failed { .. } => None,
-    }
-}
-
-fn bytes(result: &ProgramResult) -> Option<u64> {
-    match result {
-        ProgramResult::Numbers { bytes, .. } => Some(*bytes),
-        ProgramResult::Failed { .. } => None,
-    }
 }
 
 /// Enough digits for an LLM. Nothing decides with this.

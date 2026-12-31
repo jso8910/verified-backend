@@ -12,6 +12,7 @@
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+mod accepting;
 mod answers;
 pub mod areas;
 #[cfg(test)]
