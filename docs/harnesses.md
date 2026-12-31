@@ -752,7 +752,7 @@ Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 in
 
 **What the logs show:**
 
-- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt does not say that this is not allowed. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
+- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt did not say that this is not allowed. Since 30 December 2026, after these runs, it does. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
 - **A warning is wrong.** In run 1, it said that eight plain rules such as `(load8u $a)` are never used, because the rules with an offset always come first. The agent tried to remove them, and the tool refused, rightly: they are needed if an offset does not fit in the instruction. The check behind the warning looks only at the pattern itself, and not at an address that is an addition with a large constant.
 - **Six of the nine Haiku agents still wrote about a "tight" budget of 0.50 dollars,** although the prompt says that this limit is only a safety net. No Opus agent did, with its limit of 20 dollars.
 - **Haiku asked `find_instructions` for operations by the names of entries,** such as `load8s`. Instructions are described with other names. The answer lists those, so this cost one short call each time.

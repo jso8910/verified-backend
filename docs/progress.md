@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q347 to Q349](questions.md#small-changes-after-the-three-runs-q347-to-q349), small changes before the runs on the real ISAs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q358 to Q365](questions.md#the-compiler-pass-for-combine-rules-q358-to-q365) about the compiler pass for `combine` rules, and [Q366](questions.md#the-ten-new-programs-in-the-short-tests-q366) about the new programs in the short tests. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1157,6 +1157,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for Q343?"): Q343 a, [micro-ecc signs once with P-192](decisions.md#more-programs-for-the-benchmark).
 - 30 December 2026, passed on by vb-advisor ("Qs are good"): Q344 a, [a rule that was refused, but is needed](decisions.md#areas-of-the-optimization-harness), Q345 a and Q346 a, [the 10 minutes for one pattern](decisions.md#the-search-inside-a-run).
 - 30 December 2026, 22:35, the designer's own message: "Start two more runs with Sonnet 5.6 on toymin, one with medium effort and one with low. Use the same 21 entries, search results, budget and other settings as runs 2 and 3. Then compare all four runs on toymin by rule length, cycles, cost and time." [The comparison](harnesses.md#four-runs-on-toymin-compared).
+- 30 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for Q347 through Q357?"), a for all: Q347 and Q349, [the prompt](decisions.md#what-the-prompt-says), Q348, Q353 and Q354, [the warning about unused rules, the stochastic search and names of options](decisions.md#the-search-inside-a-run), Q350 to Q352, [areas](decisions.md#areas-of-the-optimization-harness), and Q355 to Q357, [contradictions in a run](decisions.md#stored-proofs). This starts no run with an LLM.
 
 ## 5. Merged pull requests
 
