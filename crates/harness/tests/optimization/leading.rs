@@ -493,6 +493,17 @@ fn a_measured_idea_goes_to_the_next_round() {
     }
     assert_eq!(run.ideas("c").unwrap(), []);
     assert_eq!(run.ideas("d").unwrap().len(), 1);
+    // Whoever reads the results knows who had the idea, but its new agent does not hear it.
+    let all = call(&run, "o", "overview", json!({})).unwrap();
+    let all = all["submissions"].as_array().unwrap();
+    let handed = all.iter().find(|one| one["agent"] == "d").unwrap();
+    assert_eq!(handed["first_agent"], "b");
+    assert!(!all.iter().any(|one| one["first_agent"] == "a"));
+    let shown = [
+        show(&run, "d", 1),
+        call(&run, "d", "work_list", json!({})).unwrap(),
+    ];
+    assert!(!json!(shown).to_string().contains("first_agent"));
     // The rules have changed since, so `accept` measures it again.
     assert_eq!(finish(&run, "d", 1)["state"], "measured");
     assert_eq!(accept_and_work(&run, "d", 1).unwrap()["is_accepted"], true);

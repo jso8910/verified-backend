@@ -89,7 +89,6 @@ pub struct Limits {
     pub limit: u64,
 }
 
-/// An idea of an agent that has stopped, for the one that has the area now.
 /// What an agent gets that was there before it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Before<'a> {

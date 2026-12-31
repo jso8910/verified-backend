@@ -234,6 +234,9 @@ pub struct AreaState {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SubmissionOf {
     pub agent: String,
+    /// Who had the idea, if its agent has it from an earlier round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_agent: Option<String>,
     pub area: String,
     #[serde(flatten)]
     pub line: SubmissionLine,

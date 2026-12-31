@@ -212,8 +212,8 @@ struct Submission {
     is_over: bool,
     /// It still waited for the orchestrator then.
     was_asking: bool,
-    /// Its agent has it from an earlier round.
-    is_handed: bool,
+    /// If its agent has it from an earlier round: who had it first.
+    first_agent: Option<String>,
 }
 
 /// What the answer to a call will tell the agent about this submission. If the program stops
@@ -790,7 +790,8 @@ impl<'m> Optimization<'m> {
     pub fn ideas(&self, agent: &str) -> Result<Vec<Idea>, String> {
         let state = self.state()?;
         let own = state.own.submissions.values();
-        let handed = own.filter(|idea| idea.is_handed && idea.agent == agent && !idea.is_accepted);
+        let handed = own
+            .filter(|idea| idea.first_agent.is_some() && idea.agent == agent && !idea.is_accepted);
         let ideas = handed.map(|idea| Idea {
             submission: idea.number,
             note: idea.note.text.clone(),
@@ -2773,7 +2774,7 @@ impl<'m> Work<'m> {
                     is_accepted: false,
                     is_over: false,
                     was_asking: false,
-                    is_handed: false,
+                    first_agent: None,
                 };
                 self.submissions.insert(*call, submission);
             }
@@ -3065,14 +3066,14 @@ impl Telling {
 impl Submission {
     /// It goes on with an agent of a later round, which has not seen its result yet.
     fn hand_over(&mut self, agent: &str, area: &str, number: u64) {
-        self.agent = agent.into();
+        let before = mem::replace(&mut self.agent, agent.into());
+        self.first_agent.get_or_insert(before);
         self.area = area.into();
         self.number = number;
         self.seen = None;
         self.checked_for = None;
         self.is_over = false;
         self.was_asking = false;
-        self.is_handed = true;
         if matches!(self.state, Progress::Refused { .. }) {
             self.state = Progress::Checking;
         }

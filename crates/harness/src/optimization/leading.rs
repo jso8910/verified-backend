@@ -492,6 +492,7 @@ impl<'m> Optimization<'m> {
         let submissions: Vec<_> = submissions
             .map(|(call, one)| SubmissionOf {
                 agent: one.agent.clone(),
+                first_agent: one.first_agent.clone(),
                 area: one.area.clone(),
                 line: SubmissionLine {
                     submission: one.number,
