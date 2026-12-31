@@ -1,5 +1,7 @@
 //! The patterns that the search looks for: one operation of the catalogue, with
 //! registers and constants as its operands.
+use std::fmt;
+
 use rules::{
     Node,
     number::Number,
@@ -14,7 +16,7 @@ pub const LABEL: &str = "l";
 
 /// Numbers that a comparison or store can name itself, because instructions often
 /// do these with an instruction that is not about numbers.
-const NUMBERS: [i64; 3] = [0, 1, -1];
+pub const NUMBERS: [i64; 3] = [0, 1, -1];
 
 /// What an operation does besides calculating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +37,18 @@ pub struct Shape {
     pub has_symbol: bool,
 }
 
+/// Such as `Value 2 1`, for a value from two registers and one constant.
+impl fmt::Display for Shape {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let symbol = if self.has_symbol { " symbol" } else { "" };
+        write!(
+            f,
+            "{:?} {} {}{symbol}",
+            self.kind, self.registers, self.constants
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Pattern {
     pub node: Node,
@@ -42,6 +56,9 @@ pub struct Pattern {
     /// Whether its only constant is a distance: there is no result if it is 32 or
     /// more.
     pub has_distance: bool,
+    /// Whether its only constant is the distance of a rotation, which does the same
+    /// for 32 more.
+    pub has_rotation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,11 +101,13 @@ fn of(operation: Operation) -> Vec<Pattern> {
                     node: node(Node::Constant(CONSTANTS[0].into())),
                     shape: shape(1, false),
                     has_distance: false,
+                    has_rotation: false,
                 },
                 Pattern {
                     node: node(Node::Symbol(SYMBOL.into())),
                     shape: shape(0, true),
                     has_distance: false,
+                    has_rotation: false,
                 },
             ]
         }
@@ -150,7 +169,10 @@ fn leaves(operation: Operation) -> Vec<Vec<Leaf>> {
     let is_swapped = matches!(operation, Operation::Compare(_)) || operation.commutes();
     all.retain(|leaves| {
         let is_register = |leaf: &Leaf| *leaf == Leaf::Register;
-        let is_useful = !matches!(operation, Operation::Compare(c) if is_known(c, &leaves[1]));
+        let is_useful = !matches!(
+            (operation, leaves.get(1)),
+            (Operation::Compare(c), Some(Leaf::Number(number))) if is_known(c, *number)
+        );
         leaves.iter().any(is_register) && (!is_swapped || is_register(&leaves[0])) && is_useful
     });
     all
@@ -159,7 +181,7 @@ fn leaves(operation: Operation) -> Vec<Vec<Leaf>> {
 /// Whether an operation has no result if its second operand is 32 or more. Only
 /// tried for some numbers, but every operation of the catalogue with this limit has
 /// it for all of them.
-fn is_shift(operation: Operation) -> bool {
+pub fn is_shift(operation: Operation) -> bool {
     let has_result = |distance| {
         operation
             .calculate(&[1, distance])
@@ -172,12 +194,23 @@ fn is_shift(operation: Operation) -> bool {
             .any(has_result)
 }
 
-/// Whether a comparison with this second operand has the same result for every
+/// Whether an operation does the same if its second operand is 32 more, but not for
+/// all others. Only tried for some numbers, like [`is_shift`].
+pub fn is_rotation(operation: Operation) -> bool {
+    let result = |distance| operation.calculate(&[0x8234_5678, distance]);
+    let repeats = |distance: u32| {
+        let more = [32, 64, 1 << 16, 1 << 31].map(|more| result(distance + more));
+        more.iter().all(|more| *more == result(distance))
+    };
+    matches!(operation, Operation::Binary(_)) && result(1) != result(2) && (0..32).all(repeats)
+}
+
+/// Whether a comparison with this number as its second operand has the same result for every
 /// number. LLVM leaves out such a comparison.
-fn is_known(comparison: Comparison, leaf: &Leaf) -> bool {
+pub fn is_known(comparison: Comparison, number: i64) -> bool {
     match comparison {
-        Comparison::LessUnsigned | Comparison::GreaterEqualUnsigned => *leaf == Leaf::Number(0),
-        Comparison::GreaterUnsigned | Comparison::LessEqualUnsigned => *leaf == Leaf::Number(-1),
+        Comparison::LessUnsigned | Comparison::GreaterEqualUnsigned => number == 0,
+        Comparison::GreaterUnsigned | Comparison::LessEqualUnsigned => number == -1,
         _ => false,
     }
 }
@@ -216,9 +249,10 @@ impl Names {
             _ => Kind::Value,
         };
         let is_shift = is_shift(operation);
-        let has_distance = is_shift && matches!(operands[1], Node::Constant(_));
+        let has_constant = matches!(operands.get(1), Some(Node::Constant(_)));
         Pattern {
-            has_distance,
+            has_distance: is_shift && has_constant,
+            has_rotation: is_rotation(operation) && has_constant,
             node: Node::Operation(operation, operands),
             shape: Shape {
                 kind,

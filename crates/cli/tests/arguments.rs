@@ -371,4 +371,31 @@ fn starts_and_continues_a_run() {
     );
     assert!(report.contains("no rule covers `add`") && report.contains("0 of 1 entries solved"));
     assert!(folder.join("rules/toymin/test/INCOMPLETE.txt").exists());
+
+    // The program ran outside of the checkout that it was built in, and still knows it.
+    let log = fs::read_to_string(folder.join("test/log.jsonl")).unwrap();
+    let lines = log
+        .lines()
+        .map(|line| -> serde_json::Value { serde_json::from_str(line).unwrap() });
+    let options: Vec<_> = lines
+        .filter_map(|line| {
+            line.pointer("/event/runner/began/settings/options")
+                .cloned()
+        })
+        .collect();
+    assert!(options.len() > 1);
+    let mut git = Command::new("git");
+    let folder = env!("CARGO_MANIFEST_DIR");
+    let head = git.args(["rev-parse", "HEAD"]).current_dir(folder).output();
+    let head = head.ok().filter(|output| output.status.success());
+    for options in options {
+        match &head {
+            Some(head) => {
+                let hash = String::from_utf8_lossy(&head.stdout);
+                assert_eq!(options["commit"]["hash"], hash.trim_end());
+                assert!(options["commit"]["is_changed"].is_boolean());
+            }
+            None => assert_eq!(options.get("commit"), Some(&serde_json::Value::Null)),
+        }
+    }
 }

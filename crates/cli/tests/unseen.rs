@@ -70,6 +70,7 @@ fn main() -> ExitCode {
             searches();
             commands_without_protected_output();
             warnings_of_cargo();
+            breakdown_of_a_run();
             e2e();
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
@@ -1061,6 +1062,8 @@ fn searches() {
     for (arguments, expected) in [
         (&search[..2], ADD),
         (&search, ADD),
+        // It names each instruction on the stream for errors.
+        (&[&search[..], &["--log"]].concat(), ADD),
         (&list[..5], "mulhu"),
         (&list, "mulhu"),
     ] {
@@ -1097,6 +1100,43 @@ fn searches() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+fn in_two(name: &str, separator: &str) -> String {
+    let (start, end) = name.split_at(name.len() / 2);
+    format!("{start}{separator}{end}")
+}
+
+/// The command names only the run, and its log says which ISA it is for.
+fn breakdown_of_a_run() {
+    let scratch = scratch("breakdown");
+    let start = |isa: &str| {
+        format!(
+            r#"{{"number":0,"milliseconds":1,"event":{{"started":{{"isa":"{isa}","proof_seconds":1.0,"question_seconds":1.0}}}}}}"#
+        )
+    };
+    let damaged = |isa: &str| start(isa).replace("proof_seconds", ADD);
+    for (name, log) in [
+        ("whole", start(NAME)),
+        ("warning-name", start(TARGETS[0].warning_name)),
+        ("damaged", damaged(NAME)),
+        ("spelled", start(&in_two(TARGETS[0].warning_name, "-"))),
+        ("spaced", start(&in_two(TARGETS[0].warning_name, " "))),
+        (
+            "line-break",
+            start(&format!("x\\n{}", TARGETS[0].warning_name)),
+        ),
+        ("cut", start(NAME).replace("1.0}}}", "")),
+    ] {
+        let folder = scratch.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let end = if name == "cut" { "" } else { "\n" };
+        fs::write(folder.join("log.jsonl"), log + end).unwrap();
+        let mut command = test_command(&["breakdown", name]);
+        let output = command.env("VB_RUNS", &scratch).output().unwrap();
+        status(output, false, name);
+    }
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// These commands refuse a marked target before they write any file, also with details:
 /// they print no facts and start no program.
 fn commands_without_protected_output() {
@@ -1120,6 +1160,8 @@ fn commands_without_protected_output() {
     let warning = unseen::warning(TARGETS[0].warning_name);
     for arguments in [
         &["prompt", NAME, "add"][..],
+        &["breakdown", NAME],
+        &["breakdown", "a-run", "--hand-written", NAME],
         &mcp,
         &run,
         &continued,

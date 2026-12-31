@@ -376,8 +376,10 @@ dependencies = [
  "rand",
  "rules",
  "schemars",
+ "search",
  "serde",
  "serde_json",
+ "source-hash",
  "toy-isas",
 ]
 
@@ -945,6 +947,7 @@ dependencies = [
  "prover",
  "rules",
  "rustix",
+ "search",
  "serde",
  "serde_json",
  "server",
@@ -1000,10 +1003,12 @@ dependencies = [
 name = "search"
 version = "0.1.0"
 dependencies = [
+ "cli",
  "isa-abi",
  "isa-spec",
  "model",
  "prover",
+ "rand",
  "rules",
  "serde",
  "serde_json",

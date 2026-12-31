@@ -1,16 +1,17 @@
 //! The agents of a run, several at once: which group each one works on, when it stops,
 //! and what happens then.
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::BTreeSet,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
 use harness::{
-    Run,
+    Run, is_general_access, is_in_frame,
     log::{RunnerEvent, now},
 };
+use rules::work_list::{self, Entry, WorkList};
 use server::{Server, ask_for_note, go_on, prompt};
 
 use crate::{
@@ -200,16 +201,46 @@ impl<'a, 'm> Swarm<'a, 'm> {
         };
         let open = self.state().progress.open_groups();
         let (required, optional): (Vec<_>, Vec<_>) = open.into_iter().partition(is_required);
-        self.work_on(required)?;
-        self.work_on(optional)
+        self.work_on(required, &list)?;
+        self.work_on(optional, &list)
     }
 
-    fn work_on(&self, groups: Vec<Place>) -> Result<(), Stop> {
+    /// Loads and stores of stack frames start when no group here has general ones any more,
+    /// however these ended. Until then, a free agent takes another group, or waits.
+    fn work_on(&self, groups: Vec<Place>, list: &WorkList) -> Result<(), Stop> {
         let count = self.settings.agents.min(groups.len());
-        let groups = Mutex::new(VecDeque::from(groups));
+        let has = |(round, group): Place, is_it: fn(&Entry) -> bool| {
+            let names = self.state().progress.rounds[round][group].clone();
+            let mut entries = list.entries.iter().filter(|entry| is_it(entry));
+            entries.any(|entry| names.contains(&entry.name))
+        };
+        // A group of an old log can have both.
+        let general = groups.iter().copied();
+        let general: BTreeSet<_> = general.filter(|g| has(*g, is_general_access)).collect();
+        let in_frame = groups.iter().copied();
+        let in_frame = in_frame.filter(|g| !general.contains(g) && has(*g, is_in_frame));
+        let in_frame: BTreeSet<_> = in_frame.collect();
+        // The groups without an agent, and the general ones that have not ended.
+        let groups = Mutex::new((groups, general));
+        let lock = || groups.lock().unwrap_or_else(PoisonError::into_inner);
         let next = || {
-            let mut groups = groups.lock().unwrap_or_else(PoisonError::into_inner);
-            groups.pop_front()
+            loop {
+                let mut groups = lock();
+                let (waiting, general) = &mut *groups;
+                if waiting.is_empty() {
+                    return None;
+                }
+                let is_ready = |place: &Place| general.is_empty() || !in_frame.contains(place);
+                if let Some(index) = waiting.iter().position(is_ready) {
+                    return Some(waiting.remove(index));
+                }
+                drop(groups);
+                // If a general one never ends, this says so.
+                if self.check().is_err() {
+                    return None;
+                }
+                thread::sleep(TICK);
+            }
         };
         thread::scope(|scope| {
             for _ in 0..count {
@@ -220,6 +251,7 @@ impl<'a, 'm> Swarm<'a, 'm> {
                             self.stop(stop);
                             break;
                         }
+                        lock().1.remove(&place);
                     }
                 });
             }
@@ -237,7 +269,13 @@ impl<'a, 'm> Swarm<'a, 'm> {
             self.wait_for_pause(place)?;
             let open = self.open(&entries)?;
             if open.is_empty() {
-                break "all entries are covered".to_owned();
+                let list = self.run.work_list().map_err(Stop::Run)?;
+                let covered = covered(&list);
+                break match entries.iter().all(|name| covered.contains(&**name)) {
+                    true => "all entries are covered",
+                    false => "all entries are covered, or optional and no error any more",
+                }
+                .to_owned();
             }
             if self.spent(place) >= limit {
                 break "the token limit of the entries is used up".into();
@@ -279,11 +317,18 @@ impl<'a, 'm> Swarm<'a, 'm> {
         })
     }
 
-    /// The entries that no rule covers.
+    /// The entries that still need an agent. An optional one can be an error only because
+    /// required rules are missing, such as a comparison that becomes a branch. When that is
+    /// over, it needs none, unless somebody asked for it by name.
     fn open(&self, entries: &[String]) -> Result<Vec<String>, Stop> {
         let list = self.run.work_list().map_err(Stop::Run)?;
-        let covered = covered(&list);
-        let open = entries.iter().filter(|name| !covered.contains(&***name));
+        let named = self.state().progress.named.clone();
+        let open = list.entries.iter().filter(|entry| {
+            entry.is_error()
+                || named.contains(&entry.name) && entry.state != work_list::State::Covered
+        });
+        let open: BTreeSet<_> = open.map(|entry| &*entry.name).collect();
+        let open = entries.iter().filter(|name| open.contains(&***name));
         Ok(open.cloned().collect())
     }
 

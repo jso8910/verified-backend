@@ -1,8 +1,9 @@
 //! `vb list` prints the names of the public ISAs.
 //! `vb model <isa>` prints what the generators know about a target.
 //! `vb check-rules <isa> <file>` tests hand-written rules on random inputs.
-//! `vb find-operations <isa> [--seconds <limit>]` compares every instruction with every
-//! operation, and prints the matches as proved rules. The limit is for one proof.
+//! `vb find-operations <isa> [--seconds <limit>] [--log]` compares every instruction with
+//! every operation, and prints the matches as proved rules. The limit is for one proof.
+//! With `--log`, the error output says what the search does while it runs.
 //! `vb work-list <isa> <file> [--seconds <limit>] [--json]` prints what the rules
 //! cover and what they do not. With a limit, it first does the same search.
 //! `vb prove <isa> <file> --seconds <limit> [--again]` decides for each rule whether it
@@ -17,6 +18,9 @@
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
 //! real LLM. It prints the report. The name of this command is only a proposal.
+//! `vb run search <isa> <run> [--continue] [--seconds <limit>]` starts or continues a run with
+//! only the search, without an LLM. It ends the run, and prints and saves its report.
+//! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.
 //! `vb generate <directory> [--rules <directory>] <isa>...` writes LLVM targets. Only
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
@@ -34,6 +38,7 @@ use std::{
 
 use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
+    breakdown::{self, breakdown},
     find_public,
     generate::generate,
     rule_files::{RuleSource, proofs_of, read_proofs},
@@ -50,6 +55,7 @@ use rules::{
     stack_pointer::{StackPointer, is_open},
     test::{Failure, Inputs, test},
 };
+use search::Progress;
 
 mod run;
 use run::Options;
@@ -57,7 +63,7 @@ use run::Options;
 const USAGE: &str = "usage: vb list\n       \
     vb model <isa>\n       \
     vb check-rules <isa> <file>\n       \
-    vb find-operations <isa> [--seconds <limit>]\n       \
+    vb find-operations <isa> [--seconds <limit>] [--log]\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit> [--again]\n       \
     vb prompt <isa> <entry>...\n       \
@@ -94,14 +100,23 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
             print_work_list(scope, isa, file, question_limit, None, true)
         }
         ["find-operations", isa, ref options @ ..] => {
+            let (options, has_log) = match options {
+                [options @ .., "--log"] => (options, true),
+                _ => (options, false),
+            };
             let limit = match options {
                 [] => search::LIMIT,
                 ["--seconds", limit] => seconds(limit)?,
                 _ => bail!("{}", usage()),
             };
+            let write = |line: &str| eprintln!("{line}");
+            let progress = match has_log {
+                true => Progress::new(&write),
+                false => Progress::quiet(),
+            };
             scope.with_model(isa, question_limit, |model, _| {
-                let found =
-                    search::find(model, limit).map_err(|error| anyhow!("{isa}: {error}"))?;
+                let found = search::find(model, limit, &progress)
+                    .map_err(|error| anyhow!("{isa}: {error}"))?;
                 write!(std::io::stdout(), "{found}")?;
                 Ok(())
             })
@@ -192,6 +207,29 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 Ok(())
             })
         }
+        [run::COMMAND, "search", isa, name, options @ ..] => {
+            let options =
+                run::search_options(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            with_model_within(isa, question_limit, |model, _| {
+                let report = run::search(model, name, options).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        ["breakdown", run, options @ ..] => {
+            let hand_written = match options {
+                [] => None,
+                ["--hand-written", file] => Some(*file),
+                _ => bail!("{}", usage()),
+            };
+            let text = breakdown(scope, run, hand_written)?;
+            write!(std::io::stdout(), "{text}")?;
+            writeln!(
+                std::io::stderr(),
+                "It quotes agents. Look through it before it goes into git."
+            )?;
+            Ok(())
+        }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;
             with_model_within(isa, question_limit, |model, _| {
@@ -226,7 +264,7 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}", run::usage())
+    format!("{USAGE}\n{}\n{}", run::usage(), breakdown::usage())
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
@@ -239,7 +277,7 @@ fn are_names(arguments: &[&str]) -> bool {
     !arguments.is_empty() && arguments.iter().all(|a| !a.starts_with('-'))
 }
 
-/// Searches for single instructions first if there is a limit for each proof.
+/// Searches for instructions first if there is a limit for each proof.
 fn print_work_list(
     scope: &Scope<'_>,
     isa: &str,
@@ -256,7 +294,7 @@ fn print_work_list(
         });
         let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
         if let Some(limit) = limit {
-            let found = search::find(model, limit);
+            let found = search::find(model, limit, &Progress::quiet());
             let added = found.and_then(|found| found.add_to(model, &mut list));
             added.map_err(|error| anyhow!("{isa}: {error}"))?;
         }
