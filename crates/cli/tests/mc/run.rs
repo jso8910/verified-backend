@@ -22,14 +22,18 @@ use model::TargetModel;
 use programs::{
     FAR_CALLS, ONLY_USED, Output, PROGRAMS, c_files, entries, host_output, in_parallel, options_of,
     programs, run_limited, stem,
+    suites::{
+        LARGE, USUAL_STEPS,
+        lists::{Excuse, LEFT_OUT, excuse_of},
+    },
 };
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
 use crate::{
     codegen::return_mir,
-    suites::{LEFT_OUT, excuse_of, read_lists},
+    suites::read_lists,
     tools::{
-        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
+        ElfFile, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
         undefined_values,
     },
     unread::wrong_marks,
@@ -296,18 +300,6 @@ enum Machine {
 const UNDEFINED_SHIFT: &str = "the shift amount in Rs2 is not from -31 to 31";
 /// Easy to recognize in a wrong result, and no address of a program.
 const MEANINGLESS: u128 = 0x5bad_f00d;
-
-/// How many instructions a program may run, unless it is known to need more.
-pub const USUAL_STEPS: u64 = 500_000_000;
-
-/// The limits for programs that are known to run long. All others get less, so that
-/// a program that hangs stops soon.
-const LARGE: Options = Options {
-    max_steps: 4_000_000_000,
-    max_time: Duration::from_secs(45 * 60),
-    records_executed: false,
-    has_interrupts: false,
-};
 
 struct Qemu {
     command: &'static str,

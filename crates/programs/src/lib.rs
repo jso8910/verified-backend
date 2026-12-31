@@ -19,6 +19,7 @@ use sim::{Exit, Program, Simulator};
 mod assembly;
 mod elf;
 pub mod measure;
+pub mod suites;
 mod tools;
 pub mod unseen;
 
