@@ -1,6 +1,6 @@
 //! Whether the costs allow a submission that no visible program notices. Then no measurement
 //! says whether it is right, and rules that only hidden programs need could disappear. **Nothing
-//! here says that a rule is right.**
+//! here says that a rule is right.** The details are from Q547.
 use model::TargetModel;
 use rules::{Action, Rule, RuleSet, compiler::Sides};
 
@@ -104,7 +104,7 @@ fn objection(rule: &Rule, is_new: bool, known: &Known) -> Option<String> {
         // It waits otherwise, so this only fails if the rules have changed since.
         (Action::Combine(_), _) => (
             sides.iter().all(|side| side.is_cheaper() == Some(true)),
-            "unnoticed without gain",
+            "unnoticed combine without gain",
         ),
         // Q536: the compiler does not take it where another one is better.
         (_, true) => (sides.iter().any(is_gain), "unnoticed without gain"),
@@ -230,6 +230,11 @@ mod tests {
         assert_eq!(asked(&[ADD, sub], &[], &[combine]), [""; 0]);
         let swapped = "combine swapped\n(add $a $b)\n(add $b $a)";
         refused(&asked(&[ADD], &[], &[swapped]), "Pattern: 1 cycles");
+        // Some constants are not enough here.
+        let some = "combine some\n(add (add $a #c) 1)\n(add $a #(c + 1))";
+        let rules = [ADD, SMALL, NARROW];
+        let not_all = "`some` is not cheaper for all of its constants";
+        refused(&asked(&rules, &[], &[some]), not_all);
     }
 
     #[test]

@@ -36,8 +36,9 @@ const RESULTS: &str = "measured.txt";
 
 /// Whoever starts an optimization sees this, with the errors of the compiler, which name the
 /// programs or library functions, and the last rules.
-const LIMIT_AT_START: &str = "the optimization does not start, because some of its first rules \
-    undo each other: with them, the compiler reaches its limit of combining steps";
+const LIMIT_AT_START: &str = "the optimization does not start, because the \
+    compiler reaches its limit of combining steps with its first rules, so some rules undo each \
+    other. Those of LLVM count too";
 
 /// How often [`Measurer::start`] looks whether LLVM is built.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -143,10 +144,13 @@ impl<'m> Measurer<'m> {
             }
             Err(none) => (none.failures, Some(none.why)),
         };
-        let is_limit = failures
+        let is_limit = |failure: &ProgramFailure| failure.problem == ProgramProblem::StepLimit;
+        let some_limit = failures.iter().any(is_limit) || is_limited(&side);
+        // Without a library function, a program does not link.
+        let has_other = failures
             .iter()
-            .any(|failure| failure.problem == ProgramProblem::StepLimit);
-        let usual = match is_limit || is_limited(&side) {
+            .any(|failure| !is_limit(failure) && failure.problem != ProgramProblem::NotBuilt);
+        let usual = match some_limit && !has_other {
             true => LIMIT_AT_START,
             false => "an optimization needs rules with which all programs pass",
         };

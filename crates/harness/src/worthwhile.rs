@@ -57,7 +57,6 @@ pub enum Costs {
     NoCost { examples: Vec<Example> },
     /// This side of a `combine` rule has an operation that no selection rule covers for any
     /// registers. LLVM replaces it before, so the compiler cannot use the rule.
-    // Q548, part 2, is open. This is its option a.
     NoRule { side: Undecided, operation: String },
     /// Nobody knows one of the costs of a `combine` rule. This is neither cheaper nor not
     /// cheaper.
