@@ -22,7 +22,7 @@ pub fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -
 }
 
 /// The same while another thread does the work on the submissions.
-fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());

@@ -227,6 +227,10 @@ pub enum OptimizationEvent {
         agent: String,
         /// `None` for the orchestrator.
         area: Option<String>,
+        /// The lines of the submissions that it gets from agents of earlier rounds. They get the
+        /// numbers from 1 on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ideas: Vec<u64>,
     },
     /// The new agent begins, with the area, the notes and the submissions of the old one,
     /// which keep their numbers.

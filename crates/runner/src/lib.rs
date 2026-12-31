@@ -36,7 +36,7 @@ pub mod breakdown;
 pub mod models;
 mod optimize;
 mod progress;
-mod report;
+pub mod report;
 mod swarm;
 mod usage;
 
@@ -44,7 +44,7 @@ pub mod messages;
 pub mod process;
 pub mod tokens;
 
-pub use optimize::{Optimizing, optimize};
+pub use optimize::{Optimizing, optimize, optimize_until_end};
 pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
@@ -402,6 +402,35 @@ impl Interrupts {
     }
 }
 
+/// The weighted tokens of all agents until now.
+fn spent(run: &impl Record, weights: &Weights) -> Result<f64, String> {
+    let progress = Progress::new(&run.runner_events()?);
+    Ok(weights.of(progress.tokens(|_| true)))
+}
+
+/// After [`Stop::Run`]: a tool crashed, for example. The log stays right and has all tokens, so
+/// the run can go on from it, but only if agents have worked since `before`. Otherwise the same
+/// would happen for ever.
+fn open_again<R: Record>(
+    run: R,
+    reason: String,
+    before: f64,
+    weights: &Weights,
+    resume: impl FnOnce() -> Result<R, String>,
+) -> Result<R, String> {
+    // Somebody must look at it first.
+    if run.wrong_program().is_some() {
+        return Err(reason);
+    }
+    // Its log must be closed before it is opened again.
+    drop(run);
+    let run = resume()?;
+    match spent(&run, weights)? > before {
+        true => Ok(run),
+        false => Err(reason),
+    }
+}
+
 /// Sets this value at the end of its scope, also after a panic.
 struct SetAtEnd<'a>(&'a AtomicBool, bool);
 
@@ -598,8 +627,8 @@ impl<'a> Job<'a> {
         let weights = &self.settings.weights;
         let mut is_retry = false;
         let (is_budget_used, missing) = loop {
+            let before = spent(&run, weights)?;
             let progress = Progress::new(&run.runner_events()?);
-            let before = weights.of(progress.tokens(|_| true));
             if let Some(is_budget_used) = progress.finishing {
                 break (is_budget_used, run.finish(self.rules, &self.versions)?);
             }
@@ -620,17 +649,8 @@ impl<'a> Job<'a> {
                     return Err(INTERRUPTED_RUN.into());
                 }
                 Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
-                // Somebody must look at it first.
-                Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
-                    // A tool crashed, for example. The log stays right and has all
-                    // tokens. It must be closed before it is opened again.
-                    drop(run);
-                    run = self.resume_run()?;
-                    let progress = Progress::new(&run.runner_events()?);
-                    if weights.of(progress.tokens(|_| true)) <= before {
-                        return Err(reason);
-                    }
+                    run = open_again(run, reason, before, weights, || self.resume_run())?;
                     is_retry = true;
                 }
             }
@@ -857,6 +877,37 @@ mod tests {
             assert_eq!(times.get(), 1);
             assert!(!job.rules.exists());
         });
+    }
+
+    /// The same for an optimization, whose loop is another one.
+    #[test]
+    fn an_optimization_with_an_error_continues_too() {
+        for (name, tokens_until, times_expected, expected) in [
+            ("until_end", 9, 3, Ok(Err(Stop::BudgetUsed))),
+            ("until_no_progress", 1, 2, Err("a tool crashed".to_owned())),
+        ] {
+            with_job(name, |job| {
+                let times = Cell::new(0);
+                let ended = optimize::until_end(
+                    new_run(job),
+                    || job.resume_run(),
+                    &job.settings.weights,
+                    |run, is_retry| {
+                        assert_eq!(is_retry, times.get() > 0);
+                        times.set(times.get() + 1);
+                        if times.get() <= tokens_until {
+                            use_tokens(run, times.get());
+                        }
+                        Ok(Err(match times.get() {
+                            3 => Stop::BudgetUsed,
+                            _ => Stop::Run("a tool crashed".into()),
+                        }))
+                    },
+                );
+                assert_eq!(ended.map(|(_, ended)| ended), expected);
+                assert_eq!(times.get(), times_expected);
+            });
+        }
     }
 
     /// Not even if its agents used tokens in the meantime.

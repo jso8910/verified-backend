@@ -5,6 +5,7 @@
 use std::fmt::Write;
 
 use harness::{
+    Idea,
     areas::Area,
     tools::{self, Description, describe},
 };
@@ -89,13 +90,6 @@ pub struct Limits {
 }
 
 /// An idea of an agent that has stopped, for the one that has the area now.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Idea {
-    pub submission: u64,
-    pub note: String,
-}
-
 /// What an agent gets that was there before it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Before<'a> {

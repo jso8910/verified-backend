@@ -18,9 +18,10 @@ use server::{
 };
 
 use crate::{
-    BeforeLimit, Budget, Interrupts, Kind, Left, Limits, NotAdded, Place, Round, Settings, Stop,
-    Swarm, Work,
+    BeforeLimit, Budget, Interrupts, Kind, Left, Limits, NotAdded, Place, Record, Round, Settings,
+    Stop, Swarm, Weights, Work, open_again,
     progress::Progress,
+    spent,
     swarm::{StopOnPanic, TICK},
     with_agents,
 };
@@ -100,6 +101,44 @@ pub fn optimize(
             },
         )
     })?
+}
+
+/// The same as [`optimize`], and if the run itself answers with an error, it goes on from its
+/// log, which `resume` opens again. Returns the run as it is at the end.
+pub fn optimize_until_end<'m>(
+    run: Optimization<'m>,
+    resume: impl Fn() -> Result<Optimization<'m>, String>,
+    settings: &Settings,
+    options: &Optimizing,
+    interrupts: &Interrupts,
+) -> Result<(Optimization<'m>, Result<(), Stop>), String> {
+    until_end(run, resume, &settings.weights, |run, is_retry| {
+        let mut options = *options;
+        if is_retry {
+            settings.check_usage(interrupts)?;
+            // The budget is raised already.
+            let raised = options.raise_budget_to.take();
+            options.budget.whole = raised.unwrap_or(options.budget.whole);
+        }
+        optimize(run, settings, &options, interrupts)
+    })
+}
+
+pub(crate) fn until_end<R: Record>(
+    mut run: R,
+    resume: impl Fn() -> Result<R, String>,
+    weights: &Weights,
+    work: impl Fn(&R, bool) -> Result<Result<(), Stop>, String>,
+) -> Result<(R, Result<(), Stop>), String> {
+    let mut is_retry = false;
+    loop {
+        let before = spent(&run, weights)?;
+        match work(&run, is_retry)? {
+            Err(Stop::Run(reason)) => run = open_again(run, reason, before, weights, &resume)?,
+            ended => return Ok((run, ended)),
+        }
+        is_retry = true;
+    }
 }
 
 /// [`RunnerEvent::Began`] with the settings of an optimization.
@@ -249,6 +288,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
 
     fn prompt(
         &self,
+        agent: &str,
         job: harness::Job,
         is_taken_over: bool,
         note: Option<&str>,
@@ -263,8 +303,7 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                 let before = Before {
                     is_taken_over,
                     note,
-                    // Nobody collects the ideas of agents that have stopped yet.
-                    ideas: &[],
+                    ideas: &self.run.ideas(agent)?,
                 };
                 optimization::agent_prompt(model, starting, &wanted.area, before)
             }
@@ -279,7 +318,10 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
             }
             harness::Job::Report => {
                 let last = self.run.last_note()?;
-                optimization::report_prompt(model, note.or(last.as_deref()))
+                // The other one is from an agent that has begun the report.
+                let notes: Vec<_> = last.as_deref().into_iter().chain(note).collect();
+                let notes = (!notes.is_empty()).then(|| notes.join("\n\n"));
+                optimization::report_prompt(model, notes.as_deref())
             }
         }
     }
@@ -325,7 +367,7 @@ impl Work for Team<'_, '_, '_> {
     ) -> Result<Prompt, Stop> {
         let job = self.job(place, text);
         let is_taken_over = self.begin(agent, job).map_err(Stop::Run)?;
-        self.prompt(job, is_taken_over, note)
+        self.prompt(agent, job, is_taken_over, note)
             .map_err(Stop::Everyone)
     }
 

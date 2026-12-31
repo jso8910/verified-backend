@@ -19,7 +19,7 @@ use std::{
 use model::TargetModel;
 use proofs::Origin;
 use rules::{Rule, RuleSet, outline::Outline, work_list::WorkList};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -204,6 +204,10 @@ struct Submission {
     is_accepted: bool,
     /// Its round is over.
     is_over: bool,
+    /// It still waited for the orchestrator then.
+    was_asking: bool,
+    /// Its agent has it from an earlier round.
+    is_handed: bool,
 }
 
 /// What the answer to a call will tell the agent about this submission. If the program stops
@@ -265,6 +269,15 @@ pub enum News {
     Text(String),
     /// Only for the orchestrator.
     Question(Box<OpenQuestion>),
+}
+
+/// A submission from an earlier round, for the agent whose area it belongs to now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Idea {
+    pub submission: u64,
+    /// The text of the note that explains it.
+    pub note: String,
 }
 
 /// A question that the orchestrator answers with yes or no.
@@ -868,9 +881,29 @@ impl<'m> Optimization<'m> {
             }
             _ => {}
         }
-        let (agent, area) = (agent.into(), area.map(String::from));
-        self.log(&mut state, Happened::Began { agent, area })?;
+        let ideas = area.map(|area| state.own.ideas_for(self.model, agent, area));
+        let began = Happened::Began {
+            agent: agent.into(),
+            area: area.map(String::from),
+            ideas: ideas.unwrap_or_default(),
+        };
+        self.log(&mut state, began)?;
         Ok(())
+    }
+
+    /// What this agent, or the one before it, got from earlier rounds, without what is accepted
+    /// already.
+    pub fn ideas(&self, agent: &str) -> Result<Vec<Idea>, String> {
+        let state = self.state()?;
+        let own = state.own.submissions.values();
+        let handed = own.filter(|idea| idea.is_handed && idea.agent == agent && !idea.is_accepted);
+        let ideas = handed.map(|idea| Idea {
+            submission: idea.number,
+            note: idea.note.text.clone(),
+        });
+        let mut ideas: Vec<_> = ideas.collect();
+        ideas.sort_by_key(|idea| idea.submission);
+        Ok(ideas)
     }
 
     /// `new` begins, and continues the work of `old`, which works no more. It gets the area,
@@ -1111,8 +1144,10 @@ impl<'m> Optimization<'m> {
         let Some(number) = arguments.submission else {
             self.wait_for(most, || {
                 let state = self.working(agent)?;
-                let has_news = state.own.unread(agent).next().is_some();
-                Ok(has_news.then_some(()))
+                let own = &state.own;
+                let nothing_comes = own.lead.is_abandoned() && own.unfinished(agent) == 0;
+                let is_ready = nothing_comes || own.unread(agent).next().is_some();
+                Ok(is_ready.then_some(()))
             })?;
             let state = self.working(agent)?;
             let own = state.own.submissions.iter();
@@ -1121,6 +1156,7 @@ impl<'m> Optimization<'m> {
                 submission: submission.number,
                 note: submission.note.name.clone(),
                 state: state.own.shown(*call),
+                question: state.own.lost_question(*call),
             });
             return Ok(Answer::Submissions(ListedSubmissions {
                 submissions: lines.collect(),
@@ -1128,7 +1164,8 @@ impl<'m> Optimization<'m> {
         };
         let call = self.working(agent)?.own.submission(agent, number)?;
         self.wait_for(most, || {
-            let is_end = self.working(agent)?.own.shown(call).is_end();
+            let own = &self.working(agent)?.own;
+            let is_end = own.shown(call).is_end() || own.lost_question(call).is_some();
             Ok(is_end.then_some(()))
         })?;
         let mut state = self.working(agent)?;
@@ -1219,6 +1256,7 @@ impl<'m> Optimization<'m> {
         SubmissionDetails {
             submission: submission.number,
             state: state.own.shown(call),
+            question: state.own.lost_question(call),
             refused,
             not_measured,
             failed,
@@ -2331,6 +2369,13 @@ impl<'m> Work<'m> {
         }
     }
 
+    /// What the agent hears if a submission waits for the orchestrator, but none works any more.
+    /// The question stays open for the final report. Q468 is open: another answer goes here.
+    fn lost_question(&self, call: u64) -> Option<&'static str> {
+        let is_asking = matches!(self.submissions[&call].state, Progress::Asking { .. });
+        (is_asking && self.lead.is_abandoned()).then(|| text("nobody answers"))
+    }
+
     /// The oldest submission that can go on. At most `most` of each agent are proved at the
     /// same time, and only one of all is measured.
     fn claim(&mut self, version: u64, most: usize) -> Option<(u64, Stage)> {
@@ -2659,15 +2704,27 @@ impl<'m> Work<'m> {
                         self.tell(&agent, line, Item::Area);
                     }
                 }
-                self.look_again(model);
+                // Without areas, the round ends next, and its open questions stay as they are.
+                match self.areas.areas() {
+                    Some([]) => self.generation += 1,
+                    _ => self.look_again(model),
+                }
             }
             Happened::ReportBegan { agent } => {
                 self.agents
                     .insert(agent.clone(), Agent::new(agent, None, true));
             }
-            Happened::Began { agent, area } => {
-                let new = Agent::new(agent, area.clone(), false);
+            Happened::Began { agent, area, ideas } => {
+                let new = Agent {
+                    submissions: ideas.len() as u64,
+                    ..Agent::new(agent, area.clone(), false)
+                };
                 self.agents.insert(agent.clone(), new);
+                for (idea, number) in ideas.iter().zip(1..) {
+                    if let Some(submission) = self.submissions.get_mut(idea) {
+                        submission.hand_over(agent, area.as_deref().unwrap_or_default(), number);
+                    }
+                }
                 if area.is_none() {
                     self.ask_again();
                 }
@@ -2677,7 +2734,23 @@ impl<'m> Work<'m> {
                 let agents = self.agents.values_mut();
                 let agents = agents.filter(|agent| agent.area.is_some() && agent.gone.is_none());
                 agents.for_each(|agent| agent.gone = Some(text("round ended")));
-                for submission in self.submissions.values_mut() {
+                let appeals: BTreeSet<_> = self
+                    .questions
+                    .values()
+                    .filter_map(|(_, question)| match question {
+                        Question::Asked {
+                            about: Asked::RefusedIdea { submission },
+                            ..
+                        } => Some(*submission),
+                        _ => None,
+                    })
+                    .collect();
+                for (call, submission) in &mut self.submissions {
+                    // What nobody took after an earlier round stays as it was.
+                    if !submission.is_over {
+                        submission.was_asking = appeals.contains(call)
+                            || matches!(submission.state, Progress::Asking { .. });
+                    }
                     submission.is_over = true;
                     if !matches!(
                         submission.state,
@@ -2735,6 +2808,8 @@ impl<'m> Work<'m> {
                     was_proved: false,
                     is_accepted: false,
                     is_over: false,
+                    was_asking: false,
+                    is_handed: false,
                 };
                 self.submissions.insert(*call, submission);
             }
@@ -2883,6 +2958,30 @@ impl<'m> Work<'m> {
         self.look_again(model);
     }
 
+    /// What agents of earlier rounds left that belongs to this area now: submissions with a
+    /// result, and those that still waited for the orchestrator. Not if another version of the
+    /// idea is accepted, or if a program had a wrong result. Q467 is open: another choice goes
+    /// here.
+    fn ideas_for(&self, model: &TargetModel, agent: &str, area: &str) -> Vec<u64> {
+        let accepted = self.submissions.values().filter(|idea| idea.is_accepted);
+        let accepted: BTreeSet<_> = accepted.map(|idea| &idea.idea).collect();
+        let is_for = |(_, left): &(&u64, &Submission)| {
+            let has_result = matches!(left.state, Progress::Proved { .. })
+                && matches!(left.measured, Some(Measurement::Compared(_)));
+            let is_left = left.is_over && (has_result || left.was_asking);
+            if !is_left || left.had_wrong_result || accepted.contains(&left.idea) {
+                return false;
+            }
+            let mut mine = (*left).clone();
+            mine.hand_over(agent, area, 0);
+            let decisions = mine.judged(|submission| self.areas.check(model, submission));
+            let is_in = |decision: &Decision| decision.heard() == Some(Heard::InScope);
+            decisions.iter().all(is_in)
+        };
+        let ideas = self.submissions.iter().filter(is_for);
+        ideas.map(|(call, _)| *call).collect()
+    }
+
     fn moved(&mut self, model: &TargetModel, line: u64, call: u64, to: &Progress) {
         let Some(submission) = self.submissions.get_mut(&call) else {
             return;
@@ -2984,6 +3083,21 @@ impl Telling {
 }
 
 impl Submission {
+    /// It goes on with an agent of a later round, which has not seen its result yet.
+    fn hand_over(&mut self, agent: &str, area: &str, number: u64) {
+        self.agent = agent.into();
+        self.area = area.into();
+        self.number = number;
+        self.seen = None;
+        self.checked_for = None;
+        self.is_over = false;
+        self.was_asking = false;
+        self.is_handed = true;
+        if matches!(self.state, Progress::Refused { .. }) {
+            self.state = Progress::Checking;
+        }
+    }
+
     /// The last state, if nothing more happens to it.
     fn end(&self, measures: bool) -> Option<SubmissionState> {
         match (&self.state, &self.measured) {
