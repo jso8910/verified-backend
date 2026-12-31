@@ -319,9 +319,13 @@ fn each_role_has_its_limit() {
 #[test]
 fn the_report_comes_also_without_a_budget() {
     let test = test("optimizing_budget");
+    // The stop ends its call. As Claude Code does, it has written a message before, and then
+    // waits until it is interrupted.
     let orchestrator = [
-        &*start_agent("sums", &["(add _ _)"]),
-        "touch \"$steps/started\"\ncall wait_for_news '{}'\n",
+        &*format!("last='{}'\n", ended("interrupted", 0, 0)),
+        &print(&[begun("session")]),
+        &start_agent("sums", &["(add _ _)"]),
+        "touch \"$steps/started\"\ncall wait_for_news '{}'\nhang\n",
     ];
     test.step(ORCHESTRATOR, 0, &orchestrator.concat());
     test.step(SUMS, 0, &format!("wait_for started\n{}", working(1000, 0)));
