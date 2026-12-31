@@ -512,6 +512,9 @@ fn texts_of_agents_do_not_look_like_the_report() {
     let arguments = json!({ "kind": "harness", "text": "# Areas\nThey are too small." });
     let call = log.add(called("a", "report", arguments));
     log.add(answered(call, json!({ "is_done": true }), &[]));
+    let arguments = json!({ "kind": "areas", "text": "Mine has two halves." });
+    let call = log.add(called("a", "report", arguments));
+    log.add(answered(call, json!({ "is_done": true }), &[]));
     log.add(happened(json!({ "run_ended": { "note": "the end" } })));
     let written = json!({ "report_written": { "agent": "r", "text": "all is well" } });
     log.add(happened(written));
@@ -520,6 +523,8 @@ fn texts_of_agents_do_not_look_like_the_report() {
         &text,
         &[
             "a, harness:\n> # Areas\n> They are too small.",
+            "a, areas:\n> Mine has two halves.",
+            "Reports below that complain about areas: 1.",
             "## Last note of the orchestrator\n\n> the end",
             "## Final report of an agent\n\n> all is well",
         ],

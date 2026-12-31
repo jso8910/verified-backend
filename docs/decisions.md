@@ -1646,7 +1646,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
   - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
-  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer sees this text before the merge. Not built.
+  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer sees this text before the merge.
 - **The refused rules are tried after the run,** without an LLM: they are proved and measured, and the report shows how much faster the programs would have been. Not for the hidden programs.
 - The comparison with "neither" in the experiment also shows whether areas help at all.
 - After the first runs, Claude says whether it would keep, simplify or remove them, and why. The designer decides. They do not change during a run, or between runs that are compared with each other.

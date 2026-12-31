@@ -801,11 +801,14 @@ impl<'a> OptimizationReport<'a> {
         )?;
         let large = self.asked.iter();
         let large = large.filter(|asked| matches!(asked.about, Asked::AreaTooLarge));
+        let complaints = self.reports.iter();
+        let complaints = complaints.filter(|(_, kind, _)| *kind == ReportKind::Areas);
         writeln!(
             f,
-            "Questions that say that an area is too large: {}. Other complaints about areas have no \
-             kind of their own, so they can be in the reports below.",
-            large.count()
+            "Questions that say that an area is too large: {}. Reports below that complain about \
+             areas: {}.",
+            large.count(),
+            complaints.count()
         )?;
         let leaders = || {
             let agents = self.agents.iter();
