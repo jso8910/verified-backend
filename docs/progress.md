@@ -144,7 +144,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q376 and Q377](questions.md#the-new-benchmark-programs-q376-and-q377) about the new benchmark programs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1180,6 +1180,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("yes" to "should I tell vb-build that you approve only rerunning programs whose compiled file changed, and letting agents keep working during a measurement?"): [shorter measurements](decisions.md#harnesses-for-the-llm) in the optimization harness.
 - 31 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for all eight, Q368 through Q375, including both parts of Q371?"): Q368 a, [the breakdown of a run with a contradiction](decisions.md#stored-proofs). Q369 a, Q370 a and Q373 a, [details of `compile`](decisions.md#details-of-the-selection-harness). Q371 a for both parts, [the limit of combining steps](decisions.md#details-of-the-pass-for-combine-rules). Q372 a, [delay slots in the faster simulator](decisions.md#order-of-the-work-and-long-tests). Q374 a and Q375 a, [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
 - 31 December 2026, the designer's own messages: the texts of [`compile`](decisions.md#details-of-the-selection-harness) for agents are approved as shown. An agent may review [#100](https://github.com/jso8910/verified-backend/pull/100) by reading its complete diff, without everything about the unseen test ISA.
+- 31 December 2026, passed on by vb-advisor ("sounds good." to "Should I tell vb-build that you choose option a for Q376, and option b with the name "DeviceLibraries" for Q377?"): Q376 a and Q377 b, [the new benchmark programs](decisions.md#more-programs-for-the-benchmark). Claude had recommended a for Q377.
 
 ## 5. Merged pull requests
 
