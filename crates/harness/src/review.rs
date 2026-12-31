@@ -16,9 +16,14 @@ use crate::{
     worthwhile::is_combine,
 };
 
-/// The work list, and why the generator refuses the rules, if it does.
-pub fn work_list(model: &TargetModel, rules: &RuleSet) -> Result<WorkList, String> {
-    let mut list = WorkList::new(model, rules)?;
+/// The work list of a compiler that also has these `combine` rules, and why the generator
+/// refuses the others, if it does.
+pub fn work_list(
+    model: &TargetModel,
+    rules: &RuleSet,
+    combines: &[Rule],
+) -> Result<WorkList, String> {
+    let mut list = WorkList::with_combines(model, rules, combines)?;
     ask_generator(model, rules, &mut list);
     Ok(list)
 }

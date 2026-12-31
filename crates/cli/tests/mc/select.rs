@@ -483,7 +483,7 @@ impl Function<'_> {
 
 /// What a function calculates.
 #[derive(Clone, Copy)]
-enum Body {
+pub enum Body {
     /// So many operations of all kinds.
     Mixed(usize),
     /// So many multiplications and divisions, whose results are all needed at
@@ -563,8 +563,8 @@ fn function(
     (text, results.to_vec())
 }
 
-/// Returns the file with the functions.
-fn check_functions(
+/// Compiles random functions, and compares their results. Returns the file with them.
+pub fn check_functions(
     model: &TargetModel,
     tools: &Tools,
     library: &[PathBuf],
@@ -610,7 +610,9 @@ fn check_functions(
         ir += &text;
         tests.push((name, text, inputs, results));
     }
-    let name = format!("select-{steps}-{kind}{}.ll", arguments.concat());
+    // The name of a file has at most 255 bytes, also with an ending for the program.
+    let arguments_in_name: String = arguments.concat().chars().take(150).collect();
+    let name = format!("select-{steps}-{kind}{arguments_in_name}.ll");
     let program = run::compile(tools, &name, &ir, arguments, library);
     let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {

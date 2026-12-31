@@ -1173,9 +1173,9 @@ pub enum Reason {
     WorseThanSeen,
     /// The submission comes from another agent, and this one has not seen its numbers yet.
     NotSeen,
-    /// No program notices that a rule is removed.
+    /// No program notices it, and the costs do not show that it is right.
     NotNoticed,
-    /// A new rule without an improvement.
+    /// A new rule that a program notices, without an improvement.
     NotBetter,
 }
 

@@ -1116,7 +1116,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         // What an optimization measures must come from its own one.
         assert!(self.trials.is_none(), "there is a compiler already");
         let folder = self.folder.join(COMPILER);
-        self.trials = Some(Trials::new(self.model, folder, compiler));
+        self.trials = Some(Trials::new(self.model, folder, compiler, false));
         self
     }
 

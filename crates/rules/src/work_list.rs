@@ -274,6 +274,12 @@ fn is_replaced(operation: Operation) -> bool {
     }
 }
 
+/// Whether the legalizer leaves this operation to the rules.
+fn is_legal<'r>(mut rules: impl Iterator<Item = &'r Rule>, operation: Operation) -> bool {
+    let is_for = |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
+    !is_replaced(operation) || rules.any(|rule| rule.is_general() && is_for(rule))
+}
+
 /// Whether LLVM makes this operation only if there is a rule for it.
 fn needs_rule_to_exist(operation: Operation) -> bool {
     matches!(
@@ -859,6 +865,8 @@ struct Unknown {
 /// compiler's rules.
 struct Review<'a> {
     compiler: &'a Compiler<'a>,
+    /// They cover nothing, but make operations that other rules can be for.
+    combines: &'a [Rule],
     is_used: &'a [bool],
 }
 
@@ -868,22 +876,18 @@ impl<'a> Review<'a> {
         rules.filter(|(index, _)| self.is_used[*index])
     }
 
-    /// Whether the legalizer leaves this operation to the rules.
+    /// See [`is_legal`].
     fn is_legal(&self, operation: Operation) -> bool {
-        let is_for =
-            |rule: &Rule| matches!(&rule.pattern, Node::Operation(o, _) if *o == operation);
-        !is_replaced(operation)
-            || self
-                .rules()
-                .any(|(_, rule)| rule.is_general() && is_for(rule))
+        is_legal(self.rules().map(|(_, rule)| rule), operation)
     }
 
     /// Whether a replacement has this operation.
-    fn is_made_by_rewrite(&self, wanted: Operation) -> bool {
-        self.rules().any(|(_, rule)| {
+    fn is_made_by_rule(&self, wanted: Operation) -> bool {
+        let selecting = self.rules().map(|(_, rule)| rule);
+        selecting.chain(self.combines).any(|rule| {
             let replacement = match &rule.action {
-                Action::Rewrite(node) => node,
-                Action::Select(_) | Action::Combine(_) => return false,
+                Action::Rewrite(node) | Action::Combine(node) => node,
+                Action::Select(_) => return false,
             };
             let mut found = false;
             replacement.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
@@ -920,7 +924,7 @@ impl<'a> Review<'a> {
         } else {
             None
         };
-        let own = own.filter(|_| !self.is_made_by_rewrite(*operation));
+        let own = own.filter(|_| !self.is_made_by_rule(*operation));
         let mut operands = operands.iter();
         own.or_else(|| match operation {
             Operation::Value if is_root => None,
@@ -1244,7 +1248,17 @@ impl WorkList {
     /// If a question to the solver has no answer, this is an error, or the entry that it
     /// is about has the error as its problem.
     pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
-        with_enough_stack(|| Self::of(&Compiler::new(model, rules)?))
+        Self::with_combines(model, rules, &[])
+    }
+
+    /// The same for a compiler that also has these `combine` rules, which
+    /// [`RuleSet::split_combines`] gives. They change only the warnings.
+    pub fn with_combines(
+        model: &TargetModel,
+        rules: &RuleSet,
+        combines: &[Rule],
+    ) -> Result<Self, String> {
+        with_enough_stack(|| Self::of(&Compiler::new(model, rules)?, combines))
     }
 
     /// The same list, but only if every question to the solver had an answer. Otherwise,
@@ -1257,17 +1271,18 @@ impl WorkList {
     }
 
     fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
-        let list = Self::of(compiler);
+        let list = Self::of(compiler, &[]);
         match compiler.failure() {
             Some(failure) => Err(failure.into()),
             None => list.map_err(NoList::Refused),
         }
     }
 
-    fn of(compiler: &Compiler) -> Result<Self, String> {
+    fn of(compiler: &Compiler, combines: &[Rule]) -> Result<Self, String> {
         let model = compiler.model;
         let review = Review {
             compiler,
+            combines,
             is_used: &vec![true; compiler.rules().count()],
         };
         let mut unknown = Unknown::default();
@@ -1511,7 +1526,58 @@ impl fmt::Display for Warning {
     }
 }
 
+/// The first operation of a tree that LLVM replaces before the rules see it. It becomes
+/// other operations, or a library call.
+pub fn replaced_operation(tree: &Node, selecting: &RuleSet) -> Option<Operation> {
+    let mut found = None;
+    tree.visit(&mut |node| {
+        if let Node::Operation(operation, _) = node
+            && found.is_none()
+            && !is_legal(selecting.rules.iter(), *operation)
+        {
+            found = Some(*operation);
+        }
+    });
+    found
+}
+
 impl RuleSet {
+    /// Whether the compiler with the selection rules of this set can have these `combine`
+    /// rules, which [`RuleSet::split_combines`] gives. It is an error if a replacement has
+    /// an operation that no selection rule covers for any registers: a larger rule can
+    /// cover it, but not in each program. The warnings name the rules without an effect.
+    pub fn check_combines(&self, combines: &[Rule]) -> Result<Vec<Warning>, String> {
+        let mut warnings = vec![];
+        let mut errors = vec![];
+        for rule in combines {
+            let Action::Combine(replacement) = &rule.action else {
+                panic!("`{}` is no `combine` rule", rule.name);
+            };
+            if let Some(operation) = replaced_operation(replacement, self) {
+                errors.push(format!(
+                    "the rule `{}`: its replacement has `{}`, which no selection rule covers for \
+                     any registers",
+                    rule.name,
+                    operation.name()
+                ));
+            }
+            if let Some(operation) = replaced_operation(&rule.pattern, self) {
+                warnings.push(Warning {
+                    rule: rule.name.clone(),
+                    text: format!(
+                        "it has no effect. LLVM replaces `{}` before `combine` rules apply, \
+                         because no selection rule covers it for any registers",
+                        operation.name()
+                    ),
+                });
+            }
+        }
+        match errors.is_empty() {
+            true => Ok(warnings),
+            false => Err(errors.join("\n")),
+        }
+    }
+
     /// Leaves out every rule without which no required entry is open. What is
     /// left still compiles all programs, if the list is right.
     pub fn only_required(&self, model: &TargetModel) -> Result<Self, String> {
@@ -1536,7 +1602,11 @@ fn needed(compiler: &Compiler) -> Result<Vec<bool>, String> {
     let wanted = Wants::all(compiler)?;
     let mut is_used = vec![true; compiler.rules().count()];
     let is_complete = |is_used: &[bool]| {
-        let review = Review { compiler, is_used };
+        let review = Review {
+            compiler,
+            combines: &[],
+            is_used,
+        };
         let mut unknown = Unknown::default();
         let is_complete = wanted.iter().all(|wanted| {
             let (state, _) = review.state(wanted, &mut unknown);
@@ -1671,6 +1741,7 @@ mod tests {
         let mut compiler = Compiler::new(&model, &rules).unwrap();
         let review = Review {
             compiler: &compiler,
+            combines: &[],
             is_used: &vec![true; rules.rules.len()],
         };
         for wanted in Wants::all(&compiler).unwrap() {
@@ -1720,11 +1791,12 @@ mod tests {
         let mut compiler = Compiler::new(&model, &rules).unwrap();
         let review = Review {
             compiler: &compiler,
+            combines: &[],
             is_used: &vec![true; rules.rules.len()],
         };
         review.warnings().unwrap();
         compiler.set_question_limit(Duration::ZERO);
-        let list = WorkList::of(&compiler).unwrap();
+        let list = WorkList::of(&compiler, &[]).unwrap();
         let mut problems = list.errors().filter_map(|entry| entry.problem.as_deref());
         let start = "toymin: the solver has no answer";
         assert!(problems.any(|problem| problem.contains(start)));

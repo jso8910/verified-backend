@@ -9,7 +9,7 @@ use anyhow::{Context, Error, Result, anyhow, bail};
 use model::TargetModel;
 use proofs::{Allowed, ProofFile};
 use prover::STACK_POINTER_LIMIT;
-use rules::{RuleSet, refuse_combines};
+use rules::{Rule, RuleSet};
 
 use crate::{unseen::Scope, versions};
 
@@ -52,8 +52,6 @@ impl<'r> RuleSource<'r> {
         let file = path.display();
         let mut rules =
             RuleSet::parse(model, &scope.read(&path)?).map_err(|e| anyhow!("{file}: {e}"))?;
-        // Before the proofs, so that no option can allow them.
-        refuse_combines(&rules.rules).map_err(|e| anyhow!("{file}: {e}"))?;
         let versions = versions(model)?;
         let proofs = match read_proofs(scope, &path)? {
             Some(proofs) => proofs,
@@ -94,17 +92,18 @@ pub fn mark(scope: &Scope<'_>, model: &TargetModel, file: &Path, set: &mut RuleS
     prover::mark_missing(model, set, STACK_POINTER_LIMIT).map_err(Error::msg)
 }
 
-/// The rules that the compiler can apply, for the work list. Names all others on stderr.
-pub fn without_combines(set: RuleSet) -> RuleSet {
+/// The rules for a work list, and the `combine` rules. Names the second ones on stderr,
+/// because no entry of the list says anything about them.
+pub fn split_combines(set: RuleSet) -> (RuleSet, Vec<Rule>) {
     let (rules, combines) = set.split_combines();
     if !combines.is_empty() {
         let names: Vec<_> = combines.iter().map(|rule| &*rule.name).collect();
         eprintln!(
-            "These `combine` rules cover nothing, and no compiler applies them yet: {}",
+            "These `combine` rules cover nothing in the work list: {}",
             names.join(", ")
         );
     }
-    rules
+    (rules, combines)
 }
 
 /// Where the proofs of a rule file are.

@@ -4,7 +4,9 @@ use std::sync::Barrier;
 use harness::rules_after;
 
 use super::{
-    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for},
+    measuring::{
+        BRANCH, OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for,
+    },
     *,
 };
 
@@ -141,14 +143,19 @@ fn a_bad_result_is_refused() {
     test.stand_in
         .write("with/xor_xor", program(RUNS - 5, OTHERS, 0));
     let run = test.start();
-    let unused = OR_SAME.replace("or_or", "unused");
+    let same = "select same\n  (or $a $b)\n  OR rd=$dst ra=$b rb=$a";
     let optional = id(&run, "a", "shl_constant");
     for (index, (rules, replaces, reason, why)) in [
         (SUB_ADD, json!([]), Reason::Slower, "cycles at -O2 is above"),
         (OR_SAME, json!([]), Reason::Larger, "bytes at -Os is above"),
         (XOR_XOR, json!([]), Reason::ProgramFailed, "program failed"),
-        (&unused, json!([]), Reason::NotBetter, "need an improvement"),
-        ("", json!([optional]), Reason::NotNoticed, "No program"),
+        (same, json!([]), Reason::NotNoticed, "`same` is new"),
+        (
+            "",
+            json!([optional]),
+            Reason::NotNoticed,
+            "Without `shl_constant`",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -279,7 +286,16 @@ fn a_replacement_needs_an_improvement() {
         .write("with/noticed-0-Os", program(RUNS + 1, OTHERS - 1, 0));
     let run = test.start();
     let old = id(&run, "a", "shl_constant");
-    for (name, is_noticed) in [("unused", false), ("noticed", true)] {
+    for (name, is_noticed, reason, expected) in [
+        // It is cheaper, but nothing else does what the old one did.
+        (
+            "unused",
+            false,
+            Reason::NotNoticed,
+            "Without `shl_constant`",
+        ),
+        ("noticed", true, Reason::NotBetter, "need an improvement"),
+    ] {
         let rule = OR_SAME.replace("or_or", name);
         let number = measured(&run, "a", &rule, json!([old]));
         let programs = &test.compared().pop().unwrap().programs;
@@ -288,10 +304,46 @@ fn a_replacement_needs_an_improvement() {
         let answer = accept(&run, "a", number).unwrap();
         assert_eq!(answer["is_accepted"], false, "{answer}");
         let why = answer["why"].as_str().unwrap();
-        assert!(why.contains("need an improvement"), "{why}");
-        assert_eq!(reasons(&test.folder).0, [Reason::NotBetter]);
+        assert!(why.contains(expected), "{why}");
+        assert_eq!(reasons(&test.folder).0, [reason]);
     }
     assert_eq!(accepted(&test.folder), (vec![], 0));
+}
+
+/// Q286: the costs decide if no program notices a change. They are compared with the rules that
+/// are accepted then, also after a restart.
+#[test]
+fn a_change_that_no_program_notices_needs_its_costs() {
+    let narrow = "select narrow\n  (or (or $a #c) #d)\n  if c >= 0 && c < 16 && d == c\n  \
+                  ORI rd=$dst ra=$a imm=c";
+    let wide = narrow.replace("narrow", "wide").replace("16", "256");
+    let test = Test::new("unnoticed");
+    let run = test.start();
+    let is_accepted = |run: &Optimization, agent, number| {
+        let answer = accept_and_work(run, agent, number).unwrap();
+        let why = answer["why"].as_str().unwrap();
+        let expected = match answer["is_accepted"] == true {
+            true => "It is accepted because of its costs",
+            false => "so only the costs can show",
+        };
+        assert!(why.contains(expected), "{why}");
+        answer["is_accepted"] == true
+    };
+    measured(&run, "a", narrow, json!([]));
+    // The same with another name, before the other one is accepted.
+    measured(&run, "b", &narrow.replace("narrow", "again"), json!([]));
+    assert!(is_accepted(&run, "a", 1));
+    assert!(!is_accepted(&run, "b", 1));
+    assert_eq!(reasons(&test.folder).0, [Reason::NotNoticed]);
+    drop(run);
+
+    let run = test.resume();
+    let old = id(&run, "a", "narrow");
+    measured(&run, "a", "", json!([old]));
+    assert!(!is_accepted(&run, "a", 2));
+    measured(&run, "a", &wide, json!([old]));
+    assert!(is_accepted(&run, "a", 3));
+    assert_eq!(accepted(&test.folder), (vec!["wide".into()], 2));
 }
 
 /// Q391: if the program is killed before the answer or right after it, nobody knows whether the
@@ -407,28 +459,53 @@ fn a_lost_library_function_is_refused() {
 fn the_limit_of_combining_steps_is_refused() {
     const ERROR: &str = "fatal error: error in backend: internal check failed in function 'f': the \
         PostLegalizer combiner reached its limit of 21 steps. The last rules were: G_ADD by the \
-        rule twice, G_SHL by LLVM's rule 12.\nThis is a bug in the compiler backend, not in \
-        your program. No output was written.";
+        rule twice, G_SHL by LLVM's rule 12.\nThe last rule changed: (shl %0 1).\nThis is a \
+        bug in the compiler backend, not in your program. No output was written.";
     let link = ("no-link", "undefined symbol: f");
     let library = ("crashed-library", ERROR);
-    let cases: [(&str, &[(&str, &str)], bool, &str); 4] = [
-        ("program", &[("crashed-2-Os", ERROR)], false, "third at -Os"),
-        ("function", &[library], false, "the library function"),
-        ("both", &[library], true, "the library function"),
-        ("link", &[library, link], false, "first at -O2"),
+    // The last one needs another build, so the accepted rules reach the limit there too.
+    let cases: [(&str, &[(&str, &str)], &str, &str); 4] = [
+        (
+            "program",
+            &[("crashed-2-Os", ERROR)],
+            ADD_SUB,
+            "third at -Os",
+        ),
+        ("function", &[library], ADD_SUB, "the library function"),
+        ("link", &[library, link], ADD_SUB, "first at -O2"),
+        ("both", &[library], BRANCH, "the library function"),
     ];
-    for (name, files, is_before, place) in cases {
+    for (name, files, rule, place) in cases {
         let test = Test::new(&format!("step-limit-{name}"));
         let write = || {
             for (name, text) in files {
                 test.stand_in.write(name, text);
             }
         };
-        if is_before {
-            write();
+        // With the rules at the start, nothing starts (Q537). The error is for a person, so it
+        // has everything that the compiler said.
+        write();
+        let error = test.try_start().err().unwrap();
+        for part in [
+            "does not start",
+            "undo each other",
+            "(shl %0 1)",
+            "the rule twice",
+        ] {
+            assert!(error.contains(part), "{name}: {error}");
         }
+        if name == "program" {
+            assert!(error.contains(place), "{error}");
+        } else {
+            assert!(error.contains("the library function"), "{name}: {error}");
+        }
+        assert!(lines(&test.folder).is_empty(), "{name}");
+        for (name, _) in files {
+            test.stand_in.remove(name);
+        }
+
         let run = test.start();
-        submit(&run, "a", ADD_SUB, json!([])).unwrap();
+        submit(&run, "a", rule, json!([])).unwrap();
         write();
         let shown = finish(&run, "a", 1);
         // Measured once, and not a problem of the tool.
@@ -451,11 +528,15 @@ fn the_limit_of_combining_steps_is_refused() {
         if name != "link" {
             let steps = "G_ADD by the rule twice, G_SHL by LLVM's rule 12";
             assert!(why.contains(steps), "{name}: {why}");
+            assert!(why.contains("`(shl %0 1)`"), "{name}: {why}");
         }
         // Q365: the answer does not advise it.
         assert!(!why.contains("witch off"), "{name}: {why}");
         assert_eq!(reasons(&test.folder).0, [Reason::StepLimit], "{name}");
         assert_eq!(accepted(&test.folder), (vec![], 0), "{name}");
+        // Otherwise the real compiler would only stop combining.
+        let is_there = |name| test.stand_in.place.join(name).exists();
+        assert!(is_there("limit-is-error") && !is_there("limit-is-no-error"));
     }
 }
 

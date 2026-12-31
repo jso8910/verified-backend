@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    accepting::{Case, No, decide, slower},
+    accepting::{Case, No, decide, is_unnoticed, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
@@ -60,8 +60,10 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
+    unnoticed::{Unnoticed, cost_objections},
     worthwhile::{
-        ComparedSides, Costs, Known, ShownCosts, compare, costs_of_sides, is_combine, is_rewrite,
+        ComparedSides, Costs, KnownCosts, ShownCosts, compare, costs_of_sides, is_combine,
+        is_rewrite, lost_costs,
     },
 };
 
@@ -294,17 +296,17 @@ struct Spent {
 }
 
 impl Spent {
-    /// Compares these new rules with the selection rules among all of these.
+    /// Compares these rules with these selection rules.
     fn compare(
         &mut self,
         model: &TargetModel,
-        all: &[Marked<'_>],
-        new: &[&Rule],
+        selection: &RuleSet,
+        rules: &[&Rule],
     ) -> Result<Vec<ComparedSides>, (Reason, String)> {
         let start = Instant::now();
-        let compared = compare(model, &set_of(&selection(all)), new);
+        let compared = compare(model, selection, rules);
         self.time += start.elapsed();
-        self.comparisons += new.iter().filter(|rule| !is_rewrite(rule)).count();
+        self.comparisons += rules.iter().filter(|rule| !is_rewrite(rule)).count();
         compared
     }
 }
@@ -1212,7 +1214,7 @@ fn measure_in<'m>(
 ) -> Result<(Trials<'m>, Measurer<'m>), String> {
     let compiler = measuring.compiler.clone();
     Ok((
-        Trials::new(model, folder.join(COMPILER), compiler),
+        Trials::new(model, folder.join(COMPILER), compiler, true),
         Measurer::new(model, folder, measuring)?,
     ))
 }
@@ -1961,7 +1963,7 @@ impl<'m> Optimization<'m> {
 
     /// What both sides of the accepted `combine` rules cost with the accepted rules, as far as
     /// it is known.
-    fn costs_of_combining(&self) -> Result<Known, String> {
+    fn costs_of_combining(&self) -> Result<KnownCosts, String> {
         let rules = || {
             let rules = Arc::new(self.state()?.rules.clone());
             let combining = rules.views().filter(|view| is_combine(view.rule));
@@ -2338,12 +2340,13 @@ impl<'m> Optimization<'m> {
                 let why = text(what).to_owned();
                 return accepted(Some(why), Accepted::default());
             };
-            let (call, version, after) = match next.map_err(&mut refuse)? {
+            let (call, version, after, unnoticed) = match next.map_err(&mut refuse)? {
                 Next::Accept {
                     call,
                     version,
                     after,
-                } => (call, version, after),
+                    unnoticed,
+                } => (call, version, after, unnoticed),
                 Next::Refuse(call, why) => {
                     let mut state = self
                         .working(agent)
@@ -2373,6 +2376,10 @@ impl<'m> Optimization<'m> {
             // This can take a moment, so nothing is locked.
             let (list, _) =
                 review(self.model, &after).map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            let objections = unnoticed.map(|change| cost_objections(self.model, &change));
+            let objections = objections
+                .transpose()
+                .map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
             self.reach(Step::Described);
             let mut state = self
                 .working(agent)
@@ -2388,6 +2395,12 @@ impl<'m> Optimization<'m> {
                 let why = fill("no result", &[("number", &number)]);
                 return Err(refuse((Reason::NotMeasured, why)));
             };
+            let is_unnoticed = is_unnoticed(&compared.programs);
+            if is_unnoticed && objections.is_none() {
+                // It was measured again in the meantime, and nobody has looked at the costs.
+                continue;
+            }
+            let objections = objections.unwrap_or_default();
             let is_unseen = submission.must_see && submission.seen != submission.measured;
             let seen = match &submission.seen {
                 _ if is_unseen => None,
@@ -2402,9 +2415,10 @@ impl<'m> Optimization<'m> {
                 lost_functions: &compared.broken_functions,
                 limited_functions: &compared.limited_functions,
                 seen,
+                is_right_by_costs: objections.is_empty(),
             });
             let decided = match decided {
-                Err(why) => Err(not_accepted(why, &missing, &compared)),
+                Err(why) => Err(not_accepted(why, &missing, &compared, &objections)),
                 Ok(()) if is_unseen => Err((Reason::NotSeen, text("accept not seen").into())),
                 Ok(()) => Ok(()),
             };
@@ -2438,7 +2452,8 @@ impl<'m> Optimization<'m> {
                 not_checked: Some(text("no costs")),
                 ..Accepted::default()
             };
-            return accepted(None, rest);
+            let why = is_unnoticed.then(|| text("accepted unnoticed").into());
+            return accepted(why, rest);
         }
     }
 
@@ -2550,13 +2565,21 @@ impl<'m> Optimization<'m> {
         };
         if own.is_current(call, version) {
             let new = own.proofs[&call].rules.iter();
-            let new = new.map(|rule| rule.marked().clone()).collect();
-            let after = preview(state.rules.marked(), &submission.removed(), new);
+            let new: Vec<_> = new.map(|rule| rule.marked().clone()).collect();
+            let (before, removed) = (state.rules.marked(), submission.removed());
+            let after = preview(before.clone(), &removed, new.clone());
             let after = after.map_err(|why| (Reason::Names, why))?;
+            let unnoticed = is_unnoticed(&compared.programs).then(|| Unnoticed {
+                before,
+                after: after.clone(),
+                removed,
+                new,
+            });
             return Ok(Some(Next::Accept {
                 call,
                 version,
                 after,
+                unnoticed,
             }));
         }
         let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
@@ -2899,7 +2922,7 @@ impl<'m> Optimization<'m> {
         let all = preview(rules.marked(), &removed, marked.clone());
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
-        let costs = match spent.compare(self.model, &all, &own) {
+        let costs = match spent.compare(self.model, &set_of(&selection(&all)), &own) {
             Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
@@ -2924,7 +2947,11 @@ impl<'m> Optimization<'m> {
         let is_known = |compared: &ComparedSides| !matches!(compared.costs, Costs::Unknown);
         let are_costs_compared =
             new.iter().all(|(_, rule)| !is_rewrite(rule)) && costs.iter().all(is_known);
-        let costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        let mut costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        match self.hidden_costs((&rules.marked(), &all), &removed, &own, &mut *spent) {
+            Ok(hidden) => costs.extend(hidden),
+            Err(why) => return Ok(refusal([why])),
+        }
         if !costs.is_empty() {
             return Ok(Progress::Waiting { costs, held: None });
         }
@@ -2986,9 +3013,13 @@ impl<'m> Optimization<'m> {
         for rule in submission.named(&decisions, is_wanted) {
             let is_other = |marked: &&Marked<'m>| marked.rule().name != rule;
             let without: Vec<_> = all.iter().filter(is_other).cloned().collect();
+            let without = set_of(&selection(&without));
             let others = combining.iter().filter(|other| other.name != rule);
             let others: Vec<_> = others.copied().collect();
-            for ComparedSides { rule: by, costs } in spent.compare(self.model, &without, &others)? {
+            for ComparedSides {
+                rule: by, costs, ..
+            } in spent.compare(self.model, &without, &others)?
+            {
                 match costs {
                     Costs::Worthwhile => {}
                     // This does not show that it is needed (Q549).
@@ -3002,7 +3033,8 @@ impl<'m> Optimization<'m> {
                     Costs::Dearer { .. }
                     | Costs::NotCheaper { .. }
                     | Costs::PartlyCheaper { .. }
-                    | Costs::NoCost { .. } => needs.needed.push(Needed {
+                    | Costs::NoCost { .. }
+                    | Costs::NoRule { .. } => needs.needed.push(Needed {
                         rule: rule.clone(),
                         by,
                     }),
@@ -3010,6 +3042,29 @@ impl<'m> Optimization<'m> {
             }
         }
         Ok(needs)
+    }
+
+    /// The accepted `combine` rules whose costs a submission would hide (Q512).
+    fn hidden_costs(
+        &self,
+        (before, after): (&[Marked], &[Marked]),
+        removed: &[String],
+        new: &[&Rule],
+        spent: &mut Spent,
+    ) -> Result<Vec<ComparedSides>, (Reason, String)> {
+        let is_removed = |rule: &Rule| removed.contains(&rule.name);
+        let accepted = || before.iter().map(Marked::rule);
+        let mut changed = accepted().filter(|rule| is_removed(rule));
+        // Only selection rules change what other rules cost.
+        if changed.all(is_combine) && new.iter().all(|rule| is_combine(rule)) {
+            return Ok(vec![]);
+        }
+        let left = accepted().filter(|rule| is_combine(rule) && !is_removed(rule));
+        let left: Vec<_> = left.collect();
+        let sets = [before, after].map(|rules| set_of(&selection(rules)));
+        let compare =
+            |rules: &RuleSet, combines: &[&Rule]| spent.compare(self.model, rules, combines);
+        lost_costs(compare, [&sets[0], &sets[1]], &left)
     }
 
     /// What each question to the prover about the rules of this submission has to use.
@@ -3227,6 +3282,8 @@ enum Next<'m> {
         version: u64,
         /// All rules as they would be then.
         after: Vec<Marked<'m>>,
+        /// If no program notices it, so that the costs have to say whether it is right.
+        unnoticed: Option<Unnoticed<'m>>,
     },
     /// It can never be accepted.
     Refuse(u64, (Reason, String)),
@@ -4784,8 +4841,13 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
     }
 }
 
-/// The names in `missing` belong to [`No::Missing`].
-fn not_accepted(why: No, missing: &[String], compared: &ComparedRules) -> (Reason, String) {
+/// The names in `missing` belong to [`No::Missing`], and `objections` to [`No::NotNoticed`].
+fn not_accepted(
+    why: No,
+    missing: &[String],
+    compared: &ComparedRules,
+    objections: &[String],
+) -> (Reason, String) {
     let (reason, what) = match why {
         No::StepLimit => {
             let places = compiler::shown(&measuring::at_the_limit(compared));
@@ -4812,7 +4874,11 @@ fn not_accepted(why: No, missing: &[String], compared: &ComparedRules) -> (Reaso
         No::Slower => (Reason::Slower, "accept slower"),
         No::Larger => (Reason::Larger, "accept larger"),
         No::WorseThanSeen => (Reason::WorseThanSeen, "accept worse"),
-        No::NotNoticed => (Reason::NotNoticed, "accept not noticed"),
+        No::NotNoticed => {
+            let reasons = objections.join(". ");
+            let why = fill("accept not noticed", &[("reasons", &reasons)]);
+            return (Reason::NotNoticed, why);
+        }
         No::NotBetter => (Reason::NotBetter, "accept not better"),
     };
     (reason, text(what).into())

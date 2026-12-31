@@ -1,17 +1,25 @@
 //! The passes that apply combining rules: how many steps they make in each function,
 //! and when that ends.
-use std::{fs, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 use ::rules::{Action, Node, RuleSet, number::Constants};
 use model::TargetModel;
 use programs::suites::lists::Excuse;
 use programs::{programs, stem};
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
-    rules,
+    rules::{self, RuleNumbers},
     run::{self, Test, compile_c, expected_output, run_all},
+    select::{self, Body},
     test_rules,
-    tools::{ElfFile, Tools},
+    tools::{ElfFile, Run, Tools},
 };
 
 /// Both write the same operations better, so no number of steps may make a program wrong.
@@ -106,6 +114,16 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
             assert!(errors.contains(&message), "no {message:?} in {errors}");
             let named = errors.matches(" by LLVM's rule ").count();
             assert_eq!(named, steps as usize, "{errors}");
+            // The names of our rules mean 32 bits, as after the legalizer.
+            let has_expression = pass == "PostLegalizer" && steps > 0;
+            assert_eq!(
+                last_expression(&errors).is_some(),
+                has_expression,
+                "{errors}"
+            );
+            // The harness turns on only the error of our pass, and never with a limit of 0,
+            // where no rule can have undone another one.
+            check_harness(&errors, has_expression);
         }
 
         // The error names the last 8 steps, so one more step replaces the oldest one.
@@ -128,6 +146,73 @@ fn last_steps(errors: &str) -> Vec<String> {
     let (_, steps) = errors.split_once("The last rules were: ").expect(errors);
     let (steps, _) = steps.split_once(".\n").expect(errors);
     steps.split(", ").map(str::to_owned).collect()
+}
+
+/// The harness must know the error, or it takes a limit that a submission reaches for a
+/// mistake of the tool.
+fn check_harness(errors: &str, is_known: bool) {
+    let shown = harness::step_limit(errors);
+    assert_eq!(shown.is_some(), is_known, "{errors}");
+    if let (Some(shown), Some(expression)) = (shown, last_expression(errors)) {
+        assert!(shown.contains(&format!("`{expression}`")), "{shown}");
+    }
+}
+
+/// The expression on the line after them.
+fn last_expression(errors: &str) -> Option<&str> {
+    let (_, rest) = errors.split_once("The last rules were: ").expect(errors);
+    let line = rest.lines().nth(1).expect(errors);
+    line.strip_prefix("The last rule changed: ")?
+        .strip_suffix('.')
+}
+
+/// The error at the limit says what the last rule changed, as it was before.
+fn check_expression(model: &TargetModel, tools: &Tools) {
+    for (name, rule, body, expected) in [
+        (
+            "nested",
+            "smaller",
+            "%s = shl i32 %a, 3\n %t = or i32 %s, %b\n %x = xor i32 %t, 1000\n ret i32 %x",
+            "(xor (or (shl %0 3) %1) 1000)",
+        ),
+        // The operation of `%0` is too deep.
+        (
+            "deep",
+            "smaller",
+            "%m = and i32 %a, %b\n %n = or i32 %m, %c\n %o = sub i32 %n, %b\n \
+             %p = or i32 %o, %c\n %q = sub i32 %p, %b\n %x = xor i32 %q, 1000\n ret i32 %x",
+            "(xor (sub (or (sub (or %3 %2) %1) %2) %1) 1000)",
+        ),
+        (
+            "negative",
+            "wrong_load",
+            "%i = sub i32 %a, 4\n %p = inttoptr i32 %i to ptr\n \
+             %q = getelementptr i8, ptr %p, i32 %b\n %u = getelementptr i8, ptr %q, i32 4\n \
+             %x = load i32, ptr %u\n ret i32 %x",
+            "(load32 (add (add (add %0 -4) %1) 4))",
+        ),
+        (
+            "branch",
+            "wrong_branch",
+            "%t = icmp eq i32 %a, %b\n br i1 %t, label %yes, label %no\n\
+             no:\n %y = and i32 %b, %c\n ret i32 %y\nyes:\n %x = xor i32 %a, %c\n ret i32 %x",
+            "(branch (eq %0 %1) %bb.3)",
+        ),
+    ] {
+        let input = tools.write(&format!("expression-{name}.ll"), &source(name, body));
+        let mut options = apply(model, &[rule], 1);
+        options.push(format!(
+            "-{}-test-PostLegalizer-steps-error",
+            model.names.triple
+        ));
+        let options = options.iter().map(String::as_str);
+        let options: Vec<_> = ["-O2", "-o", "-"].into_iter().chain(options).collect();
+        let Err(error) = tools.try_llc(&options, &input) else {
+            panic!("{name} ends")
+        };
+        assert_eq!(last_expression(&error), Some(expected), "{name}: {error}");
+        check_harness(&error, true);
+    }
 }
 
 /// Checks the number of a rule in the error, without a copy of LLVM's list: if the rule
@@ -219,7 +304,7 @@ const MANY_STEPS: u32 = 300;
 /// The options with which the compiler applies these `combine` rules.
 fn apply(model: &TargetModel, rules: &[&str], steps: u32) -> Vec<String> {
     let triple = &model.names.triple;
-    // Nothing compares costs yet, so some rules never end without a limit.
+    // Rules with a name apply also if they save nothing, so some never end without a limit.
     let mut options = vec![format!("-{triple}-test-PostLegalizer-steps={steps}")];
     if !rules.is_empty() {
         options.push(format!("-{triple}-test-combines={}", rules.join(",")));
@@ -227,17 +312,31 @@ fn apply(model: &TargetModel, rules: &[&str], steps: u32) -> Vec<String> {
     options
 }
 
+/// The same, but only where that makes the program cheaper.
+fn apply_cheaper(model: &TargetModel, rules: &[&str]) -> Vec<String> {
+    let mut options = apply(model, rules, MANY_STEPS);
+    let triple = &model.names.triple;
+    options.push(format!("-{triple}-test-compare-combines"));
+    options.push(format!("-{triple}-test-PostLegalizer-steps-error"));
+    options
+}
+
 /// The program after the pass that applies `combine` rules.
 fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
+    let run = run_pass(model, tools, input, options);
+    run.succeeded();
+    run.output
+}
+
+/// The same with the messages of the compiler, which the caller has to look at.
+fn run_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> Run {
     let stop = format!("-stop-after={}-PostLegalizer-combiner", model.names.triple);
     let options = options.iter().map(String::as_str);
     let options: Vec<_> = ["-O2", &stop, "-o", "-"]
         .into_iter()
         .chain(options)
         .collect();
-    let run = tools.llc(&options, input);
-    run.succeeded();
-    run.output
+    tools.llc(&options, input)
 }
 
 /// A function of LLVM IR with three numbers, and what it returns.
@@ -353,6 +452,19 @@ const FUNCTIONS: &[(&str, Function)] = &[
                %i = ptrtoint ptr %q to i32\n %r = xor i32 %i, %b\n ret i32 %r",
             rules: &["wrong_base"],
             result: |a, b, _| a ^ b,
+        },
+    ),
+    // The target of a call has a register class before selection. The rule makes the address
+    // of the function of `(address + b) - b`.
+    (
+        "call_target",
+        Function {
+            body: "%f = ptrtoint ptr @called to i32\n %x = add i32 %f, %b\n \
+                   %o = or i32 %x, %b\n %t = add i32 %o, 20\n %q = inttoptr i32 %t to ptr\n \
+                   %r = call i32 %q(i32 %a)\n ret i32 %r\n}\n\n\
+                   define i32 @called(i32 %a) {\n %r = xor i32 %a, 5\n ret i32 %r",
+            rules: &["cheaper_alone"],
+            result: |a, _, _| a ^ 5,
         },
     ),
     // A whole stack address is one value, so no rule sees the addition in it. Otherwise
@@ -598,6 +710,16 @@ const ACCESSES: &[(&str, Function)] = &[
         },
     ),
     (
+        "loaded_call_target",
+        Function {
+            body: "store ptr @called, ptr %p\n %f = load volatile ptr, ptr %p\n \
+                   %r = call i32 %f(i32 %a)\n ret i32 %r\n}\n\n\
+                   define i32 @called(i32 %a) {\n %r = xor i32 %a, 5\n ret i32 %r",
+            rules: &["aligned_load"],
+            result: |a, _, _| a ^ 5,
+        },
+    ),
+    (
         "store8",
         Function {
             body: "store i32 0, ptr %p\n %x = add i32 %a, 8\n %y = trunc i32 %x to i8\n \
@@ -690,7 +812,13 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_freezes(model, tools);
     check_flags(model, tools);
     check_ends(model, tools);
+    check_expression(model, tools);
+    check_costs(model, tools);
+    check_estimates(model, tools);
+    check_choice(model, tools);
+    check_usual(model, tools);
     check_saturating(model, tools);
+    check_unknown_price(model, tools);
     check_volatile(model, tools);
     check_alignment(model, tools);
     check_without_effect(model, tools);
@@ -775,6 +903,16 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
         for rule in named {
             assert!(error.contains(rule), "no {rule:?} in {error}");
         }
+        // Of the last rule, and not of one before it.
+        let steps = last_steps(&error);
+        let operation = steps.last().and_then(|step| step.split(' ').next());
+        let operation = operation.unwrap().trim_start_matches("G_").to_lowercase();
+        let expression = last_expression(&error).expect(&error);
+        assert!(expression.starts_with(&format!("({operation} ")), "{error}");
+        // Each of these steps would cost at least as much as it saves.
+        let options = apply_cheaper(model, function.rules);
+        let plain = after_pass(model, tools, &input, &[]);
+        assert_eq!(after_pass(model, tools, &input, &options), plain, "{name}");
         // The names of 8 steps, although there were many more.
         let steps = error.matches(" by the rule ").count();
         assert_eq!(
@@ -784,6 +922,555 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
         );
     }
     check_usual_limit(model, tools);
+}
+
+/// The pointers that the functions of [`COSTS`] use.
+const POINTER: &str = "%p = inttoptr i32 %x to ptr\n ";
+
+/// Each rule fits here. Whether it applies must depend on what the whole program costs, not
+/// only on the operations that it replaces.
+const COSTS: &[(&str, &str, &str, bool)] = &[
+    // Two instructions become one.
+    (
+        "alone",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n ret i32 %x",
+        true,
+    ),
+    // The load contains the addition, so that costs nothing before the step.
+    (
+        "in_load",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        false,
+    ),
+    (
+        "in_store",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTERstore i32 %c, ptr %p\n ret i32 %c",
+        false,
+    ),
+    // The same for every load, also in another block.
+    (
+        "in_two_loads",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = load volatile i32, ptr %p\n \
+         %t = icmp eq i32 %r, %c\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n %s = load i32, ptr %p\n ret i32 %s",
+        false,
+    ),
+    // Something else needs the sum in a register too.
+    (
+        "in_load_and_result",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTERstore i32 %c, ptr %p\n ret i32 %x",
+        true,
+    ),
+    (
+        "in_load_and_call",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = call i32 @f(i32 %x)\n \
+         store i32 %r, ptr %p\n ret i32 %r\n}\ndeclare i32 @f(i32)\n\
+         define void @end() {\n ret void",
+        true,
+    ),
+    (
+        "in_load_and_phi",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%t = icmp eq i32 %a, %c\n \
+         br i1 %t, label %yes, label %end\nyes:\n %y = load i32, ptr %p\n br label %end\n\
+         end:\n %r = phi i32 [%x, %0], [%y, %yes]\n ret i32 %r",
+        true,
+    ),
+    // The same for the target of a call.
+    (
+        "call_target",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n POINTER%r = call i32 %p(i32 %a)\n \
+         ret i32 %r",
+        true,
+    ),
+    // The inner operation stays, so the step only exchanges one instruction for another.
+    (
+        "inner_use",
+        "cheaper_alone",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 20\n %r = xor i32 %x, %o\n ret i32 %r",
+        false,
+    ),
+    // `$a` was calculated once before the step, and is after it.
+    (
+        "twice_after",
+        "twice_after",
+        "%s = xor i32 %a, %c\n %o = sub i32 %s, %b\n %x = add i32 %o, 32\n ret i32 %x",
+        true,
+    ),
+    (
+        "smaller",
+        "smaller",
+        "%x = xor i32 %a, 1000\n ret i32 %x",
+        true,
+    ),
+    (
+        "as_large",
+        "as_large",
+        "%x = xor i32 %a, 201\n ret i32 %x",
+        false,
+    ),
+    (
+        "larger",
+        "larger",
+        "%x = xor i32 %a, 203\n ret i32 %x",
+        false,
+    ),
+    // Size decides only between equal numbers of cycles.
+    (
+        "faster_but_larger",
+        "faster_but_larger",
+        "%y = xor i32 %a, 5\n %z = or i32 %b, 6\n %x = sub i32 %y, %z\n ret i32 %x",
+        true,
+    ),
+    (
+        "branch",
+        "difference_for_branch",
+        "%x = xor i32 %a, %b\n %t = icmp ne i32 %x, 0\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n ret i32 %c",
+        true,
+    ),
+    // The difference stays for the result.
+    (
+        "branch_and_result",
+        "difference_for_branch",
+        "%x = xor i32 %a, %b\n %t = icmp ne i32 %x, 0\n br i1 %t, label %yes, label %no\n\
+         no:\n ret i32 1\nyes:\n ret i32 %x",
+        false,
+    ),
+    (
+        "load",
+        "load_without_flip",
+        "%x = xor i32 %a, 4\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        true,
+    ),
+    (
+        "dearer_load",
+        "aligned_load",
+        "%x = add i32 %a, 4\n POINTER%r = load i32, ptr %p\n ret i32 %r",
+        false,
+    ),
+    (
+        "store",
+        "wrong_store8",
+        "%x = xor i32 %a, %c\n POINTER%y = add i32 %b, 8\n %z = trunc i32 %y to i8\n \
+         store i8 %z, ptr %p\n ret i32 %a",
+        true,
+    ),
+    // Whoever used the result uses the value of the pattern then.
+    (
+        "value",
+        "gives_value",
+        "%o = or i32 %a, %b\n %x = add i32 %o, 36\n ret i32 %x",
+        true,
+    ),
+    (
+        "value_in_load",
+        "gives_value",
+        "%y = add i32 %a, 8\n %o = or i32 %y, %b\n %x = add i32 %o, 36\n \
+         POINTER%r = load i32, ptr %p\n ret i32 %r",
+        true,
+    ),
+    // The rule fits several times, and never saves anything, because `%b` and the sums have
+    // other users far above.
+    (
+        "used_far_above",
+        "add_right",
+        "%d = add i32 %b, 185\n %x1 = xor i32 %a, %b\n %x2 = add i32 %b, %x1\n \
+         %x3 = add i32 %x2, %a\n %x4 = xor i32 %x3, %b\n %x5 = add i32 %x4, %a\n \
+         %x6 = xor i32 %x5, %a\n %x7 = add i32 %x6, %d\n %x8 = add i32 %x7, %b\n \
+         %x9 = add i32 %x8, %c\n %r = add i32 %x9, %b\n ret i32 %r",
+        false,
+    ),
+    // `%o` is also the operand of the last operation but one, so it stays.
+    (
+        "stays_for_other",
+        "distribute",
+        "%t = icmp ugt i32 %c, %b\n %e = select i1 %t, i32 33, i32 %a\n \
+         %u = icmp sle i32 %a, %e\n %s = select i1 %u, i32 %b, i32 223\n \
+         %o = xor i32 %s, 188\n %x = and i32 %o, %a\n %y = xor i32 %a, %o\n \
+         %r = xor i32 %y, %x\n ret i32 %r",
+        false,
+    ),
+    // LLVM calculates 305419777 & 255, which is much cheaper than both constants.
+    (
+        "folded_constants",
+        "distribute",
+        "%o = xor i32 %a, 305419777\n %x = and i32 %o, 255\n ret i32 %x",
+        true,
+    ),
+    // Both users can contain the addition that takes the place of the load.
+    (
+        "load_to_sum",
+        "load_to_sum",
+        "%x = xor i32 %a, 4\n POINTER%l = load i16, ptr %p\n %i = zext i16 %l to i32\n \
+         %q = inttoptr i32 %i to ptr\n %s = load i32, ptr %q\n store i32 %c, ptr %q\n \
+         %r = xor i32 %s, %c\n ret i32 %r",
+        true,
+    ),
+    // The shift of the constant is -128, and not a large positive number.
+    (
+        "folded_signed_shift",
+        "shift_apart",
+        "%o = xor i32 %a, -2147483648\n %x = ashr i32 %o, 24\n ret i32 %x",
+        false,
+    ),
+    // After the first step, `%s` is equal to `%k`, which is the one that LLVM knows, because
+    // the second step builds something. After the third one, nothing needs `%k`. The last
+    // step uses `%s` again.
+    (
+        "used_again_after_steps",
+        "gives_value,smaller,wrong_order",
+        "%k = xor i32 %a, %c\n %o = or i32 %a, %b\n %y = add i32 %o, 36\n \
+         %s = xor i32 %y, %c\n %m = xor i32 %s, 1000\n \
+         %p = or i32 %b, %k\n %q = add i32 %p, 36\n %t = xor i32 %a, %b\n \
+         %x = sub i32 %t, %c\n %u = shl i32 %m, %q\n %r = or i32 %x, %u\n ret i32 %r",
+        true,
+    ),
+    // LLVM uses `%s` again, so the step only adds one operation for two.
+    (
+        "used_again",
+        "wrong_order",
+        "%s = xor i32 %a, %c\n %o = xor i32 %a, %b\n %x = sub i32 %o, %c\n \
+         %r = or i32 %x, %s\n ret i32 %r",
+        true,
+    ),
+];
+
+/// A rule applies exactly where it makes the program cheaper, or smaller at the same cost.
+fn check_costs(model: &TargetModel, tools: &Tools) {
+    let mut failures = vec![];
+    for (name, rule, body, applies) in COSTS {
+        let body = body.replace("POINTER", POINTER);
+        let input = tools.write(&format!("costs-{name}.ll"), &source(name, &body));
+        let run = |options: &[String]| after_pass(model, tools, &input, options);
+        let without = run(&[]);
+        let with = run(&apply(model, &[rule], MANY_STEPS));
+        if without == with {
+            failures.push(format!("{name}: the rule does not fit\n{without}"));
+        }
+        let mut options = apply_cheaper(model, &[rule]);
+        let found = run(&options);
+        if found != *(if *applies { &with } else { &without }) {
+            failures.push(format!("{name}: must apply: {applies}\n{found}"));
+        }
+        let check = format!("-{}-test-check-combines", model.names.triple);
+        let checked = run_pass(model, tools, &input, &[&options[..], &[check]].concat());
+        let steps = checked_steps(&checked.errors);
+        let is_right = steps.iter().all(|(_, step)| step.planned == step.real);
+        if !checked.success || steps.is_empty() == *applies || !is_right {
+            failures.push(format!("{name}: {}", checked.errors));
+        }
+        // Without a known cost there is no step.
+        options.push(format!("-{}-test-cost-steps=1", model.names.triple));
+        if run(&options) != without {
+            failures.push(format!("{name}: applies without a cost"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The way of a new search after a limit is only an estimate. So there is no step, also if
+/// the new search has ended.
+fn check_estimates(model: &TargetModel, tools: &Tools) {
+    let body = "%b8 = trunc i32 %b to i8\n %b32 = sext i8 %b8 to i32\n %s = add i32 %b32, %c\n \
+                %s16 = trunc i32 %s to i16\n %s32 = sext i16 %s16 to i32\n \
+                %o = or i32 %s32, %a\n %o8 = trunc i32 %o to i8\n %yes = sext i8 %o8 to i32\n \
+                %x = xor i32 %b, 1000\n %no = shl i32 %x, %c\n %t = xor i32 %a, 342\n \
+                %is = icmp slt i32 %t, 0\n %r = select i1 %is, i32 %yes, i32 %no\n ret i32 %r";
+    let input = tools.write("estimates.ll", &source("estimates", body));
+    let triple = &model.names.triple;
+    // The first search follows 3 rewrites inside each other, and the last new one 2.
+    let mut options = vec![format!("-{triple}-test-cost-rewrites=3")];
+    let without = after_pass(model, tools, &input, &options);
+    options.extend(apply_cheaper(model, &["smaller"]));
+    assert_ne!(after_pass(model, tools, &input, &options), without);
+
+    // Enough for the last search, but not for the first.
+    options.push(format!("-{triple}-test-cost-steps=120"));
+    options.push(format!("-{triple}-test-costs"));
+    let run = run_pass(model, tools, &input, &options);
+    assert!(run.success, "{}", run.errors);
+    let found = " steps and with 2 rewrites: ";
+    assert!(run.errors.contains(found), "{}", run.errors);
+    assert_eq!(run.output, without);
+}
+
+/// Of several results, the cheapest one wins, then the first in the file.
+fn check_choice(model: &TargetModel, tools: &Tools) {
+    let body = "%o = or i32 %a, %b\n %s = add i32 %o, 24\n %x = xor i32 %s, 3\n ret i32 %x";
+    let input = tools.write("choice.ll", &source("choice", body));
+    let run = |options: &[String]| after_pass(model, tools, &input, options);
+    let all = ["saves_1", "saves_2", "saves_2_too"];
+    let [_, best, equal] = all.map(|rule| run(&apply(model, &[rule], MANY_STEPS)));
+    assert_ne!(best, equal);
+    for names in [&all[..], &all[..2], &["saves_2_too", "saves_2", "saves_1"]] {
+        assert_eq!(run(&apply_cheaper(model, names)), best, "{names:?}");
+    }
+
+    // The same for the ways in which one rule fits: only one of them leaves out the value
+    // that is calculated.
+    for (name, or) in [("first", "%s, %b"), ("second", "%b, %s")] {
+        let body =
+            format!("%s = and i32 %a, %c\n %o = or i32 {or}\n %x = add i32 %o, 28\n ret i32 %x");
+        let input = tools.write(&format!("choice-{name}.ll"), &source(name, &body));
+        let output = after_pass(model, tools, &input, &apply_cheaper(model, &["only_one"]));
+        let count = |operation| output.matches(operation).count();
+        assert_eq!(
+            [count("= G_XOR"), count("= G_AND")],
+            [1, 0],
+            "{name}: {output}"
+        );
+    }
+}
+
+/// An ordinary rule applies without an option. If the option names other rules, only they do.
+fn check_usual(model: &TargetModel, tools: &Tools) {
+    let body = "%o = or i32 %a, 77\n %n = and i32 %a, 77\n %x = sub i32 %o, %n\n ret i32 %x";
+    let input = tools.write("usual.ll", &source("usual", body));
+    let run = |options: &[String]| after_pass(model, tools, &input, options);
+    let found = run(&[]);
+    let count = |output: &str| ["= G_XOR", "= G_SUB"].map(|name| output.matches(name).count());
+    assert_eq!(count(&found), [1, 0], "{found}");
+    assert_eq!(run(&apply_cheaper(model, &[test_rules::USUAL])), found);
+    let found = run(&apply_cheaper(model, &["smaller"]));
+    assert_eq!(count(&found), [0, 1], "{found}");
+}
+
+/// What the compiler prints about a step with `-test-check-combines`.
+#[derive(Debug)]
+struct CheckedStep {
+    /// Of cycles and bytes.
+    planned: [i64; 2],
+    real: [i64; 2],
+    /// The step changes an expression that sees it only through the condition of a `select`.
+    is_in_condition: bool,
+}
+
+fn checked_steps(errors: &str) -> Vec<(String, CheckedStep)> {
+    let lines = errors.lines().filter(|line| line.starts_with("checked "));
+    let steps = lines.map(|line| {
+        let (start, real) = line.split_once(" real ").expect(line);
+        let planned: Vec<_> = start.split(' ').skip(3).collect();
+        let real: Vec<_> = real.split(' ').collect();
+        let numbers = |words: &[&str]| [0, 1].map(|index| words[index].parse().expect(line));
+        let step = CheckedStep {
+            planned: numbers(&planned),
+            real: numbers(&real),
+            is_in_condition: real.get(2) == Some(&"condition"),
+        };
+        (line.to_owned(), step)
+    });
+    steps.collect()
+}
+
+/// A long chain of operations. Each instruction for a load, store or address covers some of
+/// them, so the trees of the selection cut it at many places.
+fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
+    let mut body = String::new();
+    let mut last = "%a".to_owned();
+    for index in 0..length {
+        let operation = ["add", "add", "add", "xor", "and", "or", "sub", "shl"]
+            .choose(rng)
+            .unwrap();
+        let other = match rng.random_range(0..5) {
+            _ if *operation == "shl" => rng.random_range(1..4).to_string(),
+            0 => "%b".into(),
+            1 => "%c".into(),
+            2 if index > 0 => format!("%v{}", rng.random_range(0..index)),
+            _ => [1, 4, 8, 127, 128, 255, 1000, -1, -200]
+                .choose(rng)
+                .unwrap()
+                .to_string(),
+        };
+        writeln!(body, " %v{index} = {operation} i32 {last}, {other}").unwrap();
+        last = format!("%v{index}");
+        if rng.random_ratio(1, 6) {
+            writeln!(body, " %p{index} = inttoptr i32 {last} to ptr").unwrap();
+            writeln!(body, " %l{index} = load i32, ptr %p{index}").unwrap();
+            writeln!(body, " %s{index} = xor i32 %l{index}, {last}").unwrap();
+            last = format!("%s{index}");
+        }
+    }
+    source(name, &format!("{body} ret i32 {last}"))
+}
+
+/// Functions in which a step seems to save something, or more than it does, if constants or
+/// casts count for the depth to which the compiler reads an expression.
+const BELOW: &str = "
+define i32 @constant(i32 %a, i32 %b, i32 %c) {
+ %x = add i32 %b, 300
+ store volatile i32 %x, ptr null
+ %v0 = add i32 %c, 1
+ %v1 = sub i32 %v0, %x
+ %v2 = add i32 %v1, %b
+ %v3 = add i32 %v2, %x
+ %v4 = add i32 %v3, %c
+ ret i32 %v4
+}
+define i32 @constant_in_address(i32 %a, i32 %b, i32 %c) {
+ %v2 = add i32 %b, 6
+ %x = add i32 %b, 100
+ store volatile i32 %x, ptr null
+ %p = inttoptr i32 %v2 to ptr
+ %q = getelementptr i8, ptr %p, i32 %b
+ %w = getelementptr i8, ptr %q, i32 %a
+ %l = load i32, ptr %w
+ ret i32 %l
+}
+define i32 @cast(i32 %a, i32 %b, i32 %c) {
+ %x = add i32 %b, 300
+ store volatile i32 %x, ptr null
+ %v0 = xor i32 %x, %a
+ %v1 = xor i32 %v0, %a
+ %v2 = add i32 %v1, %c
+ %v3 = and i32 %v2, 6
+ %v4 = or i32 %v3, 127
+ %p = inttoptr i32 %v4 to ptr
+ %q = getelementptr i8, ptr %p, i32 %x
+ %w = getelementptr i8, ptr %q, i32 %b
+ %l = load i32, ptr %w
+ ret i32 %l
+}
+";
+
+/// How many cycles the selected instructions of each function take. Leaves out how a branch
+/// chooses between two values, so the functions may have no `select`.
+fn selected_cycles(isa: &str, model: &TargetModel, text: &str) -> HashMap<String, i64> {
+    let numbers = RuleNumbers::get(isa, model);
+    let (set, _) = test_rules::all_rules(model);
+    let mut all = HashMap::new();
+    let mut name = "";
+    for line in text.lines() {
+        if let Some(next) = line.strip_prefix("name:") {
+            name = next.trim();
+        }
+        assert!(!line.contains(" P_SELECT "), "{line}");
+        let cycles = match numbers.rule_in(line) {
+            Some((name, _)) => {
+                let rule = set.rules.iter().find(|rule| rule.name == name).unwrap();
+                rule.cost(model).unwrap()
+            }
+            // Each instruction of toyshort takes one cycle.
+            None => u32::from(line.contains(" I_")),
+        };
+        *all.entry(name.to_owned()).or_default() += i64::from(cycles);
+    }
+    all
+}
+
+/// The expected change must also be that of the selected instructions. The compiler
+/// calculates the cost of a function as it does for a step, so it cannot see its own
+/// mistakes.
+///
+/// Returns how many functions had a step.
+fn check_selected(
+    isa: &str,
+    model: &TargetModel,
+    tools: &Tools,
+    input: &Path,
+    rules: &[&str],
+) -> usize {
+    let triple = &model.names.triple;
+    let run = |rules: &[&str]| {
+        let options = [
+            "-O2".to_owned(),
+            "-stop-after=instruction-select".into(),
+            "-o".into(),
+            "-".into(),
+            // LLVM's own rules would do other things after a step.
+            format!("-{triple}postlegalizercombiner-disable-rule=*"),
+            format!("-{triple}-test-check-combines"),
+        ];
+        let options = [&options[..], &apply_cheaper(model, rules)].concat();
+        let options: Vec<_> = options.iter().map(String::as_str).collect();
+        let run = tools.llc(&options, input);
+        assert!(run.success, "{}", run.errors);
+        run
+    };
+    let [without, with] = [run(&[]), run(rules)];
+    let [before, after] = [&without, &with].map(|run| selected_cycles(isa, model, &run.output));
+    let mut planned: BTreeMap<String, i64> = BTreeMap::new();
+    for (line, step) in checked_steps(&with.errors) {
+        let function = line["checked ".len()..].split_once(':').unwrap().0;
+        *planned.entry(function.into()).or_default() += step.planned[0];
+    }
+    let wrong = planned.iter().filter_map(|(name, planned)| {
+        let real = after[name] - before[name];
+        (real != *planned).then(|| format!("{name}: planned {planned}, selected {real}"))
+    });
+    let wrong: Vec<_> = wrong.collect();
+    assert!(wrong.is_empty(), "{rules:?}\n{}", wrong.join("\n"));
+    planned.len()
+}
+
+/// The change that the comparison expects of a step must be the real one of the whole
+/// function, which the compiler calculates from nothing.
+pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has `combine` rules", test_rules::ISA);
+        return;
+    }
+    let names = test_rules::RIGHT_COMBINES.lines();
+    let names: Vec<_> = names
+        .filter_map(|line| line.strip_prefix("combine "))
+        .collect();
+    let triple = &model.names.triple;
+    let options = [
+        "-O2".to_owned(),
+        "-verify-machineinstrs".into(),
+        format!("-{triple}-test-compare-combines"),
+    ];
+    let check = format!("-{triple}-test-check-combines");
+    let library = run::library(tools);
+    let mut rng = StdRng::seed_from_u64(41);
+    let chains = |rng: &mut StdRng| {
+        let chains = (0..200).map(|index| chain(rng, &format!("f{index}"), 5 + index % 40));
+        chains.collect::<String>()
+    };
+    let chains = tools.write("real-costs-chains.ll", &chains(&mut rng));
+    let below = tools.write("real-costs-below.ll", BELOW);
+    let mut selected = check_selected(isa, model, tools, &below, &["add_right"]);
+    let mut wrong = vec![];
+    let [mut compared, mut unseen] = [0; 2];
+    // All rules together change the function more often, and each one alone cannot hide
+    // behind another.
+    for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
+        let named = format!("-{triple}-test-combines={}", rules.join(","));
+        let options: Vec<_> = options.iter().chain([&named]).map(|o| &**o).collect();
+        let count = if rules.len() > 1 { 100 } else { 20 };
+        selected += check_selected(isa, model, tools, &chains, rules);
+        let random =
+            select::check_functions(model, tools, &library, (Body::Mixed(30), count), &options);
+        for file in [&random, &chains] {
+            let run = tools.llc(&[&options[..], &[&check, "-o", "-"]].concat(), file);
+            assert!(run.success, "{}", run.errors);
+            for (line, step) in checked_steps(&run.errors) {
+                compared += 1;
+                unseen += usize::from(step.is_in_condition);
+                let is_right = step.planned == step.real && step.real < [0, 0];
+                if !is_right && !step.is_in_condition {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {compared} steps differ:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    println!("{compared} steps change the function as expected, {unseen} could differ");
+    println!("{selected} functions with steps also have the selected instructions as expected");
+    assert!(selected > 50);
+    assert!(compared > 500 && unseen * 10 < compared);
 }
 
 /// Without a number from the test, a function has 7 steps for each operation that it has when
@@ -814,18 +1501,55 @@ fn check_usual_limit(model: &TargetModel, tools: &Tools) {
     }
 }
 
+/// Operations as they are right after the legalizer, for those that it does not leave.
+fn legalized(name: &str, body: &str) -> String {
+    format!(
+        "---\nname: {name}\nlegalized: true\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    \
+         %x:_(s32) = IMPLICIT_DEF\n    %p:_(p0) = IMPLICIT_DEF\n    {body}\n...\n"
+    )
+}
+
+/// Two operations contain the operands of the pattern, so nothing needs these in a register.
+/// The new operation does. If no rule can write them alone, the cost is not known then.
+fn check_unknown_price(model: &TargetModel, tools: &Tools) {
+    let pass = format!("-run-pass={}-PostLegalizer-combiner", model.names.triple);
+    for (operation, applies) in [("G_ABDS", false), ("G_XOR", true)] {
+        let body = format!(
+            "%y:_(s32) = IMPLICIT_DEF\n    %z:_(s32) = IMPLICIT_DEF\n    \
+             %c:_(s32) = G_CONSTANT i32 20\n    %v:_(s32) = {operation} %x, %y\n    \
+             %w:_(s32) = {operation} %y, %z\n    %o:_(s32) = G_OR %v, %w\n    %r:_(s32) = G_ADD %o, %c\n    \
+             G_STORE %r(s32), %p(p0) :: (store (s32))\n    \
+             %s:_(s32) = G_OR %w, %v\n    G_STORE %s(s32), %p(p0) :: (store (s32))"
+        );
+        let input = tools.write(
+            &format!("unknown-{operation}.mir"),
+            &legalized("unknown", &body),
+        );
+        let rules = ["cheaper_alone"];
+        for (options, applies) in [
+            (apply(model, &rules, MANY_STEPS), true),
+            (apply_cheaper(model, &rules), applies),
+        ] {
+            let options = options.iter().map(String::as_str);
+            let options: Vec<_> = [&*pass, "-o", "-"].into_iter().chain(options).collect();
+            let run = tools.llc(&options, &input);
+            run.succeeded();
+            assert_eq!(run.output.contains("G_SUB"), applies, "{}", run.output);
+        }
+    }
+}
+
 /// No rule of LLVM's applies to a shift that saturates, also after the legalizer, but ours
 /// do. The legalizer of most ISAs leaves no such shift, so this begins right after it.
 fn check_saturating(model: &TargetModel, tools: &Tools) {
     // Without the exception, one of LLVM's rules makes one shift of both.
     let source = |second: u32| {
-        format!(
-            "---\nname: shifts\nlegalized: true\ntracksRegLiveness: true\nbody: |\n  bb.0:\n    \
-             %x:_(s32) = IMPLICIT_DEF\n    %p:_(p0) = IMPLICIT_DEF\n    \
-             %one:_(s32) = G_CONSTANT i32 1\n    %two:_(s32) = G_CONSTANT i32 {second}\n    \
+        let body = format!(
+            "%one:_(s32) = G_CONSTANT i32 1\n    %two:_(s32) = G_CONSTANT i32 {second}\n    \
              %a:_(s32) = G_USHLSAT %x, %one\n    %c:_(s32) = G_USHLSAT %a, %two\n    \
-             G_STORE %c(s32), %p(p0) :: (store (s32))\n...\n"
-        )
+             G_STORE %c(s32), %p(p0) :: (store (s32))"
+        );
+        legalized("shifts", &body)
     };
     let pass = format!("-run-pass={}-PostLegalizer-combiner", model.names.triple);
     for (second, expected) in [(1, 2), (0, 1)] {

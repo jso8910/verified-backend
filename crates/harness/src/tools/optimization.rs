@@ -677,7 +677,7 @@ pub struct NoteOf {
 pub struct Accepted {
     pub submission: u64,
     pub is_accepted: bool,
-    /// Why it is not accepted, or not yet.
+    /// Why it is not accepted, or not yet, or why it is although no program notices it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// The new rules, as `replaces` needs them.

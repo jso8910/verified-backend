@@ -148,6 +148,8 @@ fn shows_a_program_and_its_functions() {
     for name in ["picojpeg", "statemate", "runtime", "../c/crc32", "crc32.c"] {
         assert_eq!(unknown(name), expected);
     }
+    // Only LLVM's own rules could reach the limit of combining steps, so no agent hears of it.
+    assert!(!stand_in.place.join("limit-is-error").exists());
     assert_eq!(stand_in.builds().len(), 1);
     assert_eq!(failures(&folder), []);
 }

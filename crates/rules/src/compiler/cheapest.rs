@@ -234,6 +234,8 @@ pub struct Case {
     pub path: Path,
     /// None if the rules cannot write it.
     pub cost: Option<Cost>,
+    /// The search reached its limit, so there can be a cheaper way.
+    pub is_estimate: bool,
     /// The rules that write it, if the expression has no unknown constants. Otherwise it is
     /// empty.
     pub used: Used,
@@ -362,8 +364,8 @@ impl Compiler<'_> {
     /// If the result must be in the register `result`, a copy to it can be necessary.
     ///
     /// If the search takes too many steps or goes too deep, the answer is an estimate: the
-    /// cheapest way with few rewrites inside each other, see [`FEW_REWRITES`]. Nothing in the
-    /// answer says that it is one. The instructions of the compiler can cost less, because it
+    /// cheapest way with few rewrites inside each other, see [`FEW_REWRITES`]. Each case
+    /// says so. The instructions of the compiler can cost less, because it
     /// also knows the best way until the limit. In rare cases they cost more: both count steps
     /// differently, so one of these searches can reach a limit only there.
     pub fn costs(
@@ -377,9 +379,10 @@ impl Compiler<'_> {
         let free = Free::New {
             is_allocated: false,
         };
-        let new_case = |state: State, cost| Case {
+        let new_case = |state: State, cost, is_estimate| Case {
             path: state.path,
             cost,
+            is_estimate,
             used: match tree.has_unknown() || cost.is_none() {
                 true => Used::default(),
                 false => state.used,
@@ -391,12 +394,12 @@ impl Compiler<'_> {
             Ok(outcome) => {
                 let done = outcome.done.into_iter().map(|state| {
                     let cost = state.searched.cost;
-                    new_case(state, Some(cost))
+                    new_case(state, Some(cost), false)
                 });
                 let failed = outcome
                     .failed
                     .into_iter()
-                    .map(|state| new_case(state, None));
+                    .map(|state| new_case(state, None, false));
                 return Ok(done.chain(failed).collect());
             }
             Err(error) => error,
@@ -413,6 +416,7 @@ impl Compiler<'_> {
         let mut best = vec![Case {
             path,
             cost: None,
+            is_estimate: true,
             used: Used::default(),
         }];
         for rewrites in FEW_REWRITES.into_iter().filter(|few| *few < most_rewrites) {
@@ -430,7 +434,7 @@ impl Compiler<'_> {
                     let cost = state.searched.cost;
                     match known.cost.is_some_and(|known| known <= cost) {
                         true => old(state.path),
-                        false => new_case(state, Some(cost)),
+                        false => new_case(state, Some(cost), true),
                     }
                 });
                 let failed = outcome.failed.into_iter().map(|state| old(state.path));

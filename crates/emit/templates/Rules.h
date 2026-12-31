@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <utility>
 
 namespace llvm {
 class MachineMemOperand;
@@ -44,6 +45,8 @@ constexpr uint8_t NoSlot = 0xff;
 enum class RuleOp : uint8_t { @OPERATIONS@ };
 
 struct RuleOpInfo {
+  /// As in the rule files.
+  const char *Name;
   bool Commutes;
   bool AccessesMemory;
   /// The comparison with the same result for swapped operands, and the one with
@@ -227,6 +230,8 @@ struct Rule {
   ArrayRef<RuleStep> Steps;
   ArrayRef<PatternNode> Replacement;
   RuleCost Numbers;
+  /// Whether this `combine` rule applies only if a hidden option names it.
+  bool IsForTests = false;
 };
 
 /// Something to select instructions for.
@@ -301,16 +306,36 @@ public:
   bool branch(Node Condition, MachineBasicBlock &True,
               MachineBasicBlock &False);
 
+  /// The cost of what select would insert for N, or branch for a branch. Read gets the
+  /// registers that these instructions need and do not calculate. Returns nothing if there
+  /// is no way, or if the search reached a limit. Inserts nothing.
+  std::optional<Cost> price(Node N, Register Result,
+                            SmallVectorImpl<Register> &Read);
+
   /// What a `combine` rule makes of an operation.
   struct Combination {
-    const char *Rule;
+    const Rule *From;
+    /// With new nodes for the operations of the replacement.
     Node Result;
+    /// The values that need one number for all uses. The result has them in these
+    /// registers, which are only planned.
+    SmallVector<std::pair<Register, Node>, 2> Frozen;
+    /// The results of the operations that the pattern covers, except the outermost one.
+    SmallVector<Register, 4> Covered;
   };
 
-  /// Applies the first `combine` rule that fits N, in the order of the rule file.
-  /// The result has new nodes for the operations of the replacement. Freeze puts a
-  /// value in a register that has the same number for each use. Inserts nothing.
-  std::optional<Combination> combine(Node N, function_ref<Register(Node)> Freeze);
+  /// How much a step changes the cycles, and then the bytes. Negative numbers are better.
+  using Change = std::pair<int64_t, int64_t>;
+
+  /// Finds the `combine` rule and the match for N that save most, as ChangeOf says, or
+  /// nothing if none does. ChangeOf returns nothing if it does not know. If several save
+  /// the same, the first one in the order of the rule file wins. Inserts nothing.
+  std::optional<Combination>
+  combine(Node N,
+          function_ref<std::optional<Change>(const Combination &)> ChangeOf);
+
+  /// The number of a register that is not there yet.
+  Register plannedRegister();
 
   /// Whether a rule fits Op with any registers as operands.
   static bool covers(RuleOp Op);
@@ -373,6 +398,7 @@ private:
   bool shareValues(const Rule &R, Match &M,
                    function_ref<bool(Node, Register)> Put);
   Node replacement(const Rule &R, unsigned Index, const Match &M);
+  Combination combination(const Rule &R, Node N, Match &M);
   /// Chooses a register for each slot that has none. Put gets each value of the pattern
   /// with its register, and whether that was known. Returns false if Put does, or if no
   /// register is left.
@@ -406,6 +432,14 @@ private:
   bool IsCopying = false;
   /// Whether the search is comparing ways. Nothing may be inserted then.
   bool IsSearching = false;
+  /// The registers of the instructions that `write` would insert.
+  struct Noted {
+    SmallVector<Register, 8> Read;
+    /// Registers of the program that these instructions calculate themselves.
+    SmallVector<Register, 2> Calculated;
+  };
+  /// If this is not null, `write` inserts nothing, and only notes registers here.
+  Noted *Notes = nullptr;
   unsigned NumPlanned = 0;
   /// The planned ways of the next copies that `insert` adds.
   ArrayRef<const Way *> Copies;

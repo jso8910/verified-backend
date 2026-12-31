@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
 mod accepting;
+#[path = "optimization/applied.rs"]
+mod applied;
 #[path = "attacks/optimization.rs"]
 mod attacks;
 #[path = "common/base.rs"]

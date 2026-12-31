@@ -18,6 +18,8 @@
 # crashed   the compiler of a measurement crashes after it has written this text
 # crashed-INDEX-LEVEL  the same, only for this program of a list
 # crashed-library  the same for the functions that programs can call
+# limit-is-error, limit-is-no-error  exist if the compiler was called with and without the option
+#           with which the limit of combining steps is an error
 # program   what the linker makes
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
@@ -70,6 +72,10 @@ library)
     cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
     ;;
 clang)
+    case "$* " in
+    *-test-PostLegalizer-steps-error\ *) touch "$place/limit-is-error" ;;
+    *) touch "$place/limit-is-no-error" ;;
+    esac
     to=$(after -o "$@")
     case $to in
     */library-*)
