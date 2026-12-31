@@ -495,9 +495,9 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 #### The state of an optimization
 
-**State: built, without measuring and accepting.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
+**State: built, without accepting.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
 
-**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. That all programs pass before the start is not checked yet, and the log says so in `not_checked`.
+**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing.
 
 **Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, with new numbers if it has some already, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
 
@@ -507,8 +507,31 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 2. Look at the [areas](#areas). Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
 3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
 4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
+5. Measure it, [as below](#measuring-a-submission).
 
 `submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
+
+##### Measuring a submission
+
+**What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Nothing is accepted here.
+
+**How it works:**
+
+- **Before an optimization starts,** LLVM is built and all programs run with the rules of the selection run. If one fails, the optimization does not start. The caller must always give the programs in a real run. Only tests leave them out, and then the log says in `not_checked` that nobody checked them.
+- **Both sides are made for the same build of LLVM:** the accepted rules, and the same with only this submission. Each has a folder of its own with its library and its compiled library functions. While a measurement uses them, nothing deletes them, and LLVM is not built again. `compile` goes on with the accepted rules.
+- **If the submission needs a new pseudo-instruction,** LLVM is built again first, and other work goes on. If that fails, the author hears it, and the next submission does not get the instruction.
+- **At most one submission is measured at a time,** the oldest first, and never while the state is locked. Until it has a result, it counts as unfinished.
+- **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
+- **The author sees** the failures first, then the means, every program with both numbers, and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
+- **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, the breakdown names it before everything else, and the run goes on. After `compile`, a run stops instead.
+- **If the tool or the computer fails,** for example because Clang reaches its time limit, that is no result. The author hears that the rules are not the reason, and the log has the cause. **Open (Q422):** whether the tool then tries again by itself. Today it does not, and the author can submit the change again.
+- **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
+
+**What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
+
+**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules.
+
+##### Log and restart
 
 **The log** has the events of the selection harness that also fit here, and these:
 
@@ -519,6 +542,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `measured` | The numbers of a submission, or why there are none. |
 | `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
 | `heard` | An agent has got its news up to this line. |
 
@@ -551,7 +575,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 #### Measuring a change
 
-**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and nothing gives it the names of benchmark programs. Which ones are visible is [an open question](questions.md) (Q402). Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
+**State: built, and used for [submissions](#measuring-a-submission).** `crates/programs/src/measure` compares two sets of rules on a list of programs. No command uses it yet, and nothing gives it the names of benchmark programs. Which ones are visible is [an open question](questions.md) (Q402). Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
 
 **What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
 

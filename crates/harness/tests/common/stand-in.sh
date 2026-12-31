@@ -10,7 +10,12 @@
 # held      exists if it has waited
 # library-errors  the same for the functions that programs can call
 # no-link   the linker fails with this text
+# hold-measured  as hold-program, but for the programs of a measurement
+# measuring exists if one has waited
+# killed    the compiler of a measurement is killed
 # program   what the linker makes
+# with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
+#           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
 set -eu
 place=$(dirname "$(realpath "$0")")
 
@@ -59,6 +64,15 @@ clang)
         fi
         ;;
     *)
+        case $to in
+        */measured/*)
+            while [ -e "$place/hold-measured" ]; do
+                touch "$place/measuring"
+                sleep 0.02
+            done
+            if [ -e "$place/killed" ]; then kill -KILL $$; fi
+            ;;
+        esac
         while [ -e "$place/hold-program" ]; do
             touch "$place/held"
             sleep 0.02
@@ -82,6 +96,7 @@ clang)
     if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
     # LLVM writes a comment after each label.
     {
+        printf '# rules:%s\n' "$(echo "$names" | sed 's/^/ /' | tr -d '\n')"
         printf '\t.type\tmain,@function\nmain: # @main\n'
         for name in $names; do printf '\t%s\n' "$name"; done
         printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper: # @helper\n\t%s\n.Lfunc_end1:\n' "$level"
@@ -92,6 +107,30 @@ ld.lld)
         cat "$place/no-link" >&2
         exit 1
     fi
-    cp "$place/program" "$(after -o "$@")"
+    # The functions of the library must come from the compiler with the same rules.
+    rules=
+    for option; do
+        case $option in
+        *.o)
+            own=$(sed -n 's/^# rules://p' "$option")
+            if [ -n "$rules" ] && [ "$own" != "$rules" ]; then
+                echo "$option was compiled with other rules" >&2
+                exit 1
+            fi
+            rules=$own
+            ;;
+        esac
+    done
+    to=$(after -o "$@")
+    from=$place/program
+    if [ -e "$place/with" ]; then
+        which=$(basename "$to" -linked.elf)
+        for name in $rules; do
+            for file in "$name-$which" "$name"; do
+                if [ -e "$place/with/$file" ]; then from=$place/with/$file; break 2; fi
+            done
+        done
+    fi
+    cp "$from" "$to"
     ;;
 esac

@@ -1,0 +1,569 @@
+//! Submissions are measured with a stand-in for LLVM. Its linker takes one of a few small
+//! programs, depending on the rules that the compiler had, and the simulator really runs them.
+use std::time::Instant;
+
+use harness::{
+    Measuring,
+    log::{ComparedRules, Measurement, ProgramResult},
+};
+use programs::measure::{Arithmetic, Group, List, Program};
+use toy_isas::{
+    asm::{
+        Arg::Value as Number,
+        Item::{self, Inst},
+        Toy,
+    },
+    toymin,
+};
+
+use super::*;
+
+#[path = "../common/compiler.rs"]
+#[allow(dead_code)]
+mod compiler;
+#[path = "../../../sim/tests/sim/elf.rs"]
+#[allow(dead_code)]
+mod elf;
+use compiler::{PROGRAM, StandIn};
+use elf::{EXIT, Elf};
+
+/// Proved, and it needs an instruction that LLVM has to know first.
+const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
+                      MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
+const SMALLER: &str = "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
+
+/// How many instructions the program runs, how many follow that never run, and its status.
+/// Three more end it.
+fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
+    let nop = || Inst("NOP", &[]);
+    let zero = [Number(13), Number(13), Number(13)];
+    let set = [Number(1), Number(13), Number(status)];
+    let exit = [Number(1), Number(EXIT.into()), Number(13)];
+    let mut items: Vec<Item> = (0..runs).map(|_| nop()).collect();
+    items.extend([Inst("XOR", &zero), Inst("ADDI", &set), Inst("SW", &exit)]);
+    items.extend((0..others).map(|_| nop()));
+    let toy = Toy::new(toymin::machine());
+    Elf::new(&toy, &toymin::abi(), &items).bytes()
+}
+
+/// The program with the accepted rules: 10 instructions and 4 that never run.
+const RUNS: usize = 7;
+const OTHERS: usize = 4;
+
+struct Test {
+    model: Target,
+    folder: PathBuf,
+    stand_in: StandIn,
+    options: Options,
+}
+
+impl Test {
+    /// Three programs, two of them in groups. Without areas, so that every rule is in scope.
+    fn new(name: &str) -> Self {
+        let model = model("toymin");
+        let folder = base(&format!("measuring-{name}"));
+        let stand_in = StandIn::new(model, &folder.join("stand-in"));
+        stand_in.write("program", program(RUNS, OTHERS, 0));
+        stand_in.write("output", "");
+        fs::create_dir(stand_in.place.join("with")).unwrap();
+        for (rule, runs, others, status) in [
+            ("add_sub", RUNS - 5, OTHERS + 5, 0),
+            ("sub_add", RUNS + 2, OTHERS, 0),
+            ("double", RUNS - 1, OTHERS + 1, 0),
+            ("smaller", RUNS, 0, 0),
+            ("branch_same", RUNS - 3, OTHERS, 0),
+        ] {
+            stand_in.write(&format!("with/{rule}"), program(runs, others, status));
+        }
+        let source = folder.join("program.c");
+        fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+        let program = |name: &str| Program {
+            name: name.into(),
+            files: vec![source.clone()],
+            clang: vec![],
+            linker: vec![],
+            expected: Ok(vec![]),
+            options: sim::Options::steps(1000),
+        };
+        let group = |name: &str, arithmetic| Group {
+            name: format!("{name} group"),
+            arithmetic,
+            programs: vec![program(name)],
+        };
+        let list = List {
+            groups: vec![
+                group("first", Arithmetic::Integer),
+                group("second", Arithmetic::FloatingPoint),
+            ],
+            others: vec![program("third")],
+        };
+        let measuring = Some(Measuring {
+            compiler: stand_in.compiler.clone(),
+            list,
+        });
+        let options = Options {
+            has_areas: false,
+            measuring,
+            ..options()
+        };
+        Self {
+            model,
+            folder,
+            stand_in,
+            options,
+        }
+    }
+
+    fn try_start(&self) -> Result<Optimization<'static>, String> {
+        let names = (RUN, NAME);
+        let finished = self.folder.join("rules");
+        let options = self.options.clone();
+        Optimization::start(
+            self.model,
+            &self.folder,
+            names,
+            &finished,
+            settings(),
+            options,
+        )
+    }
+
+    /// With the agents `a` and `b`, which have a note `idea`.
+    fn start(&self) -> Optimization<'static> {
+        let run = self.try_start().unwrap();
+        for agent in ["a", "b"] {
+            run.begin(agent, Some("all")).unwrap();
+            note(&run, agent, "idea", "text");
+        }
+        run
+    }
+
+    fn resume(&self) -> Optimization<'static> {
+        resume(self.model, &self.folder, self.options.clone()).unwrap()
+    }
+
+    /// The results in the log, each with the line of its submission.
+    fn results(&self) -> Vec<(u64, Measurement)> {
+        let results = happened(&self.folder).into_iter();
+        let results = results.filter_map(|happened| match happened {
+            OptimizationEvent::Measured { submission, result } => Some((submission, result)),
+            _ => None,
+        });
+        results.collect()
+    }
+
+    fn compared(&self) -> Vec<ComparedRules> {
+        let results = self.results().into_iter();
+        let results = results.map(|(_, result)| match result {
+            Measurement::Compared(compared) => *compared,
+            other => panic!("{other:?}"),
+        });
+        results.collect()
+    }
+
+    fn failures(&self) -> Vec<String> {
+        let lines = lines(&self.folder).into_iter();
+        let failures = lines.filter_map(|line| match line.event {
+            Event::CompilerFailed { why, .. } => Some(why),
+            _ => None,
+        });
+        failures.collect()
+    }
+}
+
+fn wait_for(what: &str, is_done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < LIMIT, "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Works until nothing is left, also after a build of LLVM.
+fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
+    let is_end = || {
+        while run.work().unwrap() {}
+        let state = show(run, agent, submission)["state"].clone();
+        ["measured", "not_measured", "refused"].contains(&state.as_str().unwrap())
+    };
+    wait_for("a result", is_end);
+    show(run, agent, submission)
+}
+
+fn numbers(result: &ProgramResult) -> (u64, u64) {
+    match result {
+        ProgramResult::Numbers { cycles, bytes, .. } => (*cycles, *bytes),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The cycles and bytes of every program and level, which are all the same here.
+fn both(compared: &ComparedRules) -> [(u64, u64); 2] {
+    let levels = compared.programs.iter().flat_map(|program| &program.levels);
+    let all: BTreeSet<_> = levels.map(|sides| sides.each_ref().map(numbers)).collect();
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.into_iter().next().unwrap()
+}
+
+/// The programs of a set of rules, as [`program`] makes them. All instructions have 4 bytes.
+fn expected(runs: usize, others: usize) -> (u64, u64) {
+    ((runs + 3) as u64, 4 * (runs + 3 + others) as u64)
+}
+
+const OLD: (usize, usize) = (RUNS, OTHERS);
+
+#[test]
+fn a_result_has_every_program() {
+    let test = Test::new("results");
+    let run = test.start();
+    let Event::Optimizes(first) = &lines(&test.folder)[0].event else {
+        panic!("no first line");
+    };
+    let programs = ["first group/first", "second group/second", "third"];
+    assert_eq!(first.programs.as_ref().unwrap(), &programs);
+    assert!(
+        !first
+            .not_checked
+            .iter()
+            .any(|what| what.contains("programs"))
+    );
+
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert!(run.work().unwrap());
+    assert_eq!(show(&run, "a", 1)["state"], "waits_for_measurement");
+    assert!(news(&run, "a").is_empty());
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+
+    let measured = &shown["measured"];
+    let (old, new) = (expected(OLD.0, OLD.1), expected(RUNS - 5, OTHERS + 5));
+    assert_eq!(new.1, old.1);
+    let ratio = ((new.0 as f64 / old.0 as f64) * 1e6).round() / 1e6;
+    assert_eq!(
+        measured["totals"][2],
+        json!({
+            "of": "all groups", "cycles_at_O2": ratio, "bytes_at_Os": 1.0,
+            "cycles_at_Os": ratio, "bytes_at_O2": 1.0,
+        })
+    );
+    assert_eq!(measured["totals"].as_array().unwrap().len(), 3);
+    assert_eq!(measured["groups"][1]["of"], "second group");
+    assert_eq!(
+        measured["programs"][2],
+        json!({
+            "program": "third", "cycles_at_O2": [old.0, new.0], "bytes_at_Os": [old.1, new.1],
+            "cycles_at_Os": [old.0, new.0], "bytes_at_O2": [old.1, new.1],
+        })
+    );
+    assert_eq!(measured["programs"][0]["group"], "first group");
+    let changed = json!({ "changed": 3, "of": 3, "in_groups": 2 });
+    assert_eq!(measured["changed_files_at_O2"], changed);
+    assert_eq!(measured["notes"], json!([]));
+
+    let [compared] = &test.compared()[..] else {
+        panic!("one result");
+    };
+    assert_eq!(compared.version, 0);
+    assert_eq!(both(compared), [old, new]);
+    // Nothing in the file of the results has a name.
+    let results = fs::read_to_string(log(&test.folder).with_file_name("measured.txt")).unwrap();
+    assert!(results.lines().count() > 2, "{results}");
+    for name in ["first", "second", "third", "program", "add_sub"] {
+        assert!(!results.contains(name), "{results}");
+    }
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// Several wait at the same time, from two agents. Each one is measured alone, and against the
+/// accepted rules.
+#[test]
+fn no_submission_is_measured_with_another_one() {
+    let test = Test::new("alone");
+    let run = test.start();
+    // It changes no program.
+    let or = OR_SAME.replace("or_or", "unused");
+    for (agent, rule) in [
+        ("a", ADD_SUB),
+        ("a", SUB_ADD),
+        ("b", DOUBLE),
+        ("b", SMALLER),
+    ] {
+        submit(&run, agent, rule, json!([])).unwrap();
+    }
+    let error = submit(&run, "a", &or, json!([])).unwrap_err();
+    assert!(error.contains("proved or measured"), "{error}");
+    // All of them are proved before the first one is measured.
+    test.stand_in.write("hold-measured", "");
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+        }
+        let count = |wanted: &str| {
+            let all = ["a", "b"].map(|agent| [1, 2].map(|number| show(&run, agent, number)));
+            let all = all.concat().into_iter();
+            all.filter(|shown| shown["state"] == wanted).count()
+        };
+        wait_for("the proofs", || {
+            count("being_measured") == 1 && count("waits_for_measurement") == 3
+        });
+        test.stand_in.remove("hold-measured");
+        wait_for("the results", || count("measured") == 4);
+        stop.store(true, Ordering::Relaxed);
+    });
+    let old = expected(OLD.0, OLD.1);
+    let compared = test.compared();
+    let all: BTreeSet<_> = compared.iter().map(both).collect();
+    let new = [
+        expected(RUNS - 5, OTHERS + 5),
+        expected(RUNS + 2, OTHERS),
+        expected(RUNS - 1, OTHERS + 1),
+        expected(RUNS, 0),
+    ];
+    assert_eq!(all, BTreeSet::from(new.map(|new| [old, new])));
+    // Slower, and only smaller.
+    let slower = &show(&run, "a", 2)["measured"]["totals"][2];
+    assert!(slower["cycles_at_O2"].as_f64().unwrap() > 1.0, "{slower}");
+    assert!(slower["bytes_at_Os"].as_f64().unwrap() > 1.0, "{slower}");
+    let smaller = &show(&run, "b", 2)["measured"]["totals"][2];
+    assert_eq!(smaller["cycles_at_O2"], 1.0, "{smaller}");
+    assert!(smaller["bytes_at_Os"].as_f64().unwrap() < 1.0, "{smaller}");
+
+    submit(&run, "a", &or, json!([])).unwrap();
+    let measured = &finish(&run, "a", 3)["measured"];
+    assert_eq!(measured["changed_files_at_Os"]["changed"], 0);
+    let note = measured["notes"][0].as_str().unwrap();
+    assert!(note.contains("No compiled program changed"), "{note}");
+    // The accepted rules were compiled and run once, before the start.
+    let compared = test.compared();
+    assert!(compared.iter().all(|one| one.milliseconds.accepted == 0));
+    // Several threads can run the same new file at once, so only the last one is exact.
+    assert_eq!(compared.last().unwrap().ran, 0);
+}
+
+#[test]
+fn a_failure_is_never_left_out() {
+    let test = Test::new("failures");
+    let wrong = program(RUNS, OTHERS, 3);
+    test.stand_in.write("with/or_or-1-O2", wrong);
+    // More than the limit of 1000 steps. The code must end before the data of [`Elf`].
+    let long = program(1010, 0, 0);
+    test.stand_in.write("with/or_or-2-Os", long);
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured");
+    let measured = &shown["measured"];
+    let failed = measured["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    let start = "second at -O2, with this submission: it gave a wrong result";
+    assert!(failed[0].as_str().unwrap().starts_with(start), "{failed:?}");
+    let too_long = "third at -Os, with this submission: it was stopped because it ran too long";
+    assert_eq!(failed[1], too_long);
+    // No total at any level, and the other numbers are still there.
+    assert_eq!(measured["totals"], json!([]));
+    assert_eq!(measured["programs"][1]["cycles_at_O2"][1], Value::Null);
+    assert!(measured["programs"][1]["cycles_at_Os"][1].is_number());
+    assert_eq!(
+        test.compared()[0].wrong_results(),
+        ["second at -O2 with the submission"]
+    );
+    // Unlike after `compile`, the run goes on.
+    assert_eq!(run.wrong_program(), None);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["measured"]["failed"], json!([]));
+}
+
+#[test]
+fn does_not_start_if_a_program_fails() {
+    let test = Test::new("no-start");
+    let right = fs::read(test.stand_in.place.join("program")).unwrap();
+    test.stand_in.write("program", program(RUNS, OTHERS, 1));
+    let error = test.try_start().err().unwrap();
+    assert!(error.contains("all programs pass"), "{error}");
+    for name in ["first at -O2", "second at -Os", "third at -Os"] {
+        assert!(error.contains(name), "{error}");
+    }
+    assert!(lines(&test.folder).is_empty());
+
+    // A program that somebody stopped says nothing about the rules, and is no result.
+    test.stand_in.write("program", right);
+    test.stand_in.write("killed", "");
+    let error = test.try_start().err().unwrap();
+    assert!(error.contains("a measurement was stopped"), "{error}");
+    test.stand_in.remove("killed");
+    test.stand_in.write("no-build", "no space");
+    fs::remove_dir_all(&test.options.measuring.as_ref().unwrap().compiler.build).unwrap();
+    let error = test.try_start().err().unwrap();
+    assert!(
+        error.contains("no compiler for the measurements"),
+        "{error}"
+    );
+    test.stand_in.remove("no-build");
+    // Nothing is left of all that.
+    drop(test.start());
+
+    let without = Options {
+        measuring: None,
+        ..test.options.clone()
+    };
+    let error = resume(test.model, &test.folder, without).err().unwrap();
+    assert!(error.contains("this cannot change"), "{error}");
+    let mut fewer = test.options.clone();
+    fewer.measuring.as_mut().unwrap().list.others.clear();
+    let error = resume(test.model, &test.folder, fewer).err().unwrap();
+    assert!(error.contains("this cannot change"), "{error}");
+    test.resume();
+}
+
+/// Both sides then come from the new build.
+#[test]
+fn a_new_instruction_needs_another_build() {
+    let test = Test::new("builds");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    finish(&run, "a", 1);
+    assert_eq!(test.stand_in.builds().len(), 1);
+    submit(&run, "a", BRANCH, json!([])).unwrap();
+    test.stand_in.write("hold", "");
+    wait_for("the build", || {
+        while run.work().unwrap() {}
+        test.stand_in.builds().len() == 2
+    });
+    // The others go on in the meantime.
+    assert_eq!(show(&run, "a", 2)["state"], "waits_for_measurement");
+    submit(&run, "b", DOUBLE, json!([])).unwrap();
+    wait_for("the proof", || {
+        run.work().unwrap();
+        show(&run, "b", 1)["state"] == "waits_for_measurement"
+    });
+    test.stand_in.remove("hold");
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    assert_eq!(finish(&run, "b", 1)["state"], "measured");
+    // The build with the instruction of the second submission is enough for the third one.
+    assert_eq!(test.stand_in.builds().len(), 2);
+
+    let compared = test.compared();
+    let new = [
+        expected(RUNS - 5, OTHERS + 5),
+        expected(RUNS - 3, OTHERS),
+        expected(RUNS - 1, OTHERS + 1),
+    ];
+    assert_eq!(
+        compared.iter().map(both).collect::<Vec<_>>(),
+        new.map(|new| [expected(OLD.0, OLD.1), new])
+    );
+}
+
+/// The author hears it, and the next submission has the old compiler again.
+#[test]
+fn a_build_that_fails_is_not_the_end() {
+    let test = Test::new("no-build");
+    let run = test.start();
+    submit(&run, "a", BRANCH, json!([])).unwrap();
+    test.stand_in.write("no-build", "error in /a/secret/path");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "not_measured", "{shown}");
+    let why = shown["not_measured"].as_str().unwrap();
+    assert!(why.contains("could not be built"), "{why}");
+    assert!(!shown.to_string().contains("secret"), "{shown}");
+    let failures = test.failures();
+    assert!(
+        failures.len() == 1 && failures[0].contains("secret"),
+        "{failures:?}"
+    );
+
+    test.stand_in.remove("no-build");
+    submit(&run, "b", DOUBLE, json!([])).unwrap();
+    assert_eq!(finish(&run, "b", 1)["state"], "measured");
+    assert_eq!(test.failures().len(), 1);
+}
+
+/// A program that was stopped is no result, and the author does not see a wrong number.
+#[test]
+fn a_killed_compiler_gives_no_result() {
+    let test = Test::new("killed-compiler");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("killed", "");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "not_measured", "{shown}");
+    assert_eq!(shown.get("measured"), None);
+    let why = shown["not_measured"].as_str().unwrap();
+    assert!(why.contains("Your rules are not the reason"), "{why}");
+    let failures = test.failures();
+    assert!(failures[0].contains("signal: 9"), "{failures:?}");
+    assert!(matches!(test.results()[..], [(_, Measurement::ToolFailed)]));
+    test.stand_in.remove("killed");
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+}
+
+/// An agent compiles during a measurement. That does not wait, and changes nothing for the
+/// measurement.
+#[test]
+fn compile_works_during_a_measurement() {
+    let test = Test::new("compile");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert!(run.work().unwrap());
+    test.stand_in.write("hold-measured", "");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the measurement", || {
+            test.stand_in.place.join("measuring").exists()
+        });
+        assert_eq!(show(&run, "a", 1)["state"], "being_measured");
+        for _ in 0..2 {
+            let compiled = call(&run, "b", "compile", json!({ "program": PROGRAM })).unwrap();
+            // The compiler of the agents has only the accepted rules.
+            let rules = compiled["rules"].as_array().unwrap();
+            assert!(rules.len() > 5 && !rules.contains(&json!("add_sub")));
+            assert_eq!(compiled["instructions"], RUNS + 3, "{compiled}");
+        }
+        test.stand_in.remove("hold-measured");
+    });
+    let old = expected(OLD.0, OLD.1);
+    let new = expected(RUNS - 5, OTHERS + 5);
+    assert_eq!(both(&test.compared()[0]), [old, new]);
+    assert_eq!(test.failures(), [""; 0]);
+}
+
+/// The program is killed while it measures. After that, the submission is proved again and
+/// measured from the beginning, and results that were ready stay.
+#[test]
+fn a_measurement_starts_again_after_a_crash() {
+    let test = Test::new("crash");
+    let run = test.start();
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    finish(&run, "a", 1);
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert!(run.work().unwrap());
+    test.stand_in.write("hold-measured", "");
+    // What is on the disk in the middle of it. The other one never sees the end.
+    let after = Test::new("after-crash");
+    thread::scope(|scope| {
+        scope.spawn(|| run.work().unwrap());
+        wait_for("the measurement", || {
+            test.stand_in.place.join("measuring").exists()
+        });
+        let [from, to] = [&test, &after].map(|test| log(&test.folder));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        for name in ["log.jsonl", "measured.txt"] {
+            fs::copy(from.with_file_name(name), to.with_file_name(name)).unwrap();
+        }
+        test.stand_in.remove("hold-measured");
+    });
+    assert_eq!(after.results().len(), 1);
+    let run = after.resume();
+    assert_eq!(show(&run, "a", 2)["state"], "being_proved");
+    let shown = finish(&run, "a", 2);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    // The first one was measured before, and that still counts.
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    let compared = after.compared();
+    assert_eq!(compared.len(), 2);
+    let old = expected(OLD.0, OLD.1);
+    let new = expected(RUNS - 5, OTHERS + 5);
+    assert_eq!(both(&compared[1]), [old, new]);
+}

@@ -66,8 +66,9 @@ pub struct Options {
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
     pub note_characters: usize,
-    /// Without it, nothing is measured, and the log says that nobody has checked the
-    /// programs. An optimization cannot change this later.
+    /// **A real run must always set it.** Only tests may leave it out: then nothing is
+    /// measured, and the log says that nobody has checked the programs. An optimization cannot
+    /// change this later.
     pub measuring: Option<Measuring>,
 }
 

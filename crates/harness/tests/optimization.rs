@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "optimization/measuring.rs"]
+mod measuring;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, versions};
