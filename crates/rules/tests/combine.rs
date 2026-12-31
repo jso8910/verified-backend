@@ -340,7 +340,7 @@ fn everything_about_the_compiler_refuses_them() {
             COMBINE.replace("rule", "second"),
         ];
         let both = marked(model, &format!("{}\n{text}\n{}", combines[0], combines[1]));
-        let error = "the compiler cannot apply `combine` rules yet: first, second";
+        let error = "`combine` rules are not allowed here: first, second";
         assert_eq!(both.by_priority(model).unwrap_err(), error);
         assert_eq!(Compiler::new(model, &both).err().unwrap(), error);
         assert_eq!(WorkList::new(model, &both).unwrap_err(), error);
@@ -349,7 +349,7 @@ fn everything_about_the_compiler_refuses_them() {
         assert_eq!(cycles(model, &both).map(|_| ()), refused);
         assert_eq!(both.only_required(model).unwrap_err(), error);
         let cost = both.rules[0].cost(model).unwrap_err();
-        assert_eq!(cost, "the compiler cannot apply `combine` rules yet: first");
+        assert_eq!(cost, "`combine` rules are not allowed here: first");
 
         // Without them, the rules are the same as if nobody had written them.
         let (rules, left) = both.split_combines();

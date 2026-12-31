@@ -65,7 +65,7 @@ pub fn breakdown(
     if *isa != model.machine.name {
         return Err(format!("the run is for {isa}"));
     }
-    let list = work_list(model, &RuleSet::parse(model, "")?)?;
+    let list = work_list(model, &RuleSet::parse(model, "")?, &[])?;
     let mut run = Reading::new(&list.entries);
     for line in lines {
         run.add(model, line)

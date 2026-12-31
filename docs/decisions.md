@@ -1074,7 +1074,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Built: the comparison of costs and the order (Q361, Q364). Not built: the refusal by `vb generate` (Q363), what the tool says about library calls (Q362), and random tests of these rules (Q364). Switching off a rule of LLVM (Q365) and measuring the costs of library calls are postponed until a run shows the need (31 December 2026).
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, with the comparison of costs and the order (Q361, Q364), the refusal by `vb generate` (Q363), and what the tool says about library calls (Q362). Not built: random tests of these rules (Q364). Switching off a rule of LLVM (Q365) and measuring the costs of library calls are postponed until a run shows the need (31 December 2026).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).

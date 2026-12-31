@@ -156,7 +156,7 @@ It can miss a step that would save something. These cases are known:
 - A new constant costs its full price, also if the same number is in a register anyway.
 - Two equal new operations cost twice, although LLVM makes one of them.
 
-**So far, only a compiler for tests has such rules.** [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison. A check that the legalizer allows the new operations is still missing in `vb generate`.
+**The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison.
 
 What differs from selection:
 

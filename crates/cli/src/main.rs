@@ -48,7 +48,7 @@ use cli::{
     breakdown::{self, breakdown},
     find_public,
     generate::{generate, generate_for_trials, trial_rules},
-    rule_files::{self, RuleSource, proofs_of, read_proofs, without_combines},
+    rule_files::{self, RuleSource, proofs_of, read_proofs, split_combines},
     targets,
     unseen::{self, Scope},
     versions, with_model_within,
@@ -198,7 +198,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
         }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
-                let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
+                let list =
+                    RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules, &[]));
                 let list = list.map_err(Error::msg)?;
                 let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
                 let prompt =
@@ -355,8 +356,8 @@ fn print_work_list(
         let mut rules = RuleSet::parse(model, &text).map_err(explain)?;
         let marked = rule_files::mark(scope, model, Path::new(file), &mut rules);
         marked.map_err(|error| anyhow!("{file}: {error}"))?;
-        let rules = without_combines(rules);
-        let mut list = work_list(model, &rules).map_err(explain)?;
+        let (rules, combines) = split_combines(rules);
+        let mut list = work_list(model, &rules, &combines).map_err(explain)?;
         if let Some(limit) = limit {
             let found = search::find(model, limit, &Progress::quiet());
             let added = found.and_then(|found| found.add_to(model, &mut list));
@@ -417,7 +418,8 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    let list = work_list(model, &without_combines(set.clone()))?;
+    let (rules, combines) = split_combines(set.clone());
+    let list = work_list(model, &rules, &combines)?;
     problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {

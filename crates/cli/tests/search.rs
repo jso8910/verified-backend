@@ -534,10 +534,7 @@ fn a_result_has_no_combine_rules() {
         ] {
             let mut list = WorkList::new(model, &hand_written(model)).unwrap();
             let error = found.add_to(model, &mut list).unwrap_err();
-            assert_eq!(
-                error,
-                "the compiler cannot apply `combine` rules yet: swapped"
-            );
+            assert_eq!(error, "`combine` rules are not allowed here: swapped");
         }
         Ok(())
     })
