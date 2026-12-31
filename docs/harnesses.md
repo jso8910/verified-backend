@@ -814,7 +814,15 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 - **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
 - **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried, and about 30 million on Lanai. They were not compared. On Lanai, 154 instructions could not be read as a larger pattern, because they can read a flag without a known value (73), jump, but not to a label (71), or have other reasons.
 
-What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
+**The rules of the search give a working compiler** (measured on 30 and 31 December 2026, main at `50d10126`), on all six fast ISAs. Everything that ran gives the right result: C programs, GCC's tests, random mixes, Embench and TACLeBench. Random inputs found no wrong rule.
+
+- **Some hand-written rules were needed,** because entries were open then: 4 on toymin, 9 on toyshort and 2 on each of the others.
+- **Compared with the hand-written rules,** programs need about as many cycles at `-O2` on four ISAs: 0 to 2% more on RV32IM, toyflags, toyshort and OpenRISC. On toymixed they need 10% more, and on toymin 12%. These are geometric means over 74 programs of Embench and TACLeBench (70 on the big-endian ISAs), with the hand-written rules for 32-bit loads and stores with an offset on both sides. So the rules of the search alone would be worse.
+- **The probable reason** is that these runs did not take rules for loads and stores of 8 and 16 bits with an offset. Runs [take them now](decisions.md#the-search-inside-a-run). Nobody has measured it again.
+- **Five tests of `mc` failed.** One was a mistake of the generator, corrected in [#99](https://github.com/jso8910/verified-backend/pull/99). The other four expect certain hand-written rules or an instruction for leading zeros, and will probably fail for the rules of an LLM too: `distances` and `opposite_branches` on toyshort, `opposite_branches` on RV32IM, `special_operations` on OpenRISC.
+- **`check-rules` ends with an error on five ISAs,** because too few random inputs fit two to four rules for `bfxu` and `bfxs`. They are proved.
+- **Several hundred rules do not make `llc` noticeably slower:** 0.95 to 1.09 times the time, on a busy computer.
+- **The benchmark is only partly representative.** It fits small loops of embedded programs, and says little about other programs.
 
 ### The three small runs
 

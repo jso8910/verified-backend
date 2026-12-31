@@ -21,7 +21,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **The harness with `compile` is merged** ([#119](https://github.com/jso8910/verified-backend/pull/119), 31 December 2026, 1:25), with contradictions of the prover in a run, the limits of the search, and small corrections for trial builds.
 - **The next compiler version is merged** ([#120](https://github.com/jso8910/verified-backend/pull/120), 31 December 2026, 1:34): the areas, the hook for `combine` rules, and the ten new benchmark programs with all lengths. `mc` passed on `toyshort`, `arm7tdmi` and `rv32im`, and runs on main for the other five ISAs.
 - **[The hidden half of the benchmark](testing.md#benchmark-programs) is drawn** (31 December 2026, 1:36), once and without an error. Its hash is public. Nobody has opened the secret file.
-- **The version for stage 4 is merged** ([#121](https://github.com/jso8910/verified-backend/pull/121), 31 December 2026, 1:37): agents see costs, conditions on constants inside operands, and measuring a change. Three Haiku 5.5 answered the questions about the changed prompt (1:38, 2.7 cents). They understood it, and 27 of their 30 rules are proved. The other three used an operand name that our own question gave wrong. The search for stage 4 runs since 1:42.
+- **The version for stage 4 is merged** ([#121](https://github.com/jso8910/verified-backend/pull/121), 31 December 2026, 1:37): agents see costs, conditions on constants inside operands, and measuring a change. Three Haiku 5.5 answered the questions about the changed prompt (1:38, 2.7 cents). They understood it, and 27 of their 30 rules are proved. The other three used an operand name that our own question gave wrong. Stage 4 runs on RV32IM since 1:47: the search covers all 54 required entries, and agents get the 34 open optional ones.
 - **All parts of phase C may start** since 31 December 2026, 1:26 ([the order](decisions.md#harnesses-for-the-llm)). The first parts of C6 (accepting changes, branch `optimization-1`) and C8 (agents that start during a run, branch `runner-jobs`) are being built since 1:45. [Q387 to Q401](decisions.md#details-of-the-optimization-harness) are answered, so no part waits for an answer.
 - **Also in work:** corrections of part 2 of the costs of whole expressions ([#112](https://github.com/jso8910/verified-backend/pull/112)), the compiler applies `combine` rules itself ([#118](https://github.com/jso8910/verified-backend/pull/118), to be reviewed), and [part B of the faster simulator](decisions.md#order-of-the-work-and-long-tests) ([#116](https://github.com/jso8910/verified-backend/pull/116), reviewed, small corrections). The last part for unseen ISAs is tests of a compiler ([#98](https://github.com/jso8910/verified-backend/pull/98)).
 - **`mc` passed on main** on all eight ISAs, with everything merged until #73 (30 December 2026). On `toyshort`, one test ran out of time on the busy server and passed on the development computer. With everything until #93, it passed on all ISAs too. On `rv32im`, one test failed at first, because two tests wrote a file of the same name at the same time. The compiler was right. The tests are corrected, and all 39 pass there.
@@ -147,7 +147,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open.
+Open: [Q402 and Q403](questions.md), about the visible half of the benchmark. The practice run of phase C and the comparison of the next compiler versions wait for them.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -923,6 +923,12 @@ Before that: "we want to use 100% by tomorrow morning. we need to think of usefu
 
 - **The goal is about 100% at 9:00,** used evenly. This replaces the stop rule for the week. "Not burning tokens", the care about 100% before 7:30 to 8:00 and the limit of five hours still count.
 - **The pace** (advice of vb-advisor): 78% at 22:00, 82% at 0:00, 86% at 2:00, 90% at 4:00, 94% at 6:00, 97% at 7:30. More than 2 points above: no new extra agent, or one pauses at its next handover. More than 2 points below: the next useful work starts, within the approved numbers. From about 7:00, short tasks, and each agent saves its work often.
+
+31 December 2026, about 1:50, passed on by vb-advisor, the designer's words:
+
+> once we get to 6 or 7am, keep in mind I'd rather run out a few minutes early than waste usage! tests or other blocking runs can be run at the end as the last tasks when wrapping up if there's 10-20 minutes of dead time
+
+vb-advisor's advice for this: 100% at about 8:40 to 8:55, and not before 7:30 to 8:00. Long tests without a model start at 8:30 to 8:45. Every agent commits, pushes and writes a short handover before 8:30. No run of stage 4 starts after about 8:15.
 
 ### Small details
 
