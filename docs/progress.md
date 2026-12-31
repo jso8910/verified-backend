@@ -157,7 +157,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q498](questions.md) about a stored proof about the stack pointer. Q402 to Q497 are answered ([section 4](#4-decisions)).
+Open: [Q498 and Q499](questions.md) about a stored proof about the stack pointer, and what the limits for steps count. Q402 to Q497 are answered ([section 4](#4-decisions)).
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
