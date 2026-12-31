@@ -6,27 +6,29 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Q542: do the measured programs keep a frame pointer?
+## Q544: does the tool `compile` also leave out the frame pointer?
 
-**What waits:** the first real optimization run, and the final tables of [the comparison with other compilers](decisions.md#compared-with-other-compilers). No merge waits. The first table for RV32IM comes both ways.
+**What waits:** the small change for [Q542](decisions.md#compared-with-other-compilers), which the first real optimization run needs. It is being built now, and everything else in it goes on.
 
-A frame pointer is a second register that points to the stack frame of a function. Most functions do not need one. Clang leaves it out at `-O2` and `-Os` only for processors in a list of its own. RISC-V is in this list, but our targets are not. So all our programs have kept one in every function, and all our benchmark numbers contain it. For example, `a / b * 13` has 5 more instructions with it on RV32IM, and there is one register less for other values.
+Agents of both harnesses can compile a small program of `tests/c` with `compile`, and read its instructions. This tool does not measure anything, so Q542 does not cover it. Without a change, agents see instructions for a frame pointer in every function, which the measured programs no longer have.
 
-- **a) (recommended) All measured programs are compiled with `-fomit-frame-pointer`,** on all ISAs, in the comparison (for both compilers) and in `vb run optimization`. Then the numbers show the rules, and not a default of Clang. Before that, the programs of `tests/c` and the visible programs run once this way on each ISA, because they have only run with a frame pointer until now. New numbers cannot be compared with old ones. The documentation says that users need the option too.
-- **b) Only the comparison gets the option.** Then the agents of a run measure with code that is slower than necessary.
-- **c) Nothing changes,** and the report names the difference. LLVM's own backend for RISC-V then has an advantage that has nothing to do with our rules.
+- **a) (recommended) Yes, in both harnesses.** Agents see the same kind of code that is measured. It changes what the agents of the selection harness see, too, but no prompt. One line of code.
+- **b) Only in the optimization harness.** This needs a setting that says which harness asks.
+- **c) No.**
 
-**Checked on 31 December:** `clang -###` gives `-mframe-pointer=all` for `vbrv32im`, for ARM and for Lanai, and `none` for `riscv32`. The list is in Clang's `CommonArgs.cpp` (`useFramePointerForTargetByDefault`). No crate or script passes the option when it compiles programs. **Not checked:** how much it costs over all visible programs (this is being measured), and what GCC does for OpenRISC.
+**Checked by the author of the change,** by reading: `compile` has its own call of the compiler (`Trials::program` in `crates/harness/src/compiler.rs`), and both harnesses use it.
 
-## Q543: may our own part of the benchmark program `quicksort` be corrected?
+## Q545: should our part of the program `quicksort` print all 1,000 vectors?
 
-**What waits:** only the row of `quicksort` in the comparison with GCC on OpenRISC. If you choose a, it is best done before the first real optimization run, because numbers from before and after can differ slightly.
+**What waits:** nothing. It is best decided before the first real optimization run, because cycles and size of this program can change slightly.
 
-`tests/tacle-bench/quicksort_result.c` is ours. It prints what the program has sorted, so that mistakes are noticed. It reads all 681 strings through the first one, which has only 20 characters. C does not define what happens then. GCC uses this at `-O2`, and its program fails. Our own compiler gives the right result today, but it would also be allowed to do something else.
+**[Q543](decisions.md#compared-with-other-compilers) said something wrong:** that `tests/tacle-bench/quicksort_result.c` prints x, y and z of each vector, and that a correction leaves the output as it is. In fact, the variable `i` in the macro `PRINT_ALL` hides the `i` of the loop around it. So the file prints the same three values 1,000 times: x of vector 0, y of vector 1 and z of vector 2. The program sorts all 1,000 vectors, but a mistake in most of them would go unnoticed.
 
-- **a) (recommended) Correct the file.** It reads the whole array through a pointer to all of it, and prints the three numbers of each vector one by one. The output stays the same. The cycles and the size of this program can change slightly.
-- **b) Leave it.** Then `quicksort` is missing in the table for OpenRISC.
+As decided in Q543, the correction that is being built no longer reads past the end of an array, and prints exactly the same as before.
 
-**Checked:** the file, by reading. **Checked by the author of the comparison:** GCC's loop in `main` has no end at `-O2`, and no other file of our benchmark programs has the same pattern.
+- **a) (recommended) Print all 1,000 vectors,** as the file was meant to. The sorting is then really checked. The output changes, but it is stored nowhere: the tests get the expected one from this computer each time. A few lines.
+- **b) Leave it at the three values.**
 
-The next question is Q544.
+**Checked by the author of the change,** by running it with Clang at `-O0`, `-O1` and `-O2`: the last 1,000 lines are all the same now, and all different with a. No other file of ours uses `PRINT_ALL` with a variable `i`.
+
+The next question is Q546.
