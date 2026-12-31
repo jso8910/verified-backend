@@ -175,6 +175,7 @@ A compiled program can be wrong although every rule is proved. These parts are t
 - the legalizer, which rewrites operations before any rule applies
 - calls, returns, stack frames, long jumps, delay slots, and words near the code
 - the assembler, the linker and the library functions, such as division or floating point
+- TableGen, which turns our `.td` files into the compiler's tables of instructions, registers and calling conventions
 - the C++ compiler that builds LLVM
 - a real processor, which can have errors of its own. No program has run on real hardware.
 

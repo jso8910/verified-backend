@@ -1,5 +1,11 @@
 //! Splits the values of unknown constants into cases.
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    rc::Rc,
+    time::Duration,
+};
 
 use isa_spec::{
     claim::{Answer, Claim, Example, Reason, Unknown},
@@ -22,10 +28,37 @@ use crate::{
 /// Identifier width of the registers that stand for constants.
 const WIDTH: u16 = 16;
 
-/// The values of the constants for which the compiler takes the same way.
+/// An expression that a [`Solver`] keeps once. These can be huge, so everything else shares
+/// it. Two of the same solver are equal exactly if they are in the same place.
+#[derive(Clone, Debug)]
+struct Kept(Rc<Expr>);
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Kept {}
+
+impl Hash for Kept {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Rc::as_ptr(&self.0).hash(state);
+    }
+}
+
+/// A condition on constants from [`Solver::condition`], and its opposite.
+#[derive(Clone, Debug)]
+pub struct Condition {
+    holds: Kept,
+    fails: Kept,
+}
+
+/// The values of the constants for which the compiler takes the same way. Only the solver
+/// that made its conditions can split it.
 #[derive(Clone, Debug)]
 pub struct Path {
-    conditions: Vec<Expr>,
+    conditions: Vec<Kept>,
     /// Some of these values. There is always at least one, so a path is never
     /// empty.
     examples: Vec<Rc<Constants>>,
@@ -38,7 +71,7 @@ impl Path {
 }
 
 /// What is known, and what is asked.
-type Question = (Vec<Expr>, Expr);
+type Question = (Vec<Kept>, Kept);
 
 /// Asks Z3 about cases. Keeps the answers, because removing one rule from a set
 /// changes few questions.
@@ -47,6 +80,9 @@ pub struct Solver {
     isa: String,
     /// Bounds one question. No answer in time is an error, never an answer.
     limit: Duration,
+    /// Every expression that a question or a path has. None is ever removed, so an address
+    /// always stands for the same one.
+    kept: RefCell<HashSet<Rc<Expr>>>,
     /// A case without any example has the example `None`.
     answers: RefCell<HashMap<Question, Option<Constants>>>,
     /// See [`Solver::failure`].
@@ -113,6 +149,7 @@ impl Solver {
         Self {
             isa: model.machine.name.clone(),
             limit: model.question_limit,
+            kept: RefCell::default(),
             answers: RefCell::default(),
             failure: RefCell::default(),
         }
@@ -143,27 +180,44 @@ impl Solver {
         self.limit = limit;
     }
 
-    /// The part of a path where a condition holds, and the rest. `condition` is
-    /// an expression over [`unknowns`], and `holds` the same for known values.
+    fn keep(&self, expr: Expr) -> Kept {
+        let mut kept = self.kept.borrow_mut();
+        if let Some(old) = kept.get(&expr) {
+            return Kept(old.clone());
+        }
+        let new = Rc::new(expr);
+        kept.insert(new.clone());
+        Kept(new)
+    }
+
+    /// For [`Solver::split`]. `holds` is an expression over [`unknowns`].
+    pub fn condition(&self, holds: Expr) -> Condition {
+        Condition {
+            fails: self.keep(negate(holds.clone())),
+            holds: self.keep(holds),
+        }
+    }
+
+    /// The part of a path where a condition holds, and the rest. `holds` says the same as
+    /// `condition` for known values.
     /// `question` is for errors.
     pub fn split(
         &self,
         path: Path,
-        condition: &Expr,
+        condition: &Condition,
         holds: impl Fn(&Constants) -> bool,
         question: &str,
     ) -> Result<[Option<Path>; 2], String> {
-        match *condition {
+        match *condition.holds.0 {
             Expr::Const { value: 1, .. } => return Ok([Some(path), None]),
             Expr::Const { .. } => return Ok([None, Some(path)]),
             _ => {}
         }
         let examples = path.examples.iter().cloned();
         let (yes, no): (Vec<_>, Vec<_>) = examples.partition(|example| holds(example));
-        let part = |mut examples: Vec<Rc<Constants>>, condition: Expr, is_yes: bool| {
+        let part = |mut examples: Vec<Rc<Constants>>, condition: &Kept, is_yes: bool| {
             if examples.is_empty() {
-                let Some(mut example) = self.example(&path.conditions, &condition, question)?
-                else {
+                let Some(mut example) = self.example(&path.conditions, condition, question)? else {
                     return Ok(None);
                 };
                 // It has only the constants that matter.
@@ -179,15 +233,15 @@ impl Solver {
                 examples.push(example.into());
             }
             let mut conditions = path.conditions.clone();
-            conditions.push(condition);
+            conditions.push(condition.clone());
             Ok(Some(Path {
                 conditions,
                 examples,
             }))
         };
         match (
-            part(yes, condition.clone(), true)?,
-            part(no, negate(condition.clone()), false)?,
+            part(yes, &condition.holds, true)?,
+            part(no, &condition.fails, false)?,
         ) {
             // Without the condition, which says nothing new.
             (Some(_), None) => Ok([Some(path), None]),
@@ -199,8 +253,8 @@ impl Solver {
     /// Values for which these conditions hold.
     fn example(
         &self,
-        known: &[Expr],
-        condition: &Expr,
+        known: &[Kept],
+        condition: &Kept,
         question: &str,
     ) -> Result<Option<Constants>, String> {
         let answer = self.ask(known, condition, question);
@@ -209,8 +263,8 @@ impl Solver {
 
     fn ask(
         &self,
-        known: &[Expr],
-        condition: &Expr,
+        known: &[Kept],
+        condition: &Kept,
         question: &str,
     ) -> Result<Option<Constants>, Failure> {
         let broken = |error| Failure {
@@ -221,9 +275,11 @@ impl Solver {
         if let Some(answer) = self.answers.borrow().get(&key) {
             return Ok(answer.clone());
         }
+        let known: Vec<Expr> = known.iter().map(|kept| (*kept.0).clone()).collect();
+        let condition = &*condition.0;
         let claim = Claim {
             definitions: &[],
-            assumptions: known,
+            assumptions: &known,
             conclusion: &negate(condition.clone()),
             data_endianness: Endianness::Little,
         };
@@ -235,7 +291,7 @@ impl Solver {
             Answer::Counterexample(example) => Some(values(&example)),
             Answer::Contradiction => return Err(broken("a case without any constants".into())),
             Answer::Unknown(Unknown::Conclusion(reason) | Unknown::Assumptions(reason)) => {
-                let all = known.iter().cloned().fold(condition.clone(), both);
+                let all = known.into_iter().fold(condition.clone(), both);
                 return Err(Failure {
                     error: no_answer(&self.isa, &reason, question, &all),
                     is_late: matches!(reason, Reason::TimeLimit(_)),
@@ -259,6 +315,33 @@ fn values(example: &Example) -> Constants {
 mod tests {
     use super::*;
 
+    /// Otherwise, a busy computer would decide what the rules cover.
+    #[test]
+    fn a_late_answer_is_asked_for_again() {
+        let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut solver = Solver::new(&model);
+        let unknown = &unknowns(1)[&name(0)];
+        let is =
+            |value| isa_spec::instruction_semantics::equal(unknown.clone(), constant(value, 32));
+        let ask = |solver: &Solver, value: u128| {
+            let condition = solver.condition(is(value));
+            let holds = |example: &Constants| example[&name(0)] == value as i64;
+            let parts = solver.split(everything(1), &condition, holds, "a test")?;
+            Ok::<_, String>(parts.map(|part| part.map(|path| path.example()[&name(0)])))
+        };
+        solver.limit = Duration::ZERO;
+        assert!(ask(&solver, 0x1234567).is_err());
+        assert!(solver.answers.borrow().is_empty());
+        solver.limit = Duration::from_secs(60);
+        assert_eq!(ask(&solver, 0x1234567).unwrap()[0], Some(0x1234567));
+        assert_eq!(solver.answers.borrow().len(), 1);
+        // The same question has its answer already, and another one does not.
+        solver.limit = Duration::ZERO;
+        assert_eq!(ask(&solver, 0x1234567).unwrap()[0], Some(0x1234567));
+        assert!(ask(&solver, 0x1234568).is_err());
+    }
+
     #[test]
     fn only_time_makes_a_question_late() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
@@ -271,7 +354,9 @@ mod tests {
         // Nobody has an example for this value, so the solver has to find one.
         let split = |solver: &Solver, path: Path, value: u128| {
             let holds = |example: &Constants| example[&name(0)] == value as i64;
-            solver.split(path, &is(value), holds, "a test").map(|_| ())
+            solver
+                .split(path, &solver.condition(is(value)), holds, "a test")
+                .map(|_| ())
         };
         let error = split(&solver, everything(1), 0x1234567).unwrap_err();
         let failure = solver.failure().unwrap();
@@ -280,7 +365,7 @@ mod tests {
         // No path should ever be like this, so it is a mistake of the tool.
         solver.limit = Duration::from_secs(60);
         let mut path = everything(1);
-        path.conditions = vec![is(1), is(2)];
+        path.conditions = [1, 2].map(|value| solver.keep(is(value))).to_vec();
         let error = split(&solver, path, 0x1234567).unwrap_err();
         let failure = solver.failure().unwrap();
         assert_eq!((failure.is_late, &failure.error), (false, &error));
@@ -288,7 +373,12 @@ mod tests {
         // And so it is if the solver and the rules answer differently.
         let solver = Solver::new(&model);
         let never = |_: &Constants| false;
-        let error = solver.split(everything(1), &is(0x1234567), never, "a test");
+        let error = solver.split(
+            everything(1),
+            &solver.condition(is(0x1234567)),
+            never,
+            "a test",
+        );
         let failure = solver.failure().unwrap();
         assert_eq!(
             (failure.is_late, failure.error),

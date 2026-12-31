@@ -1,0 +1,6 @@
+# Programs of Embench that cannot work, because of the program itself.
+# tests/gcc-torture/left-out.txt explains the format.
+
+(big-endian) It reads the bytes of its message as words, and expects the result of a little-endian machine
+=> exit status 1
+  md5sum

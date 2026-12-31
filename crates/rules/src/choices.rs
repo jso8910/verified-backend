@@ -1,8 +1,8 @@
 //! Every choice of registers that the compiler may make for a rule, as
 //! `docs/register-choices.md` describes it.
 //!
-//! The exhaustive test of the prover follows this file, and the random tester will. They
-//! look for mistakes of the prover. So this file must not use [`crate::registers`],
+//! The exhaustive test of the prover and the random tester follow this file. They look
+//! for mistakes of the prover. So this file must not use [`crate::registers`],
 //! which the prover relies on, and nobody may copy anything from there to here.
 //! Where the two disagree, one of them is wrong about LLVM.
 use std::collections::BTreeMap;

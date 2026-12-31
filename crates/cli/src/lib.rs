@@ -1,5 +1,11 @@
 //! The targets that the `vb` command knows, and their rule files.
+pub mod benchmark;
+pub mod breakdown;
+// Only the build script uses it. Here it is for its tests.
+#[cfg(test)]
+mod commit;
 pub mod generate;
+mod names;
 pub mod rule_files;
 pub mod unseen;
 

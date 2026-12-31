@@ -3,7 +3,7 @@
 //! It is also the only state of a run on disk. A change of the rules is one line,
 //! so it is there completely or not at all, whenever the program is killed.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     iter::Sum,
@@ -14,6 +14,7 @@ use std::{
 
 use prover::{Method, Times};
 use rules::Rule;
+use search::{Found, Versions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,7 +23,8 @@ use crate::{
     tools::Call,
 };
 
-const FILE: &str = "log.jsonl";
+/// The name of the file in the folder of a run.
+pub const FILE: &str = "log.jsonl";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Line {
@@ -78,6 +80,12 @@ pub enum Event {
         refused: BTreeSet<Reason>,
         limit: Limit,
     },
+    /// The search for rules without an LLM is complete, and its result is saved beside the
+    /// log. Its rules get the number of this line.
+    Searched(Searched),
+    /// The rules of the search are proved again, and the ones that the compiler can use
+    /// together are chosen. They are in the next [`Self::Changed`].
+    SearchChecked(SearchChecked),
     /// All rules are proved again, because the run is about to end, or stops before that.
     ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
@@ -113,6 +121,65 @@ pub enum Event {
     },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+/// The numbers of a search. The saved file has the rest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Searched {
+    /// A hash of the saved file, so that a changed one is noticed. `None` in an old log,
+    /// which fits no file.
+    #[serde(default)]
+    pub file: Option<String>,
+    pub versions: Versions,
+    /// For the solver and one candidate.
+    pub limit_seconds: u64,
+    /// Those with one operation, also in the next two numbers. The saved result has the
+    /// larger ones, which a run does not use.
+    pub patterns: usize,
+    pub proved: usize,
+    pub undecided: usize,
+    /// `None` if the program was killed right after it had saved the result. Then nobody
+    /// knows the time any more.
+    pub milliseconds: Option<u64>,
+}
+
+impl Searched {
+    pub fn new(found: &Found, file: &str, milliseconds: Option<u64>) -> Self {
+        let compared = found.compared.iter();
+        Self {
+            file: Some(file.into()),
+            versions: found.versions.clone(),
+            limit_seconds: found.limit_seconds,
+            patterns: found.compared.len(),
+            proved: found.rules_for_operations().count(),
+            undecided: compared.map(|compared| compared.undecided.len()).sum(),
+            milliseconds,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SearchChecked {
+    pub left_out: Vec<LeftOut>,
+    #[serde(flatten)]
+    pub questions: Questions,
+    /// The limit for each proof.
+    pub proof_seconds: f64,
+    /// For the proofs and the choice.
+    pub milliseconds: u64,
+    /// The state of each entry with the rules that are taken, by its name and in the words
+    /// of the answers to agents. No answer says it, because no agent asked. Older logs do
+    /// not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<BTreeMap<String, String>>,
+}
+
+/// A rule of the search that is not in the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// Its text.
+    pub rule: String,
+    pub reason: String,
 }
 
 /// Two answers about a rule that cannot both be right.
@@ -459,6 +526,32 @@ pub fn now() -> u64 {
     time.map_or(0, milliseconds)
 }
 
+/// How the log writes a value from a fixed list.
+pub fn word(value: &impl Serialize) -> String {
+    let value = serde_json::to_value(value).expect("the log can write it");
+    value.as_str().expect("it is a word").into()
+}
+
+/// Without the last line, if the program was killed while it wrote it.
+pub fn complete(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n');
+    &bytes[..end.map_or(0, |i| i + 1)]
+}
+
+/// Reads complete lines. The error names the first one that is damaged.
+pub fn parse(complete: &[u8]) -> Result<Vec<Line>, String> {
+    let lines = (0..).zip(complete.split_inclusive(|byte| *byte == b'\n'));
+    let lines = lines.map(|(number, line)| {
+        let damaged = |what: String| format!("line {}: {what}", number + 1);
+        let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
+        match line.number == number {
+            true => Ok(line),
+            false => Err(damaged("a line is missing or was added".into())),
+        }
+    });
+    lines.collect()
+}
+
 pub struct Log {
     file: File,
     next: u64,
@@ -487,22 +580,11 @@ impl Log {
         })?;
         let mut bytes = vec![];
         file.read_to_end(&mut bytes).map_err(explain)?;
-        let complete = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |i| i + 1);
-        if complete < bytes.len() {
-            file.set_len(complete as u64).map_err(explain)?;
+        let complete = complete(&bytes);
+        if complete.len() < bytes.len() {
+            file.set_len(complete.len() as u64).map_err(explain)?;
         }
-        let mut lines: Vec<Line> = vec![];
-        for (number, line) in (0..).zip(bytes[..complete].split_inclusive(|byte| *byte == b'\n')) {
-            let damaged = |what: String| format!("{}: line {}: {what}", path.display(), number + 1);
-            let line: Line = serde_json::from_slice(line).map_err(|e| damaged(e.to_string()))?;
-            if line.number != number {
-                return Err(damaged("a line is missing or was added".into()));
-            }
-            lines.push(line);
-        }
+        let lines = parse(complete).map_err(|error| format!("{}: {error}", path.display()))?;
         // The name of a new file must be on the disk too.
         File::open(folder)
             .and_then(|folder| folder.sync_all())

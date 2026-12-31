@@ -91,6 +91,7 @@ checks! {
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     scavenger_slots: |t| frames::check_scavenger_slots(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.isa, t.model, t.tools);
+    words_after_jumps: |t| branches::check_words_after_jumps(t.model, t.tools);
     opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);

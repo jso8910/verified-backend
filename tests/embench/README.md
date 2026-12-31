@@ -6,4 +6,4 @@
 
 The test `embench` compiles each program at `-O2` and `-Os`, runs it in the simulator, and also in QEMU if it has the ISA. It measures no speed.
 
-`md5sum` does not run on big-endian ISAs. It reads the bytes of its message as words, and expects the result of a little-endian machine.
+[left-out.txt](left-out.txt) lists the programs that do not count, in [the format of the other lists](../gcc-torture/left-out.txt). This is only `md5sum`, on big-endian ISAs.

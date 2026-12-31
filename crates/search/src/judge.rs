@@ -83,35 +83,23 @@ pub fn judge_and_say(
     threads: usize,
     end: &(dyn Fn(usize, &Judged) + Sync),
 ) -> Result<Vec<Judged>, String> {
-    let answer = |index: usize| {
-        let group = &groups[index];
-        let mut judging = Judging::new(group.proved.clone());
-        judging.go_on(model, &group.candidates, false, limit)?;
-        end(index, &judging.judged);
-        Ok(judging.judged)
-    };
-    several(groups.len(), threads, &answer)
-}
-
-/// Calls `answer` with each number below `count`, on several threads. Stops after an
-/// error.
-pub fn several<T: Send>(
-    count: usize,
-    threads: usize,
-    answer: &(dyn Fn(usize) -> Result<T, String> + Sync),
-) -> Result<Vec<T>, String> {
     let next = AtomicUsize::new(0);
     let has_failed = AtomicBool::new(false);
     let results = Mutex::new(BTreeMap::new());
     thread::scope(|scope| {
-        for _ in 0..threads.clamp(1, count.max(1)) {
+        for _ in 0..threads.clamp(1, groups.len().max(1)) {
             scope.spawn(|| {
                 while !has_failed.load(Ordering::Relaxed) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= count {
+                    let Some(group) = groups.get(index) else {
                         break;
+                    };
+                    let mut judging = Judging::new(group.proved.clone());
+                    let result = judging.go_on(model, &group.candidates, false, limit);
+                    let result = result.map(|()| judging.judged);
+                    if let Ok(judged) = &result {
+                        end(index, judged);
                     }
-                    let result = answer(index);
                     has_failed.fetch_or(result.is_err(), Ordering::Relaxed);
                     let mut results = results.lock().expect("no other thread has crashed");
                     results.insert(index, result);

@@ -36,7 +36,8 @@ use crate::{
     code::{LANES, bytes},
     instructions::{Position, has_result, kind, needed},
     judge::tried,
-    pairs::{Filled, Runner, Sample, in_parallel, samples},
+    pairs::{Filled, Runner, Sample, samples},
+    parallel::in_parallel,
     pattern::{CONSTANTS, NUMBERS, Pattern, REGISTERS, Shape, by_shape},
     trial::{Expected, Leaves, Outcome, SAMPLES, expected},
 };

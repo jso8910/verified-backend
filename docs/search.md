@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. Not built: longer sequences, and using the found rules in a run. For ARM, [the search for sequences does not end yet](#sequences-of-two).
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes the rules for one operation in [a run](harnesses.md#the-search-runs-first), and only counts the larger patterns. Not built: longer sequences. For ARM, [the search for sequences does not end yet](#sequences-of-two).
 
 ## What it does
 
@@ -158,7 +158,7 @@ Patterns of different shapes are decided at the same time. So the time for decis
 
 `Found::read` returns nothing if one of them has changed. It reads the versions first, because another version can have other fields. If a folder on this computer replaces `isa-spec`, it has no revision, and a saved result is never used again.
 
-A run of the harness will use this, so that it does not search again when it continues. **The time limit is not compared.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare.
+[A run](harnesses.md#the-search-runs-first) uses this, so that it does not search again when it continues. **`Found::read` does not compare the time limit.** A result made with `--seconds 1` is also read where 60 seconds are wanted, with everything that was undecided then. The file has its limit in `limit_seconds`, so whoever reads it can compare. A run does.
 
 Nothing in a saved file counts as proved: whoever uses its rules must prove them again.
 

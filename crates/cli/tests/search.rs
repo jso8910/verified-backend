@@ -3,6 +3,8 @@
 use std::{
     collections::BTreeMap,
     fs,
+    path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -517,19 +519,7 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
                 .collect(),
         }
     });
-    Found {
-        cannot_run: vec![],
-        not_searched: vec![],
-        not_compared: vec![],
-        larger: vec![],
-        unread: vec![],
-        left_out: vec![],
-        never_applied: 0,
-        isa: model.machine.name.clone(),
-        versions: Versions::current(),
-        limit_seconds: 3,
-        compared: compared.collect(),
-    }
+    Found::complete(model, Duration::from_secs(3), compared.collect())
 }
 
 #[test]
@@ -1034,4 +1024,100 @@ fn similar_patterns_are_one_line() {
         Ok(())
     })
     .unwrap();
+}
+
+/// Random inputs are not enough for a sequence either.
+#[test]
+fn a_sequence_needs_a_proof() {
+    with_model("toymin", |model, _| {
+        // Wrong for one number in four billion, so random inputs do not find it.
+        let text = "select nearly_pair\n (eq $a 0x12345678)\n if 1 == 1\n \
+            SLTIU rd=$t1 ra=$a imm=0\n ADDI rd=$dst ra=$t1 imm=0\n";
+        let judged = judge(model, &[Group::new(parse(model, text))], LIMIT, 1).unwrap();
+        assert_eq!(
+            (judged[0].proved.len(), &judged[0].wrong[..]),
+            (0, &[0][..])
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Without time, larger patterns are named as undecided.
+#[test]
+fn undecided_larger_patterns_are_named() {
+    with_model("toymin", |model, _| {
+        let (larger, _) = find_larger(model, Duration::ZERO).unwrap();
+        let is_named = |c: &Compared| c.proved.is_empty() && !c.undecided.is_empty();
+        assert!(larger.iter().any(is_named));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The whole command, with a saved result with few rules, because the search takes long.
+#[test]
+fn a_run_with_only_the_search() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("search-only");
+    let _ = fs::remove_dir_all(&folder);
+    let run = folder.join("runs/first");
+    fs::create_dir_all(&run).unwrap();
+    with_model("toymin", |model, _| {
+        let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let wrong = "select sub\n  (sub $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        // Only named, and never taken.
+        let found = result(model, &[add], &[wrong]);
+        assert_eq!(found.limit_seconds, 3);
+        fs::write(run.join("search.json"), found.save()).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let vb = |arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        let command = command.args(arguments).current_dir(&folder);
+        let output = command
+            .env("VB_RUNS", folder.join("runs"))
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        match output.status.success() {
+            true => Ok(text(output.stdout)),
+            false => Err(text(output.stderr)),
+        }
+    };
+    let search = |options: &[&str]| vb(&[&["run", "search", "toymin", "first"], options].concat());
+    assert!(search(&["--second", "3"]).unwrap_err().contains("usage"));
+    assert!(search(&["--seconds", "0"]).unwrap_err().contains("above 0"));
+    assert!(
+        search(&["--continue"])
+            .unwrap_err()
+            .contains("has not started")
+    );
+    let report = search(&["--seconds", "3"]).unwrap();
+    assert!(
+        report.contains("1 taken, 0 left out. 1 candidates were not decided"),
+        "{report}"
+    );
+    assert!(report.contains("- time out\n    select sub"), "{report}");
+    assert_eq!(fs::read_to_string(run.join("report.txt")).unwrap(), report);
+    let rules = folder.join("rules/toymin/first/toymin.rules");
+    assert_eq!(
+        fs::read_to_string(&rules)
+            .unwrap()
+            .matches("select ")
+            .count(),
+        1
+    );
+    // A copy, because the file with the proofs may not be in the folder of the run.
+    fs::copy(&rules, folder.join("copy.rules")).unwrap();
+    let proved = vb(&["prove", "toymin", "copy.rules", "--seconds", "60"]).unwrap();
+    assert!(proved.contains("1 proved, 0 wrong"), "{proved}");
+
+    // The run has ended, and asking again changes nothing.
+    assert!(
+        search(&["--seconds", "3"])
+            .unwrap_err()
+            .contains("already started")
+    );
+    assert_eq!(search(&["--continue", "--seconds", "3"]).unwrap(), report);
 }

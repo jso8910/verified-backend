@@ -1,10 +1,18 @@
 //! The work list must name exactly what is missing, for every kind of entry.
-use std::{fs, process::Command, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use cli::{targets, with_model};
+use cli::{rule_files::proofs_of, targets, versions, with_model};
 use model::{IdiomOperand, TargetModel};
+use proofs::{Answer, Entry, Method, Origin, ProofFile, rule_hash};
 use rules::{
-    RuleSet,
+    Rule, RuleSet,
     stack_pointer::StackPointer,
     work_list::{Section, State, WorkList},
 };
@@ -16,10 +24,52 @@ fn text(isa: &str) -> String {
     fs::read_to_string(hand_written::rule_file(isa)).unwrap()
 }
 
+/// Answers for one ISA that several tests need. All of them use its own model.
+#[derive(Default)]
+struct Shared {
+    /// Rules whose [`Rule::moves_sp`] is known. The prover needs only the rule and the model
+    /// for it, so the other rules of a set make no difference.
+    marked: Vec<Rule>,
+    /// The list of all hand-written rules.
+    complete: Option<WorkList>,
+}
+
+/// What is known about an ISA. One thread at a time works on each.
+fn shared(isa: &str) -> Arc<Mutex<Shared>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<Shared>>>> = Mutex::new(BTreeMap::new());
+    ALL.lock().unwrap().entry(isa.into()).or_default().clone()
+}
+
+/// Asks the prover about each rule only once, because it needs many seconds for some.
 fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
+    let shared = shared(&model.machine.name);
+    let known = &mut shared.lock().unwrap().marked;
+    for rule in &mut rules.rules {
+        let is_same = |old: &&Rule| {
+            let moves_sp = rule.moves_sp;
+            Rule {
+                moves_sp,
+                ..(*old).clone()
+            } == *rule
+        };
+        rule.moves_sp = known.iter().find(is_same).and_then(|old| old.moves_sp);
+    }
     prover::mark_all(model, &mut rules, Duration::from_secs(60)).unwrap();
+    let new = rules.rules.iter().filter(|rule| !known.contains(rule));
+    let new: Vec<_> = new.cloned().collect();
+    known.extend(new);
     rules
+}
+
+/// The list of all hand-written rules of an ISA.
+fn complete(model: &TargetModel) -> WorkList {
+    let isa = &model.machine.name;
+    let rules = marked(model, &text(isa));
+    let shared = shared(isa);
+    let known = &mut shared.lock().unwrap().complete;
+    let list = known.get_or_insert_with(|| WorkList::new(model, &rules).unwrap());
+    list.clone()
 }
 
 fn list(model: &TargetModel, text: &str) -> WorkList {
@@ -44,12 +94,23 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        let complete = list(model, &all);
+        let complete = complete(model);
         assert!(errors(&complete).is_empty(), "{complete}");
-        for (names, added, expected) in cases {
-            let left = format!("{}\n\n{added}\n", without(&all, names));
-            assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
-        }
+        // Three at the same time, because some lists need many seconds.
+        let next = Mutex::new(cases.iter());
+        let work = || {
+            // Not in the condition of the loop, which would keep the lock.
+            let take = || next.lock().unwrap().next();
+            while let Some((names, added, expected)) = take() {
+                let left = format!("{}\n\n{added}\n", without(&all, names));
+                assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(work);
+            }
+        });
         Ok(())
     })
     .unwrap();
@@ -803,6 +864,81 @@ fn print_list(isa: &str, file: &str, options: &[&str]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
     let output = command.args(["work-list", isa, file]).args(options);
     String::from_utf8(output.output().unwrap().stdout).unwrap()
+}
+
+/// The list believes a valid stored proof, and asks the prover about all other rules. The
+/// stored answers here are wrong on purpose, so the list shows which one it took.
+#[test]
+fn only_valid_stored_proofs_count() {
+    let isa = "arm7tdmi";
+    // See `a_rule_must_be_safe_for_the_stack_pointer`.
+    let rule = "select lower\n (add $a #c)\n if c < 0\n CMP_R rn=$a rm=$a\n \
+                SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq\n";
+    let changed = rule.replace("c < 0", "c < -1");
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stored.rules");
+    let proofs = proofs_of(&file);
+    let _ = fs::remove_file(&proofs);
+    let print = |text: &str| {
+        fs::write(&file, text).unwrap();
+        print_list(isa, file.to_str().unwrap(), &["--json"])
+    };
+    let is_covered = |printed: &str| {
+        let list: serde_json::Value = serde_json::from_str(printed).unwrap();
+        let mut entries = list["entries"].as_array().unwrap().iter();
+        let entry = entries.find(|entry| entry["name"] == "adding -8 to `sp`");
+        entry.unwrap()["state"] == "covered"
+    };
+    let [asked, asked_changed] = [rule, &changed].map(print);
+    assert!(!is_covered(&asked) && !is_covered(&asked_changed));
+
+    let valid = with_model(isa, |model, _| {
+        let set = RuleSet::parse(model, rule).unwrap();
+        Ok(ProofFile {
+            versions: versions(model)?,
+            entries: vec![Entry {
+                name: "lower".into(),
+                hash: rule_hash(model, &set.rules[0]).unwrap(),
+                answer: Answer::Proved {
+                    method: Method::Bits,
+                    stack_pointer: Some(StackPointer::May),
+                },
+                contradicted: false,
+                origin: Origin::HandWritten,
+            }],
+        })
+    });
+    let valid = valid.unwrap();
+    valid.save(&proofs).unwrap();
+    assert!(is_covered(&print(rule)));
+    // Another rule with the same name.
+    assert_eq!(print(&changed), asked_changed);
+
+    let with = |change: &dyn Fn(&mut ProofFile)| {
+        let mut file = valid.clone();
+        change(&mut file);
+        file.save(&proofs).unwrap();
+        print(rule)
+    };
+    let hash = || "0".repeat(64);
+    assert_eq!(with(&|file| file.versions.prover = hash()), asked);
+    assert_eq!(with(&|file| file.versions.isa = hash()), asked);
+    assert_eq!(with(&|file| file.entries.clear()), asked);
+    for answer in [
+        Answer::Wrong,
+        Answer::Unknown,
+        // The rule is proved, but the time ran out for the second question.
+        Answer::Proved {
+            method: Method::Bits,
+            stack_pointer: Some(StackPointer::Unknown),
+        },
+    ] {
+        assert_eq!(with(&|file| file.entries[0].answer = answer), asked);
+    }
+    // A damaged file is as good as none.
+    valid.save(&proofs).unwrap();
+    let text = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, text.trim_end()).unwrap();
+    assert_eq!(print(rule), asked);
 }
 
 /// Rules can cover every entry although the generator refuses them, because one of

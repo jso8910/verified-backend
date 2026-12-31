@@ -552,7 +552,7 @@ fn check_unreachable(model: &TargetModel, machine_number: u16, tools: &Tools) {
             &input,
         );
         obj.succeeded();
-        let elf = ElfFile::read(&obj_path);
+        let elf = ElfFile::read(&obj_path).unwrap();
         assert_eq!(elf.machine, machine_number);
         assert_eq!(elf.flags, model.abi.elf.flags);
         assert_eq!(
@@ -929,7 +929,7 @@ fn check_asm_printer(model: &TargetModel, tools: &Tools) {
         &path,
     );
     obj.succeeded();
-    let elf = ElfFile::read(&obj_path);
+    let elf = ElfFile::read(&obj_path).unwrap();
     assert!(!elf.text.is_empty());
     assert!(elf.relocations > 0, "expected relocations in .text");
 
@@ -1092,7 +1092,7 @@ fn check_idioms(model: &TargetModel, tools: &Tools) {
         .llc(&[&[&*pass], &output[..]].concat(), &path)
         .succeeded();
 
-    let text = ElfFile::read(&object).text;
+    let text = ElfFile::read(&object).unwrap().text;
     let mut rest = &text[..];
     let mut found = vec![];
     while !rest.is_empty() {

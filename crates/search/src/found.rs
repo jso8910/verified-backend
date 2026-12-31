@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     candidates,
     constant::single_constants,
-    judge::{Group, Judged, Judging, judge, judge_and_say, several},
+    judge::{Group, Judged, Judging, judge, judge_and_say},
     pairs::{Again, Last, Pairs, Search as PairSearch},
+    parallel::try_in_parallel,
     pattern::{Pattern, by_shape, patterns},
     progress::{Decisions, Looked, Progress},
     reading::{Read, read},
@@ -37,6 +38,10 @@ pub const LIMIT: Duration = Duration::from_secs(60);
 /// How long the search may look for sequences for all patterns of one shape. If the time
 /// is over, the result names these patterns as not searched.
 pub const SHAPE_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// What [`find`] compares with the operations, for the report of a run. It must say
+/// exactly what was tried. [`Found::gaps`] has the exceptions.
+pub const TRIED: &str = "single instructions and sequences of two";
 
 /// The result of comparing every instruction of an ISA with every operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,8 +375,8 @@ pub fn find_in_parts(
             let is_done = |index: usize, judging: &Judging| {
                 !pairs.last.contains_key(&index) || !judging.is_open()
             };
-            let decide = |place: usize| {
-                let index = numbers[place];
+            let decide = |index: &usize| {
+                let index = *index;
                 let mut judging = match pairs.not_searched.contains(&index) {
                     // Nothing that was found for it before counts.
                     true => known(&index).1,
@@ -385,7 +390,7 @@ pub fn find_in_parts(
                 }
                 Ok(judging)
             };
-            let decided = several(numbers.len(), threads, &decide)?;
+            let decided = try_in_parallel(&numbers, decide, |_: &String| true)?;
             open = BTreeMap::new();
             for (index, decided) in numbers.into_iter().zip(decided) {
                 if !is_done(index, &decided) {
@@ -443,6 +448,24 @@ pub fn find_in_parts(
 }
 
 impl Found {
+    /// As if everything else had been compared, and no instruction did more than one
+    /// operation. For tests.
+    pub fn complete(model: &TargetModel, limit: Duration, compared: Vec<Compared>) -> Self {
+        Self {
+            isa: model.machine.name.clone(),
+            versions: Versions::current(),
+            limit_seconds: limit.as_secs(),
+            compared,
+            cannot_run: vec![],
+            left_out: vec![],
+            never_applied: 0,
+            not_searched: vec![],
+            not_compared: vec![],
+            larger: vec![],
+            unread: vec![],
+        }
+    }
+
     /// Text that [`Self::read`] understands.
     pub fn save(&self) -> String {
         let text = serde_json::to_string_pretty(self);
@@ -469,8 +492,41 @@ impl Found {
 
     /// Every proved rule.
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        let compared = self.compared.iter().chain(&self.larger);
-        compared.flat_map(|compared| compared.proved.iter().map(String::as_str))
+        self.rules_for_operations().chain(proved(&self.larger))
+    }
+
+    /// The proved rules for one operation, which a run takes.
+    pub fn rules_for_operations(&self) -> impl Iterator<Item = &str> {
+        proved(&self.compared)
+    }
+
+    /// What was not compared with the operations of the catalogue, a line for each reason.
+    /// Nobody may read a missing rule as "nothing fits" without these.
+    pub fn gaps(&self) -> Vec<String> {
+        let mut gaps = vec![];
+        if self.never_applied > 0 {
+            gaps.push(format!(
+                "{} sequences were not compared, because they apply to none of the constants that \
+                 were tried.",
+                self.never_applied
+            ));
+        }
+        if !self.not_compared.is_empty() {
+            let all = self.not_compared.join(", ");
+            gaps.push(format!(
+                "Some candidates were not compared, so it is not known that nothing fits these: \
+                 {all}"
+            ));
+        }
+        let not_searched = self.not_searched.iter();
+        gaps.extend(not_searched.map(|pattern| {
+            format!("Not searched for sequences, because the time was over: {pattern}")
+        }));
+        let reasons = self.cannot_run.iter().chain(&self.left_out);
+        gaps.extend(
+            reasons.map(|reason| format!("Not compared to the end: {}", reason.replace('\n', " "))),
+        );
+        gaps
     }
 
     /// The larger patterns with a proved rule. Those that differ only in one number are
@@ -599,6 +655,11 @@ impl Found {
     }
 }
 
+fn proved(compared: &[Compared]) -> impl Iterator<Item = &str> {
+    let all = compared.iter();
+    all.flat_map(|compared| compared.proved.iter().map(String::as_str))
+}
+
 /// The operations of a pattern with registers, without their operands. A pattern
 /// without a register has no version for any registers.
 fn head(pattern: &str) -> Option<&str> {
@@ -620,30 +681,8 @@ impl fmt::Display for Found {
             undecided().count(),
             self.limit_seconds
         )?;
-        if self.never_applied > 0 {
-            writeln!(
-                f,
-                "; {} sequences were not compared, because they apply to none of the constants that \
-                 were tried.",
-                self.never_applied
-            )?;
-        }
-        if !self.not_compared.is_empty() {
-            let all = self.not_compared.join(", ");
-            writeln!(f, "; So it is not known that nothing fits these: {all}")?;
-        }
-        for pattern in &self.not_searched {
-            writeln!(
-                f,
-                "; Not searched for sequences, because the time was over: {pattern}"
-            )?;
-        }
-        for reason in self.cannot_run.iter().chain(&self.left_out) {
-            writeln!(
-                f,
-                "; Not compared to the end: {}",
-                reason.replace('\n', " ")
-            )?;
+        for gap in self.gaps() {
+            writeln!(f, "; {gap}")?;
         }
         let larger = self.larger_patterns();
         if !larger.is_empty() {
@@ -710,7 +749,7 @@ mod tests {
             (
                 "toymin",
                 Duration::ZERO,
-                ["(copy $a)", "(value @s)", "(mins $a #c)"],
+                ["(copy $a)", "(value @s)", "(fshl $a #c $b)"],
             ),
         ] {
             let mut targets = cli::targets().into_iter();

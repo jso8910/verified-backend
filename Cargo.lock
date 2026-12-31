@@ -136,6 +136,7 @@ dependencies = [
  "isa-testing",
  "model",
  "object",
+ "programs",
  "proofs",
  "prover",
  "rand",
@@ -144,6 +145,7 @@ dependencies = [
  "search",
  "serde_json",
  "server",
+ "sha2",
  "sim",
  "toy-isas",
 ]
@@ -375,8 +377,10 @@ dependencies = [
  "rand",
  "rules",
  "schemars",
+ "search",
  "serde",
  "serde_json",
+ "source-hash",
  "toy-isas",
 ]
 
@@ -742,6 +746,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "programs"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "sim",
+]
+
+[[package]]
 name = "proofs"
 version = "0.1.0"
 dependencies = [
@@ -944,6 +956,7 @@ dependencies = [
  "prover",
  "rules",
  "rustix",
+ "search",
  "serde",
  "serde_json",
  "server",
