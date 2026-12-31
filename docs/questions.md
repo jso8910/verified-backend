@@ -436,4 +436,28 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
 - **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
 
-The next one is Q451.
+## Starting and continuing an optimization run: Q451 to Q454
+
+**Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
+
+**Q451: What is in the public file with the visible programs?** This only matters if you choose (a) in Q402. A group of programs is [visible or hidden as a whole](decisions.md#test-programs).
+
+- **(a, recommended)** The names of the visible groups, one per line. The tool takes their programs from the list of all groups, without those that are [not measured](decisions.md#test-programs) (Q271). It refuses the file if it doesn't have exactly one group of each pair, and the error names no group.
+- **(b)** Each visible program by itself. Then a mistake in the file could make only a part of a group visible.
+
+**Q452: Which origin do rules have if an optimization starts from another one that was stopped?** You decided that [this is possible](decisions.md#runs-of-the-optimization-harness), and that a file may have the rules of one run and one of its parts. Here, the result has rules of the run, of the stopped optimization and of the new one.
+
+- **(a, recommended)** Each rule keeps its true origin. A file may then also have rules of the optimizations that the log of the new one names as its start.
+- **(b)** All rules of the stopped optimization get the name of the new one. This needs no exception, but the origin then names an agent that did not write the rule.
+
+**Q453: May an optimization also start from one that has ended normally?** Decided is only that it may start from a stopped one.
+
+- **(a, recommended)** No, with a clear error. A normal end means that it had all of its rounds or its budget, so going on from there is a larger budget, and you decide about that.
+- **(b)** Yes. As for a stopped one, the report says so, and it doesn't count in comparisons.
+
+**Q454: Which changes of our own code stop an optimization from continuing?** [Decided](decisions.md#runs-of-the-optimization-harness) is that it doesn't continue if the compiler, LLVM, the simulator, the cost tables or the programs changed. But it is not said which source files count as "the compiler".
+
+- **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
+- **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
+
+The next one is Q455.
