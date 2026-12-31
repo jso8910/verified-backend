@@ -524,27 +524,31 @@ impl<'m> Machine<'m> {
 
     /// The program of a rule, to start from. An error names what it cannot have.
     pub fn program(&self, steps: &[Step], names: &[String]) -> Result<Program, String> {
-        let mut cells: Vec<String> = names.to_vec();
-        let mut find = |place: &Place| -> Result<Cell, String> {
-            match place {
-                Place::Fixed(register) => self
+        // The name in each cell. A cell is free again after the last use of its name.
+        let mut cells: Vec<Option<String>> = names.iter().cloned().map(Some).collect();
+        cells.resize(self.named, None);
+        let place = |cells: &mut Vec<Option<String>>, place: &Place| -> Result<Cell, String> {
+            let Place::Virtual(name) = place else {
+                let Place::Fixed(register) = place else {
+                    unreachable!()
+                };
+                return self
                     .fixed_cell(*register)
-                    .ok_or("a certain register".into()),
-                Place::Virtual(name) => {
-                    let known = cells.iter().position(|known| known == name);
-                    let cell = known.unwrap_or_else(|| {
-                        cells.push(name.clone());
-                        cells.len() - 1
-                    });
-                    match cell < self.named {
-                        true => Ok(cell as Cell),
-                        false => Err("too many values".into()),
-                    }
-                }
-            }
+                    .ok_or("a certain register".into());
+            };
+            let known = cells.iter().position(|known| known.as_ref() == Some(name));
+            let free = || cells.iter().position(Option::is_none);
+            let cell = known.or_else(free).ok_or("too many values")?;
+            cells[cell] = Some(name.clone());
+            Ok(cell as Cell)
+        };
+        let is_read = |step: &Step, wanted: &str| {
+            step.operands.iter().any(|operand| {
+                matches!(operand, Operand::Register { input: Some(Place::Virtual(name)), .. } if name == wanted)
+            })
         };
         let mut program = vec![];
-        for step in steps {
+        for (number, step) in steps.iter().enumerate() {
             let form = self.forms.iter().position(|form| form.form == step.form);
             let form = form.ok_or("an instruction that the trial does not have")?;
             let mut fields = [Field::Nothing; OPERANDS];
@@ -556,8 +560,14 @@ impl<'m> Machine<'m> {
             {
                 fields[index] = match (operand, part) {
                     (Operand::Register { input, output }, _) => {
-                        let read = input.as_ref().map(&mut find).transpose()?;
-                        let write = output.as_ref().map(&mut find).transpose()?;
+                        let read = input
+                            .as_ref()
+                            .map(|input| place(&mut cells, input))
+                            .transpose()?;
+                        let write = output
+                            .as_ref()
+                            .map(|output| place(&mut cells, output))
+                            .transpose()?;
                         Field::Register {
                             read: read.unwrap_or(0),
                             write: write.unwrap_or(0),
@@ -587,6 +597,12 @@ impl<'m> Machine<'m> {
                 form: form as u16,
                 fields,
             }));
+            for cell in &mut cells {
+                let is_needed = |name: &String| {
+                    name == RESULT || steps[number + 1..].iter().any(|step| is_read(step, name))
+                };
+                *cell = cell.take().filter(is_needed);
+            }
         }
         Ok(program)
     }

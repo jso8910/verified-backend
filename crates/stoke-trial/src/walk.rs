@@ -36,6 +36,8 @@ const CYCLE: u32 = 4;
 struct Batch {
     start: Vec<Lanes>,
     expected: Lanes,
+    /// 0 for an input for which any result is right, but nothing undefined may happen.
+    care: Lanes,
 }
 
 pub struct Settings {
@@ -136,7 +138,7 @@ impl<'w, 'm> Walk<'w, 'm> {
     ) -> Result<(Batch, Vec<Constants>), String> {
         let model = self.machine.model;
         let mut start = vec![[0; LANES]; self.machine.cells()];
-        let mut wanted = [0; LANES];
+        let (mut wanted, mut care, mut any_results) = ([0; LANES], [0; LANES], 0);
         let mut all = vec![];
         let mut tries = 0;
         while all.len() < LANES {
@@ -170,12 +172,15 @@ impl<'w, 'm> Walk<'w, 'm> {
                 constants: &numbers,
                 symbol: 0,
             };
-            let Expected::Outcome(Outcome::Value(value)) = expected(&self.original.pattern, leaves)
-            else {
-                continue;
-            };
             let lane = all.len();
-            wanted[lane] = value.into();
+            match expected(&self.original.pattern, leaves) {
+                Expected::Outcome(Outcome::Value(value)) => {
+                    wanted[lane] = value.into();
+                    care[lane] = u32::MAX.into();
+                }
+                Expected::AnyResult if any_results < LANES / 4 => any_results += 1,
+                _ => continue,
+            }
             for cell in 0..self.machine.cells() {
                 let implicit = cell.checked_sub(self.machine.named);
                 start[cell][lane] = match implicit {
@@ -202,6 +207,7 @@ impl<'w, 'm> Walk<'w, 'm> {
             Batch {
                 start,
                 expected: wanted,
+                care,
             },
             all,
         ))
@@ -223,8 +229,8 @@ impl<'w, 'm> Walk<'w, 'm> {
             for (error, cell) in errors.iter_mut().zip(&cells) {
                 *error += cell
                     .iter()
-                    .zip(&batch.expected)
-                    .map(|(a, b)| (a ^ b).count_ones())
+                    .zip(batch.expected.iter().zip(&batch.care))
+                    .map(|(a, (b, care))| ((a ^ b) & care).count_ones())
                     .sum::<u32>();
             }
             if f64::from(*errors.iter().min()?) > threshold {
@@ -392,7 +398,11 @@ impl<'w, 'm> Walk<'w, 'm> {
             let ran = short.iter().flatten().try_for_each(|i| {
                 (self.machine.run(i, known, &mut cells) == Some(0)).then_some(())
             });
-            let is_right = ran.is_some() && cells[score.result] == last.expected;
+            let mut results = cells[score.result]
+                .iter()
+                .zip(&last.expected)
+                .zip(&last.care);
+            let is_right = ran.is_some() && results.all(|((a, b), care)| (a ^ b) & care == 0);
             self.batches = right;
             if !is_right {
                 self.counts.examples += 1;
