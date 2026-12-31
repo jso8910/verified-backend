@@ -6,14 +6,10 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use cli::benchmark::{Arithmetic, Group, read};
+use anyhow::{Context, Result, anyhow, ensure};
+use cli::benchmark::read;
+pub use cli::benchmark::{Pair, pairs};
 use sha2::{Digest, Sha256};
-
-/// A program with fewer instructions on any ISA does not count.
-const TOO_SHORT: u64 = 10_000;
-/// A program with more instructions on any ISA waits for a faster simulator.
-const TOO_LONG: u64 = 200_000_000;
 
 const SEED_BYTES: usize = 32;
 /// The seed, and then 128 bits that only make it impossible to guess what was hashed.
@@ -24,45 +20,6 @@ const WARNING: &str = "\
 # verified-backend must not read it before the last run. If you see this by accident,
 # stop here and report it. See \"Test programs\" in docs/decisions.md.
 ";
-
-/// Two groups of similar length. One of them gets hidden.
-pub type Pair<'a> = [&'a str; 2];
-
-/// The pairs that a list gives. They are no secret.
-pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>> {
-    // Integer, floating point, and the groups that have only programs that wait.
-    let mut kinds = [vec![], vec![], vec![]];
-    for group in groups {
-        let counted = group.programs.iter().map(|program| program.instructions);
-        let counted: Vec<_> = counted.filter(|i| i.smallest >= TOO_SHORT).collect();
-        if counted.is_empty() {
-            continue;
-        }
-        let logarithms = counted.iter().map(|i| (i.mean as f64).ln());
-        let length = logarithms.sum::<f64>() / counted.len() as f64;
-        let kind = match group.arithmetic {
-            _ if counted.iter().all(|i| i.largest > TOO_LONG) => 2,
-            Arithmetic::Integer => 0,
-            Arithmetic::FloatingPoint => 1,
-        };
-        kinds[kind].push((length, group.name));
-    }
-    let mut pairs = vec![];
-    let mut left_over = vec![];
-    for mut kind in kinds {
-        kind.sort_by(|(a, first), (b, second)| a.total_cmp(b).then(first.cmp(second)));
-        let (neighbours, longest) = kind.as_chunks::<2>();
-        pairs.extend(neighbours.iter().map(|pair| pair.map(|(_, name)| name)));
-        left_over.extend(longest.iter().map(|(_, name)| *name));
-    }
-    match left_over[..] {
-        [] => {}
-        [first, second] => pairs.push([first, second]),
-        _ => bail!("{} groups have no neighbour", left_over.len()),
-    }
-    ensure!(pairs.len() <= SEED_BYTES * 8, "the seed is too short");
-    Ok(pairs)
-}
 
 /// The hidden groups and the visible ones. Each pair has a bit of the seed.
 pub fn split<'a>(pairs: &[Pair<'a>], seed: &[u8]) -> [Vec<&'a str>; 2] {
@@ -79,7 +36,8 @@ pub fn split<'a>(pairs: &[Pair<'a>], seed: &[u8]) -> [Vec<&'a str>; 2] {
 /// Refuses if one of them exists, so that nobody can try until they like the result.
 pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES]) -> Result<()> {
     let groups = read(list).map_err(|error| anyhow!(error))?;
-    let pairs = pairs(&groups)?;
+    let pairs = pairs(&groups).map_err(|error| anyhow!(error))?;
+    ensure!(pairs.len() <= SEED_BYTES * 8, "the seed is too short");
     for path in [secret, hash] {
         // Also true for a link that leads nowhere.
         let exists = path.symlink_metadata().is_ok();
