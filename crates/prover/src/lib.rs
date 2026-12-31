@@ -788,18 +788,35 @@ mod tests {
     }
 
     thread_local! {
-        /// How many questions [`some_answers`] still answers.
-        static ANSWERS: Cell<usize> = const { Cell::new(0) };
+        /// How many questions [`some_answers`] got.
+        static ASKED: Cell<usize> = const { Cell::new(0) };
+        /// The first and the last question that it leaves open.
+        static OPEN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     }
 
     fn some_answers(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
-        let left = ANSWERS.get();
-        if left == 0 {
+        let number = ASKED.get() + 1;
+        ASKED.set(number);
+        let (first, last) = OPEN.get();
+        if (first..=last).contains(&number) {
             let reason = claim::Reason::TimeLimit(limit);
             return Ok(claim::Answer::Unknown(claim::Unknown::Conclusion(reason)));
         }
-        ANSWERS.set(left - 1);
         bits(claim, limit)
+    }
+
+    /// The answer about a rule if the solver leaves these questions open, and how many it got.
+    fn with_open(
+        model: &TargetModel,
+        text: &str,
+        open: (usize, usize),
+    ) -> (Result<Answer, String>, usize) {
+        let set = RuleSet::parse(model, text).unwrap();
+        ASKED.set(0);
+        OPEN.set(open);
+        let budget = Budget::only(some_answers, LIMIT);
+        let answer = solve_within(model, &set.rules[0], About::Rule, &Help::default(), &budget);
+        (answer, ASKED.get())
     }
 
     /// Without time for the question whether the assumptions of a claim contradict each
@@ -874,29 +891,54 @@ mod tests {
         let model = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&model.0, &model.1).unwrap();
         let text = "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b";
-        let set = RuleSet::parse(&model, text).unwrap();
-        let answer = |answers| {
-            ANSWERS.set(answers);
-            let budget = Budget::only(some_answers, LIMIT);
-            solve_within(
-                &model,
-                &set.rules[0],
-                About::Rule,
-                &Help::default(),
-                &budget,
-            )
-            .unwrap()
-        };
-        assert_eq!(answer(usize::MAX), Answer::Proved);
-        let questions = usize::MAX - ANSWERS.get();
+        let (answer, questions) = with_open(&model, text, (0, 0));
+        assert_eq!(answer, Ok(Answer::Proved));
         assert!(questions >= 2, "{questions}");
-        assert_eq!(answer(questions - 1), Answer::Proved);
-        for answers in 0..questions - 1 {
-            let answer = answer(answers);
+        let last = (questions, questions);
+        assert_eq!(with_open(&model, text, last).0, Ok(Answer::Proved));
+        for first in 1..questions {
+            let (answer, _) = with_open(&model, text, (first, usize::MAX));
             assert!(
-                matches!(answer, Answer::Unknown(_)),
-                "{answers}: {answer:?}"
+                matches!(answer, Ok(Answer::Unknown(_))),
+                "{first}: {answer:?}"
             );
+        }
+        // These have no result, and only the last question shows it. An example of their
+        // inputs is no proof then.
+        for text in [
+            "rewrite never\n (shl $a 32)\n (sub $a $a)",
+            "rewrite never\n (divu $a 0)\n (sub $a $a)",
+        ] {
+            let (answer, questions) = with_open(&model, text, (0, 0));
+            assert_eq!(answer, Err(NEVER.into()), "{text}");
+            let (answer, _) = with_open(&model, text, (questions, questions));
+            assert!(
+                matches!(answer, Ok(Answer::Unknown(_))),
+                "{text}: {answer:?}"
+            );
+        }
+    }
+
+    /// Q420. If nobody knows whether the linker accepts every address of a symbol, there is no
+    /// proof, although every other question has its answer.
+    #[test]
+    fn an_open_question_about_an_address_is_no_proof() {
+        let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let right = "select symbol\n (value @s)\n OR_RI_HI rs1=r0 imm=reloc(\"hi\", @s) rd=$t\n \
+                     OR_RI_LO rs1=$t imm=reloc(\"lo\", @s) rd=$dst";
+        assert_eq!(with_open(&model, right, (0, 0)).0, Ok(Answer::Proved));
+        // This reaches only the lowest addresses.
+        let wrong = "select symbol\n (value @s)\n SLI imm=@s rd=$dst";
+        let (answer, _) = with_open(&model, wrong, (0, 0));
+        assert!(matches!(answer, Ok(Answer::Wrong(_))), "{answer:?}");
+        for (text, open) in [(right, 1), (right, 2), (wrong, 1)] {
+            let (answer, _) = with_open(&model, text, (open, open));
+            let Ok(Answer::Unknown(reason)) = answer else {
+                panic!("{text}, {open}: {answer:?}");
+            };
+            let place = "whether the linker accepts every address of `@s` in instruction";
+            assert!(reason.reason.contains(place), "{}", reason.reason);
         }
     }
 
