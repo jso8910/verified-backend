@@ -1318,7 +1318,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
     replace_in_log(&folder, "  OR rd", "  XOR rd");
     let before = fs::read_to_string(log(&folder)).unwrap();
     let mut set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
-    let hash = proofs::rule_hash(model, &set.rules[1]).unwrap();
+    let hash = proofs::rule_hash(model, &set.rules[1], None).unwrap();
     let lines = honest.lines().map(|line| {
         let words: Vec<_> = line.split(' ').collect();
         match words[0] {

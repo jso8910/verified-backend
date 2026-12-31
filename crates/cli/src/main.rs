@@ -518,6 +518,16 @@ fn prove(
         let saved = proofs.save(&path);
         saved.map_err(|error| format!("cannot write {}: {error}", path.display()))
     };
+    // Before the proofs, which can stop with an error.
+    for (entry, steps) in old.iter().flat_map(|old| old.lost_steps(set)) {
+        println!(
+            "{}: the rule file has no rule with this name any more, so its proof in steps will not \
+             be in {}. If the rule has another name now, it is proved without them. The steps \
+             were:\n{steps}",
+            entry.name,
+            path.display()
+        );
+    }
     let proofs = proofs::prove(model, versions, task, save, report);
     save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
     // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.

@@ -220,7 +220,7 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 
 ### Helper facts of an agent
 
-An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases), and [`then`](#steps-in-between). `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
+An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases), and [`then`](#steps-in-between). `prover::solve_in_steps` proves a rule with them, and `prover::decide_in_steps` also tries random inputs and asks about the stack pointer. [Stored proofs](#proofs-with-steps) can have steps. `submit_rule` does not take them yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -470,7 +470,7 @@ Some correct rules stay unknown without [steps of an agent](#helper-facts-of-an-
 
 ### Stored proofs
 
-**Built in `crates/proofs`.** The files of the hand-written rules are beside their rule files. [Decided](decisions.md#stored-proofs): a text file beside the rules, such as `or1k.proofs` beside `or1k.rules`, with hashes of [everything that a proof depends on](#what-an-answer-depends-on). Only the tool writes it. [The decision](decisions.md#stored-proofs) has an example. A line has the name of the rule, its hash, the answer, for a proof whether bits or whole numbers worked and the answer about the stack pointer if somebody has to ask, and where the rule comes from.
+**Built in `crates/proofs`.** The files of the hand-written rules are beside their rule files. [Decided](decisions.md#stored-proofs): a text file beside the rules, such as `or1k.proofs` beside `or1k.rules`, with hashes of [everything that a proof depends on](#what-an-answer-depends-on). Only the tool writes it. [The decision](decisions.md#stored-proofs) has an example. A line has the name of the rule, its hash, the answer, for a proof whether bits, whole numbers or [steps](#proofs-with-steps) worked and the answer about the stack pointer if somebody has to ask, and where the rule comes from.
 
 - **`vb prove` writes it.** A rule is proved again only if it, or something in the first line, has changed, or if it had no complete answer. `--again` repeats all proofs.
 - **If two answers contradict each other,** the prover has a mistake, or somebody has changed the file by hand. Then [`wrong` wins over `proved`](decisions.md#stored-proofs), whichever is newer, and `vb generate` refuses the rule. `not-sp` wins over `sp` in the same way. But then the rule is still proved, so `vb generate` accepts it, and the compiler never puts its result in the stack pointer. `unknown`, `unsupported` and any other `error` are only missing answers, and a later proof replaces them.
@@ -495,6 +495,30 @@ Some correct rules stay unknown without [steps of an agent](#helper-facts-of-an-
 - **A run writes the same file** beside its rules, [with the answers that let them in](harnesses.md#the-file-with-the-proofs) and without asking again.
 - **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
+#### Proofs with steps
+
+A rule that was proved with [the steps of an agent](harnesses.md#intermediate-steps) has the word `steps` instead of `bits` or `whole-numbers`. Its steps are in the lines below. The hash is shortened here:
+
+```text
+remu 9e44… proved steps llm:2026-12-30-1
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  use division $a $b
+```
+
+- **Always one notation,** which `Proof::text` in `crates/rules/src/text.rs` writes: no comments, plain numbers, and the names of registers from the machine, such as `r1` instead of `sp`.
+- **Every fact says how it is proved.** If the agent chose nothing, that is the method that worked, and a repetition uses only this one. `steps` also stands for the answer about the stack pointer, which gets the same steps.
+- **The hash of the line covers the rule and all of its steps.** Each rule has all facts that it uses, so it can be repeated alone.
+- **`vb generate` also reads the steps.** It refuses them if they are not for this rule, have an unknown word or another notation, or if a fact does not say how it is proved. It does not prove them. If somebody writes a wrong fact and its hash by hand, only a repetition finds it.
+- **`vb prove` repeats the proof with the same steps.** If there is no proof this time, the line says so, as for every rule, and `vb generate` refuses the rule. The steps stay below the line, and the next `vb prove` tries them again (recommended in Q444, not decided yet).
+- **If the rule has changed, `vb prove` tries its old steps on it** (recommended in Q443, not decided yet). The old answer never counts. The claim comes from the new rule alone, so old steps can help and never prove too much. If they do not fit any more, the answer is `error` with the reason, and they stay in the file.
+- **If the rule file has no rule with the old name any more,** `vb prove` prints the steps, and the new file does not have them. They do not go to a rule with another name.
+- **A person cannot give steps to `vb prove`** (Q442, not decided yet).
+- **Nothing writes such a proof yet** except the tests: `proofs::Steps::new` is for the harness, once `submit_rule` takes steps.
+- **An older version of the tool refuses the file,** because it does not know the word `steps`.
+
 #### What an answer depends on
 
 If something is missing in this list, an old proof would count for a new question. So it comes from reading the code, starting at `prover::decide`. "First line" means the first line of the file, whose hashes all rules share.
@@ -502,7 +526,7 @@ If something is missing in this list, an old proof would count for a new questio
 | What | Where it is in the code | Covered by |
 |---|---|---|
 | The rule: kind, name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. The text begins with the kind, so the proof of a `rewrite` never counts for a `combine` with the same operations, or the other way round. |
-| Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
+| Its [steps](#proofs-with-steps) and facts, with the method of each fact | `proofs::Steps` | The hash of the rule, as a second part. Without steps, there is none, and the hash is that of the rule alone. |
 | `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
 | The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
 | Registers, constants such as `x0`, stack alignment, relocations | `Abi`, from the crate of the ISA | `abi`: the `Abi` that the proof used. Its source code is in `isa`. |
@@ -510,7 +534,7 @@ If something is missing in this list, an old proof would count for a new questio
 | What the tool derives from both, such as implicit writes | `crates/model` | `prover` |
 | What operations mean, which registers LLVM can choose, also for a value that an instruction changes, conditions, the steps of the stack pointer, the check of rules, random inputs with their seed and number | `crates/rules` | `prover` |
 | The claims, and how an answer is made: [with bits, then with whole numbers](#bits-first-then-whole-numbers), and [the fact about division](#the-fact-about-division) | `crates/prover` | `prover` |
-| Whether bits or whole numbers proved the rule | `Times::method` | Its line. `vb prove` chooses no method. |
+| Whether bits, whole numbers or steps proved the rule | `Times::method`, `proofs::Way` | Its line. `vb prove` chooses no method. |
 | [Whether the result may be in the stack pointer](#the-stack-pointer-between-two-instructions) | `prover::stack_pointer` | Its line. The question is about the same rule, so the same hashes cover it. |
 | How an answer becomes a line of the file | `crates/proofs` | `prover` |
 | What expressions mean, their translation for Z3, the evaluator, the options of Z3 | `isa-spec`, which all ISAs share | `prover` |
@@ -567,7 +591,7 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `cargo test -p cli --test generate` | A rule set in which every copy changes flags is refused if a rule needs a copy between its instructions |
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
-| `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. A run ends if it cannot save a contradiction. One that a run finds gives the same line as `vb prove`. Cargo watches every crate that a hash covers. |
+| `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. A proof with steps is saved, read and repeated, and does not count if its steps are changed, incomplete or for another rule. A run ends if it cannot save a contradiction. One that a run finds gives the same line as `vb prove`. Cargo watches every crate that a hash covers. |
 | `cargo test -p rules --test combine` | [`combine` rules](rules.md#how-to-test): right and wrong ones, and the same answers as for a `rewrite`. Whole numbers prove one that bits leave open. |
 | `cargo test -p cli --test combine` | A stored proof counts only for its kind of rule |
 | `cargo test -p cli --test proofs` | The stored proofs of the hand-written rules, as above |

@@ -5,6 +5,7 @@ use model::TargetModel;
 use crate::{
     Action, Node, Operand, Place, PoolValue, Rule, Step,
     number::{Number, PRECEDENCE},
+    steps::{self, Case, Fact, Method, Proof, Use},
 };
 
 impl Rule {
@@ -67,6 +68,82 @@ impl Step {
             format!(" {}={value}", known.operand.name)
         });
         format!("{}{}", form.form.name, operands.collect::<String>())
+    }
+}
+
+/// This names every field, so that a new one cannot be left out of the text.
+impl Proof {
+    /// A `proof RULE` block, always in the same notation.
+    pub fn text(&self, model: &TargetModel) -> String {
+        let Self {
+            rule,
+            facts,
+            steps,
+            cases,
+        } = self;
+        let mut lines = vec![format!("proof {rule}")];
+        for fact in facts {
+            fact.write(model, &mut lines);
+        }
+        steps.iter().for_each(|step| step.write(model, "  ", &mut lines));
+        for Case { condition, steps } in cases {
+            let condition = condition.as_ref();
+            let condition = condition.map_or_else(|| "else".into(), |node| node.text(model));
+            lines.push(format!("  case {condition}"));
+            steps.iter().for_each(|step| step.write(model, "    ", &mut lines));
+        }
+        lines.join("\n") + "\n"
+    }
+}
+
+impl Fact {
+    fn write(&self, model: &TargetModel, lines: &mut Vec<String>) {
+        let Self {
+            name,
+            variables,
+            conditions,
+            uses,
+            statement,
+            method,
+        } = self;
+        let variables = variables.iter().map(|variable| format!(" ${variable}"));
+        lines.push(format!("  fact {name}{}", variables.collect::<String>()));
+        let conditions = conditions.iter();
+        lines.extend(conditions.map(|node| format!("    if {}", node.text(model))));
+        lines.extend(uses.iter().map(|used| format!("    {}", used.text(model))));
+        lines.push(format!("    {}", statement.text(model)));
+        lines.extend(method.map(|method| format!("    {}", method.text())));
+    }
+}
+
+impl Method {
+    fn text(self) -> String {
+        let mut words = Self::WORDS.iter();
+        let word = words.find(|(known, _)| *known == self);
+        let (_, word) = word.expect("WORDS has every method");
+        format!("with {word}")
+    }
+}
+
+impl steps::Step {
+    fn write(&self, model: &TargetModel, indentation: &str, lines: &mut Vec<String>) {
+        let (step, method) = match self {
+            Self::Use(used) => (used.text(model), &None),
+            Self::Unknown { name, value } => {
+                (format!("unknown ${name} {}", value.text(model)), &None)
+            }
+            Self::Then { value, method } => (format!("then {}", value.text(model)), method),
+        };
+        lines.push(format!("{indentation}{step}"));
+        lines.extend(method.map(|method| format!("{indentation}  {}", method.text())));
+    }
+}
+
+impl Use {
+    fn text(&self, model: &TargetModel) -> String {
+        let Self { fact, values } = self;
+        let values = values.iter().map(|value| format!(" {}", value.text(model)));
+        format!("use {fact}{}", values.collect::<String>())
     }
 }
 

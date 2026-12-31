@@ -3,6 +3,7 @@
 mod common;
 mod facts;
 mod then;
+mod text;
 mod unknown;
 
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use rules::{
 };
 
 use common::{LIMIT, Target, Toy};
+use facts::MULHU_PROOF;
 
 fn or1k() -> Toy {
     (isa_or1k::machine(), isa_or1k::abi::abi())
