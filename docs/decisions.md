@@ -1101,6 +1101,7 @@ Decided on 28 December 2026, for two more cases:
 
 - **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
   - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first. Not built. It is built before the first run on RV32IM.
+  - **If the rules at the start of a run already reach the limit, the run does not start** (Q537, option a, 31 December 2026, passed on by vb-advisor). The error names the rules and the program. Not built.
   - **Switching off is [postponed](#built-only-if-a-run-shows-the-need)** (31 December 2026). Until then, the agent narrows its own rule or leaves it, and the answer does not advise to switch off.
   - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
   - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.
@@ -1137,6 +1138,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
 - **A value that is used in several places:** the pass compares the sum of the value itself, if it stays, and of everything that uses it (Q361).
   - **It looks at most 4 operations above the replaced one** (Q518, option a, 31 December 2026, passed on by vb-advisor). So in the condition of a `select`, a step can make the code slower, never wrong. [The document of the pass](instruction-selection.md) names this case. If a run shows a program that gets slower because of it, the comparison goes up to the real outermost operation. Not built.
     - **It does not assume that the values 4 operations above are needed in a register** (Q526, option b, 31 December 2026, passed on by vb-advisor; Q518 had accepted this), because the compiler knows it for the whole function. So a step should no longer make a long chain slower. If a test shows that this can still happen, the designer hears it. Not built.
+    - **Constants and casts between pointer and number do not count for the limit of 4 operations** (Q541, option a, 31 December 2026, passed on by vb-advisor), when the compiler chooses instructions and when it compares costs. The second review found that a constant below the limit counted as needed in a register, so a step could still make a long chain slower. `scripts/compare-costs.sh` and `mc` run again for this change. Not built.
   - **It knows that LLVM uses equal operations again** (Q525, option a, 31 December 2026, passed on by vb-advisor): if a new operation or constant is equal to one in the same block, LLVM takes the old one, and the comparison counts it so. So it compares the real costs. Not built.
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
@@ -1309,7 +1311,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
   - leaves a required entry of the work list without a rule, or makes any test program fail.
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
-  - **In answers to agents, a program whose four numbers did not change has only its name,** under its group (Q528, option a, 31 December 2026, passed on by vb-advisor). This holds for `overview` and for `work_list` with a submission. Programs that changed or failed keep their numbers, and the log and the reports for people stay complete. Not built.
+  - **In answers to agents, a program whose four numbers did not change has only its name,** under its group (Q528, option a, 31 December 2026, passed on by vb-advisor). This holds for `overview` and for `work_list` with a submission. Programs that changed or failed keep their numbers, and the log and the reports for people stay complete. Built.
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **Shorter measurements** (30 December 2026, passed on by vb-advisor). The first and the third point are [built](harnesses.md#measuring-a-change), the second is not. No program is left out, and all rules about accepting a change stay.
   - **Only programs whose compiled file changed run again.** For the others, the old results still apply, because their files are exactly the same.
@@ -1393,7 +1395,7 @@ Decided on 29 December 2026. Not built.
 - **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Built, except that the runner does not use the search yet. So agents get no optional entries that it can solve, and the setting makes no difference. It is needed before the next run with an LLM.
   - The prompt says: "Write rules only for your own entries. `work_list` also shows those of other agents."
   - The prompt says: "Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission." This replaces "for one entry at a time".
-  - The prompt says: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it." [The new text](#what-the-prompt-says) (Q415.1) is not built.
+  - The prompt says: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it." [The new text](#what-the-prompt-says) (Q415.1) replaces this.
   - A refusal names all problems at once. About a rule that is for no entry of the agent, it says only what is certain: "`sub` is for none of your entries. The submission is refused for the same reasons without it." It says "Leave it out" only if nothing else is wrong (Q272). The second sentence is missing where it is not exactly true: if the rule causes one of the problems itself, or if its name is taken and something else is wrong too (Q275, 30 December 2026). If all entries of an agent are covered, the answers of `submit_rule`, `remove_rule` and `work_list` say so. `check` does not need to, because it changes nothing (Q272, 30 December 2026). The warning "it is never used" has the number of the rule.
   - The loads and stores of stack frames are given out only after the group with the general ones has ended, and only those that are still open.
   - A run has a setting for "only required entries". Normally, agents also get the optional ones that can be solved, because they make the code faster. A run keeps this setting: it cannot be continued with another value. It is an error to give this setting and a list of entries together (Q272).
@@ -1523,8 +1525,8 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
 - **Each name is written only once in a rule,** also `$dst` (30 December 2026, Q347, passed on by vb-advisor). The prompt says so, because four of six refusals in [the small runs](harnesses.md#the-three-small-runs) had this reason.
-- **The limit in dollars that Claude Code gets stays as it is** (30 December 2026, Q349, passed on by vb-advisor). Its text stayed too until stage 4, and changes now (Q415.1).
-- **Seven changes after the runs on three real ISAs** (Q415, 31 December 2026, passed on by vb-advisor). Each of these texts misled an agent or cost calls. The designer approved the exact wording of 2 to 7 on 31 December, passed on by vb-advisor. Number 6 is built after the choice by cost, which changes this warning too. Not built.
+- **The limit in dollars that Claude Code gets stays as it is** (30 December 2026, Q349, passed on by vb-advisor). Its text changed after stage 4 (Q415.1).
+- **Seven changes after the runs on three real ISAs** (Q415, 31 December 2026, passed on by vb-advisor). Each of these texts misled an agent or cost calls. The designer approved the exact wording of 2 to 7 on 31 December, passed on by vb-advisor. Built, except number 6. It is built after the choice by cost, which changes this warning too.
   1. The new text about the limit in dollars: "Claude Code may tell you a limit in dollars, such as $0.50. It is a safety net for the whole run, and one agent uses only a small part of it. So it is never a reason to skip a step, to give up an entry, or to accept a rule that could be better."
   2. If a constant such as `#32` or `0` in a replacement is refused with "the pattern has no constant", the answer also says how to write a plain number.
   3. The rules of the search get a mark in their names, so that they never collide with an agent's.
@@ -1698,7 +1700,10 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 **Accepting a change that no visible program notices:**
 
 - **Adding is allowed.** The rule is proved and cheaper by the costs, so it may help other programs. The answer says that no visible program uses it.
+  - **A new selection rule that is cheaper for only some constants is accepted too** (Q536, option a, 31 December 2026, passed on by vb-advisor). The compiler takes it only where it is the cheapest, so nothing gets dearer. Not built.
 - **Removing or replacing** is allowed only if the rules that are left cover every case at no higher cost, by the same check as for [waiting rules](#costs-before-the-proof). Otherwise an agent could remove a rule that only hidden programs need.
+  - **Switching off counts as removing** (Q534, option a, 31 December 2026, passed on by vb-advisor). An accepted `combine` rule is switched off if a new rule makes it useless for some of its constants, and it may still help for others. Then the submission is refused, and the answer names the rule and the constants. The agent can submit it again together with a narrower rule. Not built.
+  - **Removing an accepted `combine` or `rewrite` rule is refused for now** (Q535, option a, 31 December 2026, passed on by vb-advisor), because the tool cannot compare what is left. The answer says so. If a visible program notices, the measurement decides.
 
 **Which programs must pass:**
 
@@ -1808,7 +1813,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 - `work_list` with the number of a submission shows its result, and can wait for it.
 - `list_areas`, with an optional pattern, shows the lists of all areas, and whether the pattern is in the agent's own area, in another one or in none.
 - `overview` shows the orchestrator and the writer of the final report the submissions with their results, the reports of agents, and the used share of the budget.
-- `wait_for_news` tells the orchestrator in one short line that an agent has reported a problem, and that `overview` shows it (Q524, option a, 31 December 2026, passed on by vb-advisor). Refused submissions, and those that were measured and not accepted, stay only in `overview`. Not built.
+- `wait_for_news` tells the orchestrator in one short line that an agent has reported a problem, and that `overview` shows it (Q524, option a, 31 December 2026, passed on by vb-advisor). Refused submissions, and those that were measured and not accepted, stay only in `overview`. Built.
 
 **The texts for agents** (Q405, 31 December 2026). They are in `prompts/optimization`. All 16 points are approved as described, and the designer still sees the complete final texts before the first run:
 
@@ -1921,8 +1926,8 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 was a proposal without a measurement, and stays after [the practice run](harnesses.md#the-practice-run-of-phase-c) (Q523). A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
-  - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Not built.
-    - **A rule that joins an open question gives no new message** (Q529, option a, 31 December 2026, passed on by vb-advisor). `overview` shows the question with all its rules, and the answer holds for all of them, also for one that the orchestrator has not seen. Not built.
+  - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Built.
+    - **A rule that joins an open question gives no new message** (Q529, option a, 31 December 2026, passed on by vb-advisor). `overview` shows the question with all its rules, and the answer holds for all of them, also for one that the orchestrator has not seen. Built.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
@@ -1994,6 +1999,9 @@ After each run on a real ISA, the visible benchmark programs are compiled in fou
 
 - **The same C library in all versions.**
 - **GCC for OpenRISC** (Q532, option a, 31 December 2026, passed on by vb-advisor) is the package `or1k-elf-gcc` 15.2.0-1 of Arch Linux, with its signature checked, unpacked into a folder of its own beside our LLVM. Nothing is installed in the system. It uses the installed `or1k-elf-binutils`, through GCC's option `-B`.
+  - It gets the options `-mcmov -mror -mrori -msext -msfimm -mshftimm` (Q539, option a, 31 December 2026, passed on by vb-advisor), so that both compilers may use the same instructions.
+- **For ARM programs of the mature compiler, the simulator checks that the stack pointer is a multiple of 4,** and not of 8 (Q538, option a, 31 December 2026, passed on by vb-advisor). ARM's standard asks for 8 only at calls between functions. The check for our own compiler stays at 8.
+- **A program that does not run in all four versions is left out of all four,** and the report names it with the reason (Q540, option a, 31 December 2026, passed on by vb-advisor). A failure of our own compiler is reported first, as a mistake.
 - **These comparisons need no further permission,** also with the rules that exist already, because no LLM runs. They wait for the work that the first real run needs.
 - **No agent of a run sees these numbers,** also not in prompts or in answers of tools. They are for the analysis afterwards.
 - As for all numbers of the benchmark, those who develop the tool look at means ([which programs they may measure](#test-programs)).
