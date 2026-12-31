@@ -346,7 +346,6 @@ impl<'a, R: Record> Swarm<'a, R> {
             let error = format!("{share} is no share of a limit at which a message can come");
             return Err(Stop::Everyone(error));
         }
-        let mut purpose = Purpose::Work;
         let reason = loop {
             self.wait_for_pause(place)?;
             if self.state().progress.group(place).is_ended {
@@ -372,13 +371,10 @@ impl<'a, R: Record> Swarm<'a, R> {
             }
             let agent = match group.agent {
                 Some(agent) => agent,
-                None => {
-                    purpose = Purpose::Work;
-                    match self.start_agent(work, place, limit, &left, &group)? {
-                        Some(agent) => agent,
-                        None => return Ok(()),
-                    }
-                }
+                None => match self.start_agent(work, place, limit, &left, &group)? {
+                    Some(agent) => agent,
+                    None => return Ok(()),
+                },
             };
             let replaced = |note: Option<String>| {
                 self.record(RunnerEvent::Replaced {
@@ -387,14 +383,18 @@ impl<'a, R: Record> Swarm<'a, R> {
                 })
             };
             // For this process only. The next one continues a session that has the message.
-            let group = self.state().progress.group(place);
-            let purpose_now = match purpose {
-                Purpose::Work if group.told == Told::Next => Purpose::BeforeLimit,
-                Purpose::Work if group.reminded == Told::Next => Purpose::NotDone,
-                purpose => purpose,
+            let purpose = {
+                let progress = &self.state().progress;
+                let group = progress.group(place);
+                match progress.agent(&agent).is_too_long {
+                    true => Purpose::Note,
+                    false if group.told == Told::Next => Purpose::BeforeLimit,
+                    false if group.reminded == Told::Next => Purpose::NotDone,
+                    false => Purpose::Work,
+                }
             };
-            let end = self.process(work, &agent, place, limit, purpose_now)?;
-            match (end, purpose_now) {
+            let end = self.process(work, &agent, place, limit, purpose)?;
+            match (end, purpose) {
                 (End::Finished(note), Purpose::Note) => replaced(Some(note))?,
                 (End::Finished(_), _)
                     if let Some(text) = work.not_done(place)
@@ -411,9 +411,7 @@ impl<'a, R: Record> Swarm<'a, R> {
                 (
                     End::TooLong { has_room: true },
                     Purpose::Work | Purpose::BeforeLimit | Purpose::NotDone,
-                ) => {
-                    purpose = Purpose::Note;
-                }
+                ) => self.record(RunnerEvent::TooLong { agent })?,
                 (End::TooLong { .. }, _) => replaced(None)?,
                 (End::LimitNear, _) => {
                     if let Some(message) = work.before_limit(place) {

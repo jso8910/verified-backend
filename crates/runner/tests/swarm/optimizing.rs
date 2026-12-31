@@ -11,7 +11,7 @@ use harness::{
     log::{OptimizationEvent, Progress},
 };
 use runner::{Budget, Interrupts, Optimizing, Stop, optimize};
-use server::optimization::StartingRules;
+use server::optimization::{self, StartingRules};
 
 use super::{base, *};
 
@@ -476,6 +476,72 @@ fn only_one_orchestrator_takes_over() {
         ];
         assert_eq!(test.ends(), ends, "{name}");
         assert_eq!(reports(&test), ["the report"], "{name}");
+    }
+}
+
+/// A conversation that got too long is the one reason for a new orchestrator, also if its
+/// session is lost or its process crashes instead of writing the note, and wherever the runner
+/// is killed.
+#[test]
+fn a_long_conversation_counts_without_its_note() {
+    let crash = "exit 1\n";
+    let lost = ["echo 'No conversation found' >&2\n", crash].concat();
+    for (name, instead_of_note) in [("lost", &*lost), ("crashed", crash)] {
+        let mut test = test(&format!("optimizing_note_{name}"));
+        test.settings.conversation = Some(Conversation {
+            note_at: 800,
+            end_at: 900,
+        });
+        fs::write(test.steps().join("ask"), optimization::ask_for_note()).unwrap();
+        let script = format!(
+            "case $agent in\n*-group1-agent1)\n\
+             if grep -qF \"$(head -n 1 \"$steps/ask\")\" \"$seen/arguments\"; then\n{instead_of_note}fi\n\
+             {}\n;;\n*-group1-*)\n{}\n;;\n*)\n{}\n;;\nesac\n",
+            long(850),
+            [&*print(&[begun("session")]), crash].concat(),
+            write_report(),
+        );
+        test.default_step(&script);
+        let check = |what: &str| {
+            assert_eq!(work(&test, &OPTIONS), Ok(Ok(())), "{what}");
+            let agents = [ORCHESTRATOR, "round1-group1-agent2", "round1-group2-agent1"];
+            assert_eq!(test.agents(), agents, "{what}");
+            assert_eq!(
+                test.ends(),
+                ["no other agent may take over", DONE],
+                "{what}"
+            );
+            let count = |is_it: fn(&RunnerEvent) -> bool| {
+                test.events().iter().filter(|event| is_it(event)).count()
+            };
+            assert_eq!(count(|e| matches!(e, RunnerEvent::TooLong { .. })), 1);
+            let sessions = usize::from(name == "lost");
+            assert_eq!(count(|e| matches!(e, RunnerEvent::Lost { .. })), sessions);
+            assert_eq!(test.failures().len(), 2 - sessions, "{what}");
+        };
+        check(name);
+        let log = test.log();
+        let lines: Vec<_> = log.split_inclusive('\n').collect();
+        for (index, line) in test.lines().iter().enumerate() {
+            if !matches!(
+                line.event,
+                Event::Runner(
+                    RunnerEvent::TooLong { .. }
+                        | RunnerEvent::Lost { .. }
+                        | RunnerEvent::Failed { .. }
+                )
+            ) {
+                continue;
+            }
+            for kept in [index, index + 1] {
+                fs::write(
+                    test.folder.join(RUN).join("log.jsonl"),
+                    lines[..kept].concat(),
+                )
+                .unwrap();
+                check(&format!("{name}, {kept} lines, at {line:?}"));
+            }
+        }
     }
 }
 

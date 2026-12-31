@@ -882,6 +882,9 @@ pub enum RunnerEvent {
         /// of 1 hour would still have had.
         again: u64,
     },
+    /// The conversation of this agent is too long. It is only asked for a note any more, and
+    /// then another agent takes over, whatever happens to this one.
+    TooLong { agent: String },
     /// The agent gets no more calls, because its conversation is too long. The next agent
     /// for the group gets the note.
     Replaced { agent: String, note: Option<String> },
