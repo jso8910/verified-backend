@@ -403,7 +403,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes, both. The first version has only the place above, and refuses the other with "not built yet".
 - **(b)** Only above the first case, for good.
 
-**Q447: What does the method below a `then` count for?** An agent can write `with bits` or `with whole-numbers` below a step. Two `then` make three proofs, so one proof has no line of its own.
+**Q447: What does the method below a `then` count for?** An agent can write `with bits` or `with whole-numbers` below a step. Two `then` make three proofs, so one proof has no line of its own. In `select` rules, whole numbers cannot prove such a step directly yet, because they do not know the registers that LLVM chooses. The agent tried this with `remu` on RISC-V: the answer is "unknown", and through a helper fact with whole numbers the same rule is proved.
 
 - **(a, recommended)** For the proof that ends at this expression. The last proof uses the methods of today. Whoever wants to choose for it too writes the end as one more `then`.
 - **(b)** For the proof that starts at this expression. Then the first proof has no choice.
