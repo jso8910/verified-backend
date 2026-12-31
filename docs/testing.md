@@ -204,12 +204,13 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 
 ### Rules in generated C++
 
-`rule_constants` checks how the generated compiler applies the hand-written rules. For four more tests, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
+`rule_constants` checks how the generated compiler applies the hand-written rules. For the other tests here, `scripts/e2e.sh ISA mc` adds rules to the compiler of toyshort, from `crates/cli/tests/common/test_rules.rs`. This ISA has short conditional branches, and immediate operands that can show the result of a calculation.
 
 - `rule_calculations` checks all operators with a fixed seed: 517 calculations with two constants, each in four rules. Three have it in their condition: compared with the right result, compared with everything else, and as the condition itself. These check all 64 bits. The fourth has pieces of the result in its operands. The calculations include negative results, wraparound and invalid shifts. An invalid shift must reject the rule in either place. Each rule is then also compared for the same constants as the hand-written rules.
 - `opposite_branch_condition` checks which rule the branch relaxation pass chooses. The restricted opposite rule applies at zero. At one, the pass must use the unrestricted opposite rule.
 - `scavenger_slots` prefers a rule for stores to the stack that needs another register, while all registers are in use. LLVM's scavenger must save registers without that rule. Then it prefers a rule with three new values, which must work, and one with four, where the compiler must stop with an error. Without the option, it must find another way.
 - `memory_operands` prefers a rule for a store that loads its offset from a word near the code. The load must not get the memory operand of the store.
+- `remembered_answers` compiles a difference of two averages, `avg(5 & b, 5)` and `avg(a & b, 5)`, in both orders. One rule names a value twice, so it fits only the first average. The search reads the inner 5 only as a register, and must still tell the two apart. The cost and the rules must be those of the work list.
 - `nested_conditions` has rules for two or three additions of constants, with conditions on each of the constants. For constants at the borders of these conditions, the compiler must take the right rule or none, and add the right number.
 - `costs_of_steps` puts each `combine` rule of the test compiler into random programs. The compiler must print the same change of cycles and bytes for the step as the costs of the work list give for the whole program before and after it. The first operation of the pattern is nowhere else in the program. If the rule fits there in several ways, one of the printed changes must be the right one. The programs are single expressions, small enough that the compiler sees them whole. The rule `other_shift` is too deep for that, so it is left out.
 - `real_costs_of_steps` compiles random functions with shared values, memory and several blocks, and long chains, with the `combine` rules that are right. The change that the compiler expects of each step must be the real change of the whole function, whose cost it calculates again from nothing. Only [the condition of a `select`](instruction-selection.md#combine-rules) may make a difference. The functions must also give the right results.
@@ -223,8 +224,10 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-seed=N` | Picks at random among the rules that fit. |
-| `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. |
-| `-test-cost-steps=N` | The search for the cheapest instructions of an expression has at most N steps. |
+| `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. If a search after a limit has found them, also how many rewrites it allowed. The steps are those of the first search. |
+| `-test-cost-steps=N` | Each search for the cheapest instructions of an expression has at most N steps. |
+| `-test-cost-rewrites=N` | The search follows at most N rewrites inside each other. |
+| `-test-cost-depth=N` | The search looks at no more than N operations inside each other. |
 | `-test-cost-steps-error` | Reaching this limit is an internal error. Tests that run programs or functions use this, so they fail at the usual limit. |
 | `-test-registers=N` | Only N registers can have values. Without optimization, this only limits the registers for our own code after register allocation. |
 | `-test-frame-bytes=N` | Each stack frame is N bytes larger. A function without a frame gets none. |

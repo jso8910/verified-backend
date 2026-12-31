@@ -368,6 +368,13 @@ private:
 
   /// Returns what Do does while there are no registers for other values.
   bool withoutRegisters(function_ref<bool()> Do);
+  bool orAlone(Node N, function_ref<bool(Node, bool &IsLimited)> Try);
+  Node alone(Node N);
+  /// Like select and branch, but only for the whole expression. IsLimited becomes true
+  /// if a limit of the search was reached.
+  bool trySelect(Node N, Register Result, bool &IsLimited);
+  bool tryBranch(Node Condition, MachineBasicBlock &True,
+                 MachineBasicBlock &False, bool &IsLimited);
   void write(const Way &W, Node N, Register Result);
   void writeRule(const Way &W, Node N, Register Result);
   void writeByBranch(const Way &W, Node N, Register Result);

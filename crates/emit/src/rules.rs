@@ -9,7 +9,7 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
-    compiler::{MAX_DEPTH, MAX_REWRITES},
+    compiler::{FEW_REWRITES, MAX_DEPTH, MAX_REWRITES, MAX_STEPS},
     cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
@@ -164,6 +164,11 @@ pub(crate) fn emit(
             ("TABLE", table),
             ("MAX_REWRITES", &MAX_REWRITES.to_string()),
             ("MAX_DEPTH", &MAX_DEPTH.to_string()),
+            ("MAX_STEPS", &MAX_STEPS.to_string()),
+            (
+                "FEW_REWRITES",
+                &FEW_REWRITES.map(|most| most.to_string()).join(", "),
+            ),
         ],
     );
     emit_inc(model, rule_set, combines, pseudos, note)
