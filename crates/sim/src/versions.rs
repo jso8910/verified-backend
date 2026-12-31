@@ -398,7 +398,10 @@ fn a_difference_is_found() {
     assert!(difference(&|state| state.values[3] ^= 1, false));
     assert!(difference(&|state| state.cycles += 1, false));
     assert!(difference(&|state| state.output.push(1), false));
-    assert!(difference(&|state| state.executed = Some([1].into()), true));
+    assert!(difference(
+        &|state| state.executed = Some([(1, 1)].into()),
+        true
+    ));
     assert!(difference(
         &|state| assert!(state.can_store(DATA.into(), 1)),
         false

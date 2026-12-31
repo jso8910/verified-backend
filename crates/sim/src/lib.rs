@@ -18,18 +18,14 @@ mod translate;
 #[cfg(test)]
 mod versions;
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-    fmt,
-    time::Duration,
-};
+use std::{cell::RefCell, collections::HashMap, fmt, time::Duration};
 
 use isa_abi::{
     Abi,
     registers::{Preservation, ReturnAddress},
 };
 use isa_spec::{
+    bit::Bit,
     evaluator::{EvalError, Fault, Runner, State as _, StepError},
     machine::{InstructionDecoder, Machine, word_to_bits},
     semantic_matching::BitWord,
@@ -113,8 +109,9 @@ pub struct Exit {
     pub steps: u64,
     /// The cost of all instructions that ran, on the machine's default processor.
     pub cycles: u64,
-    /// The addresses of all instructions that ran, if they are wanted.
-    pub executed: Option<HashSet<u32>>,
+    /// The addresses of all instructions that ran, if they are wanted, each with the cycles
+    /// of all the times that it ran. Together they are exactly `cycles`.
+    pub executed: Option<HashMap<u32, u64>>,
 }
 
 /// How a program runs.
@@ -122,7 +119,7 @@ pub struct Exit {
 pub struct Options {
     pub max_steps: u64,
     pub max_time: Duration,
-    /// Whether to collect the addresses of the instructions that run.
+    /// Whether to collect the addresses of the instructions that run, and their cycles.
     pub records_executed: bool,
     /// Whether to act as [`Program::run_with_interrupts`] does.
     pub has_interrupts: bool,
@@ -461,11 +458,28 @@ impl<'a> Program<'a> {
         Some((name.clone(), address - start))
     }
 
+    /// The size in bytes of the instruction at this address, before the first one runs.
+    /// None if there cannot be one: the address is not aligned, or nothing decodes there.
+    pub fn instruction_size(&self, address: u32) -> Option<u32> {
+        if !address.is_multiple_of(self.machine.instruction_alignment) {
+            return None;
+        }
+        let address = u64::from(address);
+        let mut regions = self.regions.iter();
+        let region = regions.find(|region| region.range().contains(&address))?;
+        let bits = self.bits(&region.data[(address - region.start) as usize..])?;
+        Some(bits.len() as u32 / 8)
+    }
+
+    /// The instruction that these bytes start with.
+    fn bits(&self, bytes: &[u8]) -> Option<Vec<Bit>> {
+        let bytes = &bytes[..bytes.len().min(self.decoder.max_bytes())];
+        Some(self.decoder.decode(bytes).ok()?.bits)
+    }
+
     fn instruction(&self, address: u32, state: &State) -> Option<String> {
         let bytes = state.bytes_at(address);
-        let decoder = self.machine.decoder().ok()?;
-        let bytes = &bytes[..bytes.len().min(decoder.max_bytes())];
-        let bits = decoder.decode(bytes).ok()?.bits;
+        let bits = self.bits(bytes)?;
         let resolved;
         let syntax = match self.syntax {
             Some(syntax) => syntax,

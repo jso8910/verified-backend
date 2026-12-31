@@ -60,6 +60,16 @@ impl Linked {
     }
 }
 
+impl Failure {
+    /// With the name of the program and the level.
+    pub(super) fn of(self, program: &Program, level: &str) -> Self {
+        Self {
+            text: format!("{} at {level}: {}", program.name, self.text),
+            ..self
+        }
+    }
+}
+
 impl Measure<'_> {
     /// Measures each program at both [`LEVELS`]. One that fails does not stop the others.
     pub fn programs(&self, programs: &[&Program], rules: &Rules) -> Vec<[Outcome; 2]> {
@@ -74,10 +84,7 @@ impl Measure<'_> {
     }
 
     fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
-        let named = |failure: Failure| Failure {
-            text: format!("{} at {level}: {}", program.name, failure.text),
-            ..failure
-        };
+        let named = |failure: Failure| failure.of(program, level);
         let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
         let mut run = self.run(&file, program.options, Some(&program.expected));
         // No ratio is possible with 0.
@@ -91,7 +98,7 @@ impl Measure<'_> {
 }
 
 /// The hash, the size and the content of the linked program.
-fn built(
+pub(super) fn built(
     program: &Program,
     index: usize,
     level: &str,
