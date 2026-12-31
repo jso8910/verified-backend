@@ -29,6 +29,7 @@ pub enum Call {
     ListRules(ListRulesArguments),
     ListAllRules(ListAllRulesArguments),
     SubmitChange(SubmitChangeArguments),
+    Accept(AcceptArguments),
     WriteNotes(WriteNotesArguments),
     ReadNotes(ReadNotesArguments),
     ReadAllNotes(ReadAllNotesArguments),
@@ -84,6 +85,7 @@ impl Call {
             Self::ListAreas(_) => "list_areas",
             Self::ListRules(_) | Self::ListAllRules(_) => "list_rules",
             Self::SubmitChange(_) => "submit_change",
+            Self::Accept(_) => "accept",
             Self::WriteNotes(_) => "write_notes",
             Self::ReadNotes(_) | Self::ReadAllNotes(_) => "read_notes",
             Self::AskOrchestrator(_) => "ask_orchestrator",
@@ -98,7 +100,10 @@ impl Call {
 
 /// The same for the name of a tool, also if nobody can read its arguments.
 pub fn is_change(tool: &str) -> bool {
-    matches!(tool, "submit_rule" | "remove_rule" | "submit_change")
+    matches!(
+        tool,
+        "submit_rule" | "remove_rule" | "submit_change" | "accept"
+    )
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -473,6 +478,7 @@ pub enum Answer {
     Notes(ListedNotes),
     Note(Note),
     AllNotes(AllNotes),
+    Accept(Box<Accepted>),
     Done(Done),
     WithNews(Box<WithNews>),
 }

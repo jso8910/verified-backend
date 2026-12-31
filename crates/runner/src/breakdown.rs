@@ -374,7 +374,7 @@ impl<'a> Reading<'a> {
                 let (agent, is_changed, call_of) = (called.agent, called.is_changed, called.call);
                 match (answer, call_of) {
                     // Its answer has no entries.
-                    (Ok(_), Call::SubmitChange(_)) => {}
+                    (Ok(_), Call::SubmitChange(_) | Call::Accept(_)) => {}
                     (Ok(answer), call) if call.is_change() => self.states_from(answer)?,
                     (Err(_), _) if is_changed => self.forget_states(),
                     (Ok(_), Call::ReportProblem(arguments)) => self.reports.push(Report {

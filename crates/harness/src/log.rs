@@ -254,6 +254,19 @@ pub enum OptimizationEvent {
         submission: u64,
         result: Measurement,
     },
+    /// Its agent wants to accept it, but the rules or the areas have changed since its checks.
+    /// So they come again, and the measurement too if the rules have changed. The rules only
+    /// change during a call of `accept`, so an interrupted one leaves nothing to do but this.
+    Renewed {
+        submission: u64,
+        has_new_rules: bool,
+    },
+    /// The agent got to know why its submission is not accepted, together with the newest
+    /// result. The answer to the call says why. For an accepted one, there is a change of the
+    /// rules instead.
+    NotAccepted {
+        submission: u64,
+    },
     /// An agent asks the orchestrator something by itself.
     Asked {
         call: u64,
@@ -933,6 +946,26 @@ pub enum Reason {
     TooMany,
     /// It uses something that is planned.
     NotBuilt,
+    /// The submission is accepted already.
+    AcceptedAlready,
+    /// The submission has no result yet, or nobody can measure it.
+    NotMeasured,
+    /// A program failed in its measurement.
+    ProgramFailed,
+    /// A library function would not compile any more.
+    LostFunction,
+    /// There is no mean to compare.
+    NoMean,
+    /// More cycles.
+    Slower,
+    /// The same cycles, but a larger code.
+    Larger,
+    /// It got worse because of other accepted rules.
+    WorseThanSeen,
+    /// No program notices that a rule is removed.
+    NotNoticed,
+    /// A new rule without an improvement.
+    NotBetter,
 }
 
 impl From<&NotProved> for Reason {

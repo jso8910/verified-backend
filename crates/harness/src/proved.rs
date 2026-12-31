@@ -472,6 +472,8 @@ pub struct Logged {
     pub text: String,
     /// The line of the call that added it.
     pub call: u64,
+    /// See [`View::number`].
+    pub number: u64,
     /// The line of the change itself.
     pub changed: u64,
 }
@@ -479,10 +481,15 @@ pub struct Logged {
 /// The rules after the changes in a log. Nothing is proved here.
 pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
     let mut texts = vec![];
+    let is_optimization = is_optimization(lines);
+    let mut changes = 0;
     for line in lines {
         let start: Vec<_>;
         let (call, removed, new) = match &line.event {
-            Event::Changed(change) => (change.call, &change.removed[..], &change.added),
+            Event::Changed(change) => {
+                changes += 1;
+                (change.call, &change.removed[..], &change.added)
+            }
             // Those of another run, in its order.
             Event::Optimizes(first) => {
                 start = first.rules.iter().map(|rule| rule.text.clone()).collect();
@@ -500,12 +507,18 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
                 name: rule.name,
                 text,
                 call,
+                number: if is_optimization { changes } else { call },
                 changed: line.number,
             }));
         }
         texts = exchange(texts, |rule| &rule.name, removed, added).map_err(explain)?;
     }
     Ok(texts)
+}
+
+fn is_optimization(lines: &[Line]) -> bool {
+    let first = lines.first().map(|line| &line.event);
+    matches!(first, Some(Event::Optimizes(_)))
 }
 
 /// Why a change did not happen.
@@ -522,13 +535,13 @@ pub struct Rules<'m> {
     rules: Vec<Accepted<'m>>,
     /// Counts the changes.
     version: u64,
+    /// Whether they are those of an optimization. See [`View::number`].
+    is_optimization: bool,
 }
 
 #[derive(Clone)]
 struct Accepted<'m> {
     rule: ProvedRule<'m>,
-    /// The line of the call that added it. With its name, it says which rule this is,
-    /// also after another one got the same name.
     number: u64,
 }
 
@@ -536,6 +549,10 @@ struct Accepted<'m> {
 pub struct View<'a> {
     pub rule: &'a Rule,
     pub text: &'a str,
+    /// With its name, it says which rule this is, also after another one got the same name. In
+    /// a run of the selection harness, it is the line of the call that added the rule. An
+    /// optimization counts the accepted changes, so 0 is a rule of the start: a line of the log
+    /// would show an agent how much the others do.
     pub number: u64,
 }
 
@@ -546,6 +563,7 @@ impl<'m> Rules<'m> {
             model,
             rules: vec![],
             version: 0,
+            is_optimization: false,
         }
     }
 
@@ -628,7 +646,7 @@ impl<'m> Rules<'m> {
         };
         let mut rules = Self::new(model);
         let mut questions = Questions::default();
-        for (Logged { call: number, .. }, (rule, proof)) in texts.iter().zip(proved) {
+        for (Logged { number, .. }, (rule, proof)) in texts.iter().zip(proved) {
             questions.stack_pointer.extend(rule.marked().question());
             questions.proofs.push(proof);
             let added = rules.replace(*number, &[], vec![rule]);
@@ -638,6 +656,7 @@ impl<'m> Rules<'m> {
             return Err(NotAgain::Unproved(reason));
         }
         rules.version = version;
+        rules.is_optimization = is_optimization(lines);
         Ok((rules, questions))
     }
 
@@ -715,7 +734,7 @@ impl<'m> Rules<'m> {
     }
 
     /// Makes a change that was checked for this version of the rules, all of it or
-    /// nothing. It is in the log before anybody can see it.
+    /// nothing. It is in the log before anybody can see it. Returns its line.
     pub fn commit(
         &mut self,
         version: u64,
@@ -723,7 +742,7 @@ impl<'m> Rules<'m> {
         removed: &[String],
         added: Vec<ProvedRule<'m>>,
         log: &mut Log,
-    ) -> Result<(), NotChanged> {
+    ) -> Result<(u64, Event), NotChanged> {
         if version != self.version {
             return Err(NotChanged::Outdated);
         }
@@ -733,16 +752,20 @@ impl<'m> Rules<'m> {
             added: added.iter().map(|rule| rule.0.text.clone()).collect(),
         };
         let mut after = self.clone();
-        after
-            .replace(call, removed, added)
-            .map_err(NotChanged::Refused)?;
         after.version += 1;
+        let number = match self.is_optimization {
+            true => after.version,
+            false => call,
+        };
+        after
+            .replace(number, removed, added)
+            .map_err(NotChanged::Refused)?;
         // From here on, nothing can fail or crash. Otherwise, a call that ends with an
         // error could have made a change.
-        log.append(Event::Changed(change))
-            .map_err(NotChanged::Refused)?;
+        let event = Event::Changed(change);
+        let line = log.append(event.clone()).map_err(NotChanged::Refused)?;
         *self = after;
-        Ok(())
+        Ok((line, event))
     }
 
     /// The only function that changes the rules.
@@ -1267,7 +1290,7 @@ mod tests {
         for (index, (version, removed, added)) in refused.into_iter().enumerate() {
             let answer = rules.commit(version, 8, &removed, added, &mut log);
             assert_eq!(
-                answer == Err(NotChanged::Outdated),
+                matches!(answer, Err(NotChanged::Outdated)),
                 index == 0,
                 "{answer:?}"
             );

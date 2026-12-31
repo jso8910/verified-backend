@@ -44,6 +44,7 @@ pub const AGENT: &[Tool] = &[
         "submit_change",
         text("submit_change")
     ),
+    tool!(Accept(AcceptArguments), "accept", text("accept")),
     tool!(
         AskOrchestrator(AskOrchestratorArguments),
         "ask_orchestrator",
@@ -120,6 +121,13 @@ pub struct SubmitChangeArguments {
     pub replaces: Vec<RuleId>,
     #[schemars(description = text("submit_change.note"))]
     pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptArguments {
+    #[schemars(description = text("accept.submission"))]
+    pub submission: u64,
 }
 
 /// A [`RuleId`] with the texts of this harness.
@@ -214,6 +222,8 @@ pub enum SubmissionState {
     Measured,
     NotMeasured,
     Refused,
+    /// The compiler uses its rules.
+    Accepted,
 }
 
 impl SubmissionState {
@@ -221,7 +231,7 @@ impl SubmissionState {
     pub fn is_end(self) -> bool {
         matches!(
             self,
-            Self::Proved | Self::Measured | Self::NotMeasured | Self::Refused
+            Self::Proved | Self::Measured | Self::NotMeasured | Self::Refused | Self::Accepted
         )
     }
 }
@@ -395,6 +405,34 @@ pub struct NoteOf {
     /// Not in a list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+/// What became of an `accept`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Accepted {
+    pub submission: u64,
+    pub is_accepted: bool,
+    /// Why it is not accepted, or not yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The new rules, as `replaces` needs them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleId>,
+    /// Those with more cycles at `-O2`, although the mean is not worse.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slower_programs: Vec<SlowerProgram>,
+    /// The result that decided it, if the agent may not know it yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<MeasuredChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_checked: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SlowerProgram {
+    pub program: String,
+    #[serde(rename = "cycles_at_O2")]
+    pub cycles_at_o2: OldNew,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

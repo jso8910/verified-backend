@@ -62,6 +62,7 @@ pub struct Counts {
     pub needed_but_denied: u64,
 }
 
+#[derive(Clone)]
 pub struct Areas {
     state: State,
     /// The entries of each area, in the same order.

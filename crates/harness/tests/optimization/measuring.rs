@@ -30,11 +30,12 @@ use elf::{EXIT, Elf};
 /// Proved, and it needs an instruction that LLVM has to know first.
 const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
                       MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
-const SMALLER: &str = "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
+pub const SMALLER: &str =
+    "select smaller\n  (xor (add $a 5) (add $a 5))\n  XOR rd=$dst ra=$a rb=$a";
 
 /// How many instructions the program runs, how many follow that never run, and its status.
 /// Three more end it.
-fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
+pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
     let nop = || Inst("NOP", &[]);
     let zero = [Number(13), Number(13), Number(13)];
     let set = [Number(1), Number(13), Number(status)];
@@ -47,19 +48,19 @@ fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
 }
 
 /// The program with the accepted rules: 10 instructions and 4 that never run.
-const RUNS: usize = 7;
-const OTHERS: usize = 4;
+pub const RUNS: usize = 7;
+pub const OTHERS: usize = 4;
 
-struct Test {
+pub struct Test {
     model: Target,
-    folder: PathBuf,
-    stand_in: StandIn,
+    pub folder: PathBuf,
+    pub stand_in: StandIn,
     options: Options,
 }
 
 impl Test {
     /// Three programs, two of them in groups. Without areas, so that every rule is in scope.
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let model = model("toymin");
         let folder = base(&format!("measuring-{name}"));
         let stand_in = StandIn::new(model, &folder.join("stand-in"));
@@ -129,7 +130,7 @@ impl Test {
     }
 
     /// With the agents `a` and `b`, which have a note `idea`.
-    fn start(&self) -> Optimization<'static> {
+    pub fn start(&self) -> Optimization<'static> {
         let run = self.try_start().unwrap();
         for agent in ["a", "b"] {
             run.begin(agent, Some("all")).unwrap();
@@ -138,7 +139,7 @@ impl Test {
         run
     }
 
-    fn resume(&self) -> Optimization<'static> {
+    pub fn resume(&self) -> Optimization<'static> {
         resume(self.model, &self.folder, self.options.clone()).unwrap()
     }
 
@@ -152,7 +153,7 @@ impl Test {
         results.collect()
     }
 
-    fn compared(&self) -> Vec<ComparedRules> {
+    pub fn compared(&self) -> Vec<ComparedRules> {
         let results = self.results().into_iter();
         let results = results.map(|(_, result)| match result {
             Measurement::Compared(compared) => *compared,
@@ -171,7 +172,7 @@ impl Test {
     }
 }
 
-fn wait_for(what: &str, is_done: impl Fn() -> bool) {
+pub fn wait_for(what: &str, is_done: impl Fn() -> bool) {
     let start = Instant::now();
     while !is_done() {
         assert!(start.elapsed() < LIMIT, "{what}");
@@ -180,7 +181,7 @@ fn wait_for(what: &str, is_done: impl Fn() -> bool) {
 }
 
 /// Works until nothing is left, also after a build of LLVM.
-fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
+pub fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
     let is_end = || {
         while run.work().unwrap() {}
         let state = show(run, agent, submission)["state"].clone();
@@ -198,7 +199,7 @@ fn numbers(result: &ProgramResult) -> (u64, u64) {
 }
 
 /// The cycles and bytes of every program and level, which are all the same here.
-fn both(compared: &ComparedRules) -> [(u64, u64); 2] {
+pub fn both(compared: &ComparedRules) -> [(u64, u64); 2] {
     let levels = compared.programs.iter().flat_map(|program| &program.levels);
     let all: BTreeSet<_> = levels.map(|sides| sides.each_ref().map(numbers)).collect();
     assert_eq!(all.len(), 1, "{all:?}");
@@ -206,11 +207,11 @@ fn both(compared: &ComparedRules) -> [(u64, u64); 2] {
 }
 
 /// The programs of a set of rules, as [`program`] makes them. All instructions have 4 bytes.
-fn expected(runs: usize, others: usize) -> (u64, u64) {
+pub fn expected(runs: usize, others: usize) -> (u64, u64) {
     ((runs + 3) as u64, 4 * (runs + 3 + others) as u64)
 }
 
-const OLD: (usize, usize) = (RUNS, OTHERS);
+pub const OLD: (usize, usize) = (RUNS, OTHERS);
 
 #[test]
 fn a_result_has_every_program() {

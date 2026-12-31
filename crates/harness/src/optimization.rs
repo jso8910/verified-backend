@@ -1,6 +1,7 @@
 //! An optimization: agents look for better rules than those of a finished run of the selection
 //! harness. It takes their submissions, checks and proves them, and keeps their notes and the
-//! questions to the orchestrator. It measures what is proved, and does not accept it yet.
+//! questions to the orchestrator. It measures what is proved, and accepts what is good enough
+//! if its agent asks for it.
 //!
 //! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
 //! A proof is only in the memory: after a restart, what was proved is proved again.
@@ -20,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
+    accepting::{Case, No, decide, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{Failed, Trials, WAIT},
@@ -29,7 +31,8 @@ use crate::{
     },
     measuring::{self, Measurer, Measuring},
     proved::{
-        Marked, NotProved, ProvedRule, Rules, preview, prove, prove_longer, rules_after, set_of,
+        Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, prove_longer,
+        rules_after, set_of,
     },
     review::{endless, missing, objections, review},
     shared::{
@@ -38,12 +41,12 @@ use crate::{
     },
     texts::{answer as text, fill},
     tools::{
-        self, AllNotes, Answer, AskAbout, AskOrchestratorArguments, Call, Done,
-        ListAllRulesArguments, ListAreasArguments, ListRulesArguments, ListedAreas, ListedNotes,
-        ListedRule, ListedRules, ListedSubmissions, Note, NoteOf, PatternIsIn,
-        ReadAllNotesArguments, ReadNotesArguments, RuleCost, RuleId, SubmissionDetails,
-        SubmissionLine, SubmissionState, SubmissionsArguments, SubmitChangeArguments, Tool,
-        WholeSubmission, WithNews, WriteNotesArguments,
+        self, AcceptArguments, Accepted, AllNotes, Answer, AskAbout, AskOrchestratorArguments,
+        Call, Done, ListAllRulesArguments, ListAreasArguments, ListRulesArguments, ListedAreas,
+        ListedNotes, ListedRule, ListedRules, ListedSubmissions, Note, NoteOf, PatternIsIn,
+        ReadAllNotesArguments, ReadNotesArguments, RuleCost, RuleId, SlowerProgram,
+        SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
+        SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
 };
 
@@ -93,6 +96,8 @@ pub struct Work<'m> {
     notes: BTreeMap<(String, String), String>,
     /// The calls without an answer that change something. Their lines have the texts.
     calls: BTreeMap<u64, Call>,
+    /// The calls of `accept` without an answer, and which submission each one is about.
+    accepts: BTreeMap<u64, u64>,
     /// By the line of the call, so in the order in which they arrived.
     submissions: BTreeMap<u64, Submission>,
     /// The open ones, with the line that asked.
@@ -161,6 +166,10 @@ struct Submission {
     checked_for: Option<(u64, u64)>,
     /// Unlike a proof, this also counts for the next program.
     measured: Option<Measurement>,
+    /// If its agent wanted to accept it and other rules had changed: the result that the agent
+    /// saw before. The next one must not be worse.
+    seen: Option<Measurement>,
+    is_accepted: bool,
     /// Its round is over.
     is_over: bool,
 }
@@ -262,6 +271,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
             agents: BTreeMap::new(),
             notes: BTreeMap::new(),
             calls: BTreeMap::new(),
+            accepts: BTreeMap::new(),
             submissions: BTreeMap::new(),
             questions: BTreeMap::new(),
             asked: 0,
@@ -307,11 +317,17 @@ impl<'m> Harness<'m> for Improvement<'m> {
         let is_change = call.is_change();
         let answer = run.answer_tool(number, agent, call, notes)?;
         // The round can end during the call, also if its submission is already in the log.
-        let news = run.take_news(agent).inspect_err(|_| {
-            if is_change {
-                notes.refused.insert(Reason::Ended);
+        let news = match run.take_news(agent) {
+            Ok(news) => news,
+            // The rules have changed, and only this answer says so.
+            Err(_) if matches!(&answer, Answer::Accept(accept) if accept.is_accepted) => vec![],
+            Err(why) => {
+                if is_change {
+                    notes.refused.insert(Reason::Ended);
+                }
+                return Err(why);
             }
-        })?;
+        };
         let news = news.into_iter();
         let news: Vec<_> = news.filter_map(News::text).collect();
         Ok(match news.is_empty() {
@@ -440,10 +456,11 @@ fn start_from<'m>(
 fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
     let mut calls = BTreeMap::new();
     for line in lines {
-        let explain = |error: &str| format!("line {} of the log: {error}", line.number + 1);
-        let read = |text: &str| match RuleSet::split(model, text) {
+        let wrong = |line: u64, error: &str| format!("line {} of the log: {error}", line + 1);
+        let explain = |error: &str| wrong(line.number, error);
+        let read = |line: u64, text: &str| match RuleSet::split(model, text) {
             Ok(_) => Ok(()),
-            Err(error) => Err(explain(&String::from(error))),
+            Err(error) => Err(wrong(line, &String::from(error))),
         };
         match &line.event {
             Event::Called {
@@ -454,8 +471,12 @@ fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
             }
             Event::Optimization(Happened::Submitted { call, replaced, .. }) => {
                 let rules = calls.get(call);
-                read(rules.ok_or_else(|| explain("it submits nothing"))?)?;
-                replaced.iter().try_for_each(|old| read(&old.text))?;
+                let rules = rules.ok_or_else(|| explain("it submits nothing"))?;
+                // The rules are in the line of the call.
+                read(*call, rules)?;
+                replaced
+                    .iter()
+                    .try_for_each(|old| read(line.number, &old.text))?;
             }
             Event::Optimization(Happened::AreasSet { areas }) => {
                 Areas::new(model, true, areas.clone()).map_err(|error| explain(&error))?;
@@ -823,6 +844,10 @@ impl<'m> Optimization<'m> {
             (false, Call::Compile(arguments)) => self.compile(number, &arguments)?,
             (false, Call::SubmitChange(arguments)) => {
                 self.submit(number, agent, arguments, notes)?
+            }
+            // Q435 is open: it waits as long as `compile`.
+            (false, Call::Accept(AcceptArguments { submission })) => {
+                self.accept(number, agent, submission, WAIT, notes)?
             }
             (false, Call::WriteNotes(arguments)) => self.write_note(number, agent, arguments)?,
             (false, Call::ReadNotes(arguments)) => self.read_notes(agent, arguments)?,
@@ -1200,6 +1225,220 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
+    // Accepting a submission.
+
+    /// Applies a submission to the accepted rules, exactly as it was measured, or says why
+    /// not. **Nothing else changes the rules of an optimization.** If the rules or the areas
+    /// have changed since, this checks it again first, and waits until it is measured again.
+    /// After `most`, the measurement goes on, and the agent can call this again.
+    fn accept(
+        &self,
+        line: u64,
+        agent: &str,
+        number: u64,
+        most: Duration,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        let start = Instant::now();
+        let mut refuse = |(reason, why): (Reason, String)| {
+            notes.refused.insert(reason);
+            why
+        };
+        let accepted = |why, rest: Accepted| {
+            Ok(Answer::Accept(Box::new(Accepted {
+                submission: number,
+                why,
+                ..rest
+            })))
+        };
+        loop {
+            let left = most.saturating_sub(start.elapsed());
+            // The inner error belongs to this submission.
+            let next = self.wait_for(left, || match self.next_of(agent, number) {
+                Ok(next) => Ok(next.map(Ok)),
+                Err(why) => Ok(Some(Err(why))),
+            })?;
+            let Some(next) = next else {
+                let why = text("accept goes on").to_owned();
+                return accepted(Some(why), Accepted::default());
+            };
+            let (call, after) = match next.map_err(&mut refuse)? {
+                Next::Accept(call, after) => (call, after),
+                Next::Check(call) => {
+                    let working = Working { run: self, call };
+                    let failed = |why| (Reason::ProofError, why);
+                    let step = |stage| self.step(&working, stage).map_err(failed);
+                    step(Stage::Check).map_err(&mut refuse)?;
+                    let is_checked = {
+                        let own = &self.locked()?.own;
+                        let state = &own.submissions[&call].state;
+                        matches!(state, Progress::Checked { .. }) && own.proofs.contains_key(&call)
+                    };
+                    // This takes no time, so it does not wait for a free thread.
+                    if is_checked {
+                        step(Stage::Proof).map_err(&mut refuse)?;
+                    }
+                    continue;
+                }
+            };
+            // This can take a moment, so nothing is locked.
+            let (list, _) =
+                review(self.model, &after).map_err(|(_, why)| refuse((Reason::ToolFailed, why)))?;
+            self.reach(Step::Described);
+            let mut state = self
+                .working(agent)
+                .map_err(|why| refuse((Reason::Ended, why)))?;
+            if !state.own.is_current(call, state.rules.version()) {
+                continue;
+            }
+            self.reach(Step::Locked);
+            let submission = &state.own.submissions[&call];
+            let Some(Measurement::Compared(compared)) = submission.measured.clone() else {
+                return Err(refuse((Reason::NotMeasured, text("no result").into())));
+            };
+            let seen = match &submission.seen {
+                Some(Measurement::Compared(seen)) => Some(&seen.programs[..]),
+                _ => None,
+            };
+            let measured = seen.is_some().then(|| measuring::shown(&compared));
+            let missing = missing(&list);
+            let decided = decide(&Case {
+                programs: &compared.programs,
+                has_new: !submission.new.is_empty(),
+                missing: &missing,
+                lost_functions: &[],
+                seen,
+            });
+            if let Err(why) = decided {
+                let happened = Happened::NotAccepted { submission: call };
+                self.log(&mut state, happened)
+                    .map_err(|why| refuse((Reason::ToolFailed, why)))?;
+                let why = refuse(not_accepted(why, &missing));
+                let rest = Accepted {
+                    measured,
+                    ..Accepted::default()
+                };
+                return accepted(Some(why), rest);
+            }
+            self.commit(&mut state, line, call, compared.version)
+                .map_err(&mut refuse)?;
+            state.own.list = Arc::new(list);
+            let new = &state.own.submissions[&call].new;
+            let rules = new.iter().filter_map(|(_, rule)| {
+                let name = rule.name.clone();
+                let number = state.rules.number_of(&name)?;
+                Some(RuleId { name, number })
+            });
+            let slower = slower(&compared.programs).map(|(program, [old, new])| SlowerProgram {
+                program: program.into(),
+                cycles_at_o2: tools::OldNew(Some(old), Some(new)),
+            });
+            let rest = Accepted {
+                is_accepted: true,
+                rules: rules.collect(),
+                slower_programs: slower.collect(),
+                measured,
+                not_checked: Some(text("no costs")),
+                ..Accepted::default()
+            };
+            return accepted(None, rest);
+        }
+    }
+
+    /// What `accept` has to do now, or `None` if it has to wait for somebody. If something has
+    /// changed since the checks of the submission, the log says that they come again.
+    fn next_of(&self, agent: &str, number: u64) -> Result<Option<Next<'m>>, (Reason, String)> {
+        let ended = |why| (Reason::Ended, why);
+        let mut state = self.working(agent).map_err(ended)?;
+        let (own, version) = (&state.own, state.rules.version());
+        let call = own.submission(agent, number);
+        let call = call.map_err(|why| (Reason::Arguments, why))?;
+        let submission = &own.submissions[&call];
+        let about = |reason, what| Err((reason, fill(what, &[("number", &number)])));
+        if submission.is_accepted {
+            return about(Reason::AcceptedAlready, "accepted already");
+        }
+        if !own.measures {
+            return about(Reason::NotMeasured, "not measured yet");
+        }
+        if let Progress::Refused { refused, why, .. } = &submission.state {
+            let why = why.join(". Also, ");
+            let reason = refused.first().copied().unwrap_or(Reason::ToolFailed);
+            let values: [(&str, &dyn std::fmt::Display); 2] = [("number", &number), ("why", &why)];
+            let why = fill("accept refused", &values);
+            // The agent knows it now.
+            let happened = Happened::NotAccepted { submission: call };
+            let failed = |why| (Reason::ToolFailed, why);
+            self.log(&mut state, happened).map_err(failed)?;
+            return Err((reason, why));
+        }
+        // The agent decides because of a result, so it must have one.
+        if submission.measured.is_none() && submission.seen.is_none() {
+            return about(Reason::NotMeasured, "not measured yet");
+        }
+        if own.busy.contains_key(&call) || own.is_proved_before(call) {
+            return Ok(None);
+        }
+        let (Progress::Proved { .. }, Some(measured)) = (&submission.state, &submission.measured)
+        else {
+            return Ok(None);
+        };
+        let Measurement::Compared(compared) = measured else {
+            return about(Reason::NotMeasured, "no result");
+        };
+        if own.is_current(call, version) {
+            let new = own.proofs[&call].rules.iter();
+            let new = new.map(|rule| rule.marked().clone()).collect();
+            let after = preview(state.rules.marked(), &submission.removed(), new);
+            let after = after.map_err(|why| (Reason::Names, why))?;
+            return Ok(Some(Next::Accept(call, after)));
+        }
+        let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
+        // An outdated one only needs its checks.
+        if count >= most && submission.outdated(&state.rules).is_none() {
+            let error = fill("too many", &[("count", &count), ("most", &most)]);
+            return Err((Reason::TooMany, error));
+        }
+        let happened = Happened::Renewed {
+            submission: call,
+            has_new_rules: compared.version != version,
+        };
+        let failed = |why| (Reason::ToolFailed, why);
+        self.log(&mut state, happened).map_err(failed)?;
+        state.own.busy.insert(call, Stage::Check);
+        Ok(Some(Next::Check(call)))
+    }
+
+    /// The only place that changes the rules of an optimization. The areas come first: if they
+    /// refuse, nothing has happened. Then the line in the log changes both, now and whenever the
+    /// optimization continues.
+    fn commit(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        line: u64,
+        call: u64,
+        measured_for: u64,
+    ) -> Result<(), (Reason, String)> {
+        let failed = |why: String| (Reason::ToolFailed, why);
+        let own = &state.own;
+        let submission = &own.submissions[&call];
+        let decisions = own.decisions(self.model, call);
+        let mut areas = own.areas.clone();
+        submission
+            .judged(|submission| areas.record(self.model, submission, &decisions))
+            .map_err(failed)?;
+        let removed = submission.removed();
+        // Only what this program has proved, and only that was measured.
+        let proofs = own.proofs.get(&call);
+        let proofs = proofs.ok_or_else(|| failed("a proof is missing".into()))?;
+        let new = proofs.rules.clone();
+        let changed = state.commit(self.model, measured_for, line, &removed, new);
+        changed.map_err(|why| match why {
+            NotChanged::Outdated => failed("the rules have changed since the measurement".into()),
+            NotChanged::Refused(why) => failed(why),
+        })
+    }
+
     // The work on the submissions.
 
     /// Checks, proves and measures submissions until `is_stopped`, which it asks at least once in a
@@ -1346,20 +1585,7 @@ impl<'m> Optimization<'m> {
                 areas: Some(decisions.to_vec()),
             });
         }
-        for old in &submission.replaced {
-            let now = rules.views().find(|view| view.rule.name == old.name);
-            let why = match now {
-                None => (Reason::NoSuchRule, fill("no rule", &[("name", &old.name)])),
-                Some(view) if view.number != old.number => {
-                    let values: [(&str, &dyn std::fmt::Display); 3] = [
-                        ("name", &old.name),
-                        ("number", &view.number),
-                        ("text", &view.text),
-                    ];
-                    (Reason::Outdated, fill("outdated", &values))
-                }
-                Some(_) => continue,
-            };
+        if let Some(why) = submission.outdated(rules) {
             return Ok(refusal([why]));
         }
         let new = &submission.new;
@@ -1528,6 +1754,10 @@ impl<'m> Optimization<'m> {
                 return Ok(());
             }
             let submission = &own.submissions[&call];
+            if submission.checked_for != Some((own.generation, state.rules.version())) {
+                // They have just changed, so the checks come first.
+                return Ok(());
+            }
             // Only what this program has proved.
             let proofs = own.proofs.get(&call).ok_or("a proof is missing")?;
             let new = proofs.rules.iter().map(|rule| rule.marked().clone());
@@ -1594,6 +1824,14 @@ impl<'m> Optimization<'m> {
     }
 }
 
+/// What `accept` does next with the submission of this call.
+enum Next<'m> {
+    /// Checks it again. This thread has it already.
+    Check(u64),
+    /// Decides about it, with all rules as they would be then.
+    Accept(u64, Vec<Marked<'m>>),
+}
+
 /// A thread works on this submission, and no other one does until this is dropped.
 struct Working<'r, 'm> {
     run: &'r Optimization<'m>,
@@ -1654,7 +1892,21 @@ impl<'m> Work<'m> {
     fn going_on(&self, call: u64) -> Option<&Submission> {
         let submission = self.submissions.get(&call)?;
         let is_refused = matches!(submission.state, Progress::Refused { .. });
-        (!is_refused && !submission.is_over).then_some(submission)
+        let is_ready = is_refused || submission.is_accepted;
+        (!is_ready && !submission.is_over).then_some(submission)
+    }
+
+    /// Whether the last checks and the result of a submission belong to these accepted rules,
+    /// and nothing else has changed since. Its rules must also be proved by this program.
+    fn is_current(&self, call: u64, version: u64) -> bool {
+        let submission = &self.submissions[&call];
+        let is_measured = matches!(
+            &submission.measured,
+            Some(Measurement::Compared(compared)) if compared.version == version
+        );
+        let is_checked = submission.checked_for == Some((self.generation, version));
+        let is_proved = matches!(submission.state, Progress::Proved { .. });
+        is_measured && is_checked && is_proved && self.proofs.contains_key(&call)
     }
 
     /// How many submissions of an agent are not ready, without those that wait for somebody.
@@ -1672,8 +1924,10 @@ impl<'m> Work<'m> {
 
     /// Whether only an earlier program has proved it, which does not count.
     fn is_proved_before(&self, call: u64) -> bool {
-        let state = &self.submissions[&call].state;
-        matches!(state, Progress::Proved { .. }) && !self.proofs.contains_key(&call)
+        let submission = &self.submissions[&call];
+        let is_proved = matches!(submission.state, Progress::Proved { .. });
+        // The accepted rules are proved again before anything else.
+        is_proved && !submission.is_accepted && !self.proofs.contains_key(&call)
     }
 
     fn shown(&self, call: u64) -> SubmissionState {
@@ -1703,7 +1957,7 @@ impl<'m> Work<'m> {
         let now = Some((self.generation, version));
         let next = |(call, submission): (&u64, &Submission)| {
             let stage = match submission.state {
-                _ if submission.is_over || self.busy.contains_key(call) => return None,
+                _ if self.going_on(*call).is_none() || self.busy.contains_key(call) => return None,
                 Progress::Checking => Stage::Check,
                 Progress::Checked { .. } | Progress::Proving => {
                     match submission.checked_for == now {
@@ -1712,11 +1966,10 @@ impl<'m> Work<'m> {
                     }
                 }
                 Progress::Proved { .. } if self.is_proved_before(*call) => Stage::Proof,
-                Progress::Proved { .. }
-                    if can_measure && submission.end(self.measures).is_none() =>
-                {
-                    Stage::Measure
-                }
+                Progress::Proved { .. } if submission.end(self.measures).is_some() => return None,
+                // Another submission was accepted in the meantime, or the areas have changed.
+                Progress::Proved { .. } if submission.checked_for != now => Stage::Check,
+                Progress::Proved { .. } if can_measure => Stage::Measure,
                 Progress::Proved { .. } | Progress::Asking { .. } | Progress::Refused { .. } => {
                     return None;
                 }
@@ -1860,6 +2113,10 @@ impl<'m> Work<'m> {
     }
 
     fn tell(&mut self, agent: &str, line: u64, item: Item) {
+        // Each one shows the last state, so an earlier one would say the same.
+        if let Item::Ended(call) = item {
+            self.forget_end(call);
+        }
         if let Some(agent) = self.agents.get_mut(agent) {
             agent.news.push((line, item));
         }
@@ -1924,13 +2181,21 @@ impl<'m> Work<'m> {
                 let areas = Areas::new(model, start.has_areas, vec![]);
                 self.areas = areas.expect("there is no area to refuse");
             }
-            Event::Called { call, .. } => {
+            Event::Called { agent, call } => {
                 if matches!(call, Call::SubmitChange(_) | Call::WriteNotes(_)) {
                     self.calls.insert(line, call.clone());
                 }
+                // It is kept until the answer, because a change only names its call.
+                if let Call::Accept(arguments) = call
+                    && let Ok(submission) = self.submission(agent, arguments.submission)
+                {
+                    self.accepts.insert(line, submission);
+                }
             }
+            Event::Changed(change) => self.accepted(model, change.call()),
             Event::Answered { call, answer, .. } => {
                 self.calls.remove(call);
+                self.accepts.remove(call);
                 let Some(submission) = self.submissions.get(call) else {
                     return;
                 };
@@ -2040,6 +2305,8 @@ impl<'m> Work<'m> {
                     state: Progress::Checking,
                     checked_for: None,
                     measured: None,
+                    seen: None,
+                    is_accepted: false,
                     is_over: false,
                 };
                 self.submissions.insert(*call, submission);
@@ -2055,6 +2322,27 @@ impl<'m> Work<'m> {
                 if !self.calls.contains_key(submission) {
                     self.tell(&agent, line, Item::Ended(*submission));
                 }
+            }
+            Happened::Renewed {
+                submission,
+                has_new_rules,
+            } => {
+                let Some(submission) = self.submissions.get_mut(submission) else {
+                    return;
+                };
+                submission.state = Progress::Checking;
+                submission.checked_for = None;
+                if *has_new_rules {
+                    // Not one that came later, and that the agent may never have seen.
+                    let old = submission.measured.take();
+                    submission.seen = submission.seen.take().or(old);
+                }
+            }
+            Happened::NotAccepted { submission: call } => {
+                if let Some(submission) = self.submissions.get_mut(call) {
+                    submission.seen = None;
+                }
+                self.forget_end(*call);
             }
             Happened::Asked {
                 agent, about, text, ..
@@ -2079,6 +2367,33 @@ impl<'m> Work<'m> {
                     agent.news.retain(|(at, _)| at > line);
                 }
             }
+        }
+    }
+
+    /// The rules of a submission are accepted now.
+    fn accepted(&mut self, model: &TargetModel, accept: u64) {
+        let Some(call) = self.accepts.get(&accept).copied() else {
+            return;
+        };
+        // The areas cannot have changed since `accept` has tried the same.
+        let decisions = self.decisions(model, call);
+        let submission = self.submissions.get_mut(&call);
+        let submission = submission.expect("only what was submitted is accepted");
+        let recorded =
+            submission.judged(|submission| self.areas.record(model, submission, &decisions));
+        recorded.expect("they were tried before the rules changed");
+        submission.is_accepted = true;
+        submission.seen = None;
+        self.forget_end(call);
+        // Its rules have an author now, and the old ones have none any more.
+        self.look_again(model);
+    }
+
+    /// The agent gets to know what became of a submission in another way.
+    fn forget_end(&mut self, call: u64) {
+        for agent in self.agents.values_mut() {
+            let is_it = |item: &Item| matches!(item, Item::Ended(ended) if *ended == call);
+            agent.news.retain(|(_, item)| !is_it(item));
         }
     }
 
@@ -2213,6 +2528,7 @@ impl Submission {
     /// The last state, if nothing more happens to it.
     fn end(&self, measures: bool) -> Option<SubmissionState> {
         match (&self.state, &self.measured) {
+            _ if self.is_accepted => Some(SubmissionState::Accepted),
             (Progress::Refused { .. }, _) => Some(SubmissionState::Refused),
             (Progress::Proved { .. }, _) if !measures => Some(SubmissionState::Proved),
             (Progress::Proved { .. }, Some(measured)) => Some(match measured {
@@ -2221,6 +2537,22 @@ impl Submission {
             }),
             _ => None,
         }
+    }
+
+    /// Why it cannot replace or remove one of its rules any more.
+    fn outdated(&self, rules: &Rules) -> Option<(Reason, String)> {
+        self.replaced.iter().find_map(|old| {
+            let name = &old.name;
+            match rules.views().find(|view| view.rule.name == *name) {
+                None => Some((Reason::NoSuchRule, fill("no rule", &[("name", name)]))),
+                Some(View { number, text, .. }) if number != old.number => {
+                    let values: [(&str, &dyn std::fmt::Display); 3] =
+                        [("name", name), ("number", &number), ("text", &text)];
+                    Some((Reason::Outdated, fill("outdated", &values)))
+                }
+                Some(_) => None,
+            }
+        })
     }
 
     /// The names of the accepted rules that go away.
@@ -2295,6 +2627,26 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
         rules: Value::Array(vec![]),
         areas: None,
     }
+}
+
+/// The names in `missing` belong to [`No::Missing`].
+fn not_accepted(why: No, missing: &[String]) -> (Reason, String) {
+    let (reason, what) = match why {
+        No::Failed => (Reason::ProgramFailed, "accept failed program"),
+        No::Missing => {
+            let missing = missing.join("; ");
+            let why = fill("accept missing", &[("entries", &missing)]);
+            return (Reason::Uncovers, why);
+        }
+        No::LostFunction => (Reason::LostFunction, "accept lost function"),
+        No::NoMean => (Reason::NoMean, "accept no mean"),
+        No::Slower => (Reason::Slower, "accept slower"),
+        No::Larger => (Reason::Larger, "accept larger"),
+        No::WorseThanSeen => (Reason::WorseThanSeen, "accept worse"),
+        No::NotNoticed => (Reason::NotNoticed, "accept not noticed"),
+        No::NotBetter => (Reason::NotBetter, "accept not better"),
+    };
+    (reason, text(what).into())
 }
 
 #[cfg(test)]
