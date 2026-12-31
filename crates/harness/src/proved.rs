@@ -16,7 +16,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{Mutex, PoisonError},
@@ -949,6 +948,7 @@ fn exchange_any<T>(
 pub(crate) mod tests {
     use std::{
         cell::RefCell,
+        num::NonZero,
         slice,
         sync::{
             Mutex,
