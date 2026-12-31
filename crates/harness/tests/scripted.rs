@@ -1116,7 +1116,8 @@ fn nothing_hides_a_contradiction_about_another_rule() {
     let finished = folder.join("rules");
     let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
     let run = start_alone(model, &folder);
-    add(&run, "a", &[COPY_FOR_CADD, OR, TWICE]);
+    // After a wrong rule, no later one is asked, so the wrong one is the last.
+    add(&run, "a", &[COPY_FOR_CADD, TWICE, OR]);
     run.write_unfinished(&finished, &versions(model)).unwrap();
     drop(run);
     let honest = [&log(&folder), &file].map(|file| fs::read_to_string(file).unwrap());
@@ -1148,7 +1149,7 @@ fn nothing_hides_a_contradiction_about_another_rule() {
     let wrong = OR.replace("  OR", "  XOR");
     edit(&folder, |line| {
         if let Some(changed) = line["event"].get_mut("changed") {
-            changed["added"][1] = wrong.clone().into();
+            changed["added"][2] = wrong.clone().into();
         }
     });
     let error = try_again(settings()).unwrap();
@@ -1163,6 +1164,18 @@ fn nothing_hides_a_contradiction_about_another_rule() {
     let stored = fs::read_to_string(&file).unwrap();
     let line = stored.lines().find(|line| line.starts_with("twice "));
     assert!(line.unwrap().contains(" not-sp contradicted "), "{stored}");
+
+    // The rule itself is asked about too, and can be wrong as well.
+    reset();
+    replace_in_log(&folder, "(add $a #c)", "(xor $a #c)");
+    say_the_opposite(&folder, "twice");
+    let error = try_again(settings()).unwrap();
+    let both = TWICE.replace("(add", "(xor");
+    assert_eq!(
+        about(contradictions(&folder)),
+        [(About::Rule, both.clone()), (About::StackPointer, both)],
+        "{error}"
+    );
 }
 
 /// Q317. The run has written its files, and continues before the contradiction. While a
@@ -1908,8 +1921,9 @@ fn a_run_with_refused_rules_does_not_continue() {
     drop(run);
     let good = fs::read_to_string(log(&folder)).unwrap();
     let quoted = |text: &str| serde_json::to_string(text).unwrap();
-    // The submission has both in one text, so this is only in the line of the change.
-    let without = good.replace(&(quoted(copy) + ","), "");
+    // Only in the line of the change. The proofs of the submission stay.
+    let added = |rules: String| format!(r#""added":[{rules}"#);
+    let without = good.replace(&added(quoted(copy) + ","), &added(String::new()));
     assert_ne!(good, without);
     fs::write(log(&folder), &without).unwrap();
     let error = Run::resume(model, &folder, RUN, &folder.join("rules"), settings())
