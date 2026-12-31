@@ -182,6 +182,15 @@ impl Test {
         fs::read_to_string(self.folder.join(RUN).join("log.jsonl")).unwrap_or_default()
     }
 
+    /// As if the program had been killed before the first round.
+    fn cut_before_first_round(&self) {
+        let log = self.log();
+        let lines = log.split_inclusive('\n');
+        let before = lines.take_while(|line| !line.contains(r#""round":{"#));
+        let path = self.folder.join(RUN).join("log.jsonl");
+        fs::write(path, before.collect::<String>()).unwrap();
+    }
+
     /// Without a last line that is not complete yet.
     fn lines(&self) -> Vec<Line> {
         let log = self.log();
@@ -1298,9 +1307,14 @@ fn a_run_with_only_the_search_cannot_continue_with_agents() {
 fn a_run_that_stops_before_its_first_agent_continues() {
     let mut test = Test::new("before_the_first_agent", 1);
     test.default_step(&finished("done"));
+    // An unknown name does not even start a run.
     let entries = mem::replace(&mut test.entries, vec!["nothing".into()]);
     let error = test.start().unwrap_err();
     assert!(error.contains("no entry named nothing"), "{error}");
+    assert_eq!(test.log(), "");
+    test.entries = entries;
+    test.start().unwrap();
+    test.cut_before_first_round();
     assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
     let run = harness::Run::resume(
         model("toymin"),
@@ -1315,8 +1329,12 @@ fn a_run_that_stops_before_its_first_agent_continues() {
         .finish_search(LIMIT, &rules, &versions(model("toymin")))
         .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
-    test.entries = entries;
     test.resume().unwrap();
+
+    // Also after the first round, when nobody has to name entries.
+    test.entries = vec!["nothing".into()];
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("no entry named nothing"), "{error}");
 }
 
 /// An answer that makes the conversation so long, whose tool then answers.

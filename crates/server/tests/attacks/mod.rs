@@ -422,10 +422,16 @@ fn many_slow_proofs_hold_nobody_up() {
             }
             let asked = Instant::now();
             b.call("work_list", json!({})).unwrap();
-            assert_eq!(
-                b.call("submit_rule", json!({ "rules": sub })).unwrap()["is_done"],
-                true
-            );
+            // On a busy computer, even this easy proof can take longer than the limit.
+            loop {
+                let answer = b.call("submit_rule", json!({ "rules": sub })).unwrap();
+                if answer["is_done"] == true {
+                    break;
+                }
+                let problem = &answer["rules"][0]["problem"];
+                assert!(problem.get("unknown").is_some(), "{answer}");
+                assert!(asked.elapsed() < Duration::from_secs(60), "{answer}");
+            }
             let waited = asked.elapsed();
             assert!(!submission.is_finished(), "nobody waited for the proofs");
 
@@ -453,6 +459,23 @@ fn many_slow_proofs_hold_nobody_up() {
             assert!(time < 2 * limits + Duration::from_secs(60), "{time:?}");
             assert!(waited < limits, "{waited:?}");
         });
+        // The whole time allows much for a busy computer. So this compares the time of the
+        // solver for one rule with the limit too. The median, because some can be slow.
+        let log = fs::read_to_string(folder.join("run/log.jsonl")).unwrap();
+        let lines = log.lines().map(|line| serde_json::from_str(line).unwrap());
+        let proofs = lines.filter_map(|line: Line| Some(line.event.questions()?.proofs.clone()));
+        let proofs = proofs
+            .flatten()
+            .filter(|proof| proof.rule.starts_with("slow"));
+        let times = proofs.map(|proof| proof.solver);
+        let mut times: Vec<_> = times
+            .filter_map(|solver| solver.bits_milliseconds)
+            .collect();
+        assert_eq!(times.len(), count);
+        times.sort();
+        let median = Duration::from_millis(times[count / 2]);
+        println!("the median of the solver was {median:?}");
+        assert!(median < 2 * PROOF, "{median:?}");
         assert!(!run.rules().unwrap().contains("slow"));
     })
     .unwrap();

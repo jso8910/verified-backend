@@ -699,7 +699,10 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let program = folder.join("starts-children.sh");
         for (leaves, start) in [(false, ""), (true, "setsid ")] {
-            let script = format!("#!/bin/sh\n{start}sleep 1000 &\necho $!\necho error >&2\n");
+            // The child prints its ID itself, so it has left the group by then. Otherwise, it
+            // could still end with the group.
+            let child = format!("{start}sh -c 'echo $$; exec sleep 1000' &");
+            let script = format!("#!/bin/sh\n{child}\necho error >&2\n");
             fs::write(&program, script).unwrap();
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
             fs::set_permissions(&program, mode).unwrap();
@@ -718,6 +721,7 @@ mod tests {
             assert!(how.starts_with("exit code 0"), "{how}");
             if leaves {
                 // Nobody can find it. It is one of this test, so it ends here.
+                assert!(is_running(id));
                 kill_process(id, Signal::KILL).unwrap();
                 continue;
             }

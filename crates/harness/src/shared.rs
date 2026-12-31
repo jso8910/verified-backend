@@ -287,7 +287,7 @@ impl<'m, H: Harness> Shared<'m, H> {
             ));
         }
         let mut answers = Answers::read(model, &lines);
-        let rules = Rules::restore(model, &lines, &answers, &settings);
+        let rules = Rules::restore(model, &lines, &mut answers, &settings);
         let (rules, questions) =
             rules.map_err(|why| not_again(model, &mut log, proofs.as_deref(), why))?;
         let continued = Event::Continued {

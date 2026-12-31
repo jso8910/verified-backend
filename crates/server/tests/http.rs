@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::{Run, Settings, tools::Description};
+use harness::{Run, Settings, log::Line, tools::Description};
 use serde_json::{Value, json};
 use server::{Role, Server, prompt, serve, serve_roles, serve_tools};
 

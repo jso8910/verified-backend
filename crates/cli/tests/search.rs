@@ -1132,10 +1132,17 @@ fn a_run_with_only_the_search() {
             .count(),
         1
     );
-    // A copy, because the file with the proofs may not be in the folder of the run.
-    fs::copy(&rules, folder.join("copy.rules")).unwrap();
-    let proved = vb(&["prove", "toymin", "copy.rules", "--seconds", "60"]).unwrap();
+    // Its proofs name the versions of now, so nothing is proved again.
+    let proofs = rules.with_extension("proofs");
+    let written = fs::read_to_string(&proofs).unwrap();
+    let rules = rules.to_str().unwrap();
+    let proved = vb(&["prove", "toymin", rules, "--seconds", "60"]).unwrap();
     assert!(proved.contains("1 proved, 0 wrong"), "{proved}");
+    assert!(
+        proved.contains("1 of the proofs were stored before"),
+        "{proved}"
+    );
+    assert_eq!(fs::read_to_string(&proofs).unwrap(), written);
 
     // The run has ended, and asking again changes nothing.
     assert!(

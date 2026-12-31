@@ -1080,6 +1080,10 @@ fn values_beside_the_return_address() {
         "{error}"
     );
 
+    // Until the result is there, the register still has the operand of the pattern.
+    let late = "select late\n (add r15 $a) -> r15\n MOV rd=$t ra=$a\n ADD rd=r15 ra=r15 rb=$t";
+    toymin().with(|model| RuleSet::parse(model, late).map(|_| ()).unwrap());
+
     // As the result, and as an operand of the pattern.
     let copies = "select to\n (copy $a) -> lr\n SETLR rs=$a\n\n\
                   select from\n (copy lr)\n MOVLR rd=$dst\n";
