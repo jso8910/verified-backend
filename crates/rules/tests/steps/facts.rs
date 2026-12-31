@@ -1,7 +1,7 @@
 //! Helper facts of an agent.
 use std::time::Duration;
 
-use prover::{Answer, Method, NEVER, solve_in_steps, solve_with};
+use prover::{Answer, Method, NEVER, StepSettings, solve_in_steps, solve_with};
 use rules::{
     Node, RuleSet,
     steps::{self, Proof, Step, Use},
@@ -401,7 +401,8 @@ fn other_answers_stay_the_same() {
             let steps = &steps::proofs(model, &format!("{proof}{uses}")).unwrap()[0];
             for about in [About::Rule, About::StackPointer] {
                 let alone = solve_with(model, rule, about, None, LIMIT);
-                let ours = solve_in_steps(model, rule, about, steps, true, LIMIT);
+                let ours =
+                    solve_in_steps(model, rule, about, steps, StepSettings::default(), LIMIT);
                 let kind = std::mem::discriminant;
                 match (alone, ours) {
                     (Ok((alone, _)), Ok(ours)) => {

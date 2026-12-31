@@ -8,12 +8,12 @@ use super::{
     *,
 };
 
-fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     call(run, agent, "accept", json!({ "submission": submission }))
 }
 
 /// Submits a change and works until it has a result.
-fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
+pub fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
     let answer = submit(run, agent, rules, replaces).unwrap();
     let number = answer["submission"].as_u64().unwrap();
     let shown = finish(run, agent, number);
@@ -50,7 +50,7 @@ pub fn together(test: &Test, rules: &str, runs: usize, others: usize) {
 }
 
 const DOUBLED: (usize, usize) = (RUNS - 1, OTHERS + 1);
-const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
+pub const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
 
 #[test]
 fn an_accepted_change_counts_for_the_next_ones() {
@@ -69,7 +69,10 @@ fn an_accepted_change_counts_for_the_next_ones() {
     let answer = accept(&run, "a", 1).unwrap();
     let new = json!([{ "name": "double", "number": 1 }]);
     let costs = answer["not_checked"].as_str().unwrap();
-    assert!(costs.contains("not compared"), "{answer}");
+    assert!(
+        costs.contains("does not compare the costs of `rewrite` rules"),
+        "{answer}"
+    );
     assert_eq!(
         answer,
         json!({ "submission": 1, "is_accepted": true, "rules": new, "not_checked": costs })
@@ -443,9 +446,22 @@ fn a_change_can_get_bad_because_of_others() {
 /// them.
 #[test]
 fn only_the_author_sees_the_comments_of_an_accepted_rule() {
-    let test = Test::new("comments");
-    let run = test.start();
+    let mut test = Test::new("comments");
+    test.options.has_areas = true;
+    let run = test.try_start().unwrap();
+    let area = |name: &str, entries: &[&str]| Area {
+        name: name.into(),
+        description: "".into(),
+        entries: entries.iter().map(|entry| entry.to_string()).collect(),
+    };
+    let shifts = ["(shl _ _)", "(shl _ #_)"];
+    let all = [&shifts[..], &["(add _ _)"]].concat();
+    run.change_areas(vec![area("all", &all)]).unwrap();
     run.begin("o", None).unwrap();
+    for agent in ["a", "b"] {
+        run.begin(agent, Some("all")).unwrap();
+        note(&run, agent, "idea", "text");
+    }
     let old = id(&run, "a", "shl_constant");
     let rule = |run: &Optimization, agent: &str| {
         let arguments = match agent {
@@ -495,6 +511,22 @@ fn only_the_author_sees_the_comments_of_an_accepted_rule() {
     measured(&run, "b", &waiting, json!([new]));
     let shown = show(&run, "b", 2);
     assert_eq!(shown["replaces"][0]["text"], json!(plain), "{shown}");
+    // An appeal about it.
+    let areas = vec![area("all", &[]), area("shifts", &shifts)];
+    run.change_areas(areas).unwrap();
+    let answer = submit(&run, "b", &waiting, json!([new])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let about = json!({
+        "about": "refused_idea", "submission": answer["submission"], "text": "why",
+    });
+    call(&run, "b", "ask_orchestrator", about).unwrap();
+    let [appeal] = &run.questions().unwrap()[..] else {
+        panic!("one question");
+    };
+    let Subject::RefusedIdea { replaces, .. } = &appeal.subject else {
+        panic!("{appeal:?}");
+    };
+    assert_eq!(replaces, std::slice::from_ref(&plain));
 
     drop(run);
     let run = test.resume();
@@ -615,6 +647,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             area(second, &["(shl _ _)", "(shl _ #_)"]),
         ]
     };
+    let others_change = |run: &Optimization| {
+        note(run, "d", "idea", "text");
+        measured(run, "d", DOUBLE, json!([]));
+        assert_eq!(accept(run, "d", 1).unwrap()["is_accepted"], true);
+    };
     for is_later in [false, true] {
         for sees in [Sees::Nothing, Sees::Numbers, Sees::OldNumbers] {
             let case = format!("{is_later} {sees:?}");
@@ -644,9 +681,7 @@ fn a_submission_of_another_agent_needs_a_look() {
                 call(&run, "c", "list_areas", json!({})).unwrap();
             }
             if sees == Sees::OldNumbers {
-                note(&run, "d", "idea", "text");
-                measured(&run, "d", DOUBLE, json!([]));
-                assert_eq!(accept(&run, "d", 1).unwrap()["is_accepted"], true);
+                others_change(&run);
             }
             drop(run);
             let run = test.resume();
@@ -660,6 +695,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             assert!(answer["measured"]["totals"].is_array(), "{case}: {answer}");
             assert_eq!(reasons(&test.folder).0, [Reason::NotSeen], "{case}");
             call(&run, "c", "list_areas", json!({})).unwrap();
+            if sees == Sees::Nothing {
+                // It is measured again, but `accept` is refused only once. The new result is not
+                // worse than the one that the agent saw.
+                others_change(&run);
+            }
             drop(run);
             let run = test.resume();
             let answer = accept_and_work(&run, "c", 1).unwrap();

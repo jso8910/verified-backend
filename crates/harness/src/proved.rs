@@ -24,7 +24,7 @@ use std::{
 
 use model::TargetModel;
 use proofs::{Entry, Origin, Steps, rule_hash};
-use prover::{Answer, Asked, Decision, Open, Times};
+use prover::{Answer, Asked, Decision, Open, StepSettings, Times};
 use rules::{
     Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
@@ -50,8 +50,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InSteps {
     pub proof: steps::Proof,
-    /// See [`Settings::has_built_in_fact`].
-    pub has_built_in_fact: bool,
+    /// From [`Settings`].
+    pub settings: StepSettings,
 }
 
 /// A rule, and whether the compiler may put its result in the stack pointer. This does
@@ -86,10 +86,9 @@ impl<'m> Marked<'m> {
         let given = steps.clone();
         Self::with(model, text, steps, |rule| match given {
             None => prover::stack_pointer(model, rule, None, limit),
-            Some(InSteps {
-                proof,
-                has_built_in_fact,
-            }) => prover::stack_pointer_in_steps(model, rule, &proof, has_built_in_fact, limit),
+            Some(InSteps { proof, settings }) => {
+                prover::stack_pointer_in_steps(model, rule, &proof, settings, limit)
+            }
         })
     }
 
@@ -261,6 +260,15 @@ pub enum NotAgain {
     Wrong(Vec<Contradiction>),
 }
 
+impl NotAgain {
+    pub fn contradictions(&self) -> &[Contradiction] {
+        match self {
+            Self::Unproved(_) => &[],
+            Self::Wrong(all) => all,
+        }
+    }
+}
+
 /// What the designer hears if random inputs and the solver contradict each other about
 /// the rule with this text.
 pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contradiction {
@@ -375,11 +383,12 @@ pub fn unproved(name: &str, text: &str, why: NotProved) -> NotAgain {
 /// has one of them.
 fn unproved_again(answers: &Answers, rule: &Rule, text: &str, why: NotProved) -> NotAgain {
     let result = Err::<(), _>(why.clone());
-    let new = New::rule(rule, text, &result);
-    let proof = new.and_then(|new| answers.line_against(&new));
-    match (unproved(&rule.name, text, why), proof) {
-        (NotAgain::Wrong(all), Some(proof)) => {
-            let all = all.into_iter().map(|why| why.against(proof.clone()));
+    match (
+        unproved(&rule.name, text, why),
+        New::rule(rule, text, &result),
+    ) {
+        (NotAgain::Wrong(all), Some(new)) => {
+            let all = all.into_iter().map(|why| answers.explain(&new, why));
             NotAgain::Wrong(all.collect())
         }
         (why, _) => why,
@@ -430,12 +439,9 @@ pub fn prove<'m>(
             let asked = prover::ask(marked.model, rule, About::Rule, None, limit)?;
             Ok((asked, vec![]))
         }
-        Some(InSteps {
-            proof,
-            has_built_in_fact,
-        }) => {
+        Some(InSteps { proof, settings }) => {
             let (model, about) = (marked.model, About::Rule);
-            prover::ask_in_steps(model, rule, about, proof, *has_built_in_fact, limit)
+            prover::ask_in_steps(model, rule, about, proof, *settings, limit)
         }
     })
 }
@@ -700,7 +706,7 @@ impl<'m> Rules<'m> {
             };
             let steps = rule.steps.clone().map(|proof| InSteps {
                 proof,
-                has_built_in_fact: settings.has_built_in_fact,
+                settings: settings.in_steps(),
             });
             let limit = settings.stack_pointer_limit;
             let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
@@ -726,7 +732,7 @@ impl<'m> Rules<'m> {
             proved.map_err(|why| unproved_again(answers, marked.rule(), text, why))
         };
         let indexed: Vec<_> = texts.iter().enumerate().collect();
-        let proved = try_in_parallel(&indexed, ask, is_wrong);
+        let proved = try_in_parallel(settings.proofs_at_once, &indexed, ask, is_wrong);
         let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
         found.sort_by_key(|(index, ..)| *index);
         // One after the other, because the same rule can be there with two names: then both
@@ -770,13 +776,13 @@ impl<'m> Rules<'m> {
 
     /// Proves all rules again, several at the same time. Returns the same rules with the new
     /// answers, and what the log says about the proofs, both in the order of the rules.
-    pub fn prove_again(&self, limit: Duration) -> Result<(Self, Questions), NotAgain> {
+    pub fn prove_again(&self, settings: &Settings) -> Result<(Self, Questions), NotAgain> {
         let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
-            let proved = prove_again(limit, marked);
+            let proved = prove_again(settings.proof_limit, marked);
             proved.map_err(|why| unproved(&marked.rule.name, &marked.text, why))
         };
-        let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
+        let proved = try_in_parallel(settings.proofs_at_once, &self.rules, ask, is_wrong)?;
         let mut again = self.clone();
         let mut questions = Questions::default();
         for (accepted, (rule, proof)) in again.rules.iter_mut().zip(proved) {
@@ -950,8 +956,17 @@ fn exchange_any<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{cell::RefCell, slice, sync::Mutex, thread};
+pub(crate) mod tests {
+    use std::{
+        cell::RefCell,
+        num::NonZero,
+        slice,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
 
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
@@ -965,6 +980,27 @@ mod tests {
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+
+    /// Counts how many threads do something at the same time.
+    #[derive(Default)]
+    pub(crate) struct AtOnce {
+        now: AtomicUsize,
+        highest: AtomicUsize,
+    }
+
+    impl AtOnce {
+        pub(crate) fn during<T>(&self, act: impl FnOnce() -> T) -> T {
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.highest.fetch_max(now, Ordering::SeqCst);
+            let result = act();
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+
+        pub(crate) fn highest(&self) -> usize {
+            self.highest.load(Ordering::SeqCst)
+        }
+    }
 
     fn proved<'m>(model: &'m TargetModel<'m>, text: &str) -> ProvedRule<'m> {
         prove(&marked(model, text), LIMIT).0.ok().expect(text)
@@ -989,7 +1025,7 @@ mod tests {
         let steps = "proof add\n  fact same $x\n    (eq $x $x)\n  use same $a\n";
         let steps = InSteps {
             proof: steps::proofs(model, steps).unwrap().remove(0),
-            has_built_in_fact: true,
+            settings: StepSettings::default(),
         };
         assert_eq!(steps.proof.facts[0].method, None);
         let marked = Marked::with(model, ADD, Some(steps), |_| Ok(None));
@@ -1361,11 +1397,43 @@ mod tests {
             let entries = rules.entries(|_| Ok(Origin::HandWritten)).unwrap();
             entries[0].answer.clone()
         };
-        let (again, questions) = rules.prove_again(LIMIT).unwrap();
+        let (again, questions) = rules.prove_again(&settings(LIMIT)).unwrap();
         assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
         let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
         assert_ne!(stored(&rules), new);
+    }
+
+    /// Q440: also with more processors, no more rules than this are proved at once.
+    #[test]
+    fn proves_few_rules_at_once_when_a_run_continues() {
+        let model = model("toymin");
+        let added = (0..12).map(|index| ADD.replacen("add", &format!("add{index}"), 1));
+        let line = Line {
+            number: 3,
+            milliseconds: 0,
+            event: Event::Changed(Change {
+                steps: BTreeMap::new(),
+                call: 2,
+                removed: vec![],
+                added: added.collect(),
+            }),
+        };
+        for most in [1, 2] {
+            let mut settings = settings(LIMIT);
+            settings.proofs_at_once = NonZero::new(most).unwrap();
+            let count = AtOnce::default();
+            let lines = slice::from_ref(&line);
+            let restored = Rules::restore_with(
+                model,
+                lines,
+                &mut Answers::default(),
+                &settings,
+                |text, _, limit| count.during(|| Marked::new(model, text, limit)),
+            );
+            assert_eq!(restored.ok().unwrap().0.views().count(), 12);
+            assert!(count.highest() <= most, "{} with {most}", count.highest());
+        }
     }
 
     /// Q184: when a run continues, this question gets more time as a proof does.
@@ -1589,7 +1657,7 @@ mod tests {
 
         let mut rules = Rules::new(model);
         let prove_again = |rules: &Rules, limit| {
-            let proved = rules.prove_again(limit);
+            let proved = rules.prove_again(&settings(limit));
             proved.map(|(rules, questions)| (rules.text(), questions.proofs.len()))
         };
         assert_eq!(prove_again(&rules, LIMIT), Ok(("\n".into(), 0)));
@@ -1650,7 +1718,7 @@ mod tests {
         assert!(asked.eq(&names));
         assert_eq!(of(questions), names);
         let (rules, questions) = rules
-            .prove_again(LIMIT)
+            .prove_again(&settings(LIMIT))
             .unwrap_or_else(|why| panic!("{why:?}"));
         assert_eq!(rules.text(), texts.join("\n\n") + "\n");
         assert_eq!(of(questions), names);
@@ -1707,7 +1775,7 @@ mod tests {
             prove_with(&marked(model, text), |_| proved()).0.unwrap()
         });
         rules.replace(0, &[], added.collect()).unwrap();
-        let why = rules.prove_again(Duration::ZERO).err().unwrap();
+        let why = rules.prove_again(&settings(Duration::ZERO)).err().unwrap();
         assert!(matches!(why, NotAgain::Wrong(why) if is_named(&why)));
     }
 

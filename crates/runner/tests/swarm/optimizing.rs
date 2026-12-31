@@ -84,22 +84,6 @@ fn work_with(
     optimize(&open(test, harness), &test.settings, options, &interrupts)
 }
 
-fn start_agent(name: &str, list: &[&str]) -> String {
-    let arguments = json!({
-        "name": name,
-        "description": format!("the plan of {name}"),
-        "list": list,
-    });
-    format!("call start_agent '{arguments}'\n")
-}
-
-/// Waits for news until nobody works.
-const WAIT_FOR_ALL: &str = r#"
-while ! grep -qF '"working":[]' "$seen/wait_for_news" 2>/dev/null; do
-    call wait_for_news '{}'
-done
-"#;
-
 /// Waits for news with a question. The end of an agent can come before it.
 const WAIT_FOR_QUESTION: &str = r#"
 call wait_for_news '{}'
@@ -117,16 +101,6 @@ fn decide(answer: &str) -> String {
 call decide '{{"question": '"$number"', "answer": "{answer}", "reason": "secretreason"}}'
 "#
     )
-}
-
-fn end_run() -> String {
-    let done = finished("done");
-    format!("call end_run '{{\"note\": \"the last note\"}}'\n{done}")
-}
-
-fn write_report() -> String {
-    let done = finished("done");
-    format!("call overview '{{}}'\ncall write_report '{{\"text\": \"the report\"}}'\n{done}")
 }
 
 fn happened(test: &Test) -> Vec<OptimizationEvent> {
@@ -357,6 +331,12 @@ fn ctrl_c_ends_waiting_for_news() {
     test.step(ORCHESTRATOR, 0, &waits);
     test.step(SUMS, 0, &working(100, 0));
     let mut runner = in_another_process(INTERRUPTED).spawn().unwrap();
+    // The start proves all rules again, and has no limit of its own. See
+    // `only_one_orchestrator_takes_over`.
+    while !test.log().contains("\"began\"") {
+        assert_eq!(runner.try_wait().unwrap(), None);
+        thread::sleep(Duration::from_millis(20));
+    }
     let is_waiting = || {
         let mut lines = test.lines().into_iter();
         let is_it = |line: Line| match line.event {
@@ -476,13 +456,18 @@ fn only_one_orchestrator_takes_over() {
         test.step(SUMS, 0, &[works, &*finished("done")].concat());
         test.step("round1-group4-agent1", 0, &write_report());
         let works_no_more = "the orchestrator works no more".to_string();
+        // The start proves all rules again. That can take longer than the limit of
+        // `wait_until` if other tests prove too, so it ends before the waiting begins.
+        let started = open(&test, base::options());
+        let interrupts = Interrupts::listen().unwrap();
         thread::scope(|scope| {
             // The first agent works until the second area is dropped.
             scope.spawn(|| {
                 wait_until(|| test.ends().contains(&works_no_more));
                 fs::write(test.steps().join("ended"), "").unwrap();
             });
-            assert_eq!(work(&test, &OPTIONS), Ok(Ok(())), "{name}");
+            let ended = optimize(&started, &test.settings, &OPTIONS, &interrupts);
+            assert_eq!(ended, Ok(Ok(())), "{name}");
         });
         let agents = [
             ORCHESTRATOR,

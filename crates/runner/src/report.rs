@@ -5,6 +5,8 @@ use harness::{SearchSummary, log::Tokens};
 
 use crate::{Outcome, SecondAttempts};
 
+pub mod optimization;
+
 impl Display for Outcome {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self.is_budget_used {

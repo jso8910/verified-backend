@@ -135,6 +135,7 @@ dependencies = [
  "isa-spec",
  "isa-testing",
  "model",
+ "nix",
  "object",
  "programs",
  "proofs",
@@ -147,6 +148,7 @@ dependencies = [
  "server",
  "sha2",
  "sim",
+ "source-hash",
  "toy-isas",
 ]
 

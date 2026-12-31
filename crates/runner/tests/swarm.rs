@@ -5,7 +5,7 @@ use std::{
     env, fs, mem,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -37,22 +37,19 @@ mod optimizing;
 mod places;
 #[path = "../../harness/tests/common/saved.rs"]
 mod saved;
+#[path = "swarm/scripted.rs"]
+mod scripted;
 #[path = "swarm/search.rs"]
 mod search_first;
-use client::Client;
 use common::{LIMIT, folder, model, path, versions};
+use scripted::*;
 
 const RUN: &str = "run";
-/// The version that `claude.sh` prints.
-const VERSION: &str = "1.2.3";
-const MODEL: &str = "a-model";
 const FIRST: &str = "round1-group1-agent1";
-/// Longer than anything here should take, also on a busy computer.
-const LONG: Duration = Duration::from_secs(60);
 
 fn settings() -> Settings {
     Settings {
-        program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh").into(),
+        program: CLIENT.into(),
         version: VERSION.into(),
         model: MODEL.into(),
         effort: Effort::Xhigh,
@@ -96,12 +93,7 @@ impl Test {
     fn new(name: &str, entries: usize) -> Self {
         let test = Self::at(name, entries);
         folder(name);
-        fs::create_dir_all(test.steps()).unwrap();
-        let tests = env::current_exe().unwrap();
-        fs::write(test.steps().join("tests"), tests.to_str().unwrap()).unwrap();
-        // An agent does not get this variable, but our client can need it to find Z3.
-        let libraries = env::var("LD_LIBRARY_PATH").unwrap_or_default();
-        fs::write(test.steps().join("libraries"), libraries).unwrap();
+        prepare(&test.steps());
         test.default_step(&finished("done"));
         test
     }
@@ -256,51 +248,6 @@ fn work_list() -> WorkList {
     WorkList::new(model("toymin"), &no_rules).unwrap()
 }
 
-/// A command that prints these messages.
-fn print(messages: &[Value]) -> String {
-    let lines: Vec<_> = messages.iter().map(Value::to_string).collect();
-    format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
-}
-
-fn begun(session: &str) -> Value {
-    json!({
-        "type": "system", "subtype": "init", "session_id": session, "model": MODEL,
-        "claude_code_version": VERSION, "tools": ["mcp__vb__work_list"],
-        "mcp_servers": [{"name": "vb", "status": "connected"}],
-    })
-}
-
-/// An answer with so many tokens of new input and output, and a call of a tool.
-fn answer(id: &str, input: u64, output: u64) -> Vec<Value> {
-    let usage = |output| json!({"input_tokens": input, "output_tokens": output});
-    let part = |content| {
-        json!({"type": "assistant", "parent_tool_use_id": null,
-               "message": {"id": id, "usage": usage(1), "content": [content]}})
-    };
-    let event = |event| json!({"type": "stream_event", "event": event});
-    vec![
-        event(json!({"type": "message_start", "message": {"id": id, "usage": usage(1)}})),
-        // Two parts of the same answer, each with the same tokens.
-        part(json!({"type": "text", "text": format!("text of {id}")})),
-        part(json!({"type": "tool_use", "id": format!("call-{id}")})),
-        event(json!({"type": "message_delta", "usage": {"output_tokens": output}})),
-    ]
-}
-
-/// The tool answers the call in this answer.
-fn result(id: &str) -> Value {
-    json!({"type": "user", "message": {"content": [
-        {"type": "tool_result", "tool_use_id": format!("call-{id}"), "content": "from a tool"}]}})
-}
-
-/// The last message, with the tokens of the process.
-fn ended(text: &str, input: u64, output: u64) -> Value {
-    json!({
-        "type": "result", "subtype": "success", "is_error": false, "result": text,
-        "modelUsage": {MODEL: {"inputTokens": input, "outputTokens": output}},
-    })
-}
-
 /// The last message after an error of the API.
 fn refused(status: u16) -> Value {
     json!({
@@ -336,14 +283,6 @@ fn refused_for(seconds: u64) -> String {
 
 fn seconds() -> u64 {
     now() / 1000
-}
-
-/// A process with one answer, which costs 100 + 5 * 10 = 150, and ends normally.
-fn finished(text: &str) -> String {
-    let mut messages = vec![begun("session")];
-    messages.extend(answer("a", 100, 10));
-    messages.extend([result("a"), ended(text, 100, 10)]);
-    print(&messages)
 }
 
 /// A process with one answer that waits for its tool, until it is interrupted.
@@ -1380,6 +1319,30 @@ fn an_agent_with_a_long_conversation_leaves_a_note() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// Q416.1 and Q500: also without a note, and also for the agent after the next one.
+#[test]
+fn an_agent_gets_the_checked_rules_of_those_before_it() {
+    let mut test = Test::new("checked_rules", 2);
+    test.settings.open.group_size = 1;
+    test.settings.conversation = Some(Conversation {
+        note_at: 800,
+        end_at: 900,
+    });
+    let rule = "select mine\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    let check = json!({ "rules": rule });
+    // Too long for a note.
+    test.step(FIRST, 0, &format!("call check '{check}'\n{}", long(900)));
+    let [second, third] = [2, 3].map(|number| format!("round1-group1-agent{number}"));
+    test.step(&second, 0, &long(900));
+    test.start().unwrap();
+    let quoted = json!(rule).to_string();
+    let has_it = |agent: &str| test.arguments(agent, 0).join("\n").contains(&quoted);
+    assert_eq!([FIRST, &second, &third].map(has_it), [false, true, true]);
+    // The other group starts later, and replaces nobody.
+    assert!(!has_it("round1-group2-agent1"));
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 #[test]
 fn a_long_conversation_only_stops_when_all_results_are_there() {
     let mut test = Test::new("two_calls", 1);
@@ -1429,31 +1392,6 @@ fn a_finished_agent_needs_no_note() {
 fn is_running(id: &str) -> bool {
     let state = fs::read_to_string(format!("/proc/{}/stat", id.trim()));
     state.is_ok_and(|state| !state.contains(") Z "))
-}
-
-fn wait_until(is_true: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !is_true() {
-        assert!(start.elapsed() < LONG);
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// What `claude.sh` starts to call a tool.
-#[test]
-#[ignore = "claude.sh starts it"]
-fn agent_that_calls_a_tool() {
-    let Ok(configuration) = env::var("VB_TEST_CONFIGURATION") else {
-        return;
-    };
-    let client = Client::new(&fs::read_to_string(configuration).unwrap());
-    let arguments = env::var("VB_TEST_ARGUMENTS").unwrap();
-    let arguments = serde_json::from_str(&arguments).unwrap();
-    let tool = env::var("VB_TEST_TOOL").unwrap();
-    match client.call(&tool, arguments) {
-        Ok(answer) => println!("{answer}"),
-        Err(why) => println!("error: {why}"),
-    }
 }
 
 /// A command that submits a right rule for this operation of toymin.
@@ -1879,27 +1817,6 @@ fn paid_usage_prevents_continuation() {
     assert!(test.resume().unwrap_err().contains("Extra usage is on"));
     assert_eq!(test.log(), before);
     assert!(test.seen(FIRST, 0, "id").is_none());
-}
-
-fn interrupt(runner: &Child) {
-    let pid = nix::unistd::Pid::from_raw(runner.id() as i32);
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
-}
-
-/// How the runner ends, which must happen soon after Ctrl-C.
-fn status_of_stopped(runner: &mut Child) -> ExitStatus {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = runner.try_wait().unwrap() {
-            return status;
-        }
-        if Instant::now() >= deadline {
-            runner.kill().unwrap();
-            runner.wait().unwrap();
-            panic!("the runner did not stop after Ctrl-C");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// No agent works then, and only the pause keeps the runner.

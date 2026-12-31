@@ -69,6 +69,7 @@ use rules::{
 use search::Progress;
 use server::optimization::{StartingRules, all_prompts};
 
+mod optimization;
 mod run;
 use run::Options;
 
@@ -224,8 +225,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
                 let list = list.map_err(Error::msg)?;
                 let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
-                let prompt =
-                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                let prompt = server::prompt_for(model, &list, &entries, None, &Default::default())
+                    .map_err(Error::msg)?;
                 write!(std::io::stdout(), "{prompt}")?;
                 Ok(())
             })
@@ -245,6 +246,16 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 run::search_options(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
             with_model_within(isa, question_limit, |model, _| {
                 let report = run::search(model, name, options).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
+        [run::COMMAND, "optimization", isa, name, options @ ..] => {
+            let options = optimization::Options::parse(name, options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(model, number, visible).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })
@@ -350,7 +361,12 @@ fn rule_source<'a>(
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}\n{}", run::usage(), breakdown::usage())
+    format!(
+        "{USAGE}\n{}\n{}\n{}",
+        run::usage(),
+        optimization::usage(),
+        breakdown::usage()
+    )
 }
 
 fn seconds(limit: &str) -> Result<Duration> {
@@ -538,7 +554,8 @@ fn prove(
     };
     let versions = versions(model)?;
     let path = proofs_of(rules);
-    let save = |proofs: &ProofFile| lock.save(proofs, &path);
+    let mut saver = lock.saver(&path, old);
+    let mut save = |proofs: &ProofFile| saver.save(proofs);
     // Before the proofs, which can stop with an error.
     for (entry, steps) in old.iter().flat_map(|old| old.lost_steps(set)) {
         println!(
@@ -549,7 +566,7 @@ fn prove(
             path.display()
         );
     }
-    let proofs = proofs::prove(model, versions, task, save, report);
+    let proofs = proofs::prove(model, versions, task, &mut save, report);
     save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
     // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.
     counts.finish(limit)

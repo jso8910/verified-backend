@@ -133,6 +133,13 @@ impl Progress {
         progress
     }
 
+    /// All agents that have worked on this place, or do so now.
+    pub fn agents_of(&self, place: Place) -> Vec<String> {
+        let agents = self.agents.iter();
+        let agents = agents.filter(|(_, agent)| agent.place == place);
+        agents.map(|(name, _)| name.clone()).collect()
+    }
+
     pub fn add(&mut self, event: &RunnerEvent) {
         match event.clone() {
             RunnerEvent::Began {

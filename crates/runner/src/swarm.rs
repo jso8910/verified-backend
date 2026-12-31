@@ -53,6 +53,9 @@ pub trait Record: Sync {
 
     /// Why the run has stopped, if a compiled program gave a wrong result.
     fn wrong_program(&self) -> Option<String>;
+
+    /// See `Shared::contradiction` in the crate `harness`.
+    fn contradiction(&self) -> Option<String>;
 }
 
 impl Record for Run<'_> {
@@ -67,6 +70,10 @@ impl Record for Run<'_> {
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
     }
+
+    fn contradiction(&self) -> Option<String> {
+        self.contradiction()
+    }
 }
 
 impl Record for Optimization<'_> {
@@ -80,6 +87,10 @@ impl Record for Optimization<'_> {
 
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
+    }
+
+    fn contradiction(&self) -> Option<String> {
+        self.contradiction()
     }
 }
 
@@ -177,7 +188,8 @@ pub enum Stop {
     BudgetUsed,
     /// A round did not start, because too little of the budget is left for it. The
     /// budget cannot be raised then, although it should (Q407), because
-    /// [`RunnerEvent::BudgetStopped`] is not in the log. How is open (Q497).
+    /// [`RunnerEvent::BudgetStopped`] is not in the log. How it goes on then is decided
+    /// (Q497), but not built.
     TooLittleLeft(String),
     Interrupted,
     /// It would hit every agent, so no agent can go on. The run can be continued.
@@ -191,6 +203,15 @@ impl Stop {
     /// wrong.
     fn is_worse_than(&self, other: &Self) -> bool {
         *other == Self::BudgetUsed && *self != Self::BudgetUsed
+    }
+
+    /// What whoever started the run hears, if it cannot give a result.
+    pub fn reason(self) -> String {
+        match self {
+            Self::BudgetUsed => "the budget is used up".into(),
+            Self::Interrupted => crate::INTERRUPTED_RUN.into(),
+            Self::TooLittleLeft(reason) | Self::Everyone(reason) | Self::Run(reason) => reason,
+        }
     }
 }
 

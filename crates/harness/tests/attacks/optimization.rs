@@ -205,7 +205,18 @@ fn an_appeal_brings_back_no_refused_rule() {
     // The refusal does not use up the appeal of the idea.
     assert_eq!(state(&run, "a", DOUBLE, json!([])), "refused");
     ask(3).unwrap();
-    assert_eq!(run.questions().unwrap().len(), 1);
+    only_question(&run, false);
+
+    // The same for an old rule, here one that the agent wants to remove.
+    let old = id(&run, "a", "xor_constant");
+    note(&run, "a", "idea", "nobody needs this rule");
+    let removes = json!({ "rules": "", "note": "idea", "replaces": [old] });
+    let answer = call(&run, "a", "submit_change", removes).unwrap();
+    assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+    only_question(&run, false);
+    assert_eq!(state(&run, "a", DOUBLE, json!([old])), "refused");
+    let error = ask(5).unwrap_err();
+    assert!(error.contains("submission 5: `xor_constant`."), "{error}");
 }
 
 /// What an agent writes stays one text for the orchestrator, and one line in the log.
@@ -850,14 +861,20 @@ fn what_does_not_fit_comes_with_the_next_call() {
     drop(run);
     let run = resume();
     assert_eq!(rest(&run), all);
-    // The answer with everything has one limit for all of it.
+    // The answer with everything has one limit for all of it, also with many long reports.
+    for agent in agents.repeat(2) {
+        let report = json!({ "kind": "general", "text": "y".repeat(400) });
+        call(&run, agent, "report_problem", report).unwrap();
+    }
     let overview = call(&run, "o", "overview", json!({})).unwrap();
     let shown = numbers(&overview["open_questions"]);
     assert_eq!(shown, all[..shown.len()]);
     assert_eq!(overview["questions_left_out"], json!(12 - shown.len()));
+    let reports = overview["reports"].as_array().unwrap().len();
+    assert_eq!(overview["reports_left_out"], json!(8 - reports));
     let lists = ["open_questions", "submissions", "reports"].map(|name| &overview[name]);
     let length = json!(lists).to_string().chars().count();
-    // Fifteen commas and four pairs of brackets do not count.
+    // The commas and brackets do not count.
     assert!(length <= most + 40, "{length}");
 }
 
@@ -1036,6 +1053,38 @@ fn a_yes_to_replacing_a_rule_does_not_allow_removing_it() {
     run.decide(question.question, true, "").unwrap();
     assert_eq!(show(&run, "a", 2)["state"], "being_checked");
     assert_eq!(run.questions().unwrap(), []);
+}
+
+/// Q509: under the name of the old rule, and with the note that got the yes, a rule for
+/// something else would leave nothing for the old operation.
+#[test]
+fn a_yes_to_replacing_allows_no_rule_for_something_else() {
+    let folder = base("attack-replace-else");
+    let run = with_agents(model("toymin"), &folder);
+    note(&run, "a", "idea", "a better version of this rule");
+    let old = id(&run, "a", "xor_constant");
+    let new = "select xor_constant\n  (xor $a #c)\n  XORI rd=$dst ra=$a imm=c";
+    assert_eq!(
+        state(&run, "a", new, json!([old])),
+        "waits_for_orchestrator"
+    );
+    while let Some(question) = run.questions().unwrap().first() {
+        run.decide(question.question, true, "").unwrap();
+    }
+    work(&run);
+    // It fits the list of the agent, so only the old rule is a question.
+    let own = "select xor_constant\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    assert_eq!(
+        state(&run, "a", own, json!([old])),
+        "waits_for_orchestrator"
+    );
+    let Subject::OldRule { wants_to, .. } = only_question(&run, false) else {
+        panic!("about the old rule");
+    };
+    assert_eq!(json!(wants_to), "remove");
+    assert_eq!(state(&run, "a", own, json!([old])), "refused");
+    // The yes to replacing the rule stays (Q516).
+    assert_eq!(state(&run, "a", new, json!([old])), "waits_for_proof");
 }
 
 /// Puts a changed part back into its value.

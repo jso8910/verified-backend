@@ -29,6 +29,8 @@ mod attacks;
 mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/from.rs"]
+mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "optimization/leading.rs"]
@@ -39,7 +41,9 @@ mod measuring;
 mod times;
 #[path = "optimization/waiting.rs"]
 mod waiting;
-use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
+use base::{
+    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
 
@@ -207,7 +211,10 @@ fn a_change_is_checked_and_proved() {
     assert_eq!(answer["state"], "waits_for_proof", "{answer}");
     assert_eq!(answer["costs"][0]["rule"], "add_sub");
     let not_compared = answer["not_checked"].as_str().unwrap();
-    assert!(not_compared.contains("not compared yet"), "{answer}");
+    assert!(
+        not_compared.contains("does not compare the costs of `rewrite` rules"),
+        "{answer}"
+    );
     // The submission keeps the note as it was.
     note(&run, "a", "idea", "the second text");
     work(&run);
@@ -251,7 +258,7 @@ fn a_change_is_checked_and_proved() {
             _ => None,
         });
     let in_list = vec![Decision::InScope(Allowed::List)];
-    let expected = [(false, in_list.clone()), (false, in_list)];
+    let expected = [(true, in_list.clone()), (true, in_list)];
     assert_eq!(costs.collect::<Vec<_>>(), expected);
 }
 
@@ -1035,7 +1042,6 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
     assert_eq!(run.rules().unwrap(), file.unwrap());
 }
 
-/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 /// A rule with steps may have no proof without them.
 #[test]
 fn the_first_rules_are_proved_with_their_steps() {
@@ -1056,6 +1062,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     assert!(resume(model, &folder, options()).is_err());
 }
 
+/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 #[test]
 fn works_without_areas() {
     let model = model("toymin");

@@ -2,7 +2,7 @@
 use std::{collections::HashMap, fmt, time::Duration};
 
 use model::TargetModel;
-use prover::{Decision, Times};
+use prover::{Decision, StepSettings, Times};
 use rules::{Rule, steps};
 
 #[cfg(test)]
@@ -83,11 +83,11 @@ impl Steps {
         &self,
         model: &TargetModel,
         rule: &Rule,
-        has_built_in_fact: bool,
+        settings: StepSettings,
         limit: Duration,
     ) -> Result<Decision, String> {
         let proof = self.proof(model, rule)?;
-        let decided = prover::decide_in_steps(model, rule, &proof, has_built_in_fact, limit);
+        let decided = prover::decide_in_steps(model, rule, &proof, settings, limit);
         decided.map(|(decision, _)| decision)
     }
 }

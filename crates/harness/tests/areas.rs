@@ -376,7 +376,7 @@ fn one_decision_for_each_idea() {
     };
     assert_eq!(with(&areas, "good", "changed"), asks(&[Part::New]));
     assert_eq!(with(&areas, "bad", "changed"), DENIED);
-    // A no to the new text takes back no yes to the old one, and also holds for later ones.
+    // The last answer counts: a no to the new text also ends the yes to the old one (Q510).
     let mut later = Areas::continued(model, areas.state().clone()).unwrap();
     assert!(answer(
         &mut later,
@@ -388,7 +388,9 @@ fn one_decision_for_each_idea() {
     ));
     assert_eq!(with(&later, "good", "changed"), DENIED);
     assert_eq!(with(&later, "good", "newest"), DENIED);
-    assert_eq!(with(&later, "good", NOTE), ORCHESTRATOR);
+    assert_eq!(with(&later, "good", NOTE), DENIED);
+    // But not the one about another operation.
+    assert_eq!(one(&later, "good", &compare), ORCHESTRATOR);
 
     // The lists come first, also if the orchestrator allowed the idea.
     answer(&mut areas, model, ("good", NOTE), Part::New, &sum, true);
@@ -539,8 +541,8 @@ fn an_allowed_idea_does_not_cover_rules_of_others() {
     assert_eq!(found, [asks(&[Part::New])]);
 }
 
-/// Q434: a yes to replacing a rule does not allow removing it. A yes to removing it allows both,
-/// and a no is for both.
+/// Q434: a yes to replacing a rule does not allow removing it, but the other way round. Q516: a
+/// no to removing it does not forbid replacing it, but the other way round.
 #[test]
 fn replacing_and_removing_are_two_questions() {
     let model = toy();
@@ -548,41 +550,63 @@ fn replacing_and_removing_are_two_questions() {
     let old = rule(model, "theirs", "(sub $a $b)");
     let new = rule(model, "theirs", "(sub $a 2)");
     add_for_author(&mut areas, &old);
-    let edits = [
-        Edit::Replace {
-            old: &old,
-            new: &new,
-        },
-        Edit::Remove(&old),
-    ];
-    let [replace, remove] = edits;
-    let one = |areas: &Areas, edit: Edit| {
-        let decision = decide(areas, &by("agent", "large", "idea", &[edit])).remove(0);
-        match decision {
-            Decision::Ask(parts) => parts.contains(&Part::Old),
-            _ => false,
-        }
+    let replace = Edit::Replace {
+        old: &old,
+        new: &new,
     };
-    assert_eq!(edits.map(|edit| one(&areas, edit)), [true, true]);
-    let mut both = areas.clone();
+    let remove = Edit::Remove(&old);
+    // What the areas say about replacing and about removing the old rule after these answers.
+    // Each one has the text of its note, and must be the answer to an open question.
+    let after = |answers: &[(Edit, &str, bool)]| {
+        let mut areas = areas.clone();
+        // So that only the old rule is open.
+        let allows = ["one", "two"]
+            .map(|note| areas.decide(model, ("idea", note), (Edit::Add(&new), Part::New), true));
+        assert_eq!(allows, [true, true]);
+        for (edit, note, is_allowed) in answers {
+            assert!(areas.decide(model, ("idea", note), (*edit, Part::Old), *is_allowed));
+        }
+        [replace, remove].map(|edit| {
+            let edits = [edit];
+            let submission = Submission {
+                note: "one",
+                ..by("agent", "large", "idea", &edits)
+            };
+            decide(&areas, &submission).remove(0)
+        })
+    };
+    let ask = || asks(&[Part::Old]);
+    assert_eq!(after(&[]), [ask(), ask()]);
+    let yes = |edit| (edit, "one", true);
+    let no = |edit| (edit, "one", false);
+    // One answer.
+    assert_eq!(after(&[yes(replace)]), [ORCHESTRATOR, ask()]);
+    assert_eq!(after(&[yes(remove)]), [ORCHESTRATOR, ORCHESTRATOR]);
+    assert_eq!(after(&[no(replace)]), [DENIED, DENIED]);
+    assert_eq!(after(&[no(remove)]), [ask(), DENIED]);
+    // A yes and a no, in both orders.
+    let only_replacing = [ORCHESTRATOR, DENIED];
+    assert_eq!(after(&[yes(replace), no(remove)]), only_replacing);
+    assert_eq!(after(&[no(remove), yes(replace)]), only_replacing);
+    // After a yes to removing, only another text of the note is a question again.
+    assert_eq!(
+        after(&[yes(remove), (replace, "two", false)]),
+        [DENIED, DENIED]
+    );
+    // Without a yes of its own, replacing is a question again.
+    assert_eq!(
+        after(&[yes(remove), (remove, "two", false)]),
+        [ask(), DENIED]
+    );
+    let all = [yes(replace), yes(remove), (remove, "two", false)];
+    assert_eq!(after(&all), only_replacing);
+    // After a no to replacing, there is no question that a yes could answer.
     let mut denied = areas.clone();
     let idea = ("idea", NOTE);
-    assert!(areas.decide(model, idea, (replace, Part::Old), true));
-    assert_eq!(edits.map(|edit| one(&areas, edit)), [false, true]);
-    // A no to removing it takes back no yes to replacing it.
-    assert!(areas.decide(model, idea, (remove, Part::Old), false));
-    assert!(!areas.decide(model, idea, (remove, Part::Old), true));
-    let removing = [remove];
-    let submission = by("agent", "large", "idea", &removing);
-    assert_eq!(decide(&areas, &submission), [DENIED]);
-    assert!(!areas.decide(model, idea, (replace, Part::Old), false));
-
-    assert!(both.decide(model, idea, (remove, Part::Old), true));
-    assert_eq!(decide(&both, &submission), [ORCHESTRATOR]);
-    assert!(!both.decide(model, idea, (replace, Part::Old), false));
-
     assert!(denied.decide(model, idea, (replace, Part::Old), false));
-    assert_eq!(decide(&denied, &submission), [DENIED]);
+    for edit in [replace, remove] {
+        assert!(!denied.decide(model, idea, (edit, Part::Old), true));
+    }
 }
 
 /// Q350: the author replaces the rule while the orchestrator thinks.
