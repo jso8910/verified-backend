@@ -32,6 +32,12 @@ pub struct OptimizationReport<'a> {
     end: End<'a>,
     /// Between the first and the last line, also while the program was stopped.
     milliseconds: u64,
+    /// How much of it the program was stopped, until now: from the last line before each start
+    /// to the line that it continued. A program that is killed writes no line, so what it did
+    /// after its last one counts too, and so does proving the rules again. No agent works then.
+    stopped: u64,
+    /// When the last line was written.
+    at: u64,
     /// With their lines.
     wrong_results: Vec<(u64, String)>,
     commit: Option<&'a str>,
@@ -102,6 +108,7 @@ enum By {
 struct AskedAt<'a> {
     line: u64,
     about: &'a Asked,
+    /// Without the time that the program was stopped, like all waiting times.
     milliseconds: u64,
     /// Until the answer, and what it was.
     answered: Option<(u64, bool)>,
@@ -125,6 +132,8 @@ impl<'a> OptimizationReport<'a> {
             is_contradicted: is_contradicted(lines),
             end: End::Unknown,
             milliseconds: last.milliseconds.saturating_sub(first.milliseconds),
+            stopped: 0,
+            at: first.milliseconds,
             wrong_results: vec![],
             commit: None,
             weights: None,
@@ -146,9 +155,11 @@ impl<'a> OptimizationReport<'a> {
         for line in lines {
             let added = report.add(&mut calls, line);
             added.map_err(|error| format!("line {}: {error}", line.number + 1))?;
+            report.at = line.milliseconds;
         }
+        let now = report.at.saturating_sub(report.stopped);
         for submission in report.submissions.values_mut() {
-            submission.go_on(last.milliseconds);
+            submission.go_on(now);
         }
         Ok(report)
     }
@@ -159,7 +170,10 @@ impl<'a> OptimizationReport<'a> {
         line: &'a Line,
     ) -> Result<(), String> {
         match &line.event {
-            Event::Continued { .. } => self.end = End::Unknown,
+            Event::Continued { .. } => {
+                self.end = End::Unknown;
+                self.stopped += line.milliseconds.saturating_sub(self.at);
+            }
             Event::Finished => self.end = End::Finished,
             Event::Called { agent, call } => {
                 calls.insert(line.number, (agent, call));
@@ -259,7 +273,8 @@ impl<'a> OptimizationReport<'a> {
     }
 
     fn happened(&mut self, line: &'a Line, happened: &'a Happened) -> Result<(), String> {
-        let now = line.milliseconds;
+        // The time that the program did not work is in no waiting time (Q481).
+        let now = line.milliseconds.saturating_sub(self.stopped);
         let unknown = "an unknown submission";
         match happened {
             Happened::TookOver { old, new } => {
@@ -720,8 +735,8 @@ impl<'a> OptimizationReport<'a> {
         let waited = all().map(|(_, one)| one.waited).sum();
         writeln!(
             f,
-            "Time that submissions waited for the orchestrator, together and with all stops of the \
-             program: {}.",
+            "Time that submissions waited for the orchestrator, together and without the stops of \
+             the program: {}.",
             minutes(waited)
         )?;
         let answered = self.asked.iter().filter_map(|asked| asked.answered);

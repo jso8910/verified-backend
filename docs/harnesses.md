@@ -672,6 +672,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 
 - The numbers of the start come from the first comparison before the rules changed. Without one, they come from the first line of the log.
 - Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
+- Waiting times leave out the time while the program was stopped (Q481): from the last line before a start to the line `continued`. A program that is killed writes no line, so what it did after its last one is left out too.
 - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
 - **A fact that is not in the log is called "not in the log",** never zero. The tokens for decisions alone are not counted (**open:** Q469), and complaints about areas have no kind of their own (**open:** Q470).
 

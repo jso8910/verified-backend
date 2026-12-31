@@ -356,12 +356,54 @@ fn the_report_says_what_the_areas_cost() {
             "submission with the same note followed: 2.",
             "- new_rule: 0 yes, 1 no\n- old_rule: 1 yes, 0 no\n- refused_idea: 1 yes, 0 no",
             "needed any more: 1.",
-            "with all stops of the program: 4.0 minutes.",
+            "without the stops of the program: 4.0 minutes.",
             "asked by themselves: 2, with an answer: 1, after 3.0 minutes",
             "an area is too large: 1.",
             "Refused (4):\n- submission 1 of a, `overruled`, line 2: It is outside. (outside_area)",
             "became no submission (1):\n- no_note: 1",
         ],
+    );
+}
+
+/// Q481. Each line is a minute after the one before, except for the stops.
+#[test]
+fn waiting_times_leave_out_the_stops_of_the_program() {
+    let mut log = Written(vec![start()]);
+    let waits = log.submit("a", 1, "idea");
+    log.add(moved(waits, json!({ "asking": { "parts": [[0, "New"]] } })));
+    let asked = log.ask(json!("area_too_large"), "too much");
+    log.add(json!({ "runner": { "stopped": { "reason": "somebody asked" } } }));
+    let continued = || {
+        json!({ "continued": {
+            "proof_seconds": 60.0, "question_seconds": 60.0, "proofs": [], "stack_pointer": [],
+        } })
+    };
+    let first = log.add(continued());
+    // Killed at once, without a line.
+    let second = log.add(continued());
+    log.decide(1, json!({ "asked": { "line": asked } }), true);
+    log.refuse(waits, json!("Orchestrator"));
+    let mut lines = self::log(&log.0);
+    for (from, hours) in [(first, 5), (second, 7)] {
+        for line in &mut lines[from..] {
+            line.milliseconds += hours * 60 * LINE_TIME;
+        }
+    }
+    let text = OptimizationReport::new("opt", &lines).unwrap();
+    // The minutes before the two lines of the starts do not count either.
+    has(
+        &text.to_string(),
+        &[
+            "without the stops of the program: 4.0 minutes.",
+            "with an answer: 1, after 2.0 minutes",
+            "with all stops: 729.0 minutes",
+        ],
+    );
+    // It still waits, and the log ends with a stop.
+    let text = OptimizationReport::new("opt", &lines[..=second]).unwrap();
+    has(
+        &text.to_string(),
+        &["without the stops of the program: 2.0 minutes."],
     );
 }
 
