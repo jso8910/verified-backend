@@ -913,6 +913,13 @@ pub enum RunnerEvent {
         share: f64,
         text: String,
     },
+    /// An agent of this place stopped although its work is not done. The next process gets this
+    /// text, once for each place.
+    Reminded {
+        round: usize,
+        group: usize,
+        text: String,
+    },
     /// Agents start in a run that keeps a part of its budget back.
     BudgetDivided {
         /// In weighted tokens, with the reserve.

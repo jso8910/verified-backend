@@ -479,6 +479,23 @@ fn an_orchestrator_does_not_stop_by_accident() {
         assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
         let told = test.arguments(ORCHESTRATOR, 1).join("\n");
         assert!(told.contains("The run has not ended yet"), "{told}");
+        let is_it = |event: &RunnerEvent| matches!(event, RunnerEvent::Reminded { .. });
+        let count = test.events().iter().filter(|event| is_it(event)).count();
+        assert_eq!(count, 1);
+        if note.is_some() {
+            // As if the runner had been killed after this line.
+            let lines = test.lines();
+            let at = |line: &Line| matches!(&line.event, Event::Runner(event) if is_it(event));
+            let cut = lines.iter().position(at).unwrap();
+            let log = test.log();
+            let kept: String = log.split_inclusive('\n').take(cut + 1).collect();
+            fs::write(test.folder.join(RUN).join("log.jsonl"), kept).unwrap();
+            test.step(ORCHESTRATOR, 2, &second);
+            test.step("round1-group2-agent1", 1, &write_report());
+            assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+            let told = test.arguments(ORCHESTRATOR, 2).join("\n");
+            assert!(told.contains("The run has not ended yet"), "{told}");
+        }
         assert_eq!(test.ends(), [DONE; 2]);
         assert_eq!(open(&test).last_note().unwrap().as_deref(), note);
         assert_eq!(reports(&test), ["the report"]);

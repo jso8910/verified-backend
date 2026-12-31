@@ -116,7 +116,7 @@ pub trait Work: Sync {
     }
 
     /// The message for an agent of this place that has nothing more to do, although its work is
-    /// not done. It gets this once in each program. Without it, the place just ends.
+    /// not done. It gets this once. Without it, the place just ends.
     fn not_done(&self, _: Place) -> Option<&str> {
         None
     }
@@ -347,7 +347,6 @@ impl<'a, R: Record> Swarm<'a, R> {
             return Err(Stop::Everyone(error));
         }
         let mut purpose = Purpose::Work;
-        let mut was_reminded = false;
         let reason = loop {
             self.wait_for_pause(place)?;
             if self.state().progress.group(place).is_ended {
@@ -388,24 +387,25 @@ impl<'a, R: Record> Swarm<'a, R> {
                 })
             };
             // For this process only. The next one continues a session that has the message.
-            let is_told_now = self.state().progress.group(place).told == Told::Next;
+            let group = self.state().progress.group(place);
             let purpose_now = match purpose {
-                Purpose::Work if is_told_now => Purpose::BeforeLimit,
+                Purpose::Work if group.told == Told::Next => Purpose::BeforeLimit,
+                Purpose::Work if group.reminded == Told::Next => Purpose::NotDone,
                 purpose => purpose,
             };
             let end = self.process(work, &agent, place, limit, purpose_now)?;
-            if purpose == Purpose::NotDone {
-                purpose = Purpose::Work;
-            }
             match (end, purpose_now) {
                 (End::Finished(note), Purpose::Note) => replaced(Some(note))?,
                 (End::Finished(_), _)
-                    if !was_reminded
-                        && work.not_done(place).is_some()
+                    if let Some(text) = work.not_done(place)
+                        && self.state().progress.group(place).reminded == Told::No
                         && matches!(work.left(place)?, Left::Something(_)) =>
                 {
-                    was_reminded = true;
-                    purpose = Purpose::NotDone;
+                    self.record(RunnerEvent::Reminded {
+                        round: place.0,
+                        group: place.1,
+                        text: text.into(),
+                    })?;
                 }
                 (End::Finished(_), _) => break "the agent has nothing more to do".into(),
                 (

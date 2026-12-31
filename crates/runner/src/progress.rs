@@ -97,9 +97,11 @@ pub struct Group {
     pub agents: usize,
     pub is_ended: bool,
     pub told: Told,
+    /// The same for the message that its work is not done.
+    pub reminded: Told,
 }
 
-/// Whether an agent of a place was told that the limit is near.
+/// Whether an agent of a place got a message that comes once.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Told {
     #[default]
@@ -219,13 +221,18 @@ impl Progress {
                     let place = agent.place;
                     self.report = self.report.filter(|report| *report == place);
                     let group = self.groups.entry(place).or_default();
-                    if group.told == Told::Next {
-                        group.told = Told::Yes;
+                    for told in [&mut group.told, &mut group.reminded] {
+                        if *told == Told::Next {
+                            *told = Told::Yes;
+                        }
                     }
                 }
             }
             RunnerEvent::LimitNear { round, group, .. } => {
                 self.groups.entry((round, group)).or_default().told = Told::Next;
+            }
+            RunnerEvent::Reminded { round, group, .. } => {
+                self.groups.entry((round, group)).or_default().reminded = Told::Next;
             }
             RunnerEvent::BudgetDivided {
                 budget,
