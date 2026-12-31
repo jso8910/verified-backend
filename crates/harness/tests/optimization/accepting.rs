@@ -175,6 +175,21 @@ fn kill_after(test: &Test, event: &str) {
     fs::write(log(&test.folder), all[..=last].join("\n") + "\n").unwrap();
 }
 
+/// Does this with only the first lines of the log, for each of these numbers of lines, as if the
+/// program had been killed then.
+fn kill_after_each(
+    test: &Test,
+    counts: std::ops::RangeInclusive<usize>,
+    mut act: impl FnMut(usize),
+) {
+    let text = fs::read_to_string(log(&test.folder)).unwrap();
+    let all: Vec<_> = text.lines().collect();
+    for count in counts {
+        fs::write(log(&test.folder), all[..count].join("\n") + "\n").unwrap();
+        act(count);
+    }
+}
+
 /// `b` has seen the first result of `add_sub`. Then `double` is accepted, and with it, the
 /// program with `add_sub` runs so many instructions. The program is killed before that is
 /// measured. `a` has another submission with a result, `smaller`.
@@ -613,10 +628,8 @@ fn accepting_continues_wherever_it_was_killed() {
     let answer = accept_and_work(&run, "b", 1).unwrap();
     assert_eq!(answer["is_accepted"], true, "{answer}");
     drop(run);
-    let text = fs::read_to_string(log(&test.folder)).unwrap();
-    let all: Vec<_> = text.lines().collect();
-    for count in start..=all.len() {
-        fs::write(log(&test.folder), all[..count].join("\n") + "\n").unwrap();
+    let end = lines(&test.folder).len();
+    kill_after_each(&test, start..=end, |count| {
         let before = accepted(&test.folder);
         let run = test.resume();
         assert_eq!(accepted(&test.folder), before, "{count}");
@@ -643,5 +656,112 @@ fn accepting_continues_wherever_it_was_killed() {
             }
         }
         assert!(open.is_empty(), "{count}: {open:?}");
+    });
+}
+
+/// All that the agents can see of the accepted rules, the submissions and the areas, and the
+/// open questions.
+fn all_shown(run: &Optimization) -> Value {
+    let mut all = vec![json!(run.rules().unwrap()), json!(run.questions().unwrap())];
+    for agent in ["a", "b"] {
+        for submission in [1, 2] {
+            let arguments = json!({ "submission": submission });
+            let mut shown = call(run, agent, "work_list", arguments);
+            if let Ok(Value::Object(shown)) = &mut shown {
+                // It depends on what the agent has heard before.
+                shown.remove("news");
+            }
+            all.push(json!(shown));
+        }
+        all.push(call(run, agent, "list_areas", json!({})).unwrap());
+        all.push(call(run, agent, "list_rules", json!({ "others": true })).unwrap());
+    }
+    json!(all)
+}
+
+/// The same with areas: after each line, everything ends as without a stop.
+#[test]
+fn nothing_shows_where_it_was_killed() {
+    let (test, run) = start_with_areas("same-state");
+    submit(&run, "a", DOUBLE, json!([])).unwrap();
+    run.decide(questions(&run)[0].question, true, "").unwrap();
+    finish(&run, "a", 1);
+    measured(&run, "a", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", RUNS - 7, OTHERS);
+    let start = lines(&test.folder).len();
+    let go_on = |run: &Optimization| {
+        for submission in [1, 2] {
+            // An error if it is accepted already.
+            let _ = accept_and_work(run, "a", submission);
+        }
+        // `double` is in no list, so its author matters.
+        if call(run, "b", "work_list", json!({ "submission": 1 })).is_err() {
+            let double = json!([{ "name": "double", "number": 1 }]);
+            submit(run, "b", "", double).unwrap();
+        }
+        all_shown(run)
+    };
+    let expected = go_on(&run);
+    assert_eq!(accepted(&test.folder).1, 2);
+    drop(run);
+    let run = test.resume();
+    assert_eq!(all_shown(&run), expected);
+    drop(run);
+    let is_change = |line: &Line| matches!(line.event, Event::Changed(_));
+    let last = lines(&test.folder).iter().rposition(is_change).unwrap();
+    // Up to the answer that says that the last one is accepted.
+    kill_after_each(&test, start..=last + 2, |count| {
+        assert_eq!(go_on(&test.resume()), expected, "{count}");
+    });
+}
+
+/// Q391: the agent has seen a worse result exactly if the log has the answer that shows it,
+/// which is the one of `accept` or of `work_list`. Otherwise it is shown before it counts.
+#[test]
+fn a_result_is_seen_with_its_answer() {
+    for looks in [false, true] {
+        let test = Test::new("seen-with-answer");
+        let mut run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        together(&test, "double+add_sub", RUNS - 5, OTHERS);
+        accept(&run, "a", 1).unwrap();
+        let start = lines(&test.folder).len();
+        accept_and_work(&run, "b", 1).unwrap();
+        if looks {
+            drop(run);
+            kill_after(&test, "\"renewed\"");
+            run = test.resume();
+            finish(&run, "b", 1);
+        }
+        assert_eq!(accept(&run, "b", 1).unwrap()["is_accepted"], true);
+        drop(run);
+        // How often it was not seen, seen, and accepted already.
+        let mut counts = [0; 3];
+        let end = lines(&test.folder).len();
+        kill_after_each(&test, start..=end, |count| {
+            let (mut shown, mut is_seen) = (BTreeSet::new(), false);
+            for line in lines(&test.folder).split_off(start) {
+                match line.event {
+                    Event::Optimization(OptimizationEvent::Shown { call, .. }) => {
+                        shown.insert(call);
+                    }
+                    Event::Answered { call, .. } => is_seen |= shown.contains(&call),
+                    _ => {}
+                }
+            }
+            let is_in = accepted(&test.folder).0.contains(&"add_sub".into());
+            let answer = accept_and_work(&test.resume(), "b", 1);
+            if is_in {
+                counts[2] += 1;
+                assert!(answer.unwrap_err().contains("accepted already"), "{count}");
+                return;
+            }
+            counts[usize::from(is_seen)] += 1;
+            let answer = answer.unwrap();
+            assert_eq!(answer["is_accepted"], is_seen, "{count}: {answer}");
+            assert_eq!(answer["measured"].is_object(), !is_seen, "{count}");
+        });
+        assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
     }
 }
