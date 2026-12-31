@@ -10,7 +10,7 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 
 **Waits from now:** the merge of the correction for unknown values and cases in proofs, and after it the writer of the rules for `combine`.
 
-An agent can split a proof into cases with [steps](decisions.md#proof-timeouts), for example `x < 0` and `x >= 0`. The prover must then check that no case is missing. This check and the rule itself share one time limit.
+An agent can split a proof into cases with [steps](harnesses.md#intermediate-steps), for example `x < 0` and `x >= 0`. The prover must then check that no case is missing. This check and the rule itself share one time limit.
 
 - **(a, recommended) The check gets at most half of the limit.** What it does not use goes to the rule. If it needs more than half, the rule counts as "unknown", also a correct one.
 - **(b) The check may use the whole limit.** Then nothing may be left for the rule, and a wrong rule can be reported as "unknown" instead of "wrong", without the example that shows the mistake.
