@@ -4,7 +4,7 @@
 
 A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because `vb generate` refuses it.
 
-Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
+Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, all kinds are built, but nothing submits or stores them yet.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -220,7 +220,7 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 
 ### Helper facts of an agent
 
-An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases). `then` is refused as not built. `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
+An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases), and [`then`](#steps-in-between). `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -326,6 +326,50 @@ If no condition is about the result of an instruction, the solver shows this wit
 **How well the limit is kept** (30 December 2026, once each, on a computer with other work): 5 rules, up to 200 unknown values and 300 cases, and limits of 0.2, 1 and 5 seconds. No answer came later than 0.52 seconds after the limit of one method. With 5 seconds, all wrong rules were found.
 
 The unknown values make `mulhu` slower than the facts alone. For `remu` on RISC-V, one use of the fact is enough too (0.53 to 0.73 seconds). `rems` needs the unknown values: with the same four uses alone, in cases or not, it was not proved in 20 seconds for each method.
+
+### Steps in between
+
+A rule says that the pattern and what replaces it calculate the same. If that is hard to show at once, an agent can name values in between:
+
+```
+proof r                          ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)), written with xor
+  then (sub $a (mul (divu $a $b) $b))
+    with whole-numbers
+```
+
+The first step goes from the pattern to this value, the second from there to what replaces the pattern. Bits do not find the law about division in the first step, and whole numbers do not know the `xor` in the second. So neither method proves this rule alone.
+
+- **`then EXPRESSION`** stands for what the pattern calculates: its result, the value that it stores, or the condition of its branch. A condition is true if the value is not 0. Several `then` go in this order, from the pattern to what replaces it.
+- **It can name** what every other step can, also `$dst` and values between two instructions.
+- **`with` below it** is for the step that ends at this value. The last step has no line of its own, and gets [the methods of the rule](#bits-first-then-whole-numbers).
+- **Steps count for every case** if there are cases. They stand above the first one.
+
+These four points are built as recommended, but are open questions for the designer: the order (Q445), cases (Q446), `with` (Q447), and [the time](#when-a-step-in-between-has-no-proof) (Q448).
+
+**What is refused,** with the line: `then` below a case (not built), `then` in a fact, a rule that stores 8 or 16 bits, and everything that a [use](#helper-facts-of-an-agent) cannot name either. Steps for a rule with another name are refused too.
+
+#### Why the steps prove exactly the claim of the rule
+
+Let X be what the pattern calculates, D the condition under which it has a result, and S(X) the part of the claim about X. For a `rewrite` or `combine` rule, S(X) is "if D, then X is what the replacement calculates". For a `select` rule, it is "if D, then `$dst` or the stored bytes are X afterwards". For a branch, D is always true, and S(X) says that both sides branch under the same condition.
+
+1. With the values B1 to Bn, the solver shows "if D, then X = B1", "if D, then B1 = B2" and so on, and at last S(Bn).
+2. Take any state that the claim is about. If D is true there, X and Bn are the same number, so S(Bn) says the same as S(X). If D is false, S(X) is true by itself.
+3. So S(X) holds in every state, whatever the values are. The tool writes D, X and S itself, from the rule. The agent only gives the values.
+
+- **Everything else stays whole:** that the replacement has a result and [no undefined behavior](#undefined-results), the requirements of instructions, their accesses, other registers, flags, memory, the stack pointer, the next instruction and valid numbers. No step says anything about them.
+- **All steps have the assumptions of the claim, and no more.** In particular, no step is an assumption of another one.
+- **Both proofs of a `select` rule** ([one register for each value, and new ones for each instruction](#which-registers-a-proof-is-about)) get the steps, each with its own values. Both must succeed. The question about [the stack pointer](#the-stack-pointer-between-two-instructions) is not about what the pattern calculates, so it gets none.
+- **Facts, unknown values and cases** help each step in the same way as the claim, for the same reasons. If the cases have a gap, the steps are not asked.
+- **That an input exists** is asked without steps, as for every rule.
+
+#### When a step in between has no proof
+
+- **The answer is "unknown" and names the step,** such as "the step from the pattern to `(mul $a 3)` is wrong, for example for $a = 0x1". This example is about the step. It says nothing about the rule, so it never makes the answer "wrong".
+- **Then the tool asks about S(X) itself,** only to find out whether the rule is wrong. An example is replayed on the rule, as always. If there is none, the answer stays "unknown", even if this question has a proof.
+- **The steps and the check of the cases get at most half of the time limit,** and come first. The rest is for the other parts, and for S(X) if a step failed. How many right rules need more than half is not measured.
+- **The requirements of instructions are shown twice,** before the steps and before the other parts.
+
+**For a `select` rule, `with whole-numbers` below `then` does not help.** Whole numbers cannot read registers that LLVM chooses, and the answer says so. A [fact](#helper-facts-of-an-agent) that is proved with whole numbers helps: a test proves `remu` with `DIVU`, `MUL` and `SUB` on RISC-V that way, with a step in between.
 
 ### Whole numbers
 
@@ -512,8 +556,8 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 6 bits, and random and extreme ones with 32, 64, 127 and 128. This includes every shift distance, every range of bits, and every mask up to 6 bits, of which exactly those of the lowest bits are known. AND, OR and exclusive or get all values of one bit. 4000 random expressions with operations inside others and up to 128 bits have the value of the evaluator. 1000 random claims with up to 4 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also inside a known one. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
-| `cargo test -p rules --test steps` | [Helper facts](#helper-facts-of-an-agent): the two examples. A wrong version of the second is found wrong with the same steps, and without one of its uses it is not proved. A use without one of its conditions, a fact that uses itself or a later one, and a fact that is wrong, out of time or never applies prove nothing. Neither does a rule with steps for which no input is found. A use about values of instructions hides no wrong, missing or extra write and no undefined result. For the rules of this test, which bits alone prove, uses that say nothing about them change no answer. If whole numbers do not know an operation of a use, they leave it out and still prove the rule. [Unknown values and cases](#unknown-values-and-cases): the four examples, and wrong versions of them. A value is replaced only where it is equal, also in arms and cases. Cases with a gap, or that are all impossible, prove nothing. A name counts only below its line and in its case. Without a use, the answer is "unknown" and not "wrong". 100 unknown values with 100 cases keep the time limit, and a wrong rule is still found wrong, also if nobody knows in time whether the cases cover everything. |
-| `cargo test -p prover steps` | What a use says is true for all pairs of 8 extreme values. A value with another width is refused. If a wrong fact counted as proved, the evaluator would notice. |
+| `cargo test -p rules --test steps` | [Helper facts](#helper-facts-of-an-agent): the two examples. A wrong version of the second is found wrong with the same steps, and without one of its uses it is not proved. A use without one of its conditions, a fact that uses itself or a later one, and a fact that is wrong, out of time or never applies prove nothing. Neither does a rule with steps for which no input is found. A use about values of instructions hides no wrong, missing or extra write and no undefined result. For the rules of this test, which bits alone prove, uses that say nothing about them change no answer. If whole numbers do not know an operation of a use, they leave it out and still prove the rule. [Unknown values and cases](#unknown-values-and-cases): the four examples, and wrong versions of them. A value is replaced only where it is equal, also in arms and cases. Cases with a gap, or that are all impossible, prove nothing. A name counts only below its line and in its case. Without a use, the answer is "unknown" and not "wrong". 100 unknown values with 100 cases keep the time limit, and a wrong rule is still found wrong, also if nobody knows in time whether the cases cover everything. [Steps in between](#steps-in-between): a rule that needs one, for `rewrite` and `select`. Nothing is proved if any step is wrong, or true only where the result is undefined. A wrong rule stays wrong with right, wrong and slow steps, also if only another part of it is wrong. |
+| `cargo test -p prover steps` | What a use says is true for all pairs of 8 extreme values. A value with another width is refused, also in between. If a wrong fact counted as proved, the evaluator would notice. |
 | `cargo test -p rules --lib steps` | The reader names the line of each mistake, and refuses circles, other words, memory and numbers with more than 32 bits |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
 | `cargo test -p rules --test narrow` | Rules that are wrong only for a narrow condition, or only next to something undefined: one number too many in a condition, a shift by 32, a field that ends at bit 33, the smallest negative number, a division by 0 or one that overflows, and the value of a `select` that is not chosen. One has a condition that is 2, and not 1. Each is listed with the right answer, and with whether random inputs find the mistake. Also the search for [inputs from the solver](#comparing-random-inputs-with-the-solver). |

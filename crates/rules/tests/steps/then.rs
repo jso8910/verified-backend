@@ -299,6 +299,14 @@ fn each_step_has_its_own_method() {
     let (answer, times) = ask(toymin(), &rule, bits);
     is_unknown(&answer, "the step from the pattern to");
     assert!(times.bits >= Some(SHORT / 2), "{times:?}");
+    // Here the last step is the rule itself.
+    let proof = "proof r\n  then (remu $a $b)";
+    let alone = prove_changed(toymin(), &rule, proof, SHORT, |_| {}).unwrap();
+    is_unknown(&alone.answer, "to what replaces the pattern");
+    let Answer::Unknown(open) = &alone.answer else {
+        unreachable!()
+    };
+    assert!(open.reason.contains("Whole numbers do not know"), "{open}");
     let wrong = rule.replace(" 1))", " 2))");
     assert_ne!(rule, wrong);
     // A step without an answer leaves half of the time for the rule itself.
