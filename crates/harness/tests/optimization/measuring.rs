@@ -453,6 +453,10 @@ fn a_new_instruction_needs_another_build() {
         compared.iter().map(both).collect::<Vec<_>>(),
         new.map(|new| [expected(OLD.0, OLD.1), new])
     );
+    // What was measured with the first build does not count for the second one, and what was
+    // measured with that one does.
+    let again = compared.iter().map(|one| one.milliseconds.accepted > 0);
+    assert_eq!(again.collect::<Vec<_>>(), [false, true, false]);
 }
 
 /// The author hears it, and the next submission has the old compiler again.
