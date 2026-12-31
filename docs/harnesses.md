@@ -454,7 +454,7 @@ A third option, that agents hear about conflicts and send each other messages, i
 
 #### Areas
 
-Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses all of it except `record`, which comes with accepting. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
+Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses it. Only remembering the author of an accepted rule waits for `accept`. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.

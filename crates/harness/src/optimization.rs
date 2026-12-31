@@ -1666,8 +1666,10 @@ impl<'m> Work<'m> {
             });
             // Also if there are new questions: the checks ask them.
             if left == 0 || left != asks.sum::<usize>() {
-                let is_other = |question: &Question| !matches!(question, Question::Rule { submission, .. } if *submission == call);
-                self.questions.retain(|_, (_, question)| is_other(question));
+                self.questions.retain(|_, (_, question)| match question {
+                    Question::Rule { submission, .. } => *submission != call,
+                    Question::Asked { .. } => true,
+                });
                 if let Some(submission) = self.submissions.get_mut(&call) {
                     submission.state = Progress::Checking;
                 }
