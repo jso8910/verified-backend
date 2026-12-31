@@ -12,7 +12,7 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 |---|---|---|
 | `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | Clang |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
-| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests, TACLeBench and the applications. [Missing answers about the stack pointer](prover.md#stored-proofs) are asked for, never left out. | A long LLVM build the first time |
+| `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests, TACLeBench and the device libraries. [Missing answers about the stack pointer](prover.md#stored-proofs) are asked for, never left out. | A long LLVM build the first time |
 | `scripts/e2e.sh ISA mc-all` | The same with the complete versions, in the background | The same |
 | `scripts/e2e.sh ISA required` | The same with only the rules for [required entries](work-list.md#entries) of the work list | Another LLVM build. Not at the same time as `mc` for one ISA. |
 | `vb check-rules ISA FILE` | Runs each [rule](rules.md) on random inputs | |
@@ -160,7 +160,7 @@ A test is only useful if the expected result does not come from the code that it
 | C programs | The same program on the host |
 | Embench and GCC's torture tests | Each program checks its own result |
 | TACLeBench | The same, except that [eight programs](../tests/tacle-bench) are compared with the host, and two with published digests |
-| Applications | The same program on the host. The two with cryptography also with official test vectors. |
+| Device libraries | The same program on the host. The two with cryptography also with official test vectors. |
 | The specification of Lanai | [Programs from Google's backend](#lanai-programs-from-another-backend) |
 
 ### Programs
@@ -169,7 +169,7 @@ A test is only useful if the expected result does not come from the code that it
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
-- **[Applications](../tests/applications)**, ten libraries that real devices use, such as a file system and a network stack, at four levels. Each has a small program of our own.
+- **[Device libraries](../tests/device-libraries)**, ten libraries that real devices use, such as a file system and a network stack, at four levels. Each has a small program of our own.
 
 `scripts/fetch-programs.sh` downloads the last four, but not our own small programs. The tests fail if a program of the last three is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's. Its `memcpy`, `memmove` and `memset` [have a test of their own](../tests/libc). All tests of a run share the compiled library and runtime: one set for the simulator, one for QEMU, and one for the installed Clang.
 
@@ -184,7 +184,7 @@ The tests compile and run these programs too, and print the lists with the reaso
 
 ### Short and complete versions
 
-On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [applications](../tests/applications) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. This is [decided](decisions.md#order-of-the-work-and-long-tests) too.
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [device libraries](../tests/device-libraries) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. This is [decided](decisions.md#order-of-the-work-and-long-tests) too.
 
 The rule:
 
@@ -258,9 +258,9 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench, TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026) and our [applications](../tests/applications) ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The tests `embench`, `tacle_bench` and `applications` check that the list has exactly the programs of each suite.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench, TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026) and our [device libraries](../tests/device-libraries) ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The tests `embench`, `tacle_bench` and `device_libraries` check that the list has exactly the programs of each suite.
 
-- **84 programs in 52 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share. Each application is a group of its own.
+- **84 programs in 52 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share. Each device library is a group of its own.
 - **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
 - **Four programs work only on little-endian ISAs:** `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`. The lists for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt) give the reasons, and the tests fail if such a program works on a big-endian ISA.
 - **Integer or floating point:** a group is mostly floating point if more than half of its executed instructions are in the functions of the floating-point library. Integer functions such as `__mulsi3` count when this library calls them. The share of a group is the average of its programs, over all ISAs and both levels. This holds for 8 groups. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
@@ -294,7 +294,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 For each successful simulator run, the tests write one line to `target/tmp/VB<ISA>/*.quality`: the name of the program, the number of executed instructions, the size of the ELF `.text` section in bytes, the [cycles](instruction-costs.md), and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the first three numbers of two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one. The full messages of programs that fail are in `*.problems`.
 
-**The size counts only code that a program can use.** For Embench, TACLeBench and the applications, the linker leaves out functions that nobody calls ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The test `unused_functions` checks that they are gone, and that functions stay if only a table has their address. On rv32im, the code of Embench's programs is on average 63% smaller than before, so older sizes cannot be compared with new ones. All other tests link everything, because the linker would not notice what is missing in a function that nobody calls.
+**The size counts only code that a program can use.** For Embench, TACLeBench and the device libraries, the linker leaves out functions that nobody calls ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The test `unused_functions` checks that they are gone, and that functions stay if only a table has their address. On rv32im, the code of Embench's programs is on average 63% smaller than before, so older sizes cannot be compared with new ones. All other tests link everything, because the linker would not notice what is missing in a function that nobody calls.
 
 ## What is trusted
 

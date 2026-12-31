@@ -582,9 +582,9 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     );
 }
 
-/// Where the C files of an application by others are, and the options that it needs.
-struct Application {
-    /// Our file in `tests/applications` is `NAME_main.c`.
+/// Where the C files of a library by others are, and the options that it needs.
+struct DeviceLibrary {
+    /// Our file in `tests/device-libraries` is `NAME_main.c`.
     name: &'static str,
     /// The folder of `scripts/fetch-programs.sh`, and in it those with headers.
     repository: &'static str,
@@ -594,8 +594,8 @@ struct Application {
     options: &'static [&'static str],
 }
 
-const APPLICATIONS: [Application; 10] = [
-    Application {
+const DEVICE_LIBRARIES: [DeviceLibrary; 10] = [
+    DeviceLibrary {
         name: "cmsis-dsp",
         repository: "cmsis-dsp",
         headers: &["Include", "PrivateInclude"],
@@ -610,7 +610,7 @@ const APPLICATIONS: [Application; 10] = [
         // Its way to compile for processors that are not from ARM.
         options: &["-D__GNUC_PYTHON__"],
     },
-    Application {
+    DeviceLibrary {
         name: "cmsis-nn",
         repository: "cmsis-nn",
         headers: &["Include"],
@@ -630,28 +630,28 @@ const APPLICATIONS: [Application; 10] = [
         // half of a union.
         options: &["-DCMSIS_NN_USE_SINGLE_ROUNDING"],
     },
-    Application {
+    DeviceLibrary {
         name: "heatshrink",
         repository: "heatshrink",
         headers: &[""],
         files: &["heatshrink_decoder.c", "heatshrink_encoder.c"],
         options: &["-DHEATSHRINK_DYNAMIC_ALLOC=0"],
     },
-    Application {
+    DeviceLibrary {
         name: "jsmn",
         repository: "jsmn",
         headers: &[""],
         files: &[],
         options: &[],
     },
-    Application {
+    DeviceLibrary {
         name: "libcanard",
         repository: "libcanard",
         headers: &["libcanard", "lib/cavl2"],
         files: &["libcanard/canard.c"],
         options: &["-Dstatic_assert=_Static_assert", "-DCANARD_IFACE_COUNT=1"],
     },
-    Application {
+    DeviceLibrary {
         name: "littlefs",
         repository: "littlefs",
         headers: &[""],
@@ -663,7 +663,7 @@ const APPLICATIONS: [Application; 10] = [
             "-DLFS_NO_ERROR",
         ],
     },
-    Application {
+    DeviceLibrary {
         name: "lwip",
         repository: "lwip",
         headers: &["src/include"],
@@ -688,7 +688,7 @@ const APPLICATIONS: [Application; 10] = [
         ],
         options: &[],
     },
-    Application {
+    DeviceLibrary {
         name: "micro-ecc",
         repository: "micro-ecc",
         headers: &[""],
@@ -704,14 +704,14 @@ const APPLICATIONS: [Application; 10] = [
             "-DuECC_SUPPORT_COMPRESSED_POINT=0",
         ],
     },
-    Application {
+    DeviceLibrary {
         name: "monocypher",
         repository: "monocypher",
         headers: &["src"],
         files: &["src/monocypher.c"],
         options: &[],
     },
-    Application {
+    DeviceLibrary {
         name: "printf",
         repository: "printf",
         headers: &[""],
@@ -721,29 +721,29 @@ const APPLICATIONS: [Application; 10] = [
 ];
 
 /// Runs libraries that real devices use, each with a small program of our own in
-/// `tests/applications`. What it prints is compared with this machine. Those with
+/// `tests/device-libraries`. What it prints is compared with this machine. Those with
 /// cryptography also compare their results with official test vectors.
-pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/applications");
-    let names = APPLICATIONS.map(|application| format!("{}_main", application.name));
+pub fn check_device_libraries(isa: &str, model: &TargetModel, tools: &Tools) {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/device-libraries");
+    let names = DEVICE_LIBRARIES.map(|library| format!("{}_main", library.name));
     let written = c_files(&own).unwrap();
     let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
     assert_eq!(
         written, names,
-        "a program in tests/applications has no entry"
+        "a program in tests/device-libraries has no entry"
     );
-    let names = APPLICATIONS.map(|application| application.name);
-    benchmark::check_programs("Applications", &names).unwrap();
-    let programs = APPLICATIONS.map(|application| {
-        let name = application.name;
-        let root = repository("applications").join(application.repository);
+    let names = DEVICE_LIBRARIES.map(|library| library.name);
+    benchmark::check_programs("DeviceLibraries", &names).unwrap();
+    let programs = DEVICE_LIBRARIES.map(|library| {
+        let name = library.name;
+        let root = repository("device-libraries").join(library.repository);
         let mut files = vec![own.join(format!("{name}_main.c"))];
-        files.extend(application.files.iter().map(|file| root.join(file)));
-        let headers = application.headers.iter().map(|path| root.join(path));
+        files.extend(library.files.iter().map(|file| root.join(file)));
+        let headers = library.headers.iter().map(|path| root.join(path));
         // Our configuration files, if the library needs any.
         let headers = headers.chain([own.join(name)]);
         let headers = headers.map(|path| format!("-I{}", path.display()));
-        let options = application.options.iter().map(|option| option.to_string());
+        let options = library.options.iter().map(|option| option.to_string());
         Program {
             name: name.to_owned(),
             files,
@@ -752,5 +752,5 @@ pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
             prints_result: true,
         }
     });
-    check(isa, model, tools, "Applications", &[], "", &programs);
+    check(isa, model, tools, "DeviceLibraries", &[], "", &programs);
 }

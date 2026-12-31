@@ -1,4 +1,4 @@
-# Applications
+# Device libraries
 
 Libraries that real devices use, each with a small program of our own that uses it like a device would. `scripts/fetch-programs.sh` downloads each library at a fixed revision, only the files that are needed. This folder has no code of others.
 
@@ -15,7 +15,7 @@ Libraries that real devices use, each with a small program of our own that uses 
 | `monocypher` | [Monocypher](https://github.com/LoupVaillant/Monocypher), cryptography | Encrypts and decrypts messages with ChaCha20 and Poly1305, and refuses changed ones |
 | `printf` | [printf](https://github.com/mpaland/printf) by Marco Paland | Writes the lines of a log, without floating point |
 
-The test `applications` compiles them at `-O0`, `-O1`, `-O2` and `-Os`, or [some of these](../../docs/testing.md#short-and-complete-versions). They run in the simulator, and in QEMU if it has the ISA. `suites.rs` in `crates/cli/tests/mc` has their files and options.
+The test `device_libraries` compiles them at `-O0`, `-O1`, `-O2` and `-Os`, or [some of these](../../docs/testing.md#short-and-complete-versions). They run in the simulator, and in QEMU if it has the ISA. `suites.rs` in `crates/cli/tests/mc` has their files and options.
 
 - **What a program prints** must be the same as on the host. So it must not depend on the byte order or on the size of `long` and pointers.
 - **`micro-ecc` and `monocypher`** also compare their results with official test vectors: RFC 6979, section A.2.3, and RFC 8439, section 2.8.2.

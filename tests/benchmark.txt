@@ -169,31 +169,31 @@ integer: test3
   TACLeBench test3 78082270 254658554 112740532
 
 integer: cmsis-dsp
-  Applications cmsis-dsp 4447120 179850907 43033631
+  DeviceLibraries cmsis-dsp 4447120 179850907 43033631
 
 integer: cmsis-nn
-  Applications cmsis-nn 6085508 182150431 46368779
+  DeviceLibraries cmsis-nn 6085508 182150431 46368779
 
 integer: heatshrink
-  Applications heatshrink 2405078 5136456 3569002
+  DeviceLibraries heatshrink 2405078 5136456 3569002
 
 integer: jsmn
-  Applications jsmn 886792 1617217 1239873
+  DeviceLibraries jsmn 886792 1617217 1239873
 
 integer: libcanard
-  Applications libcanard 3120086 5306343 3980089
+  DeviceLibraries libcanard 3120086 5306343 3980089
 
 integer: littlefs
-  Applications littlefs 8486516 17529896 12716755
+  DeviceLibraries littlefs 8486516 17529896 12716755
 
 integer: lwip
-  Applications lwip 8741973 12229243 10104952
+  DeviceLibraries lwip 8741973 12229243 10104952
 
 integer: micro-ecc
-  Applications micro-ecc 3650138 171711089 40667560
+  DeviceLibraries micro-ecc 3650138 171711089 40667560
 
 integer: monocypher
-  Applications monocypher 4522768 171092444 41716568
+  DeviceLibraries monocypher 4522768 171092444 41716568
 
 integer: printf
-  Applications printf 1328998 3122997 2070141
+  DeviceLibraries printf 1328998 3122997 2070141

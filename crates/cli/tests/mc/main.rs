@@ -88,7 +88,7 @@ checks! {
     mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
     random_mixes: |t| mixes::check(t.isa, t.model, t.tools);
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, t.tools);
-    applications: |t| suites::check_applications(t.isa, t.model, t.tools);
+    device_libraries: |t| suites::check_device_libraries(t.isa, t.model, t.tools);
     tacle_bench: |t| suites::check_tacle_bench(t.isa, t.model, t.tools);
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
