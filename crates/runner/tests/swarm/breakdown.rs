@@ -830,7 +830,7 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
               "levels": [[&numbers, &numbers], [&numbers, &failed]] },
         ],
         "groups": [], "totals": [null, null], "changed": [&changed, &changed, &changed],
-        "has_unneeded_classes": false, "notes": [], "ran": 1, "stored": 1,
+        "has_unneeded_classes": false, "broken_functions": [], "notes": [], "ran": 1, "stored": 1,
         "milliseconds": { "prepare": 1, "accepted": 1, "submission": 1 },
     });
     let events = [
@@ -858,10 +858,13 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
             "submission": 2, "result": { "compared": measured },
         } } }),
     ];
-    let lines = events.iter().enumerate().map(|(number, event)| {
-        json!({ "number": number, "milliseconds": number, "event": event }).to_string() + "\n"
-    });
-    let lines: Vec<_> = lines.collect();
+    let log_of = |events: &[Value]| -> Vec<String> {
+        let lines = events.iter().enumerate().map(|(number, event)| {
+            json!({ "number": number, "milliseconds": number, "event": event }).to_string() + "\n"
+        });
+        lines.collect()
+    };
+    let lines = log_of(&events);
     let wrong = "**A compiled program gave a wrong result in a measurement: second at -Os with \
                  the submission.**";
     for count in 1..=lines.len() {
@@ -875,6 +878,33 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
             &["cannot count its submissions yet", "- Limits: 60 seconds"],
         );
     }
+    // Another program was stopped, so this is no result, but the wrong one is still first.
+    let failure = |program: &str, problem: &str| {
+        json!({
+            "program": program, "level": "-Os", "is_new": true, "problem": problem, "why": "",
+        })
+    };
+    let failures = [
+        failure("second", "wrong_result"),
+        failure("third", "tool_failed"),
+    ];
+    let mut stopped = events[..6].to_vec();
+    stopped.extend([
+        json!({ "compiler_failed": { "call": 2, "why": "signal: 11", "wrong_program": null } }),
+        json!({ "optimization": { "measured": {
+            "submission": 2, "result": { "tool_failed": { "failures": failures } },
+        } } }),
+    ]);
+    let text = of(&log_of(&stopped).concat()).unwrap();
+    assert!(text.find(wrong) < text.find("Written by"), "{text}");
+    has(
+        &text,
+        &[
+            wrong,
+            "`compile` or a measurement failed 1 times",
+            "signal: 11",
+        ],
+    );
     let twice = [
         &*lines[0],
         &lines[0].replace("\"number\":0", "\"number\":1"),

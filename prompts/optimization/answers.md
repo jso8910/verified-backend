@@ -155,11 +155,16 @@ A program failed in the measurement, so this is not accepted
 
 ### accept missing
 
-Without the removed rules, these required entries would have no rule: {entries}
+Required entries would have no rule, so this is not accepted: {entries}
 
 ### accept lost function
 
-A library function would not compile any more, so this is not accepted
+Programs can call these library functions. They compile with the accepted rules, and not with this submission, so it is not accepted:
+{functions}
+
+### other error
+
+the compiler failed, and did not say that something is not supported
 
 ### accept no mean
 

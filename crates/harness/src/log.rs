@@ -345,8 +345,36 @@ pub enum Measurement {
     /// LLVM could not be built with the new pseudo-instructions of the submission. The line
     /// `compiler_failed` before this says why.
     NotBuilt,
-    /// A problem of the tool or of this computer. The same line says which one.
-    ToolFailed,
+    /// A problem of the tool or of this computer. The line `compiler_failed` before this says
+    /// which one. These are all programs that failed, because a wrong result must not get lost
+    /// if another program has no result.
+    ToolFailed {
+        failures: Vec<ProgramFailure>,
+    },
+}
+
+impl Measurement {
+    /// See [`ComparedRules::wrong_results`].
+    pub fn wrong_results(&self) -> Vec<String> {
+        match self {
+            Self::Compared(compared) => compared.wrong_results(),
+            Self::ToolFailed { failures } => wrong_among(failures),
+            Self::NotBuilt => vec![],
+        }
+    }
+}
+
+fn wrong_among(failures: &[ProgramFailure]) -> Vec<String> {
+    let failures = failures.iter();
+    let wrong = failures.filter(|failure| failure.problem == ProgramProblem::WrongResult);
+    let wrong = wrong.map(|failure| {
+        let rules = match failure.is_new {
+            true => "the submission",
+            false => "the accepted rules",
+        };
+        format!("{} at {} with {rules}", failure.program, failure.level)
+    });
+    wrong.collect()
 }
 
 /// The accepted rules, and the same with the submission, on all programs.
@@ -363,12 +391,22 @@ pub struct ComparedRules {
     /// Whether one of the two compilers has a register class that the final one would not
     /// have. See [`CompilerNote::UnneededClasses`].
     pub has_unneeded_classes: bool,
+    /// The library functions that compile with the accepted rules, and not with the
+    /// submission. `accept` refuses such a submission, which Q439 still asks about.
+    pub broken_functions: Vec<BrokenFunction>,
     /// Only for people.
     pub notes: Vec<String>,
     /// How often a program ran, and how often a stored result was enough.
     pub ran: usize,
     pub stored: usize,
     pub milliseconds: MeasuringTimes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenFunction {
+    pub name: String,
+    /// It can have paths.
+    pub why: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -396,15 +434,19 @@ pub enum ProgramResult {
     },
 }
 
-/// As [`programs::measure::Problem`], without the one that is no result.
+/// As [`programs::measure::Problem`], and whose fault it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProgramProblem {
+    /// The rules do not support something that the program needs.
     NotBuilt,
     TooLong,
     /// All rules are proved, so the tool has a mistake.
     WrongResult,
     NoNumbers,
+    /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
+    /// Only in [`Measurement::ToolFailed`].
+    ToolFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -451,30 +493,21 @@ impl ComparedRules {
     /// Each program that did something wrong, with its level and the rules. Such a submission
     /// can never be accepted.
     pub fn wrong_results(&self) -> Vec<String> {
-        let failures = self.failures().into_iter();
-        let wrong = failures.filter(|failure| failure.problem == ProgramProblem::WrongResult);
-        let wrong = wrong.map(|failure| {
-            let rules = match failure.is_new {
-                true => "the submission",
-                false => "the accepted rules",
-            };
-            format!("{} at {} with {rules}", failure.program, failure.level)
-        });
-        wrong.collect()
+        wrong_among(&self.failures())
     }
 
-    pub fn failures(&self) -> Vec<ProgramFailure<'_>> {
+    pub fn failures(&self) -> Vec<ProgramFailure> {
         let mut failures = vec![];
         for program in &self.programs {
             for (level, sides) in LEVELS.iter().zip(&program.levels) {
                 for (is_new, side) in [false, true].into_iter().zip(sides) {
                     if let ProgramResult::Failed { problem, why } = side {
                         failures.push(ProgramFailure {
-                            program: &program.name,
-                            level,
+                            program: program.name.clone(),
+                            level: (*level).to_owned(),
                             is_new,
                             problem: *problem,
-                            why,
+                            why: why.clone(),
                         });
                     }
                 }
@@ -484,13 +517,15 @@ impl ComparedRules {
     }
 }
 
-pub struct ProgramFailure<'a> {
-    pub program: &'a str,
-    pub level: &'static str,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramFailure {
+    pub program: String,
+    pub level: String,
     /// With the submission.
     pub is_new: bool,
     pub problem: ProgramProblem,
-    pub why: &'a str,
+    /// Only for people, because it can have paths.
+    pub why: String,
 }
 
 /// Also reads the line of an old log, which has one contradiction and no list.

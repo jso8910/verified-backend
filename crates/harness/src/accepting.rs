@@ -3,7 +3,7 @@
 //! rounded, and never decide.
 use std::cmp::Ordering;
 
-use crate::log::{ComparedProgram, ProgramResult};
+use crate::log::{BrokenFunction, ComparedProgram, ProgramResult};
 
 /// The index of `-O2` in [`ComparedProgram::levels`]. The cycles count there.
 const SPEED: usize = 0;
@@ -21,7 +21,7 @@ pub struct Case<'a> {
     /// The required entries that would have no rule.
     pub missing: &'a [String],
     /// The library functions that only compile with the accepted rules.
-    pub lost_functions: &'a [String],
+    pub lost_functions: &'a [BrokenFunction],
     /// If other rules have changed since the agent wanted to accept it: the result that it saw
     /// then.
     pub seen: Option<&'a [ComparedProgram]>,
@@ -464,7 +464,11 @@ mod tests {
         let entry = ["add".to_string()];
         let mut bad = case(&good);
         assert_eq!(decide(&bad), Ok(()));
-        bad.lost_functions = &entry;
+        let function = [BrokenFunction {
+            name: "__divsi3".into(),
+            why: String::new(),
+        }];
+        bad.lost_functions = &function;
         assert_eq!(decide(&bad), Err(No::LostFunction));
         bad.missing = &entry;
         assert_eq!(decide(&bad), Err(No::Missing));

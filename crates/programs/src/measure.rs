@@ -45,8 +45,11 @@ pub struct Cost {
 /// Why a program has no numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
-    /// There is no linked file that the simulator can load.
+    /// Clang failed, or the simulator cannot load the linked file. The text says whether it is
+    /// something that the rules do not support, or a crash.
     NotBuilt,
+    /// The linker failed. If functions of the library are missing, only the caller knows why.
+    NotLinked,
     /// It reached its limit of instructions, so nobody compared its output.
     TooLong,
     /// It ended with an error, or printed something else than it should.

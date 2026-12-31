@@ -143,6 +143,14 @@ fn a_bad_result_is_refused() {
         assert_eq!(reasons(&test.folder).0, [reason]);
     }
     assert_eq!(accepted(&test.folder), (vec![], 0));
+    // Without a result because of the tool, there is nothing to decide about.
+    test.stand_in.write("killed", "");
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 6)["state"], "not_measured");
+    test.stand_in.remove("killed");
+    let error = accept(&run, "a", 6).unwrap_err();
+    assert!(error.contains("no result"), "{error}");
+    assert_eq!(reasons(&test.folder).0, [Reason::NotMeasured]);
     // It was refused before it had a result.
     submit(&run, "b", WRONG, json!([])).unwrap();
     let error = accept(&run, "b", 1).unwrap_err();
@@ -157,6 +165,26 @@ fn a_bad_result_is_refused() {
     assert_eq!(answer["is_accepted"], true, "{answer}");
     let slower = json!([{ "program": "second", "cycles_at_O2": [RUNS + 3, RUNS + 4] }]);
     assert_eq!(answer["slower_programs"], slower);
+}
+
+/// The programs do not need the function, but others could.
+#[test]
+fn a_lost_library_function_is_refused() {
+    let test = Test::new("lost-function");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    let errors = "/home/me/x.c:1:1: error: a division is not supported";
+    test.stand_in.write("library-errors", errors);
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    let why = answer["why"].as_str().unwrap();
+    let name = &test.compared()[0].broken_functions[0].name;
+    let expected = format!("{name}: a division is not supported");
+    assert!(why.contains(&expected) && !why.contains("/home"), "{why}");
+    assert_eq!(reasons(&test.folder).0, [Reason::LostFunction]);
+    assert_eq!(accepted(&test.folder), (vec![], 0));
 }
 
 /// Both were measured with the rules of the start. Whoever is second is measured again.

@@ -893,7 +893,7 @@ fn not_compiled(program: &str, errors: &str) -> Failed {
 }
 
 /// `failed` are the functions of the library that do not compile, with the errors.
-fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
+pub fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
     let reasons = failed.iter().map(|(name, errors)| {
         let errors = unsupported(errors)?;
         Some(format!("{name}: {errors}"))
@@ -925,7 +925,7 @@ pub fn unsupported(errors: &str) -> Option<String> {
 }
 
 /// The first errors, and how many more there are.
-fn shown(errors: &[String]) -> String {
+pub fn shown(errors: &[String]) -> String {
     let first = &errors[..errors.len().min(MOST_ERRORS)];
     let more = match errors.len() - first.len() {
         0 => String::new(),

@@ -24,10 +24,11 @@ use crate::{
     accepting::{Case, No, decide, slower},
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
-    compiler::{Failed, Trials, WAIT},
+    compiler::{self, Failed, Trials, WAIT},
     log::{
-        Asked, Event, Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened,
-        Optimizes, Progress, Questions, Reason, StartRule, Version,
+        Asked, BrokenFunction, Event, Limit, Line, Log, Measurement, Notes,
+        OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
+        Questions, Reason, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
@@ -926,9 +927,18 @@ impl<'m> Optimization<'m> {
         let result = result.filter(|_| !state.own.is_proved_before(call));
         let not_measured = result.and_then(|measured| match measured {
             Measurement::NotBuilt => Some(text("pseudo-instruction not built")),
-            Measurement::ToolFailed => Some(text("not measured")),
+            Measurement::ToolFailed { .. } => Some(text("not measured")),
             Measurement::Compared(_) => None,
         });
+        // The author hears of a wrong result also if another program has none.
+        let failed = match result {
+            Some(Measurement::ToolFailed { failures }) => {
+                let failures = failures.iter();
+                let wrong = failures.filter(|f| f.problem == ProgramProblem::WrongResult);
+                wrong.map(measuring::shown_failure).collect()
+            }
+            _ => vec![],
+        };
         let measured = match result {
             Some(Measurement::Compared(compared)) => Some(measuring::shown(compared)),
             _ => None,
@@ -938,6 +948,7 @@ impl<'m> Optimization<'m> {
             state: state.own.shown(call),
             refused,
             not_measured,
+            failed,
             measured,
             results,
             costs: costs.collect(),
@@ -1294,7 +1305,8 @@ impl<'m> Optimization<'m> {
             self.reach(Step::Locked);
             let submission = &state.own.submissions[&call];
             let Some(Measurement::Compared(compared)) = submission.measured.clone() else {
-                return Err(refuse((Reason::NotMeasured, text("no result").into())));
+                let why = fill("no result", &[("number", &number)]);
+                return Err(refuse((Reason::NotMeasured, why)));
             };
             let seen = match &submission.seen {
                 Some(Measurement::Compared(seen)) => Some(&seen.programs[..]),
@@ -1306,14 +1318,14 @@ impl<'m> Optimization<'m> {
                 programs: &compared.programs,
                 has_new: !submission.new.is_empty(),
                 missing: &missing,
-                lost_functions: &[],
+                lost_functions: &compared.broken_functions,
                 seen,
             });
             if let Err(why) = decided {
                 let happened = Happened::NotAccepted { submission: call };
                 self.log(&mut state, happened)
                     .map_err(|why| refuse((Reason::ToolFailed, why)))?;
-                let why = refuse(not_accepted(why, &missing));
+                let why = refuse(not_accepted(why, &missing, &compared.broken_functions));
                 let rest = Accepted {
                     measured,
                     ..Accepted::default()
@@ -1489,7 +1501,7 @@ impl<'m> Optimization<'m> {
             // It asked no question, and the submission stays proved.
             return done.unwrap_or_else(|_| {
                 let why = Failed::Tool("the measurement crashed".into());
-                self.not_measured(*call, why)
+                self.not_measured(*call, why, vec![])
             });
         }
         let mut state = self.locked()?;
@@ -1767,7 +1779,7 @@ impl<'m> Optimization<'m> {
         };
         let after = match after {
             Ok(after) => set_of(&after),
-            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+            Err(why) => return self.not_measured(call, Failed::Tool(why), vec![]),
         };
         let parts = self.trials.as_ref().zip(self.harness.measurer.as_ref());
         let (trials, measurer) = parts.ok_or("this optimization cannot measure")?;
@@ -1784,12 +1796,12 @@ impl<'m> Optimization<'m> {
                 self.compiler_failed(Some(call), why, None)?;
                 return self.measure_later();
             }
-            Err(failed) => return self.not_measured(call, failed),
+            Err(failed) => return self.not_measured(call, failed, vec![]),
         };
         self.reach(Step::Prepared);
         let compared = match measurer.compare(&sides, version, prepare) {
             Ok(compared) => compared,
-            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+            Err(none) => return self.not_measured(call, Failed::Tool(none.why), none.failures),
         };
         drop(sides);
         self.reach(Step::Measured);
@@ -1802,14 +1814,19 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    /// Only the log says why.
-    fn not_measured(&self, call: u64, failed: Failed) -> Result<(), String> {
+    /// Only the log says why. `failures` are all programs that failed.
+    fn not_measured(
+        &self,
+        call: u64,
+        failed: Failed,
+        failures: Vec<ProgramFailure>,
+    ) -> Result<(), String> {
         let (result, why) = match failed {
             Failed::Build(why) => (Measurement::NotBuilt, why),
             Failed::Agent(why)
             | Failed::Tool(why)
             | Failed::BuildAgain(why)
-            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed, why),
+            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed { failures }, why),
         };
         self.compiler_failed(Some(call), why, None)?;
         self.measured(call, result)
@@ -2533,7 +2550,9 @@ impl Submission {
             (Progress::Proved { .. }, _) if !measures => Some(SubmissionState::Proved),
             (Progress::Proved { .. }, Some(measured)) => Some(match measured {
                 Measurement::Compared(_) => SubmissionState::Measured,
-                Measurement::NotBuilt | Measurement::ToolFailed => SubmissionState::NotMeasured,
+                Measurement::NotBuilt | Measurement::ToolFailed { .. } => {
+                    SubmissionState::NotMeasured
+                }
             }),
             _ => None,
         }
@@ -2630,7 +2649,7 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
 }
 
 /// The names in `missing` belong to [`No::Missing`].
-fn not_accepted(why: No, missing: &[String]) -> (Reason, String) {
+fn not_accepted(why: No, missing: &[String], lost: &[BrokenFunction]) -> (Reason, String) {
     let (reason, what) = match why {
         No::Failed => (Reason::ProgramFailed, "accept failed program"),
         No::Missing => {
@@ -2638,7 +2657,15 @@ fn not_accepted(why: No, missing: &[String]) -> (Reason, String) {
             let why = fill("accept missing", &[("entries", &missing)]);
             return (Reason::Uncovers, why);
         }
-        No::LostFunction => (Reason::LostFunction, "accept lost function"),
+        No::LostFunction => {
+            let lost = lost.iter().map(|BrokenFunction { name, why }| {
+                let why = compiler::unsupported(why);
+                format!("{name}: {}", why.as_deref().unwrap_or(text("other error")))
+            });
+            let lost = compiler::shown(&lost.collect::<Vec<_>>());
+            let why = fill("accept lost function", &[("functions", &lost)]);
+            return (Reason::LostFunction, why);
+        }
         No::NoMean => (Reason::NoMean, "accept no mean"),
         No::Slower => (Reason::Slower, "accept slower"),
         No::Larger => (Reason::Larger, "accept larger"),
@@ -2653,8 +2680,17 @@ fn not_accepted(why: No, missing: &[String]) -> (Reason, String) {
 mod tests {
     use std::fs;
 
+    use ::rules::test::About;
+
     use super::*;
-    use crate::common::{LIMIT, folder, model};
+    use crate::{
+        common::{LIMIT, folder, model},
+        log::{
+            ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, MeasuringTimes,
+            ProgramResult,
+        },
+        proved::contradiction,
+    };
 
     /// For an area that has `add`, without a selection run: these tests need no rules.
     fn start(name: &str) -> (Optimization<'static>, PathBuf) {
@@ -2711,6 +2747,11 @@ mod tests {
         let state = run.state().unwrap();
         let (call, _) = state.own.submissions.last_key_value().unwrap();
         state.own.shown(*call)
+    }
+
+    fn state_of(run: &Optimization, number: u64) -> SubmissionState {
+        let own = &run.state().unwrap().own;
+        own.shown(own.submission("a", number).unwrap())
     }
 
     fn at<'m>(run: &Optimization<'m>, step: Step, act: impl FnOnce(&Optimization<'m>) + Send + 'm) {
@@ -2850,5 +2891,153 @@ mod tests {
             "{last}"
         );
         assert!(last.contains("\"proofs\":[{"), "{last}");
+    }
+
+    /// The proof of a submission that an earlier program had proved can fail.
+    #[test]
+    fn a_proof_that_fails_later_is_news_once() {
+        let (run, _) = start("optimization-fails-later");
+        submit(&run);
+        assert!(run.work().unwrap());
+        // As after a restart, when the agent has not heard anything yet.
+        run.state().unwrap().own.proofs.clear();
+        assert_eq!(state(&run), SubmissionState::BeingProved);
+        at(&run, Step::Proved, |_| panic!("a crash in the proofs"));
+        assert!(run.work().unwrap());
+        let news = run.news("a", Duration::ZERO).unwrap();
+        let [News::Text(news)] = &news[..] else {
+            panic!("{news:?}");
+        };
+        assert!(news.starts_with("submission 1 is refused"), "{news}");
+    }
+
+    // The next tests have no rules at the start. So required entries are missing, and `accept`
+    // refuses each submission that gets as far as the decision.
+
+    /// Two submissions with an invented result.
+    fn start_measured(name: &str) -> (Optimization<'static>, PathBuf) {
+        let (run, folder) = start(name);
+        let entries = ["(add _ _)", "(sub _ _)"];
+        run.change_areas(vec![area(&entries)]).unwrap();
+        submit(&run);
+        let rules = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let arguments = json!({ "rules": rules, "note": "idea" });
+        run.call_json("a", "submit_change", &arguments).unwrap();
+        while run.work().unwrap() {}
+        run.state().unwrap().own.measures = true;
+        for number in [1, 2] {
+            measured(&run, number, 0);
+        }
+        (run, folder)
+    }
+
+    /// The change makes every program better.
+    fn measured(run: &Optimization, number: u64, version: u64) {
+        let numbers = |cycles| ProgramResult::Numbers {
+            cycles,
+            instructions: 1,
+            bytes: 1,
+        };
+        let changed = ChangedFiles {
+            files: 1,
+            compared: 1,
+            groups: 1,
+        };
+        let compared = ComparedRules {
+            version,
+            programs: vec![ComparedProgram {
+                name: "program".into(),
+                group: Some(0),
+                levels: [[2, 1].map(numbers), [2, 1].map(numbers)],
+            }],
+            groups: vec![ComparedGroup {
+                name: "group".into(),
+                is_floating_point: false,
+                levels: [None; 2],
+            }],
+            totals: [None; 2],
+            changed: [changed; 3],
+            has_unneeded_classes: false,
+            broken_functions: vec![],
+            notes: vec![],
+            ran: 1,
+            stored: 0,
+            milliseconds: MeasuringTimes {
+                prepare: 0,
+                accepted: 0,
+                submission: 0,
+            },
+        };
+        let call = run.state().unwrap().own.submission("a", number).unwrap();
+        run.measured(call, Measurement::Compared(Box::new(compared)))
+            .unwrap();
+    }
+
+    fn accept(run: &Optimization) -> Result<Accepted, String> {
+        let answer = run.accept(0, "a", 1, Duration::ZERO, &mut Notes::default());
+        answer.map(|answer| match answer {
+            Answer::Accept(accepted) => *accepted,
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// Accepts the second submission, whatever its numbers are.
+    fn commit_other(run: &Optimization) {
+        let mut state = run.state().unwrap();
+        let call = state.own.submission("a", 2).unwrap();
+        let version = state.rules.version();
+        state.own.accepts.insert(0, call);
+        run.commit(&mut state, 0, call, version).unwrap();
+    }
+
+    /// Before `accept` locks the state for the last time, something else can change. Then it
+    /// starts again. New areas need new checks, and new rules another measurement too.
+    #[test]
+    fn a_change_during_accept_counts() {
+        let log = |folder: &Path| fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        let (run, folder) = start_measured("optimization-accept-areas");
+        at(&run, Step::Described, |run| {
+            run.change_areas(vec![area(&["(sub _ _)"])]).unwrap();
+        });
+        let answer = accept(&run).unwrap();
+        assert_eq!(answer.why.as_deref(), Some(text("accept goes on")));
+        assert_eq!(state_of(&run, 1), SubmissionState::WaitsForOrchestrator);
+        assert!(log(&folder).contains("\"has_new_rules\":false"));
+        assert!(!log(&folder).contains("\"not_accepted\""));
+
+        let (run, folder) = start_measured("optimization-accept-rules");
+        at(&run, Step::Described, commit_other);
+        let answer = accept(&run).unwrap();
+        assert_eq!(answer.why.as_deref(), Some(text("accept goes on")));
+        assert_eq!(state_of(&run, 1), SubmissionState::WaitsForMeasurement);
+        assert!(log(&folder).contains("\"has_new_rules\":true"));
+        assert!(!log(&folder).contains("\"not_accepted\""));
+        // Only then it gets to the decision.
+        measured(&run, 1, 1);
+        let why = accept(&run).unwrap().why.unwrap();
+        assert!(why.contains("no rule covers `shl`"), "{why}");
+        assert_eq!(log(&folder).matches("\"changed\":{\"").count(), 1);
+    }
+
+    #[test]
+    fn nothing_is_accepted_after_the_end() {
+        fn contradict(run: &Optimization) {
+            run.stop(vec![contradiction(About::Rule, "add", "text", "both")]);
+        }
+        fn end_round(run: &Optimization) {
+            run.end_round().unwrap();
+        }
+        for (name, end, expected) in [
+            ("round", end_round as fn(&Optimization), "round has ended"),
+            ("contradiction", contradict, "SERIOUS MISTAKE"),
+        ] {
+            let (run, folder) = start_measured(&format!("optimization-accept-after-{name}"));
+            at(&run, Step::Described, end);
+            let error = accept(&run).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            // It did not get to the decision.
+            let log = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+            assert!(!log.contains("\"not_accepted\""), "{log}");
+        }
     }
 }

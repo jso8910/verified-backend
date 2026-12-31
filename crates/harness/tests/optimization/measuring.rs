@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use harness::{
     Measuring,
-    log::{ComparedRules, Measurement, ProgramResult},
+    log::{ComparedRules, Measurement, ProgramProblem, ProgramResult},
 };
 use programs::measure::{Arithmetic, Group, List, Program};
 use toy_isas::{
@@ -498,10 +498,132 @@ fn a_killed_compiler_gives_no_result() {
     assert!(why.contains("Your rules are not the reason"), "{why}");
     let failures = test.failures();
     assert!(failures[0].contains("signal: 9"), "{failures:?}");
-    assert!(matches!(test.results()[..], [(_, Measurement::ToolFailed)]));
+    assert!(matches!(
+        test.results()[..],
+        [(_, Measurement::ToolFailed { .. })]
+    ));
     test.stand_in.remove("killed");
     submit(&run, "a", DOUBLE, json!([])).unwrap();
     assert_eq!(finish(&run, "a", 2)["state"], "measured");
+}
+
+/// As for `compile`: only what the compiler clearly does not support is about the rules. A
+/// crash or any other error is a problem of the tool.
+#[test]
+fn only_a_clear_error_is_about_the_rules() {
+    const UNSUPPORTED: &str = "x.c:1:1: error: a division is not supported";
+    let test = Test::new("clear-errors");
+    let run = test.start();
+    let cases = [
+        // The crash counts, and not what Clang said before it.
+        (&[("crashed", UNSUPPORTED)][..], Some("signal: 11")),
+        (&[("errors", "x.c:1:1: error: no space")], Some("no space")),
+        (&[("no-link", "undefined symbol: f")], Some("undefined")),
+        (&[("errors", UNSUPPORTED)], None),
+        (
+            &[
+                ("library-errors", UNSUPPORTED),
+                ("no-link", "undefined symbol: f"),
+            ],
+            None,
+        ),
+    ];
+    for (number, (files, tool)) in (1..).zip(cases) {
+        let before = test.failures().len();
+        submit(&run, "a", ADD_SUB, json!([])).unwrap();
+        for (name, text) in files {
+            test.stand_in.write(name, text);
+        }
+        let shown = finish(&run, "a", number);
+        for (name, _) in files {
+            test.stand_in.remove(name);
+        }
+        let failures = &test.failures()[before..];
+        let (_, result) = test.results().pop().unwrap();
+        let Some(reason) = tool else {
+            assert_eq!(shown["state"], "measured", "{files:?}");
+            assert_eq!(shown["measured"]["failed"].as_array().unwrap().len(), 6);
+            assert_eq!(failures, [""; 0], "{files:?}");
+            continue;
+        };
+        assert_eq!(shown["state"], "not_measured", "{files:?}");
+        let why = shown["not_measured"].as_str().unwrap();
+        assert!(why.contains("Your rules are not the reason"), "{why}");
+        assert_eq!(shown.get("failed"), None);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains(reason), "{failures:?}");
+        let Measurement::ToolFailed { failures } = result else {
+            panic!("{result:?}");
+        };
+        let is_tool = |problem| problem == ProgramProblem::ToolFailed;
+        assert!(failures.len() == 6 && failures.iter().all(|f| is_tool(f.problem)));
+    }
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 6)["measured"]["failed"], json!([]));
+}
+
+#[test]
+fn a_wrong_result_stays_if_another_program_is_stopped() {
+    let test = Test::new("wrong-and-killed");
+    let wrong = program(RUNS, OTHERS, 3);
+    test.stand_in.write("with/or_or-1-O2", wrong);
+    test.stand_in.write("with/or_or-0-Os", program(1010, 0, 0));
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    test.stand_in.write("killed-2-Os", "");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "not_measured", "{shown}");
+    let failed = shown["failed"].as_array().unwrap();
+    let start = "second at -O2, with this submission: it gave a wrong result";
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(failed[0].as_str().unwrap().starts_with(start), "{failed:?}");
+    let [(_, result)] = &test.results()[..] else {
+        panic!("one result");
+    };
+    assert_eq!(
+        result.wrong_results(),
+        ["second at -O2 with the submission"]
+    );
+    let Measurement::ToolFailed { failures } = result else {
+        panic!("{result:?}");
+    };
+    let failures = failures.iter().map(|f| (&*f.program, &*f.level, f.problem));
+    assert!(failures.eq([
+        ("first", "-Os", ProgramProblem::TooLong),
+        ("second", "-O2", ProgramProblem::WrongResult),
+        ("third", "-Os", ProgramProblem::ToolFailed),
+    ]));
+}
+
+/// The log says which functions compile only without the submission. The agent does not see it.
+#[test]
+fn broken_library_functions_are_in_the_log() {
+    const ERROR: &str = "x.c:1:1: error: a division is not supported";
+    let test = Test::new("broken-functions");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("library-errors", ERROR);
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["measured"]["failed"], json!([]), "{shown}");
+    assert_eq!(shown["measured"]["notes"], json!([]));
+    assert!(!shown.to_string().contains("division"), "{shown}");
+    let compared = test.compared().remove(0);
+    let broken = &compared.broken_functions;
+    assert!(!broken.is_empty());
+    assert!(broken.iter().all(|function| function.why.contains(ERROR)));
+    let is_note = |note: &String| note.contains("library function");
+    assert!(!compared.notes.iter().any(is_note), "{:?}", compared.notes);
+
+    // Here they do not compile with the accepted rules either.
+    let test = Test::new("missing-functions");
+    test.stand_in.write("library-errors", ERROR);
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    finish(&run, "a", 1);
+    let compared = test.compared().remove(0);
+    assert_eq!(compared.broken_functions, []);
+    let notes = compared.notes.iter().filter(|note| is_note(note));
+    assert_eq!(notes.count(), broken.len());
 }
 
 /// An agent compiles during a measurement. That does not wait, and changes nothing for the

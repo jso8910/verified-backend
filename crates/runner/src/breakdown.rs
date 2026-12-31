@@ -13,8 +13,8 @@ use std::{
 use harness::{
     Group, Logged,
     log::{
-        CompilerNote, Event, Line, Measurement, MovesSp, OptimizationEvent, Questions, Reason,
-        RunnerEvent, SearchChecked, Searched, word,
+        CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
+        SearchChecked, Searched, word,
     },
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
@@ -285,11 +285,8 @@ impl<'a> Reading<'a> {
                 let rules = Rc::clone(&self.called(*submission)?.rules);
                 self.ask(Some((*submission, &rules)), questions);
             }
-            Event::Optimization(OptimizationEvent::Measured {
-                result: Measurement::Compared(compared),
-                ..
-            }) => {
-                let wrong = compared.wrong_results().into_iter();
+            Event::Optimization(OptimizationEvent::Measured { result, .. }) => {
+                let wrong = result.wrong_results().into_iter();
                 self.wrong_measured
                     .extend(wrong.map(|program| (line.number, program)));
             }
