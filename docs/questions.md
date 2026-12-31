@@ -46,7 +46,15 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 7. **Not in the drafts yet: the orchestrator also gets `report_problem` and `find_instructions`.** Then it can say what does not work, and see what the CPU can do before it divides the areas. *Other way:* neither, which makes each of its calls a little shorter.
 8. **Not in the drafts yet: `accept` gets a field for the reason** that an agent must give if a single program gets clearly slower. The reason is decided, but no tool has a place for it. *Other way:* the reason goes into the agent's note.
 
-- **(a, recommended)** All eight as described.
+A review of the texts on 31 December found five more. The first four are being corrected in the drafts as described here:
+
+9. **Shortly before its limit, an agent accepts the best submission for each of its ideas,** and first waits for those that are still being measured. The decision says "its best submission", only one. An agent with good results for two ideas would then lose one of them. *Other way:* only one, as the decision says now.
+10. **What agents hear about the search fits the rules that the run starts with.** The texts say that rules for single operations are "probably good already", because a search found them. That is wrong for the practice run: its 44 rules come from Haiku without the search. With such rules, agents hear that they should also look at single operations. *Other way:* the same text for both, but then agents leave out rules that are easy to improve.
+11. **An agent may improve a rule after it was accepted,** by submitting a replacement. The first draft said that it accepts only one version for each idea. *Other way:* only one, which costs fewer measurements.
+12. **As long as costs are not compared, a rule outside of the agent's area is refused,** also if the agent needs it to make its own rule worthwhile. It can ask the orchestrator. *Other way:* allowed if the submission also has a rule inside of the area. But then agents could add any rule anywhere.
+13. **Smaller sentences,** which are easy to change: how the orchestrator answers an agent that disagrees with a refusal, when it ends a round or the run, how large an area is, the order of the final report, and what a last note contains. The coordinator will show the complete final texts before the first run, as decided.
+
+- **(a, recommended)** All 13 as described.
 - **(b)** Name the numbers that should be different, or change the texts directly.
 
 ## Continuing with a lower limit: Q406
