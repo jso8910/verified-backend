@@ -26,4 +26,23 @@ In the practice run, one agent sent 11 rules for branches together, and later 6 
 - **b:** also one line for each submission that was refused, or measured and not accepted.
 - **c:** nothing changes.
 
-The next question is Q525.
+## Q525: Does the comparison for `combine` rules know that LLVM uses equal operations again?
+
+Before each step of a `combine` rule, the compiler compares what the code costs with and without it. A review found mistakes in this comparison, which are being corrected. One difference between its plan and the real code is left. If a new operation or constant is equal to one that exists in the same block, LLVM uses the old one again (source: `CSEInfo.cpp` and `CSEMIRBuilder.cpp` of our LLVM). The comparison counts it as new and at its full price. The code is right in every case, only its speed can differ. [The document of the pass](instruction-selection.md) will name this difference, but there is no decision about it yet.
+
+**What waits:** the end of `combine-costs`, which the first real optimization needs, since 31 December 2026, 13:10. The other corrections go on.
+
+- **a (recommended):** the comparison also finds what LLVM will use again. Then it compares the real costs. The author estimates about 60 lines.
+- **b:** the difference stays, and is documented. Then some useful steps are missed. A step could also make the code slower, but nobody has seen an example.
+- **c:** the compiler always makes new operations. Then the plan is also exact, but the code can have duplicates until a later pass removes them. Nobody has checked how many stay.
+
+## Q526: May long chains no longer make the code slower?
+
+You accepted that the comparison looks at most 4 operations above the replaced one (Q518 a), and that a step can therefore make the code slower in two cases: in a long chain, and in the condition of a `select`. With the corrections, the compiler knows for the whole function which values are really needed in a register. So it no longer has to assume this for the values 4 operations above. According to the author, the first case then goes away. This is reasoning, and not tested yet.
+
+**What waits:** nothing. The author builds a until you answer.
+
+- **a:** exactly as decided in Q518, with both cases.
+- **b (recommended):** the assumption goes. The comparison still looks at the prices of at most 4 operations, and only the case with the `select` stays. It needs a few lines less. If a test shows that the first case is still there, you hear it.
+
+The next question is Q527.
