@@ -870,7 +870,7 @@ const COSTS: &[(&str, &str, &str, bool)] = &[
     (
         "twice_after",
         "twice_after",
-        "%s = xor i32 %a, %c\n %o = or i32 %s, %b\n %x = add i32 %o, 32\n ret i32 %x",
+        "%s = xor i32 %a, %c\n %o = sub i32 %s, %b\n %x = add i32 %o, 32\n ret i32 %x",
         true,
     ),
     (

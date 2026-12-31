@@ -230,8 +230,8 @@ combine only_one
   (xor $a 1)
 
 combine twice_after
-  (add (or $a $b) 32)
-  (and $a $a)
+  (add (sub $a $b) 32)
+  (add $a $a)
 
 combine load_without_flip
   (load32 (xor $a 4))

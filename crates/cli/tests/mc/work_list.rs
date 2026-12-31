@@ -497,12 +497,14 @@ fn expected_costs(compiler: &Compiler, case: &Case) -> Found {
 }
 
 /// What a pass makes of each of these trees, as functions in LLVM's text, and what the
-/// compiler prints about their costs.
+/// compiler prints about their costs. Registers have a bank only shortly before selection.
+/// Earlier passes make new ones without, and LLVM does not replace one by the other.
 fn run_pass<'a>(
     model: &TargetModel,
     tools: &Tools,
     file: &str,
     trees: impl Iterator<Item = &'a Tree>,
+    has_banks: bool,
     options: &[&str],
 ) -> Run {
     let role = &model.abi.registers.roles;
@@ -514,6 +516,10 @@ fn run_pass<'a>(
         let name = format!("f{index}");
         writeln!(module, "  define void @{name}() {{ ret void }}").unwrap();
         functions += &Writer::default().function(&name, tree, &result);
+    }
+    if !has_banks {
+        functions = functions.replace(":gpr(", ":_(");
+        functions = functions.replace("regBankSelected: true\n", "");
     }
     let input = tools.write(file, &format!("{module}...\n{functions}"));
     let costs = format!("-{}-test-costs", model.names.triple);
@@ -536,7 +542,7 @@ fn select<'a>(
         "-global-isel-abort=2",
         "-disable-gisel-legality-check",
     ];
-    run_pass(model, tools, file, trees, &options)
+    run_pass(model, tools, file, trees, true, &options)
 }
 
 /// How many trees each `combine` rule gets.
@@ -750,7 +756,14 @@ pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         ];
         let file = format!("steps-{}.mir", rule.name);
         let before = steps.iter().map(|step| &step.before);
-        let run = run_pass(model, tools, &file, before, &pass.each_ref().map(|o| &**o));
+        let run = run_pass(
+            model,
+            tools,
+            &file,
+            before,
+            false,
+            &pass.each_ref().map(|o| &**o),
+        );
         let mut found: HashMap<&str, Vec<Option<[i64; 2]>>> = HashMap::new();
         let start = format!(": {}", rule.name);
         for line in run
