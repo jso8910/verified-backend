@@ -334,6 +334,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
         }
         let is_change = call.is_change();
         let answer = run.answer_tool(number, agent, call, notes)?;
+        run.reach(Step::Worked);
         // The round can end during the call, also if its submission is already in the log.
         let news = match run.take_news(agent) {
             Ok(news) => news,
@@ -1581,6 +1582,7 @@ impl<'m> Optimization<'m> {
             return Ok(false);
         };
         let working = Working { run: self, call };
+        self.reach(Step::Claimed);
         self.step(&working, stage)?;
         Ok(true)
     }
@@ -2857,15 +2859,20 @@ mod tests {
     use super::*;
     use crate::{
         common::{LIMIT, folder, model},
+        hand_written::rule_file,
         log::{
             ChangedFiles, ComparedGroup, ComparedProgram, ComparedRules, MeasuringTimes,
-            ProgramResult,
+            ProgramResult, StartRule,
         },
         proved::contradiction,
     };
 
-    /// For an area that has `add`, without a selection run: these tests need no rules.
+    /// For an area that has `add`, without a selection run: most of these tests need no rules.
     fn start(name: &str) -> (Optimization<'static>, PathBuf) {
+        start_with(name, vec![])
+    }
+
+    fn start_with(name: &str, rules: Vec<StartRule>) -> (Optimization<'static>, PathBuf) {
         let model = model("toymin");
         let folder = folder(name);
         let options = Options {
@@ -2883,13 +2890,21 @@ mod tests {
             prover: ::search::Versions::current(),
             versions: BTreeMap::new(),
             has_areas: true,
-            rules: vec![],
+            rules,
             programs: None,
             not_checked: vec![],
             questions: Questions::default(),
         }));
-        let begin = || Ok((first, Rules::new(model)));
-        let run = Optimization::open_with(model, folder.clone(), name, Settings::new(LIMIT), begin);
+        let settings = Settings::new(LIMIT);
+        let line = Line {
+            number: 0,
+            milliseconds: 0,
+            event: first.clone(),
+        };
+        let rules = Rules::restore(model, &[line], &mut Answers::default(), &settings);
+        let (rules, _) = rules.unwrap_or_else(|why| panic!("{why:?}"));
+        let begin = || Ok((first, rules));
+        let run = Optimization::open_with(model, folder.clone(), name, settings, begin);
         let mut run = run.unwrap();
         run.harness.options = Some(options);
         run.change_areas(vec![area(&["(add _ _)"])]).unwrap();
@@ -3086,8 +3101,8 @@ mod tests {
     // The next tests have no rules at the start. So required entries are missing, and `accept`
     // refuses each submission that gets as far as the decision.
 
-    /// Two submissions with an invented result.
-    fn start_measured(name: &str) -> (Optimization<'static>, PathBuf) {
+    /// Two submissions that wait for a measurement.
+    fn start_proved(name: &str) -> (Optimization<'static>, PathBuf) {
         let (run, folder) = start(name);
         let entries = ["(add _ _)", "(sub _ _)"];
         run.change_areas(vec![area(&entries)]).unwrap();
@@ -3097,9 +3112,33 @@ mod tests {
         run.call_json("a", "submit_change", &arguments).unwrap();
         while run.work().unwrap() {}
         run.state().unwrap().own.measures = true;
+        (run, folder)
+    }
+
+    /// Two submissions with an invented result.
+    fn start_measured(name: &str) -> (Optimization<'static>, PathBuf) {
+        let (run, folder) = start_proved(name);
         for number in [1, 2] {
             measured(&run, number, 0);
         }
+        (run, folder)
+    }
+
+    /// With all rules of the ISA. A submission adds one for an entry that has none, and has an
+    /// invented result.
+    fn start_complete(name: &str) -> (Optimization<'static>, PathBuf) {
+        let text = fs::read_to_string(rule_file("toymin")).unwrap();
+        let rules = RuleSet::split(model("toymin"), &text).unwrap().into_iter();
+        let rules = rules.map(|(text, _)| StartRule { text, line: 0 });
+        let (run, folder) = start_with(name, rules.collect());
+        run.change_areas(vec![area(&["(rotl _ _)"])]).unwrap();
+        let rotate = "rewrite rotl\n  (rotl $a $b)\n  \
+                      (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
+        let arguments = json!({ "rules": rotate, "note": "idea" });
+        run.call_json("a", "submit_change", &arguments).unwrap();
+        while run.work().unwrap() {}
+        run.state().unwrap().own.measures = true;
+        measured(&run, 1, 0);
         (run, folder)
     }
 
@@ -3205,6 +3244,56 @@ mod tests {
         // `sub` is accepted, so only the old review misses it.
         let why = accept(&run).unwrap().why.unwrap();
         assert!(why.contains("`shl`") && !why.contains("`sub`"), "{why}");
+    }
+
+    /// The same between the moment when a thread takes a submission to measure it and the
+    /// beginning of that. The checks come again first.
+    #[test]
+    fn nothing_is_measured_before_the_new_checks() {
+        let (run, _) = start_proved("optimization-measure-late");
+        at(&run, Step::Claimed, commit_other);
+        // There is no compiler here, so measuring would be an error.
+        assert_eq!(run.work(), Ok(true));
+        assert_eq!(state_of(&run, 1), SubmissionState::WaitsForMeasurement);
+        for _ in [Stage::Check, Stage::Proof] {
+            assert_eq!(run.work(), Ok(true));
+        }
+        assert!(run.work().unwrap_err().contains("cannot measure"));
+    }
+
+    /// With its line in the log, which a change needs.
+    fn accept_first(run: &Optimization) -> Value {
+        let answer = run.call_json("a", "accept", &json!({ "submission": 1 }));
+        json!(answer.unwrap())
+    }
+
+    /// Later submissions are compared with the work list of the new rules, as after a restart.
+    #[test]
+    fn accepting_changes_the_work_list() {
+        let (run, _) = start_complete("optimization-accept-list");
+        let lists = || {
+            let state = run.state().unwrap();
+            let (list, _) = review(run.model, &state.rules.marked()).unwrap();
+            [&state.own.list, &list].map(|list| json!(list.entries))
+        };
+        let [before, expected] = lists();
+        assert_eq!(before, expected);
+        assert_eq!(accept_first(&run)["is_accepted"], true);
+        let [after, expected] = lists();
+        assert_eq!(after, expected);
+        // `rotl` is covered now. Otherwise this would show nothing.
+        assert_ne!(after, before);
+    }
+
+    /// The rules have changed, so the agent must hear that, and not only that the round is over.
+    #[test]
+    fn a_round_that_ends_after_the_change_does_not_hide_it() {
+        let (run, folder) = start_complete("optimization-accept-round-ends");
+        at(&run, Step::Worked, |run| run.end_round().unwrap());
+        assert_eq!(accept_first(&run)["is_accepted"], true);
+        let log = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        let [change, end] = ["\"changed\":{\"", "\"round_ended\""].map(|what| log.find(what));
+        assert!(change.is_some() && change < end, "{log}");
     }
 
     #[test]

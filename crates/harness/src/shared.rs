@@ -193,6 +193,10 @@ pub(crate) enum Step {
     Described,
     /// The state is locked, and the change comes next.
     Locked,
+    /// The tool has done its work, and the answer does not have the news yet.
+    Worked,
+    /// A thread has taken the next step of a submission, and nothing is locked.
+    Claimed,
     /// The run ends, and all of its rules are proved again.
     ProvedAgain,
     /// The rules of the search are proved, and they change the run next.

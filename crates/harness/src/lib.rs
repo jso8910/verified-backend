@@ -26,6 +26,9 @@ mod common;
 mod compiler;
 mod costs;
 mod groups;
+#[cfg(test)]
+#[path = "../../../tests/hand_written.rs"]
+mod hand_written;
 mod instructions;
 pub mod log;
 mod measuring;

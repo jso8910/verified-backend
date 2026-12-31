@@ -175,23 +175,31 @@ fn kill_after(test: &Test, event: &str) {
     fs::write(log(&test.folder), all[..=last].join("\n") + "\n").unwrap();
 }
 
-/// Q391: compared with the last result that the agent saw. Here it is the second one, which is
-/// better than the first one.
-#[test]
-fn the_newest_result_that_the_agent_saw_counts() {
-    let test = Test::new("newest-seen");
+/// `b` has seen the first result of `add_sub`. Then `double` is accepted, and with it, the
+/// program with `add_sub` runs so many instructions. The program is killed before that is
+/// measured. `a` has another submission with a result, `smaller`.
+fn before_the_second_result(name: &str, runs: usize) -> (Test, Optimization<'static>) {
+    let test = Test::new(name);
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
     measured(&run, "a", SMALLER, json!([]));
     measured(&run, "b", ADD_SUB, json!([]));
-    together(&test, "double+add_sub", 1, OTHERS);
-    together(&test, "double+smaller", 5, 0);
+    together(&test, "double+add_sub", runs, OTHERS);
     assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
     // The measurement goes on after a restart, as it also would after two minutes.
     accept_and_work(&run, "b", 1).unwrap();
     drop(run);
     kill_after(&test, "\"renewed\"");
     let run = test.resume();
+    (test, run)
+}
+
+/// Q391: compared with the last result that the agent saw. Here it is the second one, which is
+/// better than the first one.
+#[test]
+fn the_newest_result_that_the_agent_saw_counts() {
+    let (test, run) = before_the_second_result("newest-seen", 1);
+    together(&test, "double+smaller", 5, 0);
     let shown = finish(&run, "b", 1);
     assert_eq!(shown["state"], "measured", "{shown}");
     let answer = accept_and_work(&run, "a", 2).unwrap();
@@ -203,6 +211,55 @@ fn the_newest_result_that_the_agent_saw_counts() {
     // Now it knows this one, too.
     let answer = accept(&run, "b", 1).unwrap();
     assert_eq!(answer["is_accepted"], true, "{answer}");
+}
+
+/// Q391: nobody looks at the second result, which is worse than the first one. The third one is
+/// between them, so it is worse than what the agent saw.
+#[test]
+fn a_result_that_the_agent_never_saw_does_not_count() {
+    let (test, run) = before_the_second_result("never-seen", RUNS - 4);
+    work(&run);
+    // This has no numbers.
+    assert_eq!(
+        news(&run, "b"),
+        ["submission 1 is measured. `work_list` shows the result"]
+    );
+    together(&test, "double+smaller", RUNS - 1, 0);
+    together(&test, "add_sub+smaller", RUNS - 5, 0);
+    let answer = accept_and_work(&run, "a", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
+    // The cycles of its results: 5 of 10, 6 of 9 and 5 of 9.
+    let results = test.compared();
+    let of_b = [2, 3, 5].map(|index| both(&results[index]).map(|(cycles, _)| cycles));
+    assert_eq!(of_b, [[10, 5], [9, 6], [9, 5]]);
+}
+
+/// Q394: a new rule needs an improvement, also if it only replaces another one.
+#[test]
+fn a_replacement_needs_an_improvement() {
+    let test = Test::new("replacement");
+    // Slower at -Os, where the cycles do not count. So a program notices it, and both means
+    // are the same.
+    test.stand_in
+        .write("with/noticed-0-Os", program(RUNS + 1, OTHERS - 1, 0));
+    let run = test.start();
+    let old = id(&run, "a", "shl_constant");
+    for (name, is_noticed) in [("unused", false), ("noticed", true)] {
+        let rule = OR_SAME.replace("or_or", name);
+        let number = measured(&run, "a", &rule, json!([old]));
+        let programs = &test.compared().pop().unwrap().programs;
+        let [before, after] = &programs[0].levels[1];
+        assert_eq!(before != after, is_noticed);
+        let answer = accept(&run, "a", number).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        let why = answer["why"].as_str().unwrap();
+        assert!(why.contains("need an improvement"), "{why}");
+        assert_eq!(reasons(&test.folder).0, [Reason::NotBetter]);
+    }
+    assert_eq!(accepted(&test.folder), (vec![], 0));
 }
 
 /// Q391: if the program is killed before the answer, the agent has not seen the worse result.
@@ -424,11 +481,9 @@ fn another_agent_accepts() {
     assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 2));
 }
 
-/// Whoever wrote an accepted rule that fits no list may change it, also after a restart. So the
-/// areas know every accepted rule, and only those.
-#[test]
-fn the_areas_know_who_wrote_an_accepted_rule() {
-    let mut test = Test::new("authors");
+/// With an orchestrator `o`, and the agents `a` for `sums` and `b` for `differences`.
+fn start_with_areas(name: &str) -> (Test, Optimization<'static>) {
+    let mut test = Test::new(name);
     test.options.has_areas = true;
     let run = test.try_start().unwrap();
     let areas = [("sums", "(add _ _)"), ("differences", "(sub _ _)")];
@@ -439,6 +494,50 @@ fn the_areas_know_who_wrote_an_accepted_rule() {
         run.begin(agent, Some(area)).unwrap();
         note(&run, agent, "idea", "text");
     }
+    (test, run)
+}
+
+/// An accepted change can answer the question about another submission. Here, the agent is the
+/// author of the rule now that it wants to remove. So the submission is checked again, and
+/// nobody has to answer a question about a rule that is gone.
+#[test]
+fn accepting_looks_at_waiting_submissions_again() {
+    let (test, run) = start_with_areas("waiting");
+    let old = id(&run, "a", "shl_constant");
+    note(&run, "a", "other", "text");
+    let arguments = json!({ "replaces": [old], "note": "other" });
+    let answer = call(&run, "a", "submit_change", arguments).unwrap();
+    assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+    let [waiting] = &questions(&run)[..] else {
+        panic!("one question");
+    };
+    // `add_sub` is in the list of `a`, and makes it better.
+    let new = DOUBLE.replace("double", "shl_constant");
+    submit(&run, "a", &format!("{new}\n\n{ADD_SUB}"), json!([old])).unwrap();
+    for question in questions(&run) {
+        run.decide(question.question, true, "").unwrap();
+    }
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    let open = |run: &Optimization| -> Vec<_> {
+        let open = run.questions().unwrap().into_iter();
+        open.map(|question| question.question).collect()
+    };
+    assert_eq!(open(&run), [waiting.question]);
+    assert_eq!(accept(&run, "a", 2).unwrap()["is_accepted"], true);
+    assert_eq!(open(&run), [0; 0]);
+    work(&run);
+    let shown = show(&run, "a", 1);
+    assert_eq!(shown["state"], "refused", "{shown}");
+    let why = shown["refused"][0].as_str().unwrap();
+    assert!(why.contains("number 1 now"), "{why}");
+    assert_eq!(accepted(&test.folder).1, 1);
+}
+
+/// Whoever wrote an accepted rule that fits no list may change it, also after a restart. So the
+/// areas know every accepted rule, and only those.
+#[test]
+fn the_areas_know_who_wrote_an_accepted_rule() {
+    let (test, run) = start_with_areas("authors");
     submit(&run, "a", DOUBLE, json!([])).unwrap();
     run.decide(questions(&run)[0].question, true, "").unwrap();
     assert_eq!(finish(&run, "a", 1)["state"], "measured");
