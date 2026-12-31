@@ -20,6 +20,7 @@ use std::{
 };
 
 use model::TargetModel;
+use proofs::Versions;
 use rules::{
     Node, Rule, RuleSet,
     operation::Operation,
@@ -193,7 +194,12 @@ impl<'m> Run<'m> {
 
     /// The run with only the search: does [`Self::search`] and [`Self::finish`]. An error if
     /// agents have worked on this run, because this would end it for good.
-    pub fn finish_search(&self, limit: Duration, folder: &Path) -> Result<Vec<String>, String> {
+    pub fn finish_search(
+        &self,
+        limit: Duration,
+        folder: &Path,
+        versions: &Versions,
+    ) -> Result<Vec<String>, String> {
         {
             let history = &self.state()?.history;
             if !history.runner.is_empty() || !history.agents.is_empty() {
@@ -201,7 +207,7 @@ impl<'m> Run<'m> {
             }
         }
         self.search(limit)?;
-        self.finish(folder)
+        self.finish(folder, versions)
     }
 
     /// An error if the rules have changed already, or cannot change any more.
@@ -458,7 +464,7 @@ mod tests {
     use super::*;
     use crate::{
         Settings,
-        common::{LIMIT, folder, model},
+        common::{LIMIT, folder, model, versions},
         run::tests::{at, names, submit},
     };
 
@@ -678,7 +684,7 @@ mod tests {
             run.assign("a", &["`sub`".into()]).unwrap();
             let rules = folder.join("rules");
             at(&run, Step::SearchProved, move |run| match ends {
-                true => _ = run.finish(&rules).unwrap(),
+                true => _ = run.finish(&rules, &versions(run.model())).unwrap(),
                 false => _ = submit(run, "sub", "SUB").unwrap(),
             });
             let error = run.search(LIMIT).unwrap_err();
@@ -738,7 +744,11 @@ mod tests {
             };
             assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
             assert_eq!(run.rules().unwrap_err(), error);
-            assert_eq!(run.finish(&folder.join("rules")).unwrap_err(), error);
+            assert_eq!(
+                run.finish(&folder.join("rules"), &versions(run.model()))
+                    .unwrap_err(),
+                error
+            );
             drop(run);
             let again = Run::resume(model, &folder, "run", settings.clone());
             assert_eq!(again.err(), Some(error));

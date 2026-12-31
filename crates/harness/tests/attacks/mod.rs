@@ -13,7 +13,7 @@ const EVIL: &str = "select evil\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 /// about everything in it.
 fn finished(model: Target, run: &Run, folder: &Path) -> Vec<String> {
     let rules = folder.join("rules");
-    run.finish(&rules).unwrap();
+    run.finish(&rules, &versions(run.model())).unwrap();
     let text = fs::read_to_string(rules.join("toymin").join(RUN).join("toymin.rules")).unwrap();
     assert_eq!(text, run.rules().unwrap());
     assert_only_proved(model, run);
@@ -175,7 +175,7 @@ fn submissions_while_the_run_ends() {
             rules.map(|rule| (rule, submit(&run, "a", &[rule]).is_done))
         });
         // It refuses to end while the rules change.
-        while let Err(error) = run.finish(&rules) {
+        while let Err(error) = run.finish(&rules, &versions(run.model())) {
             assert_eq!(error, "the rules changed while the run was ending");
             thread::sleep(Duration::from_millis(1));
         }

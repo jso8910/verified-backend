@@ -27,7 +27,7 @@ mod common;
 mod hand_written;
 #[path = "common/times.rs"]
 mod times;
-use common::{LIMIT, folder, model, model_within};
+use common::{LIMIT, folder, model, model_within, versions};
 use times::time_in;
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
@@ -278,7 +278,7 @@ fn several_agents_complete_a_toy_isa() {
     assert_eq!(run.work_list().unwrap().errors().count(), 0);
 
     let rules = folder.join("rules");
-    assert_eq!(run.finish(&rules), Ok(vec![]));
+    assert_eq!(run.finish(&rules, &versions(run.model())), Ok(vec![]));
     let file = rules.join("toymin").join(RUN).join("toymin.rules");
     assert_eq!(fs::read_to_string(file).unwrap(), run.rules().unwrap());
     assert!(
@@ -470,9 +470,12 @@ fn a_timeout_is_not_a_proof() {
     let rules = folder.join("rules");
     let run = Run::resume(model, &folder, RUN, settings()).unwrap();
     fs::write(folder.join("blocked"), "").unwrap();
-    assert!(run.finish(&folder.join("blocked")).is_err());
+    assert!(
+        run.finish(&folder.join("blocked"), &versions(run.model()))
+            .is_err()
+    );
     add(&run, "a", &[SUB]);
-    let missing = run.finish(&rules).unwrap();
+    let missing = run.finish(&rules, &versions(run.model())).unwrap();
     assert!(
         missing.contains(&"no rule covers `and`: no rule applies".to_owned()),
         "{missing:?}"
@@ -974,12 +977,21 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     let run = start_alone(model, &folder);
     add(&run, "a", &[ADD]);
     let before = fs::read(log(&folder)).unwrap();
-    run.finish(&rules).unwrap();
+    run.finish(&rules, &versions(run.model())).unwrap();
     drop(run);
     // The log has the method and the times of these proofs, too.
     let mut last = lines(&folder).into_iter().rev().map(|line| line.event);
     assert!(matches!(last.next(), Some(Event::Finished)));
     assert!(matches!(last.next(), Some(Event::Ending)));
+    // The files that can be in the folder from now on.
+    let Some(Event::Writing { files }) = last.next() else {
+        panic!("the files come before the end");
+    };
+    assert_eq!(files.len(), 3);
+    for (name, text) in files {
+        let path = rules.join("toymin").join(RUN).join(name);
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
     let Some(Event::ProvedAgain(questions)) = last.next() else {
         panic!("the proofs come before the end");
     };
@@ -990,12 +1002,14 @@ fn ends_a_run_that_was_killed_while_it_ended() {
     assert!(proof.solver.bits_milliseconds.is_some(), "{proof:?}");
     fs::write(log(&folder), before).unwrap();
     let run = resume(model, &folder);
-    run.finish(&rules).unwrap();
+    run.finish(&rules, &versions(run.model())).unwrap();
     // Not if somebody else wrote it.
     drop(run);
     let file = rules.join("toymin").join(RUN).join("toymin.rules");
     fs::write(&file, WRONG).unwrap();
-    let error = resume(model, &folder).finish(&rules).unwrap_err();
+    let error = resume(model, &folder)
+        .finish(&rules, &versions(model))
+        .unwrap_err();
     assert!(error.contains("has other files already"), "{error}");
     assert_eq!(fs::read_to_string(file).unwrap(), WRONG);
 }
@@ -1012,12 +1026,18 @@ fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
     let text = || fs::read_to_string(written.join("toymin.rules")).unwrap();
     let run = start_alone(model, &folder);
     add(&run, "a", &[ADD]);
-    let missing = run.write_unfinished(&rules).unwrap();
+    let missing = run
+        .write_unfinished(&rules, &versions(run.model()))
+        .unwrap();
     assert!(!missing.is_empty() && written.join("INCOMPLETE.txt").exists());
     assert!(text().contains("select add") && !text().contains("select sub"));
     // Nothing is new, so the log does not get the files again.
     let before = fs::read(log(&folder)).unwrap();
-    assert_eq!(run.write_unfinished(&rules).unwrap(), missing);
+    assert_eq!(
+        run.write_unfinished(&rules, &versions(run.model()))
+            .unwrap(),
+        missing
+    );
     assert_eq!(fs::read(log(&folder)).unwrap(), before);
 
     // The run goes on.
@@ -1025,9 +1045,10 @@ fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
     drop(run);
     let is_replaced = || {
         let run = resume(model, &folder);
-        run.write_unfinished(&rules).unwrap();
+        run.write_unfinished(&rules, &versions(run.model()))
+            .unwrap();
         assert!(text().contains("select add") && text().contains("select sub"));
-        assert_eq!(fs::read_dir(&written).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&written).unwrap().count(), 3);
         assert!(!beside("new").exists() && !beside("old").exists());
     };
     // It was killed while it wrote the new files, which has not changed the old ones.
@@ -1047,13 +1068,16 @@ fn files_of_an_unfinished_run_are_replaced_as_a_whole() {
     let ours = text();
     fs::write(written.join("toymin.rules"), WRONG).unwrap();
     let run = resume(model, &folder);
-    for result in [run.write_unfinished(&rules), run.finish(&rules)] {
+    for result in [
+        run.write_unfinished(&rules, &versions(run.model())),
+        run.finish(&rules, &versions(run.model())),
+    ] {
         assert!(result.unwrap_err().contains("has other files already"));
         assert_eq!(text(), WRONG);
     }
     fs::write(written.join("toymin.rules"), ours).unwrap();
     add(&run, "a", &[XOR]);
-    run.finish(&rules).unwrap();
+    run.finish(&rules, &versions(run.model())).unwrap();
     assert!(text().contains("select xor"));
 }
 
@@ -1067,7 +1091,7 @@ fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
         let rules = folder.join("rules");
         let run = start_alone(model, &folder);
         add(&run, "a", &[ADD]);
-        run.finish(&rules).unwrap();
+        run.finish(&rules, &versions(run.model())).unwrap();
         let text = run.rules().unwrap();
         drop(run);
         let all = fs::read_to_string(log(&folder)).unwrap();
@@ -1082,7 +1106,7 @@ fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
         let late = submit(&run, "a", &[SUB]);
         assert!(!late.is_done && late.refused[0].starts_with("the run has ended"));
         assert_eq!(reasons(&folder), [Reason::Ended]);
-        run.finish(&rules).unwrap();
+        run.finish(&rules, &versions(run.model())).unwrap();
         let file = rules.join("toymin").join(RUN).join("toymin.rules");
         assert_eq!(fs::read_to_string(file).unwrap(), text);
         assert!(matches!(
@@ -1091,7 +1115,7 @@ fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
         ));
         // Once more is allowed, and changes nothing.
         let count = lines(&folder).len();
-        run.finish(&rules).unwrap();
+        run.finish(&rules, &versions(run.model())).unwrap();
         assert_eq!(lines(&folder).len(), count);
     }
 
@@ -1101,12 +1125,13 @@ fn a_run_that_was_killed_while_it_ended_accepts_no_change() {
     add(&run, "a", &[ADD]);
     let blocked = folder.join("blocked");
     fs::write(&blocked, "").unwrap();
-    assert!(run.finish(&blocked).is_err());
+    assert!(run.finish(&blocked, &versions(run.model())).is_err());
     add(&run, "a", &[SUB]);
     drop(run);
     let run = resume(model, &folder);
     add(&run, "a", &[XOR]);
-    run.finish(&folder.join("rules")).unwrap();
+    run.finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
 }
 
 /// The order of the rules needs the cost and the registers of each one, which can fail.
@@ -2211,7 +2236,8 @@ fn no_agent_sees_a_time_or_a_method() {
     for entry in &run.work_list().unwrap().entries {
         ask(&run, "work_list", json!({ "entry": entry.name }));
     }
-    run.finish(&folder.join("rules")).unwrap();
+    run.finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     ask(&run, "submit_rule", json!({ "rules": SUB }));
     let all = [
         "change",
@@ -2309,7 +2335,8 @@ fn the_log_has_the_reason_of_every_refusal() {
     expect("a", "remove_rule", json!({ "rule": add }), &[Uncovers]);
     let several = json!({ "rules": SUB, "replaces": [add, other] });
     expect("b", "submit_rule", several, &[NotYours, NoSuchRule]);
-    run.finish(&folder.join("rules")).unwrap();
+    run.finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     submit(&[SUB], &[], &[Ended]);
     drop(run);
     resume(model, &folder);

@@ -2,6 +2,7 @@
 //! `vb run search`: only takes the rules that the search finds, without an LLM.
 use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
 
+use cli::versions;
 use harness::{Run, default_folder};
 use model::TargetModel;
 use runner::{Job, Open, Settings};
@@ -52,7 +53,8 @@ pub fn search(
         true => Run::resume(model, &logs, name, settings)?,
         false => Run::start(model, &logs, name, settings)?,
     };
-    run.finish_search(limit, Path::new(RULES))?;
+    let versions = versions(model).map_err(|error| error.to_string())?;
+    run.finish_search(limit, Path::new(RULES), &versions)?;
     let report = run.search_report()?;
     let path = logs.join(name).join("report.txt");
     fs::write(&path, &report).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -143,6 +145,7 @@ impl Options {
             logs: &logs,
             name,
             rules: Path::new(RULES),
+            versions: versions(model).map_err(|error| error.to_string())?,
             harness: harness::Settings::new(self.proof_limit),
             settings: self.settings,
             entries: self.entries,

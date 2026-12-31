@@ -21,7 +21,7 @@ use rules::{
 use search::{Compared, Found, Undecided, Unread, pattern::patterns};
 
 mod common;
-use common::{LIMIT, folder, model};
+use common::{LIMIT, folder, model, versions};
 
 const RUN: &str = "run";
 
@@ -94,7 +94,9 @@ fn measure() {
     let run = Run::resume(model, &folder, RUN, settings()).unwrap();
     time("continue", start);
     let start = Instant::now();
-    let missing = run.finish(&folder.join("rules")).unwrap();
+    let missing = run
+        .finish(&folder.join("rules"), &versions(run.model()))
+        .unwrap();
     time("finish", start);
     println!("missing: {missing:?}");
 }
@@ -442,7 +444,9 @@ fn a_run_with_only_the_search_ends_with_a_report() {
     let run = start(model, &folder);
     assert!(run.search_report().is_err());
     let rules = folder.join("rules");
-    let missing = run.finish_search(LIMIT, &rules).unwrap();
+    let missing = run
+        .finish_search(LIMIT, &rules, &versions(run.model()))
+        .unwrap();
     let written = fs::read_to_string(rules.join("toymin").join(RUN).join("toymin.rules")).unwrap();
     assert_eq!(written, run.rules().unwrap());
     let report = run.search_report().unwrap();
@@ -466,7 +470,8 @@ fn a_run_with_only_the_search_ends_with_a_report() {
     drop(run);
     // Printing it again changes nothing.
     let run = resume(model, &folder);
-    run.finish_search(LIMIT, &rules).unwrap();
+    run.finish_search(LIMIT, &rules, &versions(run.model()))
+        .unwrap();
     assert_eq!(run.search_report().unwrap(), report);
 }
 
@@ -497,7 +502,8 @@ fn the_report_says_what_was_not_tried() {
     found.left_out = vec!["ROT: more constants".into()];
     save(&folder, &found);
     let run = start(model, &folder);
-    run.finish_search(LIMIT, &folder.join("rules")).unwrap();
+    run.finish_search(LIMIT, &folder.join("rules"), &versions(run.model()))
+        .unwrap();
     assert_eq!(names(&run), NAMES);
     let [searched] = &searched(&folder)[..] else {
         panic!("the search is in the log once");
@@ -629,7 +635,9 @@ fn the_search_comes_before_agents() {
     save(&folder, &found(model, RULES));
     let run = start(model, &folder);
     run.assign("a", &["`or`".into()]).unwrap();
-    let error = run.finish_search(LIMIT, &folder.join("rules")).unwrap_err();
+    let error = run
+        .finish_search(LIMIT, &folder.join("rules"), &versions(run.model()))
+        .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
     let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
     let rules = serde_json::json!({ "rules": or });

@@ -26,7 +26,7 @@ mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 use client::Client;
-use common::{LIMIT, folder, model, path};
+use common::{LIMIT, folder, model, path, versions};
 
 const RUN: &str = "run";
 /// The version that `claude.sh` prints.
@@ -143,6 +143,7 @@ impl Test {
             logs: &self.folder,
             name: RUN,
             rules: &self.folder.join("rules"),
+            versions: versions(model("toymin")),
             harness: self.harness.clone(),
             settings: self.settings.clone(),
             entries: (!self.entries.is_empty()).then(|| self.entries.clone()),
@@ -1291,7 +1292,10 @@ fn a_run_that_stops_before_its_first_agent_continues() {
     assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
     let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
     let rules = test.folder.join("rules");
-    let error = run.unwrap().finish_search(LIMIT, &rules).unwrap_err();
+    let error = run
+        .unwrap()
+        .finish_search(LIMIT, &rules, &versions(model("toymin")))
+        .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
     test.entries = entries;
     test.resume().unwrap();

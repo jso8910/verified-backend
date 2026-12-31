@@ -25,6 +25,7 @@ use harness::{
     log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
+use proofs::Versions;
 use rules::work_list::{State, WorkList};
 use serde_json::json;
 use server::serve;
@@ -271,6 +272,8 @@ pub struct Job<'a> {
     pub name: &'a str,
     /// The folder with the rules of all finished runs.
     pub rules: &'a Path,
+    /// What the proofs of the rules depend on.
+    pub versions: Versions,
     pub harness: harness::Settings,
     pub settings: Settings,
     /// Which entries agents work on. Without them, all for which the compiler would fail.
@@ -458,20 +461,20 @@ impl<'a> Job<'a> {
             let progress = Progress::new(&run.runner_events()?);
             let before = weights.of(progress.tokens(|_| true));
             if let Some(is_budget_used) = progress.finishing {
-                break (is_budget_used, run.finish(self.rules)?);
+                break (is_budget_used, run.finish(self.rules, &self.versions)?);
             }
             if progress.budget_stopped {
-                break (true, run.write_unfinished(self.rules)?);
+                break (true, run.write_unfinished(self.rules, &self.versions)?);
             }
             match work(&run, is_retry)? {
                 Ok(()) => {
                     run.record_runner(RunnerEvent::Finishing {
                         is_budget_used: false,
                     })?;
-                    break (false, run.finish(self.rules)?);
+                    break (false, run.finish(self.rules, &self.versions)?);
                 }
                 Err(Stop::BudgetUsed) => {
-                    break (true, run.write_unfinished(self.rules)?);
+                    break (true, run.write_unfinished(self.rules, &self.versions)?);
                 }
                 Err(Stop::Interrupted) => {
                     return Err("stopped by Ctrl-C. Use --continue to resume the run".into());
@@ -581,7 +584,7 @@ mod tests {
 
     use super::{
         client::Client,
-        common::{folder, model},
+        common::{folder, model, versions},
         *,
     };
 
@@ -605,6 +608,7 @@ mod tests {
             logs: &logs,
             name: "run",
             rules: &logs.join("rules"),
+            versions: versions(model("toymin")),
             harness: harness::Settings::new(LONG),
             settings: Settings {
                 program: "/missing/claude".into(),
