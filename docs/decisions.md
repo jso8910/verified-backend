@@ -1322,7 +1322,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. The reports of the selection harness count:
+Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdown-of-a-run). The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
@@ -1331,7 +1331,7 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 
 ### The breakdown of a run
 
-Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.md#the-breakdown-of-a-run). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
 
 **The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
 
