@@ -482,6 +482,8 @@ The tool does this by itself, so the search profits too. If somebody chose bits 
 
 An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
+**Checking that no case is missing gets at most half of the limit** (Q302, 30 December 2026, passed on by vb-advisor). An agent can split a proof into cases with these steps. This check and the rule share one limit, and what the check does not use goes to the rule. If it needs more than half, the rule is "unknown", even a correct one. With the whole limit, a wrong rule could be "unknown" instead of "wrong". A limit of its own would let a rule take longer than `--seconds` says.
+
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 **A second test has a higher limit** (30 December 2026, Q215, passed on by vb-advisor): `prints_an_answer_for_every_rule` gives 5 seconds instead of 1. This holds only for this one test.
 
@@ -857,6 +859,10 @@ It comes before the content, never beside or after it:
 - **In the tool** ([partly built](testing.md), [#47](https://github.com/jso8910/verified-backend/pull/47)): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
   - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
   - **The option for details** is `--show-unseen-details` (the same question).
+  - **Files that CMake, Ninja, `llc` and `clang` write need no warning** (Q306, 30 December 2026). The folder protects them, with the file at its top. All files that our own code writes keep the warning.
+  - **Tests of a compiler for a marked ISA** (30 December 2026, not built) use an invented ISA that is marked as unseen.
+    - Only these tests may read rules for a marked ISA: a few by hand, in a folder named `unseen-isa`. Everything else, such as `vb generate --rules`, still refuses them (Q304). Where the rules of the last run are kept is not decided.
+    - The invented ISA is a public toy ISA under another name. A Cargo feature adds it, which is off by default, so a normal `vb` does not contain it (Q305).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
 - **Git treats these files as binary files** (Q195, 30 December 2026). The line `**/unseen-isa/** binary` is in `.gitattributes` of both repositories, so `git grep`, `git diff`, `git show` and `git log -p` do not print their content. The rule for searches stays, because names of files and matches are still visible. The author and the reviewer use `--text`.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
@@ -1326,6 +1332,8 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 
 Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
 
+**The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
+
 - **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
 - **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
 - **Quality against a hand-written rule** compares only the number of instructions, because the log has no costs. Costs can follow later.
@@ -1505,7 +1513,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
-- **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
+- **The hidden half** is chosen at random and written down before the first run, with one exception below. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
   - The choice is random, but both halves have about the same number of each kind, and a similar mix of short and long programs. The random seed is recorded.
   - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
@@ -1524,6 +1532,12 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
     - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
   - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).
+  - **The first full run with an LLM may start before the draw** (30 December 2026, passed on by vb-advisor), if three conditions hold:
+    - Only the draw is missing. Everything else that must be ready before this run is ready.
+    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run. Whether the ten new programs may still be added then [is open](questions.md#the-first-run-before-the-draw-q307).
+    - Nobody measures the rules of this run on the benchmark programs before the draw.
+
+    The run and the draw still need a message of the designer each.
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
 - **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first. The first check is [done](#more-programs-for-the-benchmark).

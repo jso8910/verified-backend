@@ -237,7 +237,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **The choice:** one random bit for each pair says which group is hidden.
 - **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
 - **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
-- **The draw** waits for [the check whether the benchmark is representative](decisions.md#test-programs), and for the designer's own message. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **The draw** waits for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and for the designer's own message. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
