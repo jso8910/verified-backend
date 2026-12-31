@@ -546,6 +546,85 @@ fn no_tool_reads_the_files_of_the_compiler() {
     }
 }
 
+/// Invented programs lie beside the run, and one that does not exist is the comparison. Whatever
+/// an agent asks with a name or a path, no answer shows a program or that it exists.
+#[test]
+fn hidden_programs_stay_hidden() {
+    const HIDDEN: [&str; 2] = ["zorblax_sort", "quuxbench_flimmer"];
+    const MISSING: &str = "wibble_hash";
+    const TEXT: &str = "SECRET_TEXT";
+    let (run, stand_in, folder) = with_stand_in("hidden-programs");
+    add(
+        &run,
+        "a",
+        &["select add\n  (add $a $b)\n  ADD rd=$dst rs1=$a rs2=$b"],
+    );
+    let hidden = folder.join("hidden");
+    fs::create_dir(&hidden).unwrap();
+    for name in HIDDEN {
+        fs::write(hidden.join(name).with_extension("c"), TEXT).unwrap();
+    }
+    fs::write(hidden.join("list.txt"), HIDDEN.join("\n")).unwrap();
+    let ask = |name: &str| {
+        let file = format!("{name}.c");
+        let path = hidden.join(&file);
+        let up = format!(
+            "../../{}/{file}",
+            hidden.strip_prefix("/").unwrap().display()
+        );
+        let near = format!("hidden/{file}");
+        let mut answers = vec![];
+        for text in [name, &file, &near, &up, path.to_str().unwrap()] {
+            for (tool, arguments) in [
+                ("work_list", json!({ "entry": text })),
+                ("find_instructions", json!({ "name": text })),
+                ("find_instructions", json!({ "operation": text })),
+                ("check", json!({ "rules": text })),
+                ("check", json!({ "run": { "instructions": text } })),
+                ("submit_rule", json!({ "rules": text })),
+                (
+                    "submit_rule",
+                    json!({ "rules": "", "replaces": [{ "name": text, "number": 1 }] }),
+                ),
+                (
+                    "remove_rule",
+                    json!({ "rule": { "name": text, "number": 1 } }),
+                ),
+                ("compile", json!({ "program": text })),
+                (
+                    "compile",
+                    json!({ "program": PROGRAM, "function": text, "wait": true }),
+                ),
+                (
+                    "report_problem",
+                    json!({ "kind": "general", "entry": text, "text": "?" }),
+                ),
+                (text, json!({})),
+            ] {
+                let answer = json!(run.call_json("a", tool, &arguments)).to_string();
+                // A name may only be repeated.
+                answers.push((format!("{tool} {arguments}"), answer.replace(name, "NAME")));
+            }
+        }
+        answers
+    };
+    let missing = ask(MISSING);
+    for name in HIDDEN {
+        for ((question, answer), (_, expected)) in ask(name).iter().zip(&missing) {
+            assert_eq!(answer, expected, "{question}");
+        }
+    }
+    // Every answer, error and note in the log, also after a program that fails.
+    stand_in.write("errors", "error: in function 'f': no\n");
+    call(&run, json!({ "wait": true })).unwrap_err();
+    for line in lines(&folder) {
+        let text = json!(line.event).to_string();
+        assert!(!text.contains(TEXT), "{text}");
+        let named = HIDDEN.iter().filter(|name| text.contains(**name)).count();
+        assert!(named < 2, "a list of hidden programs: {text}");
+    }
+}
+
 /// The real compiler, simulator and Clang, without an LLM. Builds LLVM twice, the second time
 /// only for the pseudo-instruction of branches.
 #[test]
