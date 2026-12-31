@@ -183,6 +183,15 @@ combine usual_difference
   (xor $a 77)
 ";
 
+/// The names of [`RIGHT_COMBINES`].
+#[allow(dead_code)]
+pub fn right_combines() -> Vec<&'static str> {
+    let lines = RIGHT_COMBINES.lines();
+    lines
+        .filter_map(|line| line.strip_prefix("combine "))
+        .collect()
+}
+
 /// `combine` rules that are wrong, so that the result shows where they apply, and with which
 /// values.
 const WRONG_COMBINES: &str = "

@@ -239,7 +239,7 @@ fn apply_cheaper(model: &TargetModel, rules: &[&str]) -> Vec<String> {
 }
 
 /// The program after the pass that applies `combine` rules.
-fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
+pub fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
     let stop = format!("-stop-after={}-PostLegalizer-combiner", model.names.triple);
     let options = options.iter().map(String::as_str);
     let options: Vec<_> = ["-O2", &stop, "-o", "-"]
@@ -260,7 +260,7 @@ struct Function {
 }
 
 /// The text of a function with three numbers.
-fn source(name: &str, body: &str) -> String {
+pub fn source(name: &str, body: &str) -> String {
     format!("define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {body}\n}}\n")
 }
 
@@ -1083,7 +1083,7 @@ fn checked_steps(errors: &str) -> Vec<(String, CheckedStep)> {
 
 /// A long chain of operations. Each instruction for a load, store or address covers some of
 /// them, so the trees of the selection cut it at many places.
-fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
+pub fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
     let mut body = String::new();
     let mut last = "%a".to_owned();
     for index in 0..length {
@@ -1119,10 +1119,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
         println!("only {} has `combine` rules", test_rules::ISA);
         return;
     }
-    let names = test_rules::RIGHT_COMBINES.lines();
-    let names: Vec<_> = names
-        .filter_map(|line| line.strip_prefix("combine "))
-        .collect();
+    let names = test_rules::right_combines();
     let triple = &model.names.triple;
     let options = [
         "-O2".to_owned(),
@@ -1319,11 +1316,10 @@ pub fn check_answers(isa: &str, model: &TargetModel) {
         println!("only {} has `combine` rules", test_rules::ISA);
         return;
     }
-    let right = RuleSet::parse(model, test_rules::RIGHT_COMBINES).unwrap();
-    let right: Vec<_> = right.rules.iter().map(|rule| &rule.name).collect();
+    let right = test_rules::right_combines();
     for rule in test_rules::combines(model) {
         let answer = prover::prove(model, &rule, Duration::from_secs(60)).unwrap();
-        let is_expected = match right.contains(&&rule.name) {
+        let is_expected = match right.contains(&&*rule.name) {
             true => matches!(answer, prover::Answer::Proved),
             false => matches!(answer, prover::Answer::Wrong(_)),
         };

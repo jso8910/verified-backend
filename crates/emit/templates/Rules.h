@@ -328,8 +328,11 @@ public:
   /// Finds the `combine` rule and the match for N that save most, as ChangeOf says, or
   /// nothing if none does. ChangeOf returns nothing if it does not know. If several save
   /// the same, the first one in the order of the rule file wins. Inserts nothing.
+  ///
+  /// Earlier is how many steps of these rules the function has had. With the hidden option
+  /// for random mixes, the first ones are random among those whose change is known.
   std::optional<Combination>
-  combine(Node N,
+  combine(Node N, unsigned Earlier,
           function_ref<std::optional<Change>(const Combination &)> ChangeOf);
 
   /// The number of a register that is not there yet.

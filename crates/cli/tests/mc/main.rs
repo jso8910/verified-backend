@@ -93,7 +93,7 @@ checks! {
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
     unused_functions: |t| run::check_unused(t.tools);
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
-    mix_options: |t| mixes::check_options(t.model, t.tools);
+    mix_options: |t| mixes::check_options(t.isa, t.model, t.tools);
     mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
     random_mixes: |t| mixes::check(t.isa, t.model, t.tools);
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, t.tools);
