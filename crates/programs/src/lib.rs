@@ -5,8 +5,10 @@
 use std::{
     env,
     fmt::Display,
-    fs, io,
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
+    process,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -19,6 +21,7 @@ use sim::{Exit, Program, Simulator};
 mod assembly;
 mod elf;
 pub mod measure;
+pub mod suites;
 mod tools;
 pub mod unseen;
 
@@ -251,6 +254,34 @@ pub fn check(exit: &Exit, expected: Option<&Result<Vec<u8>, String>>) -> Result<
     let mut lines = texts[0].lines().zip(texts[1].lines());
     let different = lines.find(|(a, b)| a != b);
     Err(format!("wrong output: {different:?}"))
+}
+
+/// The folder of a file.
+fn folder_of(file: &Path) -> &Path {
+    let folder = file.parent().filter(|path| !path.as_os_str().is_empty());
+    folder.unwrap_or(Path::new("."))
+}
+
+/// Replaces a file, or makes it. If the program or the computer stops meanwhile, the whole
+/// old file or the whole new one is there, and the same for everybody who reads it.
+/// `Proofs::save` in the crate `proofs` does it too, and cannot share it: a change there
+/// makes all stored proofs invalid.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    // Two threads can write the same file.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let new = path.with_added_extension(format!("{}-{number}.new", process::id()));
+    let written = File::create(&new).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        // Otherwise, the name could be on the disk before the content.
+        file.sync_all()?;
+        fs::rename(&new, path)?;
+        File::open(folder_of(path))?.sync_all()
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    written
 }
 
 /// An error about a file.
