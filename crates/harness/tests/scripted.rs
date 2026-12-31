@@ -45,6 +45,7 @@ const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
 /// For toymixed. `CADD` changes a register, so the compiler needs this for a rule with it.
 const COPY_FOR_CADD: &str = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
 const XOR: &str = "select xor\n  (xor $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
 const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
 const EQ: &str = "select eq\n  (eq $a $b)\n  XOR rd=$t ra=$a rb=$b\n  SLTIU rd=$dst ra=$t imm=1";
 const CONSTANT: &str = "select constant\n  (value #c)\n  LUI rd=$high imm=zext(c >> 16, 16)\n  ORI rd=$dst ra=$high imm=c & 0xffff";
@@ -1247,6 +1248,42 @@ fn a_continued_run_knows_its_files() {
         assert!(!again.contains("does not say this"), "{again}");
         assert!(is_stored());
     }
+}
+
+/// Q382. A `vb prove` is at work while the run writes its files again and then finds a
+/// contradiction. The old answers must not replace it.
+#[test]
+fn old_proofs_do_not_replace_those_of_a_run() {
+    let model = model("toymixed");
+    let folder = folder("replaced-files");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[COPY_FOR_CADD, TWICE]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    // `vb prove` starts here.
+    let lock = proofs::Lock::of(&file.with_extension("rules")).unwrap();
+    let old = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    lock.save(&old, &file).unwrap();
+
+    add(&run, "a", &[OR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    say_the_opposite(&folder, "twice");
+    let error = Run::resume(model, &folder, RUN, &finished, settings()).err();
+    let error = error.unwrap();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+    assert!(!error.contains("does not say this"), "{error}");
+    let new = fs::read_to_string(&file).unwrap();
+    assert!(
+        new.contains(" not-sp contradicted ") && new.contains("\nor "),
+        "{new}"
+    );
+
+    // It ends here.
+    let error = lock.save(&old, &file).unwrap_err();
+    assert!(error.contains("somebody has replaced"), "{error}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), new);
 }
 
 /// An old log has a line for each rule, which does not say what it is about. The rule then

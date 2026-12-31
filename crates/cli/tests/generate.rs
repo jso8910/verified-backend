@@ -294,6 +294,100 @@ fn a_killed_run_has_stored_the_contradiction() {
     );
 }
 
+/// Q382. A run replaces its whole folder while `vb prove` is at work on the files in it. The new
+/// ones stay as they are, with a contradiction that the old ones did not have.
+#[test]
+fn replaced_files_are_not_overwritten() {
+    let text = fs::read_to_string(hand_written::rule_file("or1k")).unwrap();
+    let rule = |header: &str| {
+        let mut rules = text.split("\n\n");
+        let is_it = |rule: &&str| rule.lines().any(|line| line == header);
+        rules.find(is_it).unwrap()
+    };
+    let add = rule("select add");
+    let wrong = rule("select sub").replace("(sub ", "(add ");
+    // Nobody can prove it, so there is time to replace the files.
+    let slow = rule("rewrite clmul");
+    let (before, at_once) = ("add", "this contradicts the stored answer");
+    thread::scope(|scope| {
+        for (name, rules, signal, is_replaced) in [
+            ("before-the-first-save", vec![add, slow], before, true),
+            ("between-two-saves", vec![&wrong, slow], at_once, true),
+            (
+                "before-a-contradiction",
+                vec![add, slow, &wrong],
+                before,
+                true,
+            ),
+            ("not-replaced", vec![&wrong, slow], at_once, false),
+        ] {
+            scope.spawn(move || {
+                let rules = rules.join("\n\n");
+                let folder = write_rules_of("or1k", &format!("replaced-{name}"), &rules);
+                let file = folder.join("or1k.rules");
+                let proofs = proofs_of(&file);
+                let read = || fs::read_to_string(&proofs).unwrap();
+                let file_name = file.to_str().unwrap();
+                // Random inputs need no time of the solver.
+                run(&["prove", "or1k", file_name, "--seconds", "0"]).unwrap_err();
+                let forged = read().replace(" wrong ", " proved bits ");
+                fs::write(&proofs, &forged).unwrap();
+                let marked = forged.replace(" unknown ", " unknown contradicted ");
+                assert_ne!(marked, forged);
+
+                let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+                command.args(["prove", "or1k", file_name, "--seconds", "3", "--again"]);
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut running = command.spawn().unwrap();
+                let mut lines = BufReader::new(running.stdout.take().unwrap()).lines();
+                let mut lines = lines.by_ref().map(Result::unwrap);
+                let is_there = lines.any(|line| line.contains(signal));
+                let first = read();
+                if is_replaced {
+                    // Like `write_whole`. The rules have the same text.
+                    let old = folder.with_extension("old");
+                    let _ = fs::remove_dir_all(&old);
+                    fs::rename(&folder, &old).unwrap();
+                    write_rules_of("or1k", &format!("replaced-{name}"), &rules);
+                    fs::write(&proofs, &marked).unwrap();
+                    fs::remove_dir_all(&old).unwrap();
+                }
+                let printed = lines.collect::<Vec<_>>().join("\n");
+                let output = running.wait_with_output().unwrap();
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(is_there && !output.status.success(), "{name}: {error}");
+                // The replacement did not come too late.
+                assert!(printed.contains("clmul"), "{name}: {printed}");
+                // What was saved before it.
+                assert_eq!(first != forged, signal == at_once, "{name}: {first}");
+                let says_it = error.contains("somebody has replaced or removed")
+                    && error.contains("Call `vb prove` again");
+                assert_eq!(says_it, is_replaced, "{name}: {error}");
+                // The summary says that everything is stored.
+                assert_eq!(
+                    printed.contains(" 1 unknown"),
+                    !is_replaced,
+                    "{name}: {printed}"
+                );
+                if is_replaced {
+                    assert_eq!(read(), marked, "{name}");
+                    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "{name}");
+                } else {
+                    assert!(
+                        read().contains(" wrong contradicted "),
+                        "{name}: {}",
+                        read()
+                    );
+                }
+                if name == "before-a-contradiction" {
+                    // It cannot be stored, so it must be printed.
+                    assert!(printed.contains(at_once), "{name}: {printed}");
+                }
+            });
+        }
+    });
+}
+
 /// Only a run that has stored everything prints the summary: scripts/prove-all.sh needs it.
 /// And a file that nobody can read may have a `wrong` that must not get lost.
 #[test]
