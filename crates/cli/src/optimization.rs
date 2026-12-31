@@ -32,7 +32,7 @@ use super::run::{
 pub const VISIBLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/visible-half.txt");
 
 /// The folder that `vb` was built from. The build of LLVM uses its files.
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// The source of the library functions of compiler-rt, in that of LLVM.
 const BUILTINS: &str = "compiler-rt/lib/builtins";
@@ -357,7 +357,7 @@ pub fn visible_programs(path: &Path) -> Result<Vec<Group<'static>>, String> {
 /// The visible programs in their groups, and all of `tests/c`. Also why some of them cannot be
 /// measured on this ISA. `folder` is only for the programs that must print the same as on this
 /// machine, and has their names.
-fn programs_of(
+pub fn programs_of(
     model: &TargetModel,
     visible: &[Group],
     folder: &Path,
@@ -424,7 +424,7 @@ fn names_in(group: &Group) -> Vec<String> {
 
 /// LLVM is built from what is in the folder now, but the log has the version from when this
 /// program was built. Somebody can still change a file later, while this runs.
-fn same_llvm(root: &Path) -> Result<(), String> {
+pub fn same_llvm(root: &Path) -> Result<(), String> {
     for (name, text) in LLVM {
         let file = root.join(name);
         let now = fs::read(&file).map_err(|error| at(&file, error))?;

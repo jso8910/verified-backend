@@ -173,6 +173,44 @@ impl List {
         let others = self.others.iter().map(|program| (None, program));
         Ok(grouped.chain(others).collect())
     }
+
+    /// The programs that have a result at both levels in each of the measurements of this list,
+    /// and the measurements of only these. A group without such a program disappears.
+    ///
+    /// Fails if one of them was not measured with this list.
+    pub fn only_with_results(&self, all: &[Measured]) -> Result<(Self, Vec<Measured>), String> {
+        let programs = named(&self.programs()?);
+        if all.iter().any(|measured| measured.programs != programs) {
+            return Err("the measurements have other programs than the list".into());
+        }
+        let has_results = |outcomes: &[Outcome; 2]| {
+            let mut outcomes = outcomes.iter();
+            outcomes.all(|outcome| outcome.as_ref().is_ok_and(|l| l.numbers().is_ok()))
+        };
+        let stays = |index: usize| all.iter().all(|m| has_results(&m.outcomes[index]));
+        let stays: Vec<_> = (0..programs.len()).map(stays).collect();
+        let mut list = self.clone();
+        // In the order of `programs`.
+        let mut next = stays.iter().copied();
+        let mut is_next = |_: &Program| next.next().expect("there is one for each program");
+        for group in &mut list.groups {
+            group.programs.retain(&mut is_next);
+        }
+        list.others.retain(&mut is_next);
+        list.groups.retain(|group| !group.programs.is_empty());
+        let programs = named(&list.programs()?);
+        let only = |measured: &Measured| {
+            let outcomes = measured.outcomes.iter().zip(&stays);
+            let outcomes = outcomes.filter(|(_, stays)| **stays);
+            Measured {
+                programs: programs.clone(),
+                outcomes: outcomes.map(|(outcome, _)| outcome.clone()).collect(),
+                ..measured.clone()
+            }
+        };
+        let all = all.iter().map(only).collect();
+        Ok((list, all))
+    }
 }
 
 impl Measure<'_> {
