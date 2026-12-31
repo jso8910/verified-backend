@@ -425,7 +425,8 @@ pub struct Task<'t> {
 ///
 /// It is also an error if a rule and its question about the stack pointer are proved in
 /// different ways. Then no new proof is stored. But `save_now` first gets a file without the
-/// old proofs of the rules that were asked again before and had no proof this time.
+/// old proofs of the rules that were asked again before and had no proof this time, and with
+/// `sp-unknown` in place of `sp` where only the question about the stack pointer had no answer.
 ///
 /// A rule that was proved in steps is proved again with the same ones. They stay in the file
 /// if there is no proof this time, so that the next run can try them again. A rule that has
@@ -477,7 +478,7 @@ fn prove_with(
     Origin::check_one_run(rules.iter().map(|(.., origin)| *origin))?;
 
     let mut entries = vec![];
-    // Those of them whose old proof counted, and that have none any more.
+    // Entries for the saved file: the old proof counted, and all or a part of it is gone.
     let mut forgotten = vec![];
     let is_current = old.is_some_and(|old| old.versions == versions);
     let mut saved = old.filter(|_| is_current).cloned();
@@ -540,9 +541,18 @@ fn prove_with(
         }
         let is_proof = |answer| matches!(answer, Answer::Proved { .. });
         // A contradiction is saved already.
-        let lost = stored.is_some_and(is_proof) && !is_proof(entry.answer);
-        if lost && !is_contradiction {
-            forgotten.push(entry.clone());
+        if let Some(known) = current
+            && is_proof(known.answer)
+            && !is_contradiction
+        {
+            if !is_proof(entry.answer) {
+                forgotten.push(entry.clone());
+            } else if let Some(answer) = known.answer.without_may(entry.answer) {
+                forgotten.push(Entry {
+                    answer,
+                    ..known.clone()
+                });
+            }
         }
         entries.push(entry);
     }
@@ -1076,6 +1086,61 @@ select last
         let second = with(&first, "sum", Answer::Unknown);
         assert_eq!(done.saved, [first, second]);
         assert!(done.result.unwrap_err().starts_with("last: "));
+    }
+
+    /// Q498. The same for a rule that is proved again, but whose question about the stack
+    /// pointer has no answer any more.
+    #[test]
+    fn two_ways_keep_no_old_answer_about_the_stack_pointer() {
+        let proved = proved_file();
+        let sp_unknown = |way| Answer::Proved {
+            way: Way::Alone(way),
+            stack_pointer: Some(StackPointer::Unknown),
+        };
+        let late: Given = || {
+            Ok(decision(
+                Said::Proved,
+                Some(Ok(Said::Unknown("time".into()))),
+            ))
+        };
+        let late_in_other_way: Given = || {
+            let mut decision = decision(Said::Proved, Some(Ok(Said::Unknown("time".into()))));
+            decision.times = times(Method::WholeNumbers);
+            Ok(decision)
+        };
+        let expected = with(&proved, "may", sp_unknown(Method::Bits));
+        // The new proof is not stored, so the way stays the old one.
+        for given in [late, late_in_other_way] {
+            let done = repeat(&proved, false, &[("may", given), ("last", TWO_WAYS)]);
+            assert_eq!(done.saved, std::slice::from_ref(&expected));
+            assert!(done.result.unwrap_err().starts_with("last: "));
+            assert_eq!(ProofFile::read(&expected.to_string()), Ok(expected.clone()));
+        }
+        // Together with a rule that has no proof any more.
+        let given = [("sum", LATE), ("may", late), ("last", TWO_WAYS)];
+        let done = repeat(&proved, false, &given);
+        assert_eq!(done.saved, [with(&expected, "sum", Answer::Unknown)]);
+        // A normal end stores the same answer.
+        let done = repeat(&proved, false, &[("may", late)]);
+        assert_eq!((done.saved, done.result), (vec![], Ok(expected.clone())));
+
+        // `not-sp` stays, and `sp-unknown` and the lines of another prover do not change.
+        for (old, newer) in [
+            (with(&proved, "may", NOT_SP), false),
+            (expected, false),
+            (proved.clone(), true),
+        ] {
+            let done = repeat(&old, newer, &[("may", late), ("last", TWO_WAYS)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+        // An answer that is still there stays, and so does one that nobody asked for yet.
+        for given in [
+            &[("last", TWO_WAYS)][..],
+            &[("sum", TWO_WAYS), ("may", late)],
+        ] {
+            assert_eq!(repeat(&proved, false, given).saved, []);
+        }
     }
 
     /// "No", then no answer in time or an error, then "yes".

@@ -265,6 +265,21 @@ impl Answer {
         }
     }
 
+    /// This proof with `sp-unknown` in place of `sp`, if the rule was proved again as `new`,
+    /// where that question has no answer.
+    pub(crate) fn without_may(self, new: Self) -> Option<Self> {
+        match self {
+            Self::Proved {
+                way,
+                stack_pointer: Some(StackPointer::May),
+            } if new.stack_pointer() == Some(StackPointer::Unknown) => Some(Self::Proved {
+                way,
+                stack_pointer: Some(StackPointer::Unknown),
+            }),
+            _ => None,
+        }
+    }
+
     /// Whether the file can have this answer after a contradiction. It never keeps the
     /// other one of the two.
     pub(crate) fn can_be_contradicted(self) -> bool {
