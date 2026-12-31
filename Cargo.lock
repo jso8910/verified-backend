@@ -147,6 +147,7 @@ dependencies = [
  "server",
  "sha2",
  "sim",
+ "source-hash",
  "toy-isas",
 ]
 
