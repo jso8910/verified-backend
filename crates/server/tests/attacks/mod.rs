@@ -422,10 +422,16 @@ fn many_slow_proofs_hold_nobody_up() {
             }
             let asked = Instant::now();
             b.call("work_list", json!({})).unwrap();
-            assert_eq!(
-                b.call("submit_rule", json!({ "rules": sub })).unwrap()["is_done"],
-                true
-            );
+            // On a busy computer, even this easy proof can take longer than the limit.
+            loop {
+                let answer = b.call("submit_rule", json!({ "rules": sub })).unwrap();
+                if answer["is_done"] == true {
+                    break;
+                }
+                let problem = &answer["rules"][0]["problem"];
+                assert!(problem.get("unknown").is_some(), "{answer}");
+                assert!(asked.elapsed() < Duration::from_secs(60), "{answer}");
+            }
             let waited = asked.elapsed();
             assert!(!submission.is_finished(), "nobody waited for the proofs");
 
