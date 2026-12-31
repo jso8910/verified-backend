@@ -62,4 +62,21 @@ The entries that they cover are mostly about storing and loading near the stack 
 - **(a, recommended)** Yes, for all programs. The numbers for size then say something about code that is used. Sizes measured before are not comparable any more.
 - **(b)** No. Size also counts code that never runs.
 
-The next one is Q313.
+## A faster check of a whole rule set: Q313
+
+**Waits:** the merge of `faster-list`, which should come before the first full run with an LLM.
+
+**Q313: May the work list skip a solver question if an example already gives the answer?** The list warns about rules that are never used, because earlier rules take all of their cases. Today the solver is asked about this for nearly every rule. With the 767 rules of the search on toymixed, that is about 99% of the solver's time: 17.4 seconds, and 1.3 seconds with the change (measured by the agent that builds it). The change: our code tries the example constants of the rule first. If one of them fits this rule and no earlier one, the rule is clearly used, and the solver is not asked.
+
+The answers stay the same, but two things are different (read in the code, not seen in a run):
+
+- **A question that is skipped cannot run out of time.** Today, this gives no list at all.
+- **A comparison happens less often.** When the solver answers, the code also checks that its example means the same in our own code, and stops with an error if not. Skipped questions do not get this check. It concerns only the conditions of rules, not their proofs.
+
+Options:
+
+- **(a, recommended)** Skip them, and a test still asks all questions for the hand-written rules of all eight ISAs, so that the comparison keeps happening there.
+- **(b)** Skip them only while a run checks submissions. `vb work-list` and `vb generate` ask everything as now, so they stay slow with many rules.
+- **(c)** Skip nothing, and look for another way. None is known yet.
+
+The next one is Q314.
