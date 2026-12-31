@@ -116,17 +116,7 @@ impl Test {
     }
 
     fn try_start(&self) -> Result<Optimization<'static>, String> {
-        let names = (RUN, NAME);
-        let finished = self.folder.join("rules");
-        let options = self.options.clone();
-        Optimization::start(
-            self.model,
-            &self.folder,
-            names,
-            &finished,
-            settings(),
-            options,
-        )
+        try_start(self.model, &self.folder, (RUN, NAME), self.options.clone())
     }
 
     /// With the agents `a` and `b`, which have a note `idea`.
