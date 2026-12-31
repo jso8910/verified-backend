@@ -2546,6 +2546,48 @@ fn finds_instructions_with_their_meaning() {
     }
 }
 
+/// The numbers are calculated by hand from the table of RV32IM in docs/instruction-costs.md:
+/// 3 for `mul`, 2 for a load, 38 for a division, and 1 for an addition.
+#[test]
+fn shows_costs() {
+    let run = start_alone(rv32im(), &folder("costs"));
+    for (name, cost) in [("MUL", 3), ("LW", 2), ("DIVU", 38), ("ADD", 1)] {
+        let found = run.call_json("a", "find_instructions", &json!({ "name": name }));
+        let found = json!(found.unwrap());
+        assert_eq!(found["instructions"][0]["name"], name);
+        assert_eq!(found["instructions"][0]["cost"], cost, "{name}");
+    }
+    let two = "select sum_mul\n  (mul (add $a $b) $c)\n  ADD rd=$t rs1=$a rs2=$b\n  \
+               MUL rd=$dst rs1=$t rs2=$c";
+    let one = "select mul\n  (mul $a $b)\n  MUL rd=$dst rs1=$a rs2=$b";
+    let wrong = "select or\n  (or $a $b)\n  XOR rd=$dst rs1=$a rs2=$b";
+    let rewrite = "rewrite sext8\n  (sext8 $a)\n  (shrs (shl $a 24) 24)";
+    let costs = |tool: &str, rules: &[&str]| {
+        let rules = json!({ "rules": rules.join("\n\n") });
+        let answer = json!(run.call_json("a", tool, &rules).unwrap());
+        let rules = answer["rules"].as_array().unwrap().clone();
+        let costs = rules.iter().map(|rule| rule.get("cost").cloned());
+        costs.collect::<Vec<_>>()
+    };
+    let shown = |cost: &str| Some(json!(cost));
+    // A wrong rule has a cost too, and a rewrite has none.
+    assert_eq!(
+        costs("check", &[two, wrong, rewrite, one]),
+        [
+            shown("4 (8 bytes)"),
+            shown("1 (4 bytes)"),
+            None,
+            shown("3 (4 bytes)")
+        ]
+    );
+    // Only the wrong rule is in the answer.
+    assert_eq!(costs("submit_rule", &[one, wrong]), [shown("1 (4 bytes)")]);
+    assert_eq!(
+        costs("submit_rule", &[one, two]),
+        [shown("3 (4 bytes)"), shown("4 (8 bytes)")]
+    );
+}
+
 /// An agent reads nothing else about its mistake.
 #[test]
 fn refusals_say_what_to_do_next() {

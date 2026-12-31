@@ -62,7 +62,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | Tool | What it does |
 |---|---|
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
-| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
+| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning and their [cost](instruction-costs.md). ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. Comparing instructions with instructions is not built. |
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
@@ -141,6 +141,11 @@ For one entry, `work_list` shows the newest submissions that have at most 100,00
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
 **`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+
+**Agents see costs,** because [the goal is the lowest cost, then the smallest code](decisions.md#what-the-prompt-says). `crates/harness/src/costs.rs` asks `Rule::cost_with` for them, and nothing compares or refuses a rule because of them.
+
+- `find_instructions` shows the cycles of each instruction that it shows with its meaning: what the instruction adds to a rule that does not know its operands. For an operand with several registers, such as that of ARM's `ldm`, it says `varies`. If the cost cannot be calculated, it says `unknown`.
+- `check` and `submit_rule` show the cycles and the size of each rule, such as `5 (8 bytes)`, also if the rule is not proved. Each `pool(...)` counts as [4 more bytes](decisions.md#choosing-by-the-cost-of-whole-expressions). A `rewrite` has none.
 
 **`check` with `run`** runs instructions on [values that the agent gives](decisions.md#details-of-the-selection-harness), and shows what each one reads and changes. It uses the evaluator of the random tester (`crates/rules/src/test/given.rs`).
 

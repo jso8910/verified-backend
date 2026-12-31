@@ -10,7 +10,7 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::proved::NotProved;
+use crate::{costs::Cost, proved::NotProved};
 
 /// A call of a tool. `search_sequence` is not built yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,14 +104,15 @@ pub fn descriptions() -> Vec<Description> {
         tool::<FindInstructionsArguments>(
             "find_instructions",
             "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
-             fit everything that you give. Shows the first ones with their meaning, and only the \
-             names of the others: give a name to see its meaning.",
+             fit everything that you give. Shows the first ones with their meaning and their cost \
+             in cycles, and only the names of the others: give a name to see its meaning.",
         ),
         tool::<CheckArguments>(
             "check",
             "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
              wrong, without adding them. For a wrong rule, you get values for which it fails. It \
-             does not look at the other rules of the run. A proof can take minutes. With `run`, \
+             does not look at the other rules of the run. It also shows the cost of each rule, \
+             such as `5 (8 bytes)`: 5 cycles, and the size, with 4 bytes for each `pool(...)`. A proof can take minutes. With `run`, \
              runs instructions on values that you choose, and shows what each one reads and \
              changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
              such as changing the stack pointer. Different names are always in different \
@@ -130,7 +131,7 @@ pub fn descriptions() -> Vec<Description> {
              `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
              rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
              rules needs them, and every change after which a covered entry would no longer be \
-             covered. There is no need to call `check` with the same rules before. A proof can \
+             covered. Shows the cost of each rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
              take minutes.",
         ),
         tool::<RemoveRuleArguments>(
@@ -427,6 +428,8 @@ pub struct InstructionDetails {
     pub is_usable: bool,
     /// Why no rule can use it, or what a rule must take care of.
     pub note: Option<String>,
+    /// In cycles, as part of a rule.
+    pub cost: Cost,
     pub operands: Vec<String>,
     /// All of them happen at the same time.
     pub effects: Vec<String>,
@@ -541,6 +544,9 @@ impl Building {
 pub struct RuleResult {
     pub name: String,
     pub is_proved: bool,
+    /// The cycles and the size of a `select` rule, such as `5 (8 bytes)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
     /// Why it is not proved.
     pub problem: Option<NotProved>,
     /// What the agent may know about the proof, besides.
