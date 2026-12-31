@@ -649,6 +649,42 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** No. Neither the agent nor our tool made a mistake, and the token limit still holds.
 - **(b)** Yes, like a crash. Then at most two orchestrators work in a run, whatever happens, but one lost session and one crash end the run early.
 
+## The message board: Q486 to Q492
+
+**Waits:** the message board of the optimization harness (C11), after its first piece. **The first optimization run does not need it,** so these questions can wait. Decided is that agents [post what they try and find](harnesses.md#working-at-the-same-time), and that an [experiment](harnesses.md#experiment-areas-or-a-message-board) compares four settings: areas, board, both and neither. A planner read the docs and the branch `orchestrator` on 31 December, and found these choices.
+
+**Q486: Who divides the work in the settings without areas?**
+- **(a, recommended)** The orchestrator still starts the agents and gives each a description, but no list of rules, and nothing is checked. So the settings differ only in the checked areas and the board. The weak point: a description is still a kind of area.
+- **(b)** The orchestrator still decides how many agents there are and when a round ends, but all of them get the same text.
+- **(c)** There is no orchestrator, and the runner starts a fixed number of agents. Then the settings differ in two things at once.
+
+**Q487: What is on the board?**
+- **(a, recommended)** Only what agents post themselves.
+- **(b)** The tool also posts each submission with its result. More exchange, and more tokens.
+- **(c)** As (b), and also all notes.
+
+**Q488: Do the orchestrator and the agent that writes the final report use the board?**
+- **(a, recommended)** Both read it, and neither posts. The orchestrator [never writes to a working agent](decisions.md#details-of-the-optimization-harness) (Q387).
+- **(b)** Neither uses it. The orchestrator sees all notes anyway.
+
+**Q489: Does a new round start with an empty board?**
+- **(a, recommended)** Yes, so that new agents look at the rules with fresh eyes. An agent that takes over in the same round sees all posts of this round.
+- **(b)** No, the board stays for the whole run.
+
+**Q490: How does an agent hear of new posts?**
+- **(a)** Only when it calls `read_board`.
+- **(b, recommended)** Its next answer from any tool also has one line with their number. The texts come only with `read_board`.
+- **(c)** The texts come with the next answer. This costs the most tokens.
+
+**Q491: What limits a post, and does it show its author?**
+- **(a, recommended)** At most 2,000 characters, as an option that each run must give. The number is a guess, not measured. The number of posts has no limit. `read_board` shows the newest posts that fit in an answer, with the name of the agent, and says how many are left out.
+- **(b)** The same, with 10,000 characters, as for a note.
+- **(c)** As (a), without the author.
+
+**Q492: How are proved facts shared with the message board?** Decided is that they [are shared like everything else there](decisions.md#facts-and-the-proof-helper). This is needed only when the optimization harness has [steps](harnesses.md#intermediate-steps).
+- **(a, recommended)** As soon as a fact is proved, all agents of the round can list it, but never the facts of the proof helper.
+- **(b)** Only if its author posts it.
+
 ## Names of programs in results: Q464
 
 **Waits:** nothing yet. It matters before the first optimization run (C9).
@@ -673,4 +709,4 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q486.
+The next one is Q493.
