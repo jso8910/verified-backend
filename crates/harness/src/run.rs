@@ -25,6 +25,7 @@ use serde_json::Value;
 
 mod search;
 mod search_report;
+pub use search::SearchSummary;
 use search::{Progress, Usable};
 
 use crate::{

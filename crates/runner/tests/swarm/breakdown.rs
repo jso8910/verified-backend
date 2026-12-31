@@ -6,7 +6,7 @@ use runner::breakdown::{Options, breakdown};
 use super::*;
 
 /// The breakdown of these bytes of a log.
-fn of(log: &str) -> Result<String, String> {
+pub fn of(log: &str) -> Result<String, String> {
     with(log, None, &|_| true)
 }
 
@@ -26,7 +26,7 @@ fn with(
 }
 
 #[track_caller]
-fn has(text: &str, parts: &[&str]) {
+pub fn has(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "{part} is missing in\n{text}");
     }

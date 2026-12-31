@@ -18,13 +18,17 @@ use rules::{
     RuleSet,
     work_list::{SearchState, State},
 };
-use search::{Compared, Undecided, Unread};
+use search::{Compared, Found, Undecided, Unread};
+use serde_json::json;
 
 mod common;
 #[path = "common/saved.rs"]
 mod saved;
+#[path = "common/times.rs"]
+mod times;
 use common::{LIMIT, folder, model, versions};
-use saved::{RULES, RUN, found, save};
+use saved::{EIGHT_TIMES, RULES, RUN, found, save};
+use times::time_in;
 
 type Target = &'static TargetModel<'static>;
 
@@ -39,6 +43,42 @@ fn target(name: &str) -> Target {
     };
     let (machine, abi) = Box::leak(Box::new((machine, abi)));
     Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()))
+}
+
+/// What agents get after the search in `VB_FOUND`, a `search.json`. It may be from another
+/// version of the tool, because this only counts. An agent gets at most `VB_GROUP` entries.
+#[test]
+#[ignore = "a measurement"]
+fn measure_groups() {
+    let text = fs::read_to_string(env::var("VB_FOUND").unwrap()).unwrap();
+    let mut found: Found = serde_json::from_str(&text).unwrap();
+    let most = env::var("VB_GROUP").unwrap().parse().unwrap();
+    let (name, model) = (found.isa.clone(), target(&found.isa));
+    found.versions = search::Versions::current();
+    let folder = folder(&format!("groups-{name}"));
+    save(&folder, &found);
+    let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+    run.search(LIMIT).unwrap();
+    let optional = run.optional_for_agents().unwrap();
+    let list = run.work_list().unwrap();
+    let errors = list.errors().collect();
+    let entries = list.entries.iter();
+    let optional: Vec<_> = entries.filter(|e| optional.contains(&e.name)).collect();
+    println!("{name}: {:?}", run.search_summary().unwrap().unwrap());
+    let mut agents = 0;
+    for (what, entries) in [("error", errors), ("optional", optional)] {
+        for group in harness::groups(entries, most) {
+            agents += 1;
+            let agent = agents.to_string();
+            run.assign(&agent, &group).unwrap();
+            let answer = run.call_json(&agent, "work_list", &json!({})).unwrap();
+            let length = json!(answer).to_string().len();
+            println!(
+                "{name}: {} of {what}, {length} bytes: {group:?}",
+                group.len()
+            );
+        }
+    }
 }
 
 /// How long a run takes with the rules of `VB_RULES`, a rule file for the ISA `VB_ISA`.
@@ -502,6 +542,78 @@ fn the_report_says_what_was_not_tried() {
     let report = resume(model, &folder).search_report().unwrap();
     assert!(report.contains("not decided or not compared"), "{report}");
     assert!(!report.contains("Not compared:"), "{report}");
+}
+
+/// Only what the decision names: a found rule was left out, certain numbers, and no answer.
+#[test]
+fn some_optional_entries_are_for_agents() {
+    let model = model("toymin");
+    let folder = folder("search-optional");
+    let mut result = found(model, &[RULES, EIGHT_TIMES].join("\n"));
+    let mut undecided = |pattern: &str| {
+        let compared = result.compared.iter_mut().find(|c| c.pattern == pattern);
+        compared.unwrap().undecided.push(Undecided {
+            rule: format!("select open\n  {pattern}\n  ADDI rd=$dst ra=$a imm=0"),
+            reason: "no answer after 60 seconds".into(),
+        });
+    };
+    // A required one, one for all registers, and one for certain numbers.
+    for pattern in ["(or $a $b)", "(rotl $a $b)", "(rotr $a #c)"] {
+        undecided(pattern);
+    }
+    // Neither is a reason of its own.
+    result.not_searched = vec!["(abs $a)".into()];
+    result.not_compared = vec!["(bswap $a)".into()];
+    save(&folder, &result);
+    let run = start(model, &folder);
+    assert_eq!(run.optional_for_agents().unwrap(), BTreeSet::new());
+    assert_eq!(run.search_summary().unwrap(), None);
+    run.search(LIMIT).unwrap();
+    let expected = ["`mul`", "`rotl`", "`rotr`"].map(str::to_owned);
+    assert_eq!(run.optional_for_agents().unwrap(), expected.clone().into());
+    let summary = run.search_summary().unwrap().unwrap();
+    assert_eq!(
+        (summary.found, summary.left_out, summary.undecided),
+        (5, 0, 3)
+    );
+    // The rule for `add` also adds to the registers of the frame.
+    let in_frame = ["r13", "r14"].map(|name| format!("`add` at any distance from `{name}`"));
+    let mut covered = BTreeSet::from(NAMES.map(|name| format!("`{name}`")));
+    covered.extend(in_frame);
+    assert_eq!(summary.covered, covered);
+    // What agents get to know about it has neither the time nor the reason.
+    run.assign("a", &expected).unwrap();
+    let mut seen = vec![];
+    for arguments in [json!({}), json!({ "entry": "`rotl`" })] {
+        let answer = run.call_json("a", "work_list", &arguments).unwrap();
+        seen.push(json!(answer).to_string());
+    }
+    for answer in &seen {
+        assert_eq!(time_in(answer), None, "{answer}");
+        assert!(answer.contains(r#""undecided":["ADDI"]"#), "{answer}");
+    }
+    assert!(seen[0].contains(r#""only_with_numbers":["SLLI"]"#));
+    drop(run);
+    let run = resume(model, &folder);
+    assert_eq!(run.optional_for_agents().unwrap(), expected.into());
+}
+
+/// Without time, every rule is left out. Only one of them is for an optional entry.
+#[test]
+fn an_optional_entry_whose_rule_was_left_out_is_for_agents() {
+    let model = model("toymin");
+    let folder = folder("search-optional-late");
+    let average = "select average\n  (avgflooru $a $b)\n  AND rd=$and ra=$a rb=$b\n  \
+                   XOR rd=$xor ra=$a rb=$b\n  SRLI rd=$half ra=$xor shamt=1\n  \
+                   ADD rd=$dst ra=$and rb=$half\n";
+    let mut settings = settings();
+    settings.proof_limit = Duration::ZERO;
+    save(&folder, &found(model, &[RULES, average].join("\n")));
+    let run = Run::start(model, &folder, RUN, settings).unwrap();
+    run.search(LIMIT).unwrap();
+    assert_eq!(checked(&folder).left_out.len(), 5);
+    let expected = BTreeSet::from(["`avgflooru`".to_owned()]);
+    assert_eq!(run.optional_for_agents().unwrap(), expected);
 }
 
 /// Between the search and its proofs. The log must say which file the rules come from.

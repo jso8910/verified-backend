@@ -187,7 +187,13 @@ impl<'a, 'm> Swarm<'a, 'm> {
         let mut groups = harness::groups(required, self.settings.open.group_size);
         groups.extend(harness::groups(optional, self.settings.open.group_size));
         let round = self.state().progress.rounds.len();
-        self.record(RunnerEvent::Round { round, groups })
+        let optional = self.settings.optional(self.run).map_err(Stop::Run)?;
+        let optional = optional.into_iter().filter(|name| names.contains(name));
+        self.record(RunnerEvent::Round {
+            round,
+            groups,
+            optional: optional.collect(),
+        })
     }
 
     /// Works on the open groups of the last round. Those with optional entries only start
@@ -319,13 +325,17 @@ impl<'a, 'm> Swarm<'a, 'm> {
 
     /// The entries that still need an agent. An optional one can be an error only because
     /// required rules are missing, such as a comparison that becomes a branch. When that is
-    /// over, it needs none, unless somebody asked for it by name.
+    /// over, it needs none, unless somebody asked for it by name or the run gave it out because
+    /// of the search.
     fn open(&self, entries: &[String]) -> Result<Vec<String>, Stop> {
         let list = self.run.work_list().map_err(Stop::Run)?;
-        let named = self.state().progress.named.clone();
+        let wanted = {
+            let progress = &self.state().progress;
+            &progress.named | &progress.optional
+        };
         let open = list.entries.iter().filter(|entry| {
             entry.is_error()
-                || named.contains(&entry.name) && entry.state != work_list::State::Covered
+                || wanted.contains(&entry.name) && entry.state != work_list::State::Covered
         });
         let open: BTreeSet<_> = open.map(|entry| &*entry.name).collect();
         let open = entries.iter().filter(|name| open.contains(&***name));

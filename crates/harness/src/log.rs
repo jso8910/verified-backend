@@ -214,6 +214,10 @@ pub enum RunnerEvent {
     Round {
         round: usize,
         groups: Vec<Vec<String>>,
+        /// The optional entries that agents get because of what the search says about them,
+        /// although the compiler works without them.
+        #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+        optional: BTreeSet<String>,
     },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {

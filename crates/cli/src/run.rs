@@ -17,7 +17,7 @@ pub fn usage() -> String {
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--only-required | --entries <entry>...]\n           Only the designer may use --raise-budget-to.\n       \
+         [--without-search] [--only-required | --entries <entry>...]\n           Only the designer may use --raise-budget-to.\n       \
      vb {COMMAND} search <isa> <run> [--continue] [--seconds <limit for each proof>]",
         efforts = runner::Effort::NAMES.join("|"),
     )
@@ -62,7 +62,7 @@ pub fn search(
 }
 
 /// The options after the name of the run. Each one is needed, except `--continue`,
-/// `--raise-budget-to`, `--only-required` and `--entries`: the designer has not decided some
+/// `--raise-budget-to`, `--without-search`, `--only-required` and `--entries`: the designer has not decided some
 /// of the values, and nobody should start an LLM with a value that they did not see.
 /// Everything after `--entries` is an entry.
 pub struct Options {
@@ -87,7 +87,7 @@ impl Options {
         let mut values = BTreeMap::new();
         while let Some(name) = rest.next() {
             let value = match *name {
-                "--continue" | "--only-required" => "",
+                "--continue" | "--only-required" | "--without-search" => "",
                 _ => rest.next().ok_or(format!("{name} needs a value"))?,
             };
             if values.insert(*name, value).is_some() {
@@ -96,6 +96,7 @@ impl Options {
         }
         let is_continued = values.remove("--continue").is_some();
         let only_required = values.remove("--only-required").is_some();
+        let without_search = values.remove("--without-search").is_some();
         if only_required && entries.is_some() {
             return Err("--only-required and --entries exclude each other".into());
         }
@@ -123,6 +124,7 @@ impl Options {
         settings.attempts = positive("--attempts", take("--attempts")?)?;
         settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
         settings.only_required = only_required;
+        settings.search = !without_search;
         settings.agents = positive("--agents", take("--agents")?)?;
         settings.commit = built_from();
         let proof_limit = seconds("--seconds", take("--seconds")?)?;
@@ -214,9 +216,13 @@ mod tests {
         // Everything at the end is an entry.
         assert_eq!(options.entries.unwrap(), ["a", "--budget"]);
         assert!(!settings_of(text).only_required);
+        assert!(settings_of(text).search);
         let (before, _) = text.split_once(" --entries").unwrap();
         let only_required = format!("{before} --only-required");
         assert!(settings_of(&only_required).only_required);
+        assert!(settings_of(&only_required).search);
+        let without_search = settings_of(&format!("--without-search {text}"));
+        assert!(!without_search.search && !without_search.only_required);
         let both = format!("{only_required} --entries a");
         let both = Options::parse(&both.split_whitespace().collect::<Vec<_>>());
         assert!(both.err().unwrap().contains("exclude each other"));
