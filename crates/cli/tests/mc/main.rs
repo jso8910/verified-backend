@@ -77,6 +77,7 @@ checks! {
     many_arguments: |t| refused::check_many_arguments(t.isa, t.tools);
     combining: |t| codegen::check_combining(t.model, t.tools);
     rule_constants: |t| rules::check(t.isa, t.model, t.tools);
+    memory_operands: |t| rules::check_memory_operands(t.isa, t.model, t.tools);
     calls_of_setjmp: |t| setjmp::check(t.model, t.tools);
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
