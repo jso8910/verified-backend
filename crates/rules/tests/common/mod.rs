@@ -20,10 +20,11 @@ use isa_spec::{
     machine::Machine,
 };
 use model::TargetModel;
-use prover::{Answer, End, NEVER, Search, contradiction, find_inputs, solve};
+use prover::{Answer, End, NEVER, Search, contradiction, find_inputs, solve, solve_in_steps};
 use rules::{
     Rule, RuleSet,
     stack_pointer::is_open,
+    steps,
     test::{About, Failure, INSERTED_SEPARATELY, Inputs, Judgment, test_within},
 };
 
@@ -173,6 +174,18 @@ pub fn print_few(entries: &[String]) {
         entries.len()
     );
     entries.iter().for_each(|entry| println!("{entry}"));
+}
+
+/// What the prover says about a rule with `then VALUE`.
+pub fn solve_with_then(
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+    value: &str,
+) -> Result<Answer, String> {
+    let text = format!("proof {}\n  then {value}\n", rule.name);
+    let proof = steps::proofs(model, &text)?.remove(0);
+    solve_in_steps(model, rule, about, &proof, true, LIMIT).map(|result| result.answer)
 }
 
 /// Lets the evaluator run the inputs that the solver found for a proved rule. It is an

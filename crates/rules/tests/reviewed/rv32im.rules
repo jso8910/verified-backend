@@ -468,3 +468,9 @@ select branch_with_a_symbol_three
   ADDI rd=$t rs1=$high imm=reloc("%lo", @s)
   ADD rd=$u rs1=$t rs2=$a
   BEQ rs1=$a rs2=$u target=@l
+
+; proved
+select result_from_the_stack_pointer
+  (add sp #c)
+  if c >= -2048 && c <= 2047
+  ADDI rd=$dst rs1=sp imm=sext(c, 12)
