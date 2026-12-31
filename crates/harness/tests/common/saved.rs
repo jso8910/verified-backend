@@ -39,6 +39,20 @@ select mul_slli
   SLLI rd=$dst ra=$a shamt=3
 ";
 
+/// Right for toymin, with several operations.
+#[allow(dead_code)]
+pub const LBU: &str = "select lbu\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
+
+/// For [`Found::larger`].
+#[allow(dead_code)]
+pub fn larger(pattern: &str, rule: &str) -> Compared {
+    Compared {
+        pattern: pattern.into(),
+        proved: vec![rule.into()],
+        undecided: vec![],
+    }
+}
+
 /// A result with these rules, as if everything else had been compared. Rules for larger
 /// patterns are left out.
 pub fn found(model: &TargetModel, rules: &str) -> Found {

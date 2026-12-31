@@ -13,7 +13,7 @@ use std::{
 };
 
 use prover::{Method, Times};
-use rules::Rule;
+use rules::{Rule, test::About};
 use search::{Compared, Found, Versions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,11 +43,19 @@ pub enum Event {
         proof_seconds: f64,
         /// For each question to the solver about the work list.
         question_seconds: f64,
+        /// What gives all answers about rules until the next such line, because one program
+        /// writes all of them. Only the search says it again, for its saved result. `None`
+        /// in an old log.
+        #[serde(default)]
+        prover: Option<Versions>,
     },
     /// The program started again, and proved all rules again.
     Continued {
         proof_seconds: f64,
         question_seconds: f64,
+        /// As in [`Self::Started`], also for the answers in this line.
+        #[serde(default)]
+        prover: Option<Versions>,
         #[serde(flatten)]
         questions: Questions,
     },
@@ -90,8 +98,9 @@ pub enum Event {
     ProvedAgain(Questions),
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
-    /// The prover or the random tester has a mistake: they contradict each other, or a
-    /// proved rule turned out to be wrong. The run never continues after this.
+    /// The prover or the random tester has a mistake: they contradict each other, or an
+    /// answer from before. The run never continues after this. If this is known about several
+    /// rules at once, each one has such a line.
     Contradicted(Contradiction),
     /// All rules are proved again, and these files are about to be written to the folder of
     /// finished runs: the rules with their proofs, and perhaps what is missing. Later files
@@ -233,6 +242,70 @@ pub struct Contradiction {
     pub reason: String,
     /// The text of the rule.
     pub rule: String,
+    /// Whether only the question about the stack pointer has two answers. An old log does not
+    /// say it. The rule then counts as wrong, which refuses more.
+    #[serde(default)]
+    pub only_stack_pointer: bool,
+    /// If the first of the two answers is one in this log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
+    /// What gave the last answer. It can be another version than in the line before, because
+    /// a run that continues writes this line first. `None` in an old log.
+    #[serde(default)]
+    pub prover: Option<Versions>,
+}
+
+/// An answer in the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Earlier {
+    /// The number of the line.
+    pub line: u64,
+    /// `None` if the log was too old to say it.
+    pub prover: Option<Versions>,
+}
+
+impl Contradiction {
+    pub fn new(about: About, rule: &str, reason: String) -> Self {
+        Self {
+            reason,
+            rule: rule.into(),
+            only_stack_pointer: about == About::StackPointer,
+            earlier: None,
+            prover: Some(Versions::current()),
+        }
+    }
+
+    /// Which question has two answers.
+    pub fn about(&self) -> About {
+        match self.only_stack_pointer {
+            true => About::StackPointer,
+            false => About::Rule,
+        }
+    }
+
+    /// Says where the first answer is, and which version of the prover gave each one.
+    pub fn against(mut self, earlier: Earlier) -> Self {
+        let now = self.prover.clone().unwrap_or_else(Versions::current);
+        let versions = match &earlier.prover {
+            Some(before) if *before == now => {
+                format!("The same version of the prover gave both answers: {now}")
+            }
+            Some(before) => format!(
+                "Two versions of the prover gave them. The earlier answer: {before}. The answer \
+                 now: {now}"
+            ),
+            None => format!(
+                "The log does not say which version of the prover gave the earlier answer. The \
+                 answer now: {now}"
+            ),
+        };
+        self.reason += &format!(
+            ". The earlier answer is in line {} of the log. {versions}",
+            earlier.line + 1
+        );
+        self.earlier = Some(earlier);
+        self
+    }
 }
 
 /// What the program that starts the agents has done. It continues from these lines.
@@ -522,7 +595,26 @@ impl Proof {
 pub struct StackPointer {
     pub rule: String,
     pub answer: MovesSp,
+    /// The answer is `No` only because the prover does not support the rule with its result
+    /// there, and not because it found an example. An old log does not say it, so a `No`
+    /// there counts as one with an example, to be safe.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unsupported: bool,
     pub solver: Solver,
+}
+
+impl StackPointer {
+    /// Whether both cannot be right. No answer in time contradicts nothing, and neither does
+    /// a rule that is not supported (Q319): another version of the prover can support more.
+    /// This is the only place that decides it.
+    pub fn contradicts(&self, other: &Self) -> bool {
+        !self.is_unsupported
+            && !other.is_unsupported
+            && matches!(
+                (self.answer, other.answer),
+                (MovesSp::Yes, MovesSp::No) | (MovesSp::No, MovesSp::Yes)
+            )
+    }
 }
 
 /// The rule counts as one that may not move it for both `No` and `TimedOut`, but only

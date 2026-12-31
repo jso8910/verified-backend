@@ -25,6 +25,7 @@ use proofs::Versions;
 use rules::{
     Node, Rule, RuleSet,
     operation::Operation,
+    test::About,
     work_list::{Search, SearchState, State as EntryState, WorkList},
 };
 use search::{Found, Limits, Progress as Saying, try_in_parallel};
@@ -219,6 +220,7 @@ impl<'m> Run<'m> {
             rules,
             list,
             history,
+            ..
         } = &mut *state;
         let changed = rules.commit(rules.version(), line, &[], proved, log);
         changed.map_err(|why| match why {
@@ -297,15 +299,13 @@ impl<'m> Run<'m> {
         if !prover::is_contradiction(&error) {
             return error;
         }
-        self.stop(Contradiction {
-            reason: format!(
-                "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
-                 and must not continue. Do not try again, and tell the designer. The answers, and \
-                 the rule at the end: {error}"
-            ),
-            // The error of the search has it.
-            rule: error,
-        })
+        let reason = format!(
+            "SERIOUS MISTAKE: two answers contradict each other in the search. The run stops, \
+             and must not continue. Do not try again, and tell the designer. The answers, and \
+             the rule at the end: {error}"
+        );
+        // The error of the search has the rule.
+        self.stop(vec![Contradiction::new(About::Rule, &error, reason)])
     }
 
     /// Proves the rules, several at the same time. The search has proved them before, so one
@@ -318,30 +318,36 @@ impl<'m> Run<'m> {
             impl Fn(&Marked<'m>, Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof) + Sync,
         >,
     ) -> Result<Outcome<'m>, String> {
-        let ask = |text: &&str| {
+        // Only if somebody changed the saved file. Nothing is asked about the second one: the
+        // log has only the name with an answer, so that would look like one about the first.
+        let mut names = BTreeSet::new();
+        let mut has_new_name = |text: &str| {
+            let rules = RuleSet::split(self.model, text).unwrap_or_default();
+            rules.into_iter().all(|(_, rule)| names.insert(rule.name))
+        };
+        let new: Vec<_> = texts
+            .iter()
+            .map(|text| (*text, has_new_name(text)))
+            .collect();
+        let ask = |(text, has_new_name): &(&str, bool)| {
             let mut questions = Questions::default();
-            let result = self.prove_one(text, &mut questions, proofs)?;
+            let result = match has_new_name {
+                true => self.prove_one(text, &mut questions, proofs)?,
+                false => Err("another rule has the same name".into()),
+            };
             Ok::<_, String>((result, questions))
         };
         // Every error here ends the run or the program.
-        let results = try_in_parallel(texts, ask, |_| true)?;
+        let results = try_in_parallel(&new, ask, |_| true)?;
         let mut outcome = Outcome {
             proved: vec![],
             left_out: vec![],
             questions: Questions::default(),
         };
-        let mut names = BTreeSet::new();
         for (text, (result, questions)) in texts.iter().zip(results) {
             outcome.questions.proofs.extend(questions.proofs);
             let answers = questions.stack_pointer;
             outcome.questions.stack_pointer.extend(answers);
-            let result = result.and_then(|rule| {
-                match names.insert(rule.marked().rule().name.clone()) {
-                    true => Ok(rule),
-                    // Only if somebody changed the saved file.
-                    false => Err("another rule has the same name".into()),
-                }
-            });
             match result {
                 Ok(rule) => outcome.proved.push(rule),
                 Err(reason) => outcome.left_out.push(LeftOut {
@@ -790,17 +796,20 @@ mod tests {
         let settings = Settings::new(LIMIT);
         let run = Run::start(model("toymin"), &folder, "run", settings.clone()).unwrap();
         for reason in ["first", "second"] {
-            let why = Contradiction {
-                reason: reason.into(),
-                rule: ADD.into(),
-            };
-            assert_eq!(run.stop(why), "first");
+            let why = Contradiction::new(About::Rule, ADD, reason.into());
+            assert_eq!(run.stop(vec![why]), "first");
         }
         assert_eq!(run.rules().unwrap_err(), "first");
         let text = fs::read_to_string(run.folder.join("log.jsonl")).unwrap();
         assert!(!text.contains("\"second\""), "{text}");
         drop(run);
-        let again = Run::resume(model("toymin"), &folder, "run", settings);
+        let again = Run::resume(
+            model("toymin"),
+            &folder,
+            "run",
+            &folder.join("rules"),
+            settings,
+        );
         assert_eq!(again.err(), Some("first".into()));
     }
 
@@ -835,7 +844,13 @@ mod tests {
                 error
             );
             drop(run);
-            let again = Run::resume(model, &folder, "run", settings.clone());
+            let again = Run::resume(
+                model,
+                &folder,
+                "run",
+                &folder.join("rules"),
+                settings.clone(),
+            );
             assert_eq!(again.err(), Some(error));
         }
     }

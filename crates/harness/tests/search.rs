@@ -27,7 +27,7 @@ mod saved;
 #[path = "common/times.rs"]
 mod times;
 use common::{LIMIT, folder, model, versions};
-use saved::{EIGHT_TIMES, RULES, RUN, found, save};
+use saved::{EIGHT_TIMES, LBU, RULES, RUN, found, larger, save};
 use times::time_in;
 
 type Target = &'static TargetModel<'static>;
@@ -110,7 +110,7 @@ fn measure() {
     );
     drop(run);
     let start = Instant::now();
-    let run = Run::resume(model, &folder, RUN, settings()).unwrap();
+    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).unwrap();
     time("continue", start);
     let start = Instant::now();
     let missing = run
@@ -136,7 +136,7 @@ fn start(model: Target, folder: &Path) -> Run<'static> {
 }
 
 fn resume(model: Target, folder: &Path) -> Run<'static> {
-    Run::resume(model, folder, RUN, settings()).unwrap()
+    Run::resume(model, folder, RUN, &folder.join("rules"), settings()).unwrap()
 }
 
 fn log(folder: &Path) -> std::path::PathBuf {
@@ -369,7 +369,7 @@ fn a_wrong_rule_ends_the_run() {
     let last = lines(&folder).pop().unwrap().event;
     assert!(matches!(last, Event::Contradicted(why) if why.rule.contains("XOR")));
     assert_eq!(
-        Run::resume(model, &folder, RUN, settings()).err(),
+        Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).err(),
         Some(error)
     );
 }
@@ -556,17 +556,6 @@ fn the_report_says_what_was_not_tried() {
     assert!(!report.contains("Not compared:"), "{report}");
 }
 
-/// For toymin, with several operations each.
-const LBU: &str = "select lbu\n  (load8u (add $a #c))\n  LBU rd=$dst imm=c ra=$a\n";
-
-fn larger(pattern: &str, rule: &str) -> Compared {
-    Compared {
-        pattern: pattern.into(),
-        proved: vec![rule.into()],
-        undecided: vec![],
-    }
-}
-
 /// Q310. They go the same way as all others, and come last.
 #[test]
 fn takes_larger_patterns_too() {
@@ -594,7 +583,8 @@ fn takes_larger_patterns_too() {
     let expected: Vec<_> = NAMES.into_iter().chain(["lbu"]).collect();
     assert_eq!(names(&run), expected);
     let checked = checked(&folder);
-    assert_eq!(checked.questions.proofs.len(), 6);
+    // Nothing is asked about the second rule with the same name.
+    assert_eq!(checked.questions.proofs.len(), 5);
     let [left_out] = &checked.left_out[..] else {
         panic!("{:?}", checked.left_out);
     };
@@ -651,19 +641,21 @@ fn very_many_larger_patterns_need_a_choice() {
         let folder = common::folder("search-larger-many");
         save(&folder, &found);
         let few = || with(LargerRules::UpTo(1));
+        let resume =
+            |settings| Run::resume(model, &folder, RUN, &folder.join("rules"), settings).unwrap();
         let run = Run::start(model, &folder, RUN, few()).unwrap();
         let error = run.search(LIMIT).unwrap_err();
         assert!(error.contains("found 2 rules for larger"), "{error}");
         assert!(error.contains("more than 1 are only"), "{error}");
         // Nobody can overlook it: it still waits when it continues without a choice.
         drop(run);
-        let run = Run::resume(model, &folder, RUN, few()).unwrap();
+        let run = resume(few());
         assert_eq!(run.search(LIMIT).unwrap_err(), error);
         assert_eq!(names(&run), Vec::<String>::new());
         assert_eq!(run.search_summary().unwrap(), None);
         drop(run);
 
-        let run = Run::resume(model, &folder, RUN, with(choice)).unwrap();
+        let run = resume(with(choice));
         run.search(LIMIT).unwrap();
         assert_eq!(names(&run), expected);
         // The search did not run again.
@@ -681,7 +673,7 @@ fn very_many_larger_patterns_need_a_choice() {
         assert_eq!(report.contains(line), left_out == 2, "{report}");
         // It has the rules now, so nobody has to choose again.
         drop(run);
-        let run = Run::resume(model, &folder, RUN, few()).unwrap();
+        let run = resume(few());
         run.search(LIMIT).unwrap();
         assert_eq!(names(&run), expected);
     }

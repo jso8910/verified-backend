@@ -469,7 +469,13 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
     let xor = compared.find(|c| c.pattern == "(xor $a $b)").unwrap();
     xor.proved.push(xor.proved[0].clone());
     saved::save(&test.folder, &found);
-    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
+    let run = harness::Run::resume(
+        model("toymin"),
+        &test.folder,
+        RUN,
+        &test.folder.join("rules"),
+        test.harness.clone(),
+    );
     run.unwrap().search(LIMIT).unwrap();
     let text = of(&test.log()).unwrap();
     has(

@@ -11,7 +11,7 @@ use std::{
 };
 
 use harness::{
-    Group,
+    Group, Logged,
     log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched, word},
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
@@ -63,9 +63,12 @@ pub fn breakdown(
     }
     run.end(model);
     let mut rules = vec![];
-    for (name, text, origin) in rules_after(model, lines)? {
+    for rule in rules_after(model, lines)? {
+        let Logged {
+            name, text, call, ..
+        } = rule;
         let read = read(model, &text).map_err(|error| format!("the rule {name}: {error}"))?;
-        if run.search.is_from(origin) {
+        if run.search.is_from(call) {
             run.search.left += read.len();
         }
         rules.extend(read);
@@ -356,7 +359,10 @@ impl<'a> Reading<'a> {
                 self.ask(None, questions);
             }
             Event::Contradicted(why) => {
-                self.end = End::Contradicted(line.number, &why.reason);
+                // The worst one is the first.
+                if !matches!(self.end, End::Contradicted(..)) {
+                    self.end = End::Contradicted(line.number, &why.reason);
+                }
             }
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,

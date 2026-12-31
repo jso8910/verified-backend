@@ -171,7 +171,7 @@ fn a_program_is_named_in_no_part_of_a_breakdown() {
 fn write_everywhere(folder: &std::path::Path, name: &str, rule: &str) {
     let model = toymin();
     let settings = Settings::new(Duration::from_secs(60));
-    let run = Run::resume(&model, folder, "run", settings).unwrap();
+    let run = Run::resume(&model, folder, "run", &folder.join("rules"), settings).unwrap();
     let words = format!("this is slow in {name}, {rule}");
     let add = |operation: &str, instruction: &str| {
         let text =
@@ -310,7 +310,7 @@ fn nothing_is_printed_if_a_name_gets_in_at_an_unexpected_place() {
         let folder = run_with(name, &[]);
         let settings = Settings::new(Duration::from_secs(60));
         let model = toymin();
-        let run = Run::resume(&model, &folder, "run", settings).unwrap();
+        let run = Run::resume(&model, &folder, "run", &folder.join("rules"), settings).unwrap();
         run.record_runner(began(json!({ key: 1 }))).unwrap();
         drop(run);
         let (text, is_done) = breakdown(&folder, &["run"]);
@@ -325,7 +325,7 @@ fn a_name_after_an_escaped_line_break_is_withheld() {
     let folder = run_with("escaped", &[]);
     let model = toymin();
     let settings = Settings::new(Duration::from_secs(60));
-    let run = Run::resume(&model, &folder, "run", settings).unwrap();
+    let run = Run::resume(&model, &folder, "run", &folder.join("rules"), settings).unwrap();
     let began = began(json!({ "option": "slow in\ncrc32", "other": "fast" }));
     let message = json!({ "text": "slow in\ncrc32" }).to_string();
     let failed = RunnerEvent::Failed {

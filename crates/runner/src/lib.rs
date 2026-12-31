@@ -422,7 +422,13 @@ impl<'a> Job<'a> {
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
-        Run::resume(self.model, self.logs, self.name, self.harness.clone())
+        Run::resume(
+            self.model,
+            self.logs,
+            self.name,
+            self.rules,
+            self.harness.clone(),
+        )
     }
 
     fn check_client(&self) -> Result<(), String> {

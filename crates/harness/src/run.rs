@@ -10,7 +10,7 @@ use std::{
 
 use emit::Files;
 use model::TargetModel;
-use proofs::{Origin, ProofFile, Versions};
+use proofs::{Origin, ProofFile, Versions, store_contradiction};
 use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
@@ -161,6 +161,8 @@ struct State<'m> {
     /// Belongs to these rules.
     list: Arc<WorkList>,
     history: History,
+    /// The file with the proofs, if this run has written one or was about to.
+    proofs: Option<PathBuf>,
 }
 
 /// Why a run accepts nothing more.
@@ -217,6 +219,7 @@ impl<'m> Run<'m> {
             isa: model.machine.name.clone(),
             proof_seconds: settings.proof_limit.as_secs_f64(),
             question_seconds: model.question_limit.as_secs_f64(),
+            prover: Some(::search::Versions::current()),
         })?;
         let rules = Rules::new(model);
         Self::with(model, name, folder, settings, log, rules, vec![])
@@ -224,10 +227,14 @@ impl<'m> Run<'m> {
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
     /// again: a run uses no stored proofs.
+    ///
+    /// `finished` is the folder that [`Self::finish`] and [`Self::write_unfinished`] get. If
+    /// two answers about a rule contradict each other, the proofs there say so too (Q317).
     pub fn resume(
         model: &'m TargetModel<'m>,
         folder: &Path,
         name: &str,
+        finished: &Path,
         settings: Settings,
     ) -> Result<Self, String> {
         let folder = folder_of(folder, name)?;
@@ -243,20 +250,35 @@ impl<'m> Run<'m> {
             }
             _ => return Err(format!("the run {name} has not started")),
         }
-        for line in &lines {
-            if let Event::Contradicted(why) = &line.event {
-                return Err(why.reason.clone());
-            }
+        let mut events = lines.iter().map(|line| &line.event);
+        let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
+        let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
+        let contradictions = lines.iter().filter_map(|line| match &line.event {
+            Event::Contradicted(why) => Some(why),
+            _ => None,
+        });
+        let contradictions: Vec<_> = contradictions.collect();
+        if let Some(reason) = reason_of(contradictions.iter().copied()) {
+            // The program can have been killed before it had changed the file.
+            return Err(with_files(
+                model,
+                reason,
+                &contradictions,
+                proofs.as_deref(),
+            ));
         }
         let rules = Rules::restore(model, &lines, &settings);
-        let (rules, questions) = rules.map_err(|why| not_again(&mut log, why))?;
+        let (rules, questions) =
+            rules.map_err(|why| not_again(model, &mut log, proofs.as_deref(), why))?;
         log.append(Event::Continued {
             proof_seconds: settings.proof_limit.as_secs_f64(),
             question_seconds: model.question_limit.as_secs_f64(),
+            prover: Some(::search::Versions::current()),
             questions,
         })?;
         let unanswered = unanswered(&lines);
         let run = Self::with(model, name, folder, settings, log, rules, lines)?;
+        run.state()?.proofs = proofs;
         for (call, (answer, refused)) in unanswered {
             run.state()?.record(
                 model,
@@ -310,6 +332,7 @@ impl<'m> Run<'m> {
                 rules,
                 list: Arc::new(list),
                 history,
+                proofs: None,
             }),
             searching: Mutex::default(),
             searches: OnceLock::new(),
@@ -649,15 +672,11 @@ impl<'m> Run<'m> {
         let proved = rules.prove_again(self.settings.proof_limit);
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
-        let (rules, questions) = match proved {
-            Ok(proved) => proved,
-            Err(why) => {
-                if let NotAgain::Wrong(why) = &why {
-                    state.history.end = Some(End::Contradicted(why.reason.clone()));
-                }
-                return Err(not_again(&mut state.log, why));
-            }
-        };
+        let folder = files_of(folder, isa, &self.name);
+        if !state.history.written.is_empty() {
+            state.proofs = Some(proofs_in(&folder, isa));
+        }
+        let (rules, questions) = proved.map_err(|why| state.not_again(self.model, why))?;
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());
         }
@@ -701,7 +720,7 @@ impl<'m> Run<'m> {
         if is_new {
             state.record(self.model, Event::Ending)?;
         }
-        let folder = folder.join(isa).join(&self.name);
+        state.proofs = Some(proofs_in(&folder, isa));
         if let Err(error) = write_whole(&folder, &files, &state.history.written) {
             // Nothing is written, so the run can go on.
             if is_new {
@@ -833,7 +852,7 @@ impl<'m> Run<'m> {
         #[cfg(test)]
         let marked = self.contradict(About::StackPointer, rule, marked);
         questions.extend(marked.as_ref().ok().and_then(Marked::question));
-        self.stop_if_contradicted(text, rule, marked)
+        self.stop_if_contradicted(About::StackPointer, text, rule, marked)
     }
 
     /// Proves each rule with `prove`, which gets its index. Goes on after one that is not
@@ -850,20 +869,21 @@ impl<'m> Run<'m> {
             #[cfg(test)]
             let result = self.contradict(About::Rule, rule, result);
             proofs.push(proof);
-            self.stop_if_contradicted(text, rule, result)
+            self.stop_if_contradicted(About::Rule, text, rule, result)
         });
         results.collect()
     }
 
     fn stop_if_contradicted<T>(
         &self,
+        about: About,
         text: &str,
         rule: &Rule,
         result: Result<T, NotProved>,
     ) -> Result<Result<T, NotProved>, String> {
         match result {
             Err(NotProved::Contradicted(both)) => {
-                Err(self.stop(contradiction(&rule.name, text, &both)))
+                Err(self.stop(vec![contradiction(about, &rule.name, text, &both)]))
             }
             result => Ok(result),
         }
@@ -886,18 +906,17 @@ impl<'m> Run<'m> {
 
     /// Ends the run without its result, because the prover may have a mistake. Returns
     /// what everybody gets as an answer from now on.
-    fn stop(&self, why: Contradiction) -> String {
+    fn stop(&self, why: Vec<Contradiction>) -> String {
         match self.locked() {
             Ok(mut state) => {
                 // Two threads can find one at the same time. Only the first counts.
                 if let Some(End::Contradicted(first)) = &state.history.end {
                     return first.clone();
                 }
-                state.history.end = Some(End::Contradicted(why.reason.clone()));
-                not_again(&mut state.log, NotAgain::Wrong(why))
+                state.not_again(self.model, NotAgain::Wrong(why))
             }
             // The run has to be continued. The rule is not in it, whatever happens then.
-            Err(error) => format!("{}. Also, {error}", why.reason),
+            Err(error) => format!("{}. Also, {error}", reason_of(&why).unwrap_or_default()),
         }
     }
 
@@ -1405,20 +1424,63 @@ fn current(view: View) -> CurrentRule {
     }
 }
 
-/// The error if rules are not proved again. A contradiction also goes into the log, so
-/// that nobody can try again.
-fn not_again(log: &mut Log, why: NotAgain) -> String {
+/// What everybody hears if there are contradictions.
+fn reason_of<'c>(all: impl IntoIterator<Item = &'c Contradiction>) -> Option<String> {
+    let reasons: Vec<_> = all.into_iter().map(|why| &*why.reason).collect();
+    (!reasons.is_empty()).then(|| reasons.join("\n"))
+}
+
+/// The error if rules are not proved again. Contradictions also go into the log, so that
+/// nobody can try again, and then into the file with the proofs, if there can be one.
+fn not_again(model: &TargetModel, log: &mut Log, proofs: Option<&Path>, why: NotAgain) -> String {
     match why {
         NotAgain::Unproved(reason) => reason,
-        NotAgain::Wrong(why) => {
-            let reason = why.reason.clone();
-            let written = log.append(Event::Contradicted(why));
-            match written {
-                Ok(_) => reason,
-                Err(error) => format!("{reason}. Also, {error}"),
+        NotAgain::Wrong(all) => {
+            let mut reason = reason_of(&all).unwrap_or_default();
+            for why in &all {
+                if let Err(error) = log.append(Event::Contradicted(why.clone())) {
+                    reason += &format!(". Also, {error}");
+                }
             }
+            with_files(model, reason, &Vec::from_iter(&all), proofs)
         }
     }
+}
+
+/// Writes contradictions into the file with the proofs, so that no compiler uses these
+/// rules any more. Returns the reason, and why this was not possible.
+fn with_files(
+    model: &TargetModel,
+    mut reason: String,
+    all: &[&Contradiction],
+    proofs: Option<&Path>,
+) -> String {
+    let Some(proofs) = proofs else {
+        return reason;
+    };
+    for why in all {
+        let changed = RuleSet::parse(model, &why.rule).and_then(|set| {
+            let mut rules = set.rules.iter();
+            rules.try_for_each(|rule| store_contradiction(proofs, model, rule, why.about()))
+        });
+        if let Err(error) = changed {
+            reason += &format!(
+                ". Also, the file with the proofs of this run does not say this, so nobody may \
+                 use its rules: {error}"
+            );
+        }
+    }
+    reason
+}
+
+/// The folder with the files of a run, inside of the one for all finished runs.
+fn files_of(finished: &Path, isa: &str, run: &str) -> PathBuf {
+    finished.join(isa).join(run)
+}
+
+/// The file with the proofs in the folder of a run.
+fn proofs_in(files: &Path, isa: &str) -> PathBuf {
+    files.join(format!("{isa}.proofs"))
 }
 
 /// Writes a folder completely or not at all. It may exist already with the same files,
@@ -1511,6 +1573,14 @@ impl State<'_> {
         let number = self.log.append(event.clone())?;
         self.history.add(model, &self.list, number, &event);
         Ok(number)
+    }
+
+    /// The error if rules are not proved again. After a contradiction, the run has ended.
+    fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> String {
+        if let NotAgain::Wrong(all) = &why {
+            self.history.end = reason_of(all).map(End::Contradicted);
+        }
+        not_again(model, &mut self.log, self.proofs.as_deref(), why)
     }
 
     /// Why the rules cannot change any more, if they cannot.
@@ -1772,7 +1842,7 @@ mod tests {
             }
 
             // Not after the run continues, either.
-            let run = Run::resume(model, &folder, RUN, settings).unwrap();
+            let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings).unwrap();
             let expected = if is_locked {
                 &["add"][..]
             } else {
@@ -1818,7 +1888,14 @@ mod tests {
             drop(run);
 
             assert_eq!(reasons(&folder), [vec![], vec![Reason::Ended]]);
-            let run = Run::resume(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            let run = Run::resume(
+                model,
+                &folder,
+                RUN,
+                &folder.join("rules"),
+                Settings::new(LIMIT),
+            )
+            .unwrap();
             assert_eq!(names(&run), ["add"]);
             run.finish(&rules, &versions(run.model())).unwrap();
             let file = rules.join("toymin").join(RUN).join("toymin.rules");
@@ -1897,9 +1974,46 @@ mod tests {
                 .collect();
             assert_eq!(why, [(&*error, own)]);
             for _ in 0..2 {
-                let again = Run::resume(model, &folder, RUN, settings.clone());
+                let again =
+                    Run::resume(model, &folder, RUN, &folder.join("rules"), settings.clone());
                 assert_eq!(again.err(), Some(error.clone()));
             }
+        }
+    }
+
+    /// Q317. The run has written its files, and goes on. An agent then checks a rule again
+    /// that is in them.
+    #[test]
+    fn a_contradiction_also_changes_the_files_of_the_run() {
+        let model = model("toymin");
+        for (about, answer) in [
+            (About::Rule, "wrong contradicted"),
+            (About::StackPointer, "proved bits not-sp contradicted"),
+        ] {
+            let folder = folder(&format!("contradiction-files-{about:?}"));
+            let finished = folder.join("rules");
+            let run = Run::start(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
+            run.assign("a", &["`add`", "`or`"].map(String::from))
+                .unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            submit(&run, "or", "OR").unwrap();
+            run.write_unfinished(&finished, &versions(model)).unwrap();
+            let file = proofs_in(&files_of(&finished, "toymin", RUN), "toymin");
+            let before = fs::read_to_string(&file).unwrap();
+            *run.contradicts.lock().unwrap() = Some((about, "or".into()));
+            let rule = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
+            let error = run.call_json("a", "check", &json!({ "rules": rule }));
+            assert!(error.unwrap_err().contains("SERIOUS MISTAKE"));
+            let lines = before.lines().map(|line| {
+                let words: Vec<_> = line.split(' ').collect();
+                match words[0] {
+                    "or" => format!("or {} {answer} {}\n", words[1], words[words.len() - 1]),
+                    _ => format!("{line}\n"),
+                }
+            });
+            let expected: String = lines.collect();
+            assert_ne!(expected, before);
+            assert_eq!(fs::read_to_string(&file).unwrap(), expected);
         }
     }
 

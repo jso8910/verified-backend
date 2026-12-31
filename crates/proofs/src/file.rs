@@ -214,6 +214,21 @@ impl Answer {
         }
     }
 
+    /// This answer after `not-sp`, which stays.
+    pub(crate) fn with_not_sp(self) -> Self {
+        match self {
+            Self::Proved { method, .. } => Self::Proved {
+                method,
+                stack_pointer: Some(StackPointer::MustNot),
+            },
+            _ => {
+                let mut missing = MISSING.iter();
+                let missing = missing.find(|(missing, _)| *missing == self);
+                missing.map_or(self, |(_, not_sp)| *not_sp)
+            }
+        }
+    }
+
     /// Which answer the file keeps if a rule was asked again. `stored` was there before, if
     /// it was for exactly the same question.
     ///
@@ -226,15 +241,7 @@ impl Answer {
         let is_not_sp = stored.and_then(Self::stack_pointer) == not_sp;
         match new {
             _ if stored == Some(Self::Wrong) => Self::Wrong,
-            Self::Proved { method, .. } if is_not_sp => Self::Proved {
-                method,
-                stack_pointer: not_sp,
-            },
-            _ if is_not_sp => {
-                let mut missing = MISSING.iter();
-                let missing = missing.find(|(missing, _)| *missing == new);
-                missing.map_or(new, |(_, not_sp)| *not_sp)
-            }
+            _ if is_not_sp => new.with_not_sp(),
             _ => new,
         }
     }

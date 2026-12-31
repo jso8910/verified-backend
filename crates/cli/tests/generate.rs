@@ -471,7 +471,14 @@ fn takes_the_files_of_a_run() {
     let proofs = proofs_of(&files.join("toymin.rules"));
     let of_fewer_rules = fs::read_to_string(&proofs).unwrap();
 
-    let continued = Run::resume(model, &folder, saved::RUN, settings()).unwrap();
+    let continued = Run::resume(
+        model,
+        &folder,
+        saved::RUN,
+        &folder.join("rules"),
+        settings(),
+    )
+    .unwrap();
     submit(&continued, second);
     assert_eq!(continued.finish(&output, &versions), Ok(vec![]));
     drop(continued);

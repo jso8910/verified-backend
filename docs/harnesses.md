@@ -82,7 +82,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 | Event | When |
 |---|---|
-| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For a `rewrite` rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. `continued` also has [the proofs](#times-and-methods-are-only-in-the-log) that were repeated. |
+| `started`, `continued` | The program starts the run, or continues it. With the time limits for each proof, and for each question to the solver about the work list. The limit for [the stack pointer](#the-question-about-the-stack-pointer) is always 60 seconds. For a `rewrite` rule, [whole numbers get the limit again](prover.md#bits-first-then-whole-numbers) when bits have used it up. `continued` also has [the proofs](#times-and-methods-are-only-in-the-log) that were repeated. Both have, in `prover`, the versions of the tool, of `isa-spec` and of Z3 that give all answers until the next such line. |
 | `assigned` | An agent gets entries. They replace the ones that it had. |
 | `called`, `malformed` | A tool is called. If nobody can read the arguments, they are kept as text, with the error that the agent gets and the [reason](#reasons-for-refusals). |
 | `refused` | A call is over a limit. The error that the agent gets, the [reason](#reasons-for-refusals) and the name of the limit, but not its text. |
@@ -91,7 +91,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `changed` | The rules change: the names of the removed rules, and the texts of the new ones. With the line of the call, or of `searched`. |
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
-| `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
+| `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule, both answers, the versions that gave the last one in `prover`, and whether it is only about the stack pointer. If the first answer is in the log, `earlier` has its line and versions. If several rules have one when a run continues, each has such a line. The run never continues. |
 | `writing` | All rules are proved again, and these files are written next: the texts of the rules, their proofs and perhaps `INCOMPLETE.txt`. Only files that such a line names are ever replaced. |
 | `ending` | The same, and the run ends. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
@@ -99,7 +99,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
-- Continuing a run proves all its rules again, several at once. It does not use the proofs beside the rules in `rules/`. A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
+- Continuing a run proves all its rules again, several at once. It does not use the proofs beside the rules in `rules/`. A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer). If the answer contradicts any earlier one in the log about the same rule, the run ends for good too ([decided](decisions.md#stored-proofs), Q308). No answer in time contradicts nothing. The message says which versions gave each answer, and it makes no difference whether they are the same. "Not supported" contradicts nothing either ([decided](decisions.md#stored-proofs), Q319): only a "no" with an example does. So the log has `is_unsupported` with such an answer. A "no" in an older log, which cannot have it, counts as one with an example. `contradicts` in `crates/harness/src/log.rs` is the only place of this.
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
 **A submission** goes through these steps. A step that fails refuses all of it, and the later ones do not happen:
@@ -114,6 +114,8 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
 
 **If two answers about a rule contradict each other,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message names the rule, has both answers, and says that the designer must hear about it. There are two cases: random inputs and the solver contradict each other, or the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example, which is then in the message. `prover::is_contradiction` recognizes the error. **Known gap:** after that, nothing more is written to the log. So it does not have the tokens and messages that other agents still use until they stop, and the costs of this run are a little too low.
+
+**The files of the run say it too.** If the run has written [its rules](#the-file-with-the-proofs) already, the line of the rule in `ISA.proofs` becomes `wrong contradicted` at once. So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp contradicted`, and the proof stays. The other lines stay as they are ([decided](decisions.md#stored-proofs), Q317). `store_contradiction` in `crates/proofs` does this, with the same choice as [`vb prove`](prover.md#stored-proofs). The log gets its line first. If the program is killed in between, the next `--continue` changes the file, and then fails like every later one. If the file is missing or damaged, the message says so.
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
@@ -148,11 +150,9 @@ A rule is named by its name and a number, which is the line of the call that add
 
 - **Nothing is proved only for this file.** The answers come from the proofs that let the rules in. A rule without an answer about the stack pointer gets `sp-unknown`.
 - **The origin of a rule comes from the log.** The number of a rule is the line that brought it in: `searched` makes it `search:RUN`, and a call of an agent makes it `llm:RUN`. So the origin is still right after a stop, and if an agent submits a rule of the search again. `vb prove` keeps the origins. Only a rule that somebody changed becomes `hand-written`.
-- **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are.
+- **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are, unless [two answers contradict each other](#the-state-of-a-run).
 - **`vb generate` does not read the log.** It refuses a changed rule, a rule without a proof, `hand-written`, and names of two runs. It cannot notice if `search` and `llm` of the same run are swapped, or if the file is from another run with the same rules. The evaluation of a run [must compare the origins with the log](decisions.md#a-run-uses-only-its-own-rules), which is not built.
 - **If somebody else changes the folder,** for example with a newer `vb prove`, the run does not replace it and says so. The same happens if a run is continued that had finished before this file existed.
-- **Two answers about the stack pointer can contradict each other without anybody noticing.** If the prover says "no", and "yes" after `--continue`, the file has only the new answer. [The run will end for good then](decisions.md#stored-proofs), which is not built.
-- **A contradiction after the files were written does not change them.** The run ends for good, but its earlier files still say that the rule is proved, so `vb generate` accepts them. [The line of the rule will be replaced at once](decisions.md#stored-proofs) (Q317), which is not built. Until then, check that the log has no `contradicted` before you use the files.
 
 ##### Times and methods are only in the log
 
@@ -622,7 +622,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
-  `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Others change an answer about the stack pointer in the log, in both directions and with other versions, or put a wrong rule into the log and the files: the run must end for good, and only the line of this rule in `ISA.proofs` may change. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
@@ -709,6 +709,60 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 - **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried, and about 30 million on Lanai. They were not compared. On Lanai, 154 instructions could not be read as a larger pattern, because they can read a flag without a known value (73), jump, but not to a label (71), or have other reasons.
 
 What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
+
+### The three small runs
+
+On 30 December 2026, from 22:06 to 22:28, as the designer ordered (Q323), with [these settings](next-steps.md#stages). The coordinator read what every agent thought, called and submitted. Run 1 used the tool at eca8f2e3, and runs 2 and 3 at bbb705ae.
+
+**Every entry that was given to an agent is covered by proved rules, each at the first attempt.** No required entry is left open in any of the three runs. No submitted rule was wrong, and each proof had an answer in time.
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Model, ISA | Haiku 5.5, OpenRISC | Haiku 5.5, `toymin` | Opus 5.6, `toymin` |
+| Search first | no | yes, 470 rules | yes, the same 470 |
+| Entries that were open at the start, and are covered now | 54 of 54 | 21 of 21 | 21 of 21 |
+| Agents | 5 | 4 | 4 |
+| Submissions, of them accepted | 8, 7 | 9, 6 | 14, 12 |
+| Rules by agents at the end | 44 | 19 | 37 |
+| Weighted tokens, of 5,000,000 | 280,082 | 286,398 | 346,214 |
+| Cost at API prices | 2.8 cents | 2.9 cents | 138 cents |
+| Time from the first to the last line of the log | 30 s | 251 s | 612 s |
+
+The times say little about the models: other work ran on the computer, and in runs 2 and 3 the search is included.
+
+**Run 1: Haiku manages OpenRISC alone.** Five agents were enough for nine groups of entries. General rules for loads and stores covered three groups with stack frames, and optional comparisons, the ninth group, no longer needed an agent once the branches had rules. This is the first run with an LLM on a real ISA.
+
+**Runs 2 and 3: both models fill all gaps of the search.** Of the 21 entries, 6 are required: loading signed bytes and half-words, and loads and stores of them far from the stack pointer or the frame pointer. The other 15 are optional. So Opus covers no entry that Haiku does not, for about 48 times the price. By [the rule for stage 4](next-steps.md#stages) (Q325), its model is Haiku.
+
+**Opus's rules are shorter where many instructions are needed.** Instructions of the shortest rule for the general case, with rewrites counted in full:
+
+| Entry | Haiku | Opus |
+|---|---|---|
+| `ctls` | 35 | 21 |
+| `ctlz` | 32 | 21 |
+| `bitreverse` | 31 | 27 |
+| `cttz` | about 24 | 18 |
+| `ctpop` | 21 | 19 |
+| `bswap` | 9 | 9 |
+| `select` on `eq` | 6 | 6 |
+| `select` on `ltu`, and on `lts` | 5 | 5 |
+
+Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 instructions, and Haiku wrote none. This matters more for [the optimization harness](#optimization-harness) than here.
+
+**What the logs show:**
+
+- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt does not say that this is not allowed. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
+- **A warning is wrong.** In run 1, it said that eight plain rules such as `(load8u $a)` are never used, because the rules with an offset always come first. The agent tried to remove them, and the tool refused, rightly: they are needed if an offset does not fit in the instruction. The check behind the warning looks only at the pattern itself, and not at an address that is an addition with a large constant.
+- **Six of the nine Haiku agents still wrote about a "tight" budget of 0.50 dollars,** although the prompt says that this limit is only a safety net. No Opus agent did, with its limit of 20 dollars.
+- **Haiku asked `find_instructions` for operations by the names of entries,** such as `load8s`. Instructions are described with other names. The answer lists those, so this cost one short call each time.
+- **Nobody reported a problem or missed a helper,** and nobody gave up an entry.
+
+**What this does not show:**
+
+- Each combination ran once. So it shows no difference between the models for certain.
+- Nothing was compiled with these rules. They say nothing about the speed or size of programs.
+- 26 optional entries of `toymin` stay open, such as `mul` and `divu`. No agent got them, [as decided](decisions.md#the-search-inside-a-run), and LLVM's own replacement is used. In run 1, all 51 optional ones stay open for the same reason, although the search finds instructions for 23 of them on OpenRISC.
+- The search tries only one and two instructions.
 
 ## Experiment: areas or a message board
 

@@ -7,13 +7,14 @@
 mod file;
 mod versions;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use model::TargetModel;
 use prover::Decision;
 use rules::{
     Rule, RuleSet,
     stack_pointer::{StackPointer, is_in_one_step, is_open},
+    test::About,
 };
 use source_hash::Hash;
 
@@ -66,6 +67,40 @@ pub fn rule_hash(model: &TargetModel, rule: &Rule) -> Result<String, String> {
     let mut hash = Hash::default();
     hash.add(text.as_bytes());
     Ok(hash.text())
+}
+
+/// Changes the saved file at once if a run finds that two answers about one of its rules
+/// contradict each other, with the same result as [`prove`]: `wrong`, or `not-sp` for the
+/// question about the stack pointer, and then the proof stays. After that, `vb prove` fails,
+/// and `vb generate` refuses a rule that is `wrong`.
+///
+/// Everything else stays, also the first line: the other answers are still from there.
+/// Nothing changes if the file does not have exactly this rule.
+pub fn store_contradiction(
+    path: &Path,
+    model: &TargetModel,
+    rule: &Rule,
+    about: About,
+) -> Result<(), String> {
+    let explain = |error: String| format!("{}: {error}", path.display());
+    let text = fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    let mut file = ProofFile::read(&text).map_err(explain)?;
+    let hash = rule_hash(model, rule)?;
+    let mut entries = file.entries.iter_mut();
+    let entry = entries.find(|entry| entry.name == rule.name && entry.hash == hash);
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    let new = match about {
+        About::Rule => Answer::Wrong,
+        About::StackPointer => entry.answer.with_not_sp(),
+    };
+    entry.answer = Answer::kept(Some(entry.answer), new);
+    entry.contradicted = true;
+    if file.to_string() == text {
+        return Ok(());
+    }
+    file.save(path).map_err(|error| explain(error.to_string()))
 }
 
 impl ProofFile {
@@ -542,6 +577,57 @@ select last
                 (sum.answer, sum.contradicted),
                 (Answer::Wrong, is_in_one_run)
             );
+        }
+    }
+
+    /// A run finds the contradiction itself, and the file gets the same line.
+    #[test]
+    fn a_contradiction_in_a_run_is_stored_in_the_same_way() {
+        let (machine, abi) = (toymixed::machine(), toymixed::abi());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = RuleSet::parse(&model, RULES).unwrap().rules;
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/proofs");
+        fs::create_dir_all(folder).unwrap();
+        let path = Path::new(folder).join("contradiction.proofs");
+        let proved = proved_file();
+        let store = |old: &ProofFile, rule: &Rule, about| {
+            old.save(&path).unwrap();
+            store_contradiction(&path, &model, rule, about).unwrap();
+            ProofFile::read(&fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        let [sum, may, _] = &rules[..] else {
+            panic!("there are three rules");
+        };
+        for (rule, about, given, answer) in [
+            (sum, About::Rule, WRONG, Answer::Wrong),
+            (may, About::Rule, WRONG, Answer::Wrong),
+            (may, About::StackPointer, NO, NOT_SP),
+        ] {
+            let expected = repeat(&proved, false, &[(&rule.name, given)]).result;
+            let expected = expected.unwrap();
+            assert_eq!(expected, contradicted(&proved, &rule.name, answer));
+            assert_eq!(store(&proved, rule, about), expected);
+            // Once more changes nothing.
+            assert_eq!(store(&expected, rule, about), expected);
+        }
+        // What refuses more stays.
+        let wrong = contradicted(&proved, "may", Answer::Wrong);
+        assert_eq!(store(&wrong, may, About::StackPointer), wrong);
+        let late = with(&proved, "may", Answer::Unknown);
+        let expected = contradicted(&proved, "may", Answer::UnknownNotSp);
+        assert_eq!(store(&late, may, About::StackPointer), expected);
+        // Another rule with this name.
+        let mut other = sum.clone();
+        other.name = "may".into();
+        assert_eq!(store(&proved, &other, About::Rule), proved);
+        // Nobody may think that a damaged or missing file says it now.
+        for damage in [Some("prover"), None] {
+            let _ = fs::remove_file(&path);
+            if let Some(text) = damage {
+                fs::write(&path, text).unwrap();
+            }
+            let error = store_contradiction(&path, &model, sum, About::Rule).unwrap_err();
+            assert!(error.contains("contradiction.proofs: "), "{error}");
         }
     }
 
