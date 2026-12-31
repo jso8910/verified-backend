@@ -1,10 +1,14 @@
 //! Compares the work list's copy of the compiler, `crates/rules/src/compiler.rs`,
 //! with the compiler. Random operations and constants must get the same rules in
-//! both, or none in both.
-use std::{collections::BTreeSet, fmt::Write, rc::Rc};
+//! both, or none in both. The searches for the cheapest way must agree too.
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+    rc::Rc,
+};
 
 use ::rules::{
-    compiler::{Answer, Compiler, Free, Register, Tree},
+    compiler::{Answer, Compiler, Free, Register, Tree, everything},
     number::{Constants, Number},
     operation::{Binary, Comparison, OPERATIONS, Operation},
 };
@@ -15,7 +19,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use crate::{
     rules::{self, RuleNumbers},
     test_rules,
-    tools::Tools,
+    tools::{Run, Tools},
 };
 
 const ADD: Operation = Operation::Binary(Binary::Add);
@@ -26,8 +30,15 @@ const SHARED: usize = 200;
 const REGISTERS: u32 = 3;
 /// How often each tree gets random constants.
 const CONSTANTS: usize = 3;
+/// How often an operand becomes one that the tree already has, in a second version of a
+/// tree.
+const REUSED: f64 = 0.3;
 /// How often one is a border of common conditions. Few others are near one.
 const BORDERS: f64 = 0.7;
+
+/// `MaxDepth` in `Operations.h`: so many operations below the outermost one are in the tree
+/// of the compiler. It selects deeper ones apart, and takes their values from registers.
+const DEPTH: usize = 4;
 
 /// Makes trees with unknown constants.
 struct Trees {
@@ -114,6 +125,88 @@ impl Trees {
         let [first, second] = values;
         Tree::operation(Operation::Select, [condition, first, second])
     }
+
+    /// The tree with one of its values also in other places.
+    fn reuse(&mut self, tree: &Tree) -> Tree {
+        let mut values = vec![];
+        let mut open = vec![tree];
+        while let Some(tree) = open.pop() {
+            if let Tree::Operation(_, operands) = tree {
+                values.extend(operands.iter().filter(|o| ***o != Tree::Label));
+                open.extend(operands.iter().map(|operand| &**operand));
+            }
+        }
+        match values.into_iter().choose(&mut self.rng) {
+            Some(value) => (*self.with_reused(&Rc::new(tree.clone()), value, true)).clone(),
+            None => tree.clone(),
+        }
+    }
+
+    fn with_reused(&mut self, tree: &Rc<Tree>, value: &Rc<Tree>, is_root: bool) -> Rc<Tree> {
+        if Rc::ptr_eq(tree, value) {
+            return tree.clone();
+        }
+        // Nothing can be a part of itself.
+        if !is_root && !has(tree, value) && self.rng.random_bool(REUSED) {
+            return value.clone();
+        }
+        let Tree::Operation(operation, operands) = &**tree else {
+            return tree.clone();
+        };
+        let is_condition =
+            |index| index == 0 && matches!(operation, Operation::Branch | Operation::Select);
+        let is_compared = matches!(**value, Tree::Operation(Operation::Compare(_), _));
+        let operands = operands.iter().enumerate().map(|(index, operand)| {
+            let must_stay = **operand == Tree::Label || is_condition(index) && !is_compared;
+            self.with_reused(operand, value, must_stay)
+        });
+        Rc::new(Tree::Operation(*operation, operands.collect()))
+    }
+}
+
+fn has(tree: &Rc<Tree>, value: &Rc<Tree>) -> bool {
+    Rc::ptr_eq(tree, value)
+        || matches!(&**tree, Tree::Operation(_, operands) if operands.iter().any(|o| has(o, value)))
+}
+
+/// Whether the compiler sees all of a tree at once. `depth` is how many operations may still
+/// be inside each other.
+fn is_seen(tree: &Tree, depth: usize) -> bool {
+    let Tree::Operation(operation, operands) = tree else {
+        return true;
+    };
+    operands.iter().enumerate().all(|(index, operand)| {
+        let depth = match (operation, index) {
+            // It starts again with a condition.
+            (Operation::Select | Operation::Branch, 0) => DEPTH,
+            // The conversion to a pointer counts too.
+            (Operation::Load { .. } | Operation::Store(_), 0) => depth.saturating_sub(1),
+            _ => depth,
+        };
+        match **operand {
+            Tree::Value(_) | Tree::Label => true,
+            _ => depth > 0 && is_seen(operand, depth - 1),
+        }
+    })
+}
+
+/// The parts of a tree that several operands are.
+fn reused(tree: &Tree) -> Vec<Rc<Tree>> {
+    let mut parts: HashMap<*const Tree, (usize, Rc<Tree>)> = HashMap::new();
+    let mut open = vec![tree];
+    while let Some(Tree::Operation(_, operands)) = open.pop() {
+        for operand in operands {
+            let (count, _) = parts
+                .entry(Rc::as_ptr(operand))
+                .or_insert((0, operand.clone()));
+            *count += 1;
+            if *count == 1 {
+                open.push(operand);
+            }
+        }
+    }
+    let parts = parts.into_values().filter(|(count, _)| *count > 1);
+    parts.map(|(_, part)| part).collect()
 }
 
 /// The tree with these numbers instead of the unknown constants, simplified like
@@ -156,6 +249,8 @@ fn is_constant(tree: &Tree, wanted: i64) -> bool {
 struct Writer {
     text: String,
     values: u32,
+    /// The registers of the parts that several operands are.
+    reused: HashMap<*const Tree, Option<String>>,
 }
 
 impl Writer {
@@ -176,6 +271,7 @@ impl Writer {
         if let Tree::Operation(Operation::Compare(Comparison::Ne), operands) = &**tree
             && is_constant(&operands[1], 0)
             && let Tree::Value(_) = *operands[0]
+            && !self.reused.contains_key(&Rc::as_ptr(tree))
         {
             return self.value(&operands[0]);
         }
@@ -183,6 +279,17 @@ impl Writer {
     }
 
     fn value(&mut self, tree: &Rc<Tree>) -> String {
+        if let Some(Some(register)) = self.reused.get(&Rc::as_ptr(tree)) {
+            return register.clone();
+        }
+        let register = self.new_value(tree);
+        if let Some(known) = self.reused.get_mut(&Rc::as_ptr(tree)) {
+            *known = Some(register.clone());
+        }
+        register
+    }
+
+    fn new_value(&mut self, tree: &Rc<Tree>) -> String {
         let (operation, operands) = match &**tree {
             Tree::Value(Register::Virtual(index)) => return format!("%{index}"),
             Tree::Constant(Number::Literal(number)) => {
@@ -233,6 +340,8 @@ impl Writer {
     /// A function that does what the root says. `result` keeps its value in use.
     /// Its registers cannot be undefined: the compiler makes such a value 0.
     fn function(mut self, name: &str, tree: &Tree, result: &str) -> String {
+        let reused = reused(tree);
+        self.reused = reused.iter().map(|part| (Rc::as_ptr(part), None)).collect();
         for index in 0..REGISTERS {
             writeln!(self.text, "    %{index}:gpr(s32) = COPY ${result}").unwrap();
         }
@@ -328,13 +437,65 @@ fn selected(output: &str, numbers: &RuleNumbers) -> Vec<Option<BTreeSet<String>>
     functions.map(read).collect()
 }
 
-/// What the compiler selects for each of these trees, as functions in LLVM's text.
+/// What the search of the compiler prints about one expression.
+#[derive(Debug, Default, PartialEq)]
+struct Found {
+    /// The cycles, additional registers, bytes and changed flags. None if there is no way.
+    cost: Option<[u32; 4]>,
+    /// The rules in the order of their instructions.
+    rules: Vec<String>,
+}
+
+/// What it prints about the root of each function, and the steps. The root comes first,
+/// because LLVM selects from the end.
+fn costs(errors: &str) -> HashMap<&str, (Found, usize)> {
+    let mut all = HashMap::new();
+    for line in errors.lines() {
+        let Some(line) = line.strip_prefix("costs ") else {
+            continue;
+        };
+        let (start, end) = line.split_once(':').unwrap();
+        let start: Vec<_> = start.split(' ').collect();
+        let [function, "in", steps, "steps"] = start[..] else {
+            panic!("{line}");
+        };
+        let mut words = end.split_whitespace();
+        let cost: Vec<u32> = words.by_ref().take(4).map(|n| n.parse().unwrap()).collect();
+        let found = Found {
+            cost: (!cost.is_empty()).then(|| cost.try_into().unwrap()),
+            rules: words.map(Into::into).collect(),
+        };
+        all.entry(function)
+            .or_insert((found, steps.parse().unwrap()));
+    }
+    all
+}
+
+/// The same from the search of the work list.
+fn expected_costs(compiler: &Compiler, tree: &Rc<Tree>) -> Found {
+    let is_used = vec![true; compiler.rules().count()];
+    let cases = compiler.costs(&is_used, tree, &reused(tree), None, everything(0));
+    let [case] = <[_; 1]>::try_from(cases.unwrap()).unwrap();
+    let name = |index: Option<usize>| match index {
+        Some(index) => compiler.rules().nth(index).unwrap().name.clone(),
+        None => "P_SELECT".into(),
+    };
+    Found {
+        cost: case
+            .cost
+            .map(|cost| [cost.cycles, cost.registers, cost.bytes, cost.flags]),
+        rules: case.used.iter().map(name).collect(),
+    }
+}
+
+/// What the compiler selects for each of these trees, as functions in LLVM's text, and
+/// what it prints about their costs.
 fn select<'a>(
     model: &TargetModel,
     tools: &Tools,
     file: &str,
     trees: impl Iterator<Item = &'a Tree>,
-) -> String {
+) -> Run {
     let role = &model.abi.registers.roles;
     let result = role.iter().find(|role| model.is_allocatable(role.register));
     let result = names::register(result.unwrap()).to_lowercase();
@@ -348,14 +509,16 @@ fn select<'a>(
     let input = tools.write(file, &format!("{module}...\n{functions}"));
     // LLVM checks first whether the legalizer leaves such operations, and refuses the
     // others. Without this check, only the rules decide.
+    let costs = format!("-{}-test-costs", model.names.triple);
     let options = [
+        &*costs,
         "-run-pass=instruction-select",
         "-global-isel-abort=2",
         "-disable-gisel-legality-check",
     ];
     let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
     assert!(run.success, "{}", run.errors);
-    run.output
+    run
 }
 
 /// Which rules of [`test_rules::NESTED`] must apply to a register with these constants
@@ -431,7 +594,7 @@ pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
         })
     });
     let trees: Vec<_> = trees.collect();
-    let output = select(model, tools, "nested-conditions.mir", trees.iter());
+    let output = select(model, tools, "nested-conditions.mir", trees.iter()).output;
     let functions: Vec<_> = output.split("\nname:").skip(1).collect();
     assert_eq!(functions.len(), cases.len());
     let mut forms = model.syntax.forms.iter().map(|form| form.form);
@@ -533,13 +696,19 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
             let fails = !answer.failed.is_empty();
             assert!(fails || !is_bad, "{tree:?}");
             assert!(!fails || !general.failed.is_empty(), "{tree:?}");
+            let reusing = trees.reuse(&tree);
             cases.push((tree, answer));
+            if !reused(&reusing).is_empty() {
+                let answer = ask(&compiler, &reusing, 0).unwrap();
+                cases.push((reusing, answer));
+            }
         }
     }
 
     let trees = cases.iter().map(|(tree, _)| tree);
-    let output = select(model, tools, "work-list.mir", trees);
-    let found = selected(&output, RuleNumbers::get(isa, model));
+    let run = select(model, tools, "work-list.mir", trees);
+    let costs = costs(&run.errors);
+    let found = selected(&run.output, RuleNumbers::get(isa, model));
     assert_eq!(found.len(), cases.len());
     let [mut good, mut bad] = [0; 2];
     for (index, ((tree, answer), found)) in cases.iter().zip(found).enumerate() {
@@ -552,6 +721,35 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         assert_eq!(found, expected, "f{index}: {tree:?}");
         *if fails { &mut bad } else { &mut good } += 1;
     }
+    let mut wrong = vec![];
+    let mut most_steps = 0;
+    let mut compared = 0;
+    for (index, (tree, _)) in cases.iter().enumerate() {
+        if !is_seen(tree, DEPTH) {
+            continue;
+        }
+        compared += 1;
+        let name = format!("f{index}");
+        let (found, steps) = &costs[&*name];
+        most_steps = most_steps.max(*steps);
+        let expected = expected_costs(&compiler, &Rc::new(tree.clone()));
+        if *found != expected {
+            wrong.push(format!(
+                "{name}: {tree:?}\n  compiler: {found:?}\n  work list: {expected:?}"
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the costs of {} of {compared} trees differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    println!(
+        "both searches agree about {compared} of {} trees, in at most {most_steps} steps",
+        cases.len()
+    );
+    assert!(compared * 10 > cases.len() * 9, "too many trees are deeper");
     println!("the work list is right about {good} programs that compile and {bad} that do not");
     assert!(good > 300 && bad > 30);
 }

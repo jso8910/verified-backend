@@ -168,9 +168,17 @@ struct RuleStep {
   ArrayRef<MCPhysReg> Unread;
 };
 
+/// What instructions cost. `Cost` in crates/rules/src/cost.rs explains each number, and
+/// both must have the same width.
+struct Cost {
+  uint32_t Cycles = 0;
+  uint32_t Registers = 0;
+  uint32_t Bytes = 0;
+  uint32_t Flags = 0;
+};
+
 /// The numbers that decide between several rules that fit. `RuleCost` in
-/// crates/rules/src/cost.rs calculates them and explains each one. The rules are
-/// in their order already, so nothing reads them here yet.
+/// crates/rules/src/cost.rs calculates them and explains each one.
 struct RuleCost {
   /// More is better. The others are better if they are less.
   uint16_t Covered;
@@ -218,7 +226,7 @@ struct Rule {
   ArrayRef<ExprOp> Condition;
   ArrayRef<RuleStep> Steps;
   ArrayRef<PatternNode> Replacement;
-  RuleCost Cost;
+  RuleCost Numbers;
 };
 
 /// Something to select instructions for.
@@ -331,13 +339,19 @@ public:
 
 private:
   struct Match;
+  struct Way;
+  class Search;
 
   /// Whether a hidden option for tests makes the choice of the next rule random.
   bool isRandom() const;
   void shuffle(MutableArrayRef<uint16_t> Order, Node N, Register Result) const;
   bool applyRules(Node N, Register Result);
   bool selectByBranch(Node N, Register Result);
+  Node rootOf(Node N);
   Node opposite(Node Comparison);
+  Node negated(Register Comparison);
+  Node choice(Node Comparison);
+  Node oppositeChoice(Node Choice);
   bool match(const Rule &R, unsigned Index, Node N, Match &M);
   /// Calls Apply with each way in which the rule fits N, until Apply returns
   /// something. Returns the same, or nothing if no way was left.
@@ -356,12 +370,17 @@ private:
   bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   void emitStep(const RuleStep &Step, ArrayRef<Register> Slots, const Match &M);
   bool keepsOthers(const Rule &R) const;
+  bool canHold(const Rule &R, Register Result) const;
+  bool fitsRegisters(const Rule &R, const Match &M, Register Result,
+                     SmallVectorImpl<Register> &Slots) const;
+  void printCosts(function_ref<const Way *(Search &)> Find);
   /// Memory has the accesses that the instruction can make, and perhaps others of
   /// the wrong kind. Unread has the fixed registers to mark as dead.
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
               ArrayRef<MachineMemOperand *> Memory, ArrayRef<MCPhysReg> Unread);
   /// Returns no register if none is left.
   Register newRegister();
+  Register newVirtual();
   /// Chooses a new register for a slot that the rule can use there with those of
   /// the other slots. Returns false if none is left.
   bool fillSlot(const Rule &R, unsigned Slot, MutableArrayRef<Register> Slots);
@@ -375,6 +394,10 @@ private:
   /// Whether select is looking for a copy, which must not need another copy.
   bool IsCopying = false;
   bool IsTrial = false;
+  /// Whether the search is comparing ways. Nothing may be inserted then.
+  bool IsSearching = false;
+  unsigned NumPlanned = 0;
+  bool IsNested = false;
   bool MakesRegisters = true;
   bool IsExpanded = false;
   /// How many rules are being applied inside one another.

@@ -9,6 +9,7 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
+    compiler::MAX_REWRITES,
     cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
@@ -152,6 +153,7 @@ pub fn emit(
             ("NAME", &model.names.triple),
             ("INCLUDES", includes),
             ("TABLE", table),
+            ("MAX_REWRITES", &MAX_REWRITES.to_string()),
         ],
     );
     emit_inc(model, rule_set, combines, pseudos, note)

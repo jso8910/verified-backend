@@ -46,8 +46,8 @@ use crate::{
 
 const ADD: Operation = Operation::Binary(Binary::Add);
 
-/// So many rewrites inside each other are not followed further.
-const MAX_REWRITES: usize = 20;
+/// So many rewrites inside each other are not followed further, also in the compiler.
+pub const MAX_REWRITES: usize = 20;
 /// The same for all rewrites that one question leads to. One that adds in small
 /// steps can lead to many, each with several operands.
 const MAX_FOLLOWED: usize = 40;
