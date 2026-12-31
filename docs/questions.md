@@ -209,4 +209,14 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(a, recommended, also by the reviewer)** 10,000 characters, as a report. It is a setting too.
 - **(b)** Shorter, such as 2,000 characters. That saves tokens, but a rule with its reasons may not fit.
 
-The next one is Q422.
+## A measurement that fails because of the tool: Q422
+
+**Waits:** nothing now. C6 part 3 is built with (a) until there is an answer, and (b) is a small change.
+
+**Q422: What happens to a proved submission if its measurement fails, but not because of its rules?** Examples: Clang reaches its time limit or is killed, or the build with the accepted rules fails. This never counts as a result. How often it happens is not known.
+
+- **(a)** The agent hears that its rules are not the reason, and the log has the cause. `compile` does this today (Q266). The agent can submit the same change again, which costs a new proof and tokens.
+- **(b, recommended, also by the author)** As (a), but the tool first tries once more by itself. Programs that already passed come from the stored results, so little is repeated. A short overload of the computer then costs no tokens.
+- **(c)** As (a), and the submission is measured again when a stopped optimization continues.
+
+The next one is Q423.
