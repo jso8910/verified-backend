@@ -3,11 +3,14 @@
 #ifndef LLVM_LIB_TARGET_@ID@_COMBINES_H
 #define LLVM_LIB_TARGET_@ID@_COMBINES_H
 
+#include <string>
+
 namespace llvm {
 class CombinerHelper;
 class GISelCSEInfo;
 class MachineInstr;
 class MachineIRBuilder;
+class MachineRegisterInfo;
 } // namespace llvm
 
 namespace llvm::@ID@ {
@@ -21,6 +24,10 @@ class StepCosts;
 const char *applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                              const CombinerHelper &Helper, GISelCSEInfo &CSE,
                              StepCosts &Costs);
+
+/// The operation of MI and those of its operands, up to MaxDepth inside each other, for an
+/// error. docs/testing.md defines the form. This works only after the legalizer, too.
+std::string describeExpression(MachineInstr &MI, const MachineRegisterInfo &MRI);
 
 } // namespace llvm::@ID@
 

@@ -108,6 +108,13 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
             assert!(errors.contains(&message), "no {message:?} in {errors}");
             let named = errors.matches(" by LLVM's rule ").count();
             assert_eq!(named, steps as usize, "{errors}");
+            // The names of our rules mean 32 bits, as after the legalizer.
+            let has_expression = pass == "PostLegalizer" && steps > 0;
+            assert_eq!(
+                last_expression(&errors).is_some(),
+                has_expression,
+                "{errors}"
+            );
         }
 
         // The error names the last 8 steps, so one more step replaces the oldest one.
@@ -130,6 +137,62 @@ fn last_steps(errors: &str) -> Vec<String> {
     let (_, steps) = errors.split_once("The last rules were: ").expect(errors);
     let (steps, _) = steps.split_once(".\n").expect(errors);
     steps.split(", ").map(str::to_owned).collect()
+}
+
+/// The expression on the line after them.
+fn last_expression(errors: &str) -> Option<&str> {
+    let (_, rest) = errors.split_once("The last rules were: ").expect(errors);
+    let line = rest.lines().nth(1).expect(errors);
+    line.strip_prefix("The last rule changed: ")?
+        .strip_suffix('.')
+}
+
+/// The error at the limit says what the last rule changed, as it was before.
+fn check_expression(model: &TargetModel, tools: &Tools) {
+    for (name, rule, body, expected) in [
+        (
+            "nested",
+            "smaller",
+            "%s = shl i32 %a, 3\n %t = or i32 %s, %b\n %x = xor i32 %t, 1000\n ret i32 %x",
+            "(xor (or (shl %0 3) %1) 1000)",
+        ),
+        // The operation of `%0` is too deep.
+        (
+            "deep",
+            "smaller",
+            "%m = and i32 %a, %b\n %n = or i32 %m, %c\n %o = sub i32 %n, %b\n \
+             %p = or i32 %o, %c\n %q = sub i32 %p, %b\n %x = xor i32 %q, 1000\n ret i32 %x",
+            "(xor (sub (or (sub (or %3 %2) %1) %2) %1) 1000)",
+        ),
+        (
+            "negative",
+            "wrong_load",
+            "%i = sub i32 %a, 4\n %p = inttoptr i32 %i to ptr\n \
+             %q = getelementptr i8, ptr %p, i32 %b\n %u = getelementptr i8, ptr %q, i32 4\n \
+             %x = load i32, ptr %u\n ret i32 %x",
+            "(load32 (add (add (add %0 -4) %1) 4))",
+        ),
+        (
+            "branch",
+            "wrong_branch",
+            "%t = icmp eq i32 %a, %b\n br i1 %t, label %yes, label %no\n\
+             no:\n %y = and i32 %b, %c\n ret i32 %y\nyes:\n %x = xor i32 %a, %c\n ret i32 %x",
+            "(branch (eq %0 %1) %bb.3)",
+        ),
+    ] {
+        let input = tools.write(&format!("expression-{name}.ll"), &source(name, body));
+        let mut options = apply(model, &[rule], 1);
+        options.push(format!(
+            "-{}-test-PostLegalizer-steps-error",
+            model.names.triple
+        ));
+        let options = options.iter().map(String::as_str);
+        let options: Vec<_> = ["-O2", "-o", "-"].into_iter().chain(options).collect();
+        let Err(error) = tools.try_llc(&options, &input) else {
+            panic!("{name} ends")
+        };
+        assert_eq!(last_expression(&error), Some(expected), "{name}: {error}");
+    }
 }
 
 /// Checks the number of a rule in the error, without a copy of LLVM's list: if the rule
@@ -724,6 +787,7 @@ pub fn check_applied(isa: &str, model: &TargetModel, tools: &Tools) {
     check_freezes(model, tools);
     check_flags(model, tools);
     check_ends(model, tools);
+    check_expression(model, tools);
     check_costs(model, tools);
     check_choice(model, tools);
     check_usual(model, tools);
@@ -812,6 +876,12 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
         for rule in named {
             assert!(error.contains(rule), "no {rule:?} in {error}");
         }
+        // Of the last rule, and not of one before it.
+        let steps = last_steps(&error);
+        let operation = steps.last().and_then(|step| step.split(' ').next());
+        let operation = operation.unwrap().trim_start_matches("G_").to_lowercase();
+        let expression = last_expression(&error).expect(&error);
+        assert!(expression.starts_with(&format!("({operation} ")), "{error}");
         // Each of these steps would cost at least as much as it saves.
         let options = apply_cheaper(model, function.rules);
         let plain = after_pass(model, tools, &input, &[]);

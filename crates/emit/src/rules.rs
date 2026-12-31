@@ -591,7 +591,8 @@ fn emit_inc(
             _ => operation,
         };
         info.push(format!(
-            "{{{}, {}, RuleOp::{}, RuleOp::{}}}",
+            "{{\"{}\", {}, {}, RuleOp::{}, RuleOp::{}}}",
+            operation.name(),
             operation.commutes(),
             matches!(operation, Operation::Load { .. } | Operation::Store(_)),
             operation_name(operation.swapped()),

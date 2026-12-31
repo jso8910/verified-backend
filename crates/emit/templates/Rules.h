@@ -45,6 +45,8 @@ constexpr uint8_t NoSlot = 0xff;
 enum class RuleOp : uint8_t { @OPERATIONS@ };
 
 struct RuleOpInfo {
+  /// As in the rule files.
+  const char *Name;
   bool Commutes;
   bool AccessesMemory;
   /// The comparison with the same result for swapped operands, and the one with

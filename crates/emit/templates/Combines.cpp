@@ -8,10 +8,15 @@
 #include "llvm/CodeGen/GlobalISel/CombinerHelper.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
 #include "llvm/CodeGen/GlobalISel/MachineIRBuilder.h"
+#include "llvm/CodeGen/GlobalISel/Utils.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetInstrInfo.h"
 #include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/CodeGen/TargetRegisterInfo.h"
+#include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/CodeGenTypes/LowLevelType.h"
+#include "llvm/Support/raw_ostream.h"
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -135,6 +140,62 @@ static Node read(MachineInstr &MI, RuleSelector &Selector,
   // A cast only hands on the result of another operation, which has its own turn.
   Node N = Reader.operation(MI, MaxDepth, Result);
   return N && N->Kind == SelectNode::Operation && N->Reg == Result ? N : nullptr;
+}
+
+/// Writes N as in a rule file, with registers and blocks in place of the names.
+static void print(Node N, const MachineRegisterInfo &MRI, raw_ostream &OS) {
+  switch (N->Kind) {
+  case SelectNode::Constant:
+    OS << int32_t(N->Number);
+    return;
+  case SelectNode::Value:
+    // The reader does not read a constant below the last operation.
+    if (std::optional<int64_t> Number = getIConstantVRegSExtVal(N->Reg, MRI))
+      OS << *Number;
+    else
+      OS << printReg(N->Reg);
+    return;
+  case SelectNode::Label:
+    OS << printMBBReference(*N->Target->getMBB());
+    return;
+  case SelectNode::Symbol:
+    llvm_unreachable("no combine rule reads a symbol");
+  case SelectNode::Operation:
+    OS << '(' << infoOf(N->Op).Name;
+    for (Node Child : N->Children) {
+      OS << ' ';
+      print(Child, MRI, OS);
+    }
+    OS << ')';
+  }
+}
+
+std::string llvm::@ID@::describeExpression(MachineInstr &MI,
+                                           const MachineRegisterInfo &MRI) {
+  std::string Text;
+  raw_string_ostream OS(Text);
+  RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
+  if (Node N = read(MI, Selector, MRI)) {
+    print(N, MRI, OS);
+    return Text;
+  }
+  // One of LLVM's rules can change this, but none of ours.
+  const MachineFunction &MF = *MI.getMF();
+  OperationReader Reader(Selector, MRI, OperationReader::Combining);
+  OS << '(' << MF.getSubtarget().getInstrInfo()->getName(MI.getOpcode());
+  for (const MachineOperand &Operand : MI.uses()) {
+    OS << ' ';
+    if (Operand.isImm())
+      OS << Operand.getImm();
+    else if (!Operand.isReg())
+      OS << '_';
+    else if (Operand.getReg().isVirtual())
+      print(Reader.tree(Operand.getReg()), MRI, OS);
+    else
+      OS << '_';
+  }
+  OS << ')';
+  return Text;
 }
 
 const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,

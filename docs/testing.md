@@ -239,7 +239,7 @@ Five more options are for the [combining rules](instruction-selection.md). `PASS
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option, `PostLegalizer` has [its usual limit](instruction-selection.md#combine-rules), and `PreLegalizer` none. |
-| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
+| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). For `PostLegalizer`, the next line says [what the last of them changed](#the-expression-at-the-limit). |
 | `-test-combines=A,B` | The pass after the legalizer applies only these [`combine` rules](instruction-selection.md#combine-rules), wherever they fit, also if they save nothing. Without the option, it applies those that are not only for tests, where they make the program cheaper. An unknown name is an error. |
 | `-test-compare-combines` | The rules with names apply only where they make the program cheaper, too. |
 | `-test-check-combines` | Prints for each step of a `combine` rule the change of cycles and bytes that the comparison expected, and the real one. `condition` after it means that the step changes an expression that the comparison does not see. It is an internal error if the cost that the pass keeps is not the one of the whole function. |
@@ -262,6 +262,21 @@ Another hidden option, `-test-buffer-errors`, makes printing the machine code fa
 **Not built yet:** mixes with rewrites that use an operand twice, with operands that can be undefined. They come with the second piece of this work.
 
 The libraries that the programs call are compiled normally.
+
+#### The expression at the limit
+
+If a step was made, the error of the pass after the legalizer has a line of this form, right after the one with the last rules:
+
+```
+The last rule changed: (xor (shl %3 2) 1000).
+```
+
+It is the operation that the last rule replaced, as it was before that step, with the operations of its operands up to 4 levels deep. The words are those of the rule files:
+
+- `(NAME OPERAND...)` is an operation, for example `(load32 (add %1 8))` or `(branch (eq %0 %1) %bb.2)`.
+- A decimal number from -2147483648 to 2147483647 is a constant.
+- `%N` is a value that is not read further, for example an argument, or an operation deeper inside. The same name is the same value. `%bb.N` is the target of a branch.
+- If none of our rules could change the operation, but one of LLVM's did, NAME is LLVM's, for example `G_MERGE_VALUES`. An operand that is no value and no number is `_` there.
 
 ### Lanai programs from another backend
 
