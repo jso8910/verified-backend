@@ -438,6 +438,7 @@ impl<'a> Semantics<'a> {
                 let product = |last_name: &Expr| value_of(last_name, &with_products);
                 let are_equal = |conditions: &[Expr], a: &Expr, b: &Expr| {
                     // Most values only have several names.
+                    let [whole_a, whole_b] = [a, b];
                     let [a, b] = [a, b].map(|expr| last_name(expr, &names));
                     if a == b {
                         return true;
@@ -447,7 +448,8 @@ impl<'a> Semantics<'a> {
                     let operands = |a: &Expr, b: &Expr| is_shown(conditions, a, b);
                     match (product(a), product(b)) {
                         (Some(a), Some(b)) if products::have_equal_operands(a, b, operands) => true,
-                        _ => is_shown(conditions, a, b),
+                        // The same question with the last names can take Z3 twice as long.
+                        _ => is_shown(conditions, whole_a, whole_b),
                     }
                 };
                 let names = unknown.iter().map(|value| {

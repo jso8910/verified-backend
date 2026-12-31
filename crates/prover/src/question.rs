@@ -452,8 +452,8 @@ impl<'q> Question<'q> {
         }
     }
 
-    /// Shows that the cases cover everything, in [half of the time](Budget::half). The inner error says why this is not so, or
-    /// not known. `None` if there are no cases.
+    /// Shows that the cases cover everything, in [half of the time](Budget::half). The
+    /// inner error says why this is not so, or not known. `None` if there are no cases.
     fn cover(
         &self,
         sequences: &[&Sequence],

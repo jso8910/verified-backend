@@ -156,6 +156,16 @@ fn steps_about_an_instruction_above_cases_about_an_operand() {
     }
 }
 
+/// The first condition is about a result, and the last one is not.
+#[test]
+fn one_case_about_an_instruction_is_enough() {
+    let rule = "select r\n (remu $a $b)\n DIVU rd=$q rs1=$a rs2=$b\n \
+                MUL rd=$p rs1=$q rs2=$b\n SUB rd=$dst rs1=$a rs2=$p";
+    let steps = "  use division $a $b\n  case (ltu $q 5)\n  case (eq $a $a)\n";
+    let proof = format!("proof r\n{}{steps}", division());
+    assert_eq!(prove(riscv(), rule, &proof), Answer::Proved);
+}
+
 /// Preparing hundreds of steps must not take longer than the limit, and must leave enough
 /// time to see that the rule is wrong. Once, this took 40 times the limit.
 #[test]
@@ -242,7 +252,9 @@ fn only_equal_values_are_replaced() {
             false,
         ),
         (
-            "(select (eq $a $b) (add (divu $b $c) $a) $c)\n \
+            // With two quotients, only the solver's luck shows this: products and quotients
+            // in a value can be anything here, also under the condition.
+            "(select (eq $a $b) (add (divu $a $c) $a) $c)\n \
              (select (eq $a $b) (add (divu $a $c) $b) $c)",
             sum,
             true,

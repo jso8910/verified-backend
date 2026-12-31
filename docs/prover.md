@@ -313,12 +313,12 @@ If no condition is about the result of an instruction, the solver shows this wit
 
 | Rule | Steps | Seconds, without the facts |
 |---|---|---|
-| `remu`, from a quotient | the fact about division, two unknown values | 0.02 to 0.04 |
-| `rems`, from a signed quotient | the same in the four cases above | 0.39 to 0.47 |
-| `remu` with `DIVU`, `MUL` and `SUB` on RISC-V | the same as for `remu` | 0.77 to 0.92 |
-| `mulhu` with 16 instructions on OpenRISC | the [four facts](#helper-facts-of-an-agent), five unknown values | 12.1 to 15.1 |
+| `remu`, from a quotient | the fact about division, two unknown values | 0.02 to 0.06 |
+| `rems`, from a signed quotient | the same in the four cases above | 0.32 to 1.11 |
+| `remu` with `DIVU`, `MUL` and `SUB` on RISC-V | the same as for `remu` | 0.62 to 1.23 |
+| `mulhu` with 16 instructions on OpenRISC | the [four facts](#helper-facts-of-an-agent), five unknown values | 12.4 to 24.1 |
 
-**How well the limit is kept** (30 December 2026, once each, on a computer with other work): 5 rules, up to 200 unknown values and 300 cases, and limits of 0.2, 1 and 5 seconds. No answer came later than 0.65 seconds after the limit of one method. With 5 seconds, all wrong rules were found.
+**How well the limit is kept** (30 December 2026, once each, on a computer with other work): 5 rules, up to 200 unknown values and 300 cases, and limits of 0.2, 1 and 5 seconds. No answer came later than 0.52 seconds after the limit of one method. With 5 seconds, all wrong rules were found.
 
 The unknown values make `mulhu` slower than the facts alone. For `remu` on RISC-V, one use of the fact is enough too (0.53 to 0.73 seconds). `rems` needs the unknown values: with the same four uses alone, in cases or not, it was not proved in 20 seconds for each method.
 
@@ -406,6 +406,7 @@ A rule that can never apply, because its condition is never true or no operand c
 
 The prover refuses these rules although they can be correct:
 
+- **A proof can depend on what else runs in the same process.** From 300 MB of memory for the whole process, Z3 skips a part of its preparation for bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One correct rule with two quotients took 19 ms alone, and had no answer after 60 seconds while another thread held more memory in Z3 (30 December 2026). So a question that is hard for bits can be proved in one run and be "unknown" in the next. It never makes a wrong rule count as proved.
 - **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
 - **An instruction that needs two values in one register is unsupported.** The rule check refuses it first, and [names the way out](rules.md#what-the-tool-works-out-itself). The prover has a check of its own, because it would otherwise take both values as equal.
 - **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
