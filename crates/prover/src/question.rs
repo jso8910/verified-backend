@@ -454,6 +454,42 @@ impl<'q> Question<'q> {
         self.assume(is_multiple(address.clone(), alignment));
     }
 
+    /// Whether the pattern has the address of this symbol as a value. The target of a branch
+    /// is none.
+    pub fn is_value(&self, symbol: &str) -> bool {
+        let mut is_value = false;
+        self.rule.pattern.visit(&mut |node| {
+            is_value |= matches!(node, Node::Symbol(name) if name == symbol);
+        });
+        is_value
+    }
+
+    /// Whether `condition` is true for every address of a symbol, and every address `own` of
+    /// an instruction. No other assumption counts, not even one of the rule.
+    pub fn always(
+        &self,
+        own: &Expr,
+        condition: &Expr,
+        budget: &Budget,
+    ) -> Result<Verdict, Failure> {
+        let alignment = self.model.machine.instruction_alignment;
+        let assumptions = [is_multiple(own.clone(), alignment)];
+        let verdict = budget.bits(|left| {
+            let whole: Otherwise = &|claim, optional| budget.whole_numbers(claim, optional);
+            let nothing = sequence::Help::default();
+            self.semantics
+                .prove_with(&[], &assumptions, nothing, condition, left, whole)
+        });
+        verdict.map_err(Failure::from)
+    }
+
+    /// The address of a symbol in an example of [`Self::always`].
+    pub fn address_in(&self, symbol: &str, example: &Example) -> Result<u32, String> {
+        self.in_example(&[&self.before], example, |calculate| {
+            calculate(&self.addresses[symbol])
+        })
+    }
+
     /// What one side of the rule does.
     pub fn describe(&mut self, node: &Node, side: Side) -> Result<Tree, Failure> {
         describe(node, side, self.model.machine.strict_alignment, self)

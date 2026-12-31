@@ -132,7 +132,7 @@ A value can be in every register that LLVM allocates, and in the stack pointer, 
 | A register that never changes, such as RISC-V's `x0`, has the value that the ABI states | The ABI and the ISA specification say so. Each read of it gives this value, before and after the rule. |
 | An instruction is at an aligned address | The assembler aligns it. Nothing is known about the distance between two instructions of a rule, because LLVM can insert others. |
 | The label of a branch is aligned like an instruction | An instruction follows it, or the end of the function |
-| The address of a symbol fits its relocation | The linker reports an error otherwise. For a rule that calculates an address, [this will have to be proved](decisions.md#details-of-proofs) for every 32-bit address (Q420, not built) |
+| The label of a branch fits its relocation | The linker reports an error otherwise. For the address of a symbol, [this is proved first](#symbols-and-jumps) |
 | A word near the code is aligned, in reach, and holds the value | `WordPlacement.cpp` |
 | If two values are in one register before an instruction, they are equal | One register holds one value. [The table above](#which-registers-a-proof-is-about) says which values are there. This is used only after all requirements are shown. For LLVM's undefined values, this holds because [selection replaces them by 0](instruction-selection.md#undefined-values). |
 
@@ -195,6 +195,7 @@ Assumptions that contradict each other would prove everything. So the solver get
 ### Symbols and jumps
 
 - An operand with a symbol gets the bits that the linker writes there. These can be bits that the assembler would refuse in a number. Lanai's `or` with a high half of 0 is an example.
+- The program chooses the symbols, so [a rule for the address of a symbol has to work for every 32-bit address](decisions.md#details-of-proofs) (Q420). Before anything else, the solver shows for each such operand that the linker accepts every address. The only assumption is that the instruction is at an aligned address. Otherwise the rule is wrong, and the answer names the symbol, the instruction and an address that does not fit. Lanai's `SLI` is an example: it only reaches the lowest 2 MB. The label of a branch or a jump only has to fit where the program uses it.
 - If several relocations have the same operator, they must all do the same. Otherwise the rule is unsupported.
 - A branch must set the PC to the address of the label exactly if the condition is true. The label is aligned like an instruction. A sequence has no requirement that a jump goes to an aligned address, but only a jump to the label can be proved.
 
