@@ -10,7 +10,7 @@ use std::{
 
 use emit::Files;
 use model::TargetModel;
-use proofs::store_contradictions;
+use proofs::{Origin, ProofFile, Versions, store_contradictions};
 use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
@@ -146,6 +146,12 @@ pub trait Harness: Default {
 
     /// Remembers what follows from a line of the log.
     fn add(own: &mut Self::Own, model: &TargetModel, number: u64, event: &Event);
+
+    /// Why the compiler would fail with the rules of this run.
+    fn missing(own: &Self::Own) -> Vec<String>;
+
+    /// Who added the rule with this number to the run with this name.
+    fn origin(own: &Self::Own, number: u64, run: &str) -> Result<Origin, String>;
 
     /// Answers a call of a tool, whose line in the log is `number`. A change must be the last
     /// thing that this does, because nothing was changed if it crashes.
@@ -1009,6 +1015,98 @@ impl<'m, H: Harness> Shared<'m, H> {
             wrong_program,
         };
         self.locked()?.log.append(event).map(|_| ())
+    }
+
+    /// Ends the run: proves all rules again, and writes them to `ISA/RUN` inside of
+    /// `folder`, with a file that has their proofs. `versions` says what the proofs depend
+    /// on. Returns why the compiler would fail, which the folder says too.
+    ///
+    /// If a rule is not proved again, nothing is written, and this can be repeated.
+    pub fn finish(&self, folder: &Path, versions: &Versions) -> Result<Vec<String>, String> {
+        let missing = self.write(folder, versions, true)?;
+        // The run has ended, so nobody needs its compiler. What is left does no harm.
+        self.remove_compiler()?;
+        Ok(missing)
+    }
+
+    /// The same for a run that stops before its work is done. It does not end, and the
+    /// next call of this or of [`Self::finish`] replaces the files.
+    pub fn write_unfinished(
+        &self,
+        folder: &Path,
+        versions: &Versions,
+    ) -> Result<Vec<String>, String> {
+        self.write(folder, versions, false)
+    }
+
+    fn write(
+        &self,
+        folder: &Path,
+        versions: &Versions,
+        is_last: bool,
+    ) -> Result<Vec<String>, String> {
+        let isa = &self.model.machine.name;
+        let rules = self.state()?.rules.clone();
+        let proved = rules.prove_again(self.settings.proof_limit);
+        self.reach(Step::ProvedAgain);
+        let mut state = self.state()?;
+        let folder = files_of(folder, isa, &self.name);
+        let (rules, questions) = proved.map_err(|why| state.not_again(self.model, why))?;
+        if state.rules.version() != rules.version() {
+            return Err("the rules changed while the run was ending".into());
+        }
+        let missing = H::missing(&state.own);
+        let proofs = ProofFile {
+            versions: versions.clone(),
+            entries: rules.entries(|number| H::origin(&state.own, number, &self.name))?,
+        };
+        let rules_file = format!("{isa}.rules");
+        let mut files = Files::from([
+            (rules_file.clone(), rules.text()),
+            (format!("{isa}.proofs"), proofs.to_string()),
+        ]);
+        if !missing.is_empty() {
+            let title = "These rules are INCOMPLETE. Programs that need one of these entries of \
+                         the work list do not compile:";
+            let text = format!("{title}\n\n{}\n", missing.join("\n"));
+            files.insert("INCOMPLETE.txt".into(), text);
+        }
+        let is_finished = matches!(state.history.end, Some(End::Finished));
+        // Nothing changes any more, also if another version of the tool has proved the rules
+        // now, or if the solver had an answer about the stack pointer this time.
+        if is_finished
+            && let Some(last) = state.history.written.last()
+            && last.get(&rules_file) == files.get(&rules_file)
+        {
+            files.clone_from(last);
+        }
+        // Stopping again without anything new leaves the log as it is.
+        let has_new_files = state.history.written.last() != Some(&files);
+        if !is_finished && (is_last || has_new_files) {
+            state.record(self.model, Event::ProvedAgain(questions))?;
+        }
+        // Also at the end: if the program is killed there, the next proofs can be others, and
+        // must replace these.
+        if !is_finished && has_new_files {
+            let files = files.clone();
+            state.record(self.model, Event::Writing { files })?;
+        }
+        let is_new = is_last && state.history.end.is_none();
+        if is_new {
+            state.record(self.model, Event::Ending)?;
+        }
+        state.proofs = Some(proofs_in(&folder, isa));
+        if let Err(error) = write_whole(&folder, &files, &state.history.written) {
+            // Nothing is written, so the run can go on.
+            if is_new {
+                state.history.end = None;
+            }
+            return Err(error);
+        }
+        if is_last && !is_finished {
+            state.record(self.model, Event::Finished)?;
+        }
+        Ok(missing)
     }
 }
 
