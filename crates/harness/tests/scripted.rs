@@ -1351,7 +1351,8 @@ fn old_proofs_do_not_replace_those_of_a_run() {
     // `vb prove` starts here.
     let lock = proofs::Lock::of(&file.with_extension("rules")).unwrap();
     let old = ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
-    lock.save(&old, &file).unwrap();
+    let mut saver = lock.saver(&file, Some(&old));
+    saver.save(&old).unwrap();
 
     add(&run, "a", &[OR]);
     run.write_unfinished(&finished, &versions(model)).unwrap();
@@ -1368,7 +1369,7 @@ fn old_proofs_do_not_replace_those_of_a_run() {
     );
 
     // It ends here.
-    let error = lock.save(&old, &file).unwrap_err();
+    let error = saver.save(&old).unwrap_err();
     assert!(error.contains("somebody has replaced"), "{error}");
     assert_eq!(fs::read_to_string(&file).unwrap(), new);
 }

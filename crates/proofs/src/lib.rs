@@ -18,7 +18,7 @@ use std::{
 };
 
 use model::TargetModel;
-use prover::Decision;
+use prover::{Decision, StepSettings};
 use rules::{
     Rule, RuleSet,
     stack_pointer::{StackPointer, is_in_one_step, is_open},
@@ -123,23 +123,61 @@ impl Lock {
         }
     }
 
-    /// Saves proofs beside the locked rule file, as [`ProofFile::save`] does. It is an error if
-    /// somebody has replaced the rule file, as a run does with its whole folder. Its proofs are
-    /// new too then, and can have a contradiction that must not get lost.
+    /// For the proofs beside the locked rule file, in the file `path`. `old` is what the caller
+    /// has read there after it got the lock, or `None` if there was no file.
+    pub fn saver(&self, path: &Path, old: Option<&ProofFile>) -> Saver<'_> {
+        Saver {
+            lock: self,
+            path: path.into(),
+            // `ProofFile::read` refuses a file with any other text.
+            last: old.map(ToString::to_string),
+        }
+    }
+}
+
+/// Saves proofs beside a locked rule file, as [`ProofFile::save`] does. See [`Lock::saver`].
+pub struct Saver<'l> {
+    lock: &'l Lock,
+    path: PathBuf,
+    /// The text of the file with the proofs when this program read or saved it last.
+    last: Option<String>,
+}
+
+impl Saver<'_> {
+    /// It is an error if somebody has replaced the rule file, as a run does with its whole
+    /// folder, or changed the file with the proofs. Git and rsync replace only files that
+    /// differ, so the rule file can stay. The new proofs can have a contradiction that must
+    /// not get lost.
     ///
     /// One gap stays open: if somebody replaces the files in the very short time between the
     /// check and the end of the saving, this replaces their proofs.
-    pub fn save(&self, proofs: &ProofFile, path: &Path) -> Result<(), String> {
-        let explain = |error: io::Error| format!("cannot write {}: {error}", path.display());
-        if !self.is_current().map_err(explain)? {
-            return Err(format!(
-                "somebody has replaced or removed {} since this `vb prove` began, so it has not \
-                 saved its answers in {}. Call `vb prove` again",
-                self.rules.display(),
-                path.display()
-            ));
+    pub fn save(&mut self, proofs: &ProofFile) -> Result<(), String> {
+        let path = self.path.display();
+        let explain = |error: io::Error| format!("cannot write {path}: {error}");
+        let replaced = if !self.lock.is_current().map_err(explain)? {
+            &self.lock.rules
+        } else if !self.is_last().map_err(explain)? {
+            &self.path
+        } else {
+            proofs.save(&self.path).map_err(explain)?;
+            self.last = Some(proofs.to_string());
+            return Ok(());
+        };
+        Err(format!(
+            "somebody has replaced or removed {} since this `vb prove` began, so it has not \
+             saved its answers in {path}. Call `vb prove` again",
+            replaced.display()
+        ))
+    }
+
+    /// Whether the file with the proofs still has the text of the last time.
+    fn is_last(&self) -> io::Result<bool> {
+        let last = self.last.as_ref().map(String::as_bytes);
+        match fs::read(&self.path) {
+            Ok(now) => Ok(last == Some(&now)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(last.is_none()),
+            Err(error) => Err(error),
         }
-        proofs.save(path).map_err(explain)
     }
 }
 
@@ -379,11 +417,16 @@ pub struct Task<'t> {
 /// Proves the rules that have no valid proof. Calls `report` after each rule. It is an
 /// error if the rules, or those in the old file, come from more than one run.
 ///
-/// Whoever saves the result must do so as a whole, with [`Lock::save`]. `save_now` gets
+/// Whoever saves the result must do so as a whole, with [`Saver::save`]. `save_now` gets
 /// a file that must be saved the same way at once, after each contradiction: the old file,
 /// where only the rules with a contradiction have a new answer. So nothing hides it if the
 /// run stops before its end. That needs an old file which is not out of date. Without one,
 /// no answer counts, and the next run asks about every rule again.
+///
+/// It is also an error if a rule and its question about the stack pointer are proved in
+/// different ways. Then no new proof is stored. But `save_now` first gets a file without the
+/// old proofs of the rules that were asked again before and had no proof this time, and with
+/// `sp-unknown` in place of `sp` where only the question about the stack pointer had no answer.
 ///
 /// A rule that was proved in steps is proved again with the same ones. They stay in the file
 /// if there is no proof this time, so that the next run can try them again. A rule that has
@@ -398,7 +441,7 @@ pub fn prove(
 ) -> Result<ProofFile, String> {
     let ask = |rule: &Rule, steps: Option<&Steps>| match steps {
         None => prover::decide_each(model, rule, None, task.limit),
-        Some(steps) => steps.repeat(model, rule, true, task.limit),
+        Some(steps) => steps.repeat(model, rule, StepSettings::default(), task.limit),
     };
     prove_with(model, versions, task, ask, save_now, report)
 }
@@ -435,6 +478,8 @@ fn prove_with(
     Origin::check_one_run(rules.iter().map(|(.., origin)| *origin))?;
 
     let mut entries = vec![];
+    // Entries for the saved file: the old proof counted, and all or a part of it is gone.
+    let mut forgotten = vec![];
     let is_current = old.is_some_and(|old| old.versions == versions);
     let mut saved = old.filter(|_| is_current).cloned();
     for (rule, hash, known, steps, origin) in rules {
@@ -485,7 +530,30 @@ fn prove_with(
         });
         result?;
         // Only now, because this rule may have a contradiction too.
-        ways?;
+        if let Err(error) = ways {
+            if let Some(saved) = &mut saved
+                && !forgotten.is_empty()
+            {
+                forgotten.into_iter().for_each(|entry| saved.replace(entry));
+                save_now(saved).map_err(|not_saved| format!("{error}\n{not_saved}"))?;
+            }
+            return Err(error);
+        }
+        let is_proof = |answer| matches!(answer, Answer::Proved { .. });
+        // A contradiction is saved already.
+        if let Some(known) = current
+            && is_proof(known.answer)
+            && !is_contradiction
+        {
+            if !is_proof(entry.answer) {
+                forgotten.push(entry.clone());
+            } else if let Some(answer) = known.answer.without_may(entry.answer) {
+                forgotten.push(Entry {
+                    answer,
+                    ..known.clone()
+                });
+            }
+        }
         entries.push(entry);
     }
     Ok(ProofFile { versions, entries })
@@ -843,7 +911,7 @@ select last
         let error = store_contradictions(&path, &model, &all).unwrap_err();
         assert!(error.contains("`vb prove` may be at work"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), proved.to_string());
-        lock.save(&proved, &path).unwrap();
+        lock.saver(&path, Some(&proved)).save(&proved).unwrap();
         drop(lock);
         store_contradictions(&path, &model, &all).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), expected.to_string());
@@ -859,9 +927,10 @@ select last
         }
     }
 
-    /// Q382. Only the locked file counts, whatever the text is.
+    /// Q382 and Q482. Of the rules, only the locked file counts, whatever its text is. Of the
+    /// proofs, only the text does.
     #[test]
-    fn saves_only_beside_the_locked_file() {
+    fn saves_only_over_what_it_knows() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/replaced");
         let folder = Path::new(folder);
         let _ = fs::remove_dir_all(folder);
@@ -870,18 +939,18 @@ select last
             ["rules", "proofs", "other"].map(|e| folder.join("a").with_extension(e));
         let proved = proved_file();
         let marked = contradicted(&proved, "sum", Answer::Wrong);
-        let saved = || ProofFile::read(&fs::read_to_string(&path).unwrap()).unwrap();
+        let late = with(&proved, "sum", Answer::Unknown);
         let write = |path: &Path, text: &str| fs::write(path, text).unwrap();
         type Change<'c> = &'c dyn Fn();
-        let changes: [(&str, bool, Change); 5] = [
-            ("nothing", true, &|| {}),
+        let changes: [(&str, Option<&str>, Change); 11] = [
+            ("nothing", None, &|| {}),
             // It is still the file that is locked, and each proof has the hash of its rule.
-            ("another text in the same file", true, &|| write(&rules, "")),
-            ("the same text in another file", false, &|| {
+            ("another text in the same file", None, &|| write(&rules, "")),
+            ("the same text in another file", Some("a.rules"), &|| {
                 write(&other, RULES);
                 fs::rename(&other, &rules).unwrap();
             }),
-            ("a copy that keeps the time", false, &|| {
+            ("a copy that keeps the time", Some("a.rules"), &|| {
                 let time = fs::metadata(&rules).unwrap().modified().unwrap();
                 fs::remove_file(&rules).unwrap();
                 write(&rules, RULES);
@@ -892,28 +961,185 @@ select last
                     .set_modified(time)
                     .unwrap();
             }),
-            ("no file", false, &|| fs::remove_file(&rules).unwrap()),
+            ("no file", Some("a.rules"), &|| {
+                fs::remove_file(&rules).unwrap();
+            }),
+            // Q482. The rule file stays, and only the text of the proofs counts.
+            ("a contradiction in the proofs", Some("a.proofs"), &|| {
+                marked.save(&path).unwrap();
+            }),
+            ("the same length and time", Some("a.proofs"), &|| {
+                let time = fs::metadata(&path).unwrap().modified().unwrap();
+                let text = proved.to_string();
+                let changed = text.replacen("proved", "PROVED", 1);
+                assert_eq!(changed.len(), text.len());
+                write(&path, &changed);
+                let file = File::options().write(true).open(&path).unwrap();
+                file.set_modified(time).unwrap();
+            }),
+            ("a line more", Some("a.proofs"), &|| {
+                write(&path, &format!("{proved}\n"));
+            }),
+            ("text that is none", Some("a.proofs"), &|| {
+                fs::write(&path, [0xff]).unwrap();
+            }),
+            ("no proofs", Some("a.proofs"), &|| {
+                fs::remove_file(&path).unwrap();
+            }),
+            ("the same proofs in another file", None, &|| {
+                fs::remove_file(&path).unwrap();
+                proved.save(&path).unwrap();
+            }),
         ];
-        for (what, is_saved, change) in changes {
+        let saved = || fs::read(&path).ok();
+        for (what, replaced, change) in changes {
             write(&rules, RULES);
             let lock = Lock::of(&rules).unwrap();
+            let _ = fs::remove_file(&path);
             // The first save is before the change, and the others are after it.
-            lock.save(&proved, &path).unwrap();
-            assert_eq!(saved(), proved, "{what}");
+            let mut saver = lock.saver(&path, None);
+            saver.save(&proved).unwrap();
+            assert_eq!(saved(), Some(proved.to_string().into()), "{what}");
             change();
-            marked.save(&path).unwrap();
-            for _ in 0..2 {
-                let result = lock.save(&proved, &path);
-                assert_eq!(result.is_ok(), is_saved, "{what}: {result:?}");
-                assert_eq!(&saved(), if is_saved { &proved } else { &marked }, "{what}");
-                if let Err(error) = result {
-                    assert!(
-                        error.contains("a.rules since this `vb prove` began"),
-                        "{error}"
-                    );
-                    assert!(error.ends_with("Call `vb prove` again"), "{error}");
-                }
+            let changed = saved();
+            for new in [&late, &proved] {
+                let result = saver.save(new);
+                let Some(replaced) = replaced else {
+                    assert_eq!(result, Ok(()), "{what}");
+                    assert_eq!(saved(), Some(new.to_string().into()), "{what}");
+                    continue;
+                };
+                assert_eq!(saved(), changed, "{what}");
+                let error = result.unwrap_err();
+                let expected = format!("{replaced} since this `vb prove` began");
+                assert!(error.contains(&expected), "{what}: {error}");
+                assert!(error.ends_with("Call `vb prove` again"), "{error}");
             }
+        }
+
+        // Before the first save, what was read counts.
+        write(&rules, RULES);
+        let lock = Lock::of(&rules).unwrap();
+        for (read, now) in [
+            (Some(&proved), Some(&marked)),
+            (Some(&proved), None),
+            (None, Some(&proved)),
+        ] {
+            let _ = fs::remove_file(&path);
+            if let Some(now) = now {
+                now.save(&path).unwrap();
+            }
+            let result = lock.saver(&path, read).save(&proved);
+            assert!(result.unwrap_err().contains("a.proofs since"));
+            assert_eq!(saved(), now.map(|now| now.to_string().into()));
+            lock.saver(&path, now).save(&late).unwrap();
+            assert_eq!(saved(), Some(late.to_string().into()));
+        }
+    }
+
+    /// Q474. Otherwise `vb generate` would accept a rule that has no answer any more.
+    #[test]
+    fn two_ways_keep_no_old_proof_without_a_new_one() {
+        let proved = proved_file();
+        let failed: Given = || Err("Z3 failed".into());
+        let unsupported: Given = || Ok(decision(Said::Unsupported("product".into()), None));
+        for (given, answer) in [
+            (LATE, Answer::Unknown),
+            (failed, Answer::Error),
+            (unsupported, Answer::Unsupported),
+        ] {
+            let done = repeat(&proved, false, &[("sum", given), ("may", TWO_WAYS)]);
+            assert_eq!(done.saved, [with(&proved, "sum", answer)]);
+            // It stops there, and the error is still about the rule with two ways.
+            let error = done.result.unwrap_err();
+            assert!(error.starts_with("may: bits proved the rule"), "{error}");
+            assert_eq!(done.reported.len(), 2);
+
+            // Nobody asked about the last rule yet, so its proof still counts.
+            let done = repeat(&proved, false, &[("may", TWO_WAYS), ("last", given)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+
+            // The old lines of another prover count for nothing.
+            let done = repeat(&proved, true, &[("sum", given), ("may", TWO_WAYS)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+
+        // Neither new proofs nor new reasons for a missing one are stored.
+        let open = with(&proved, "sum", Answer::Unknown);
+        for given in [None, Some(("sum", failed))] {
+            let given: Vec<_> = given.into_iter().chain([("may", TWO_WAYS)]).collect();
+            let done = repeat(&open, false, &given);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+
+        // What an earlier answer said about the stack pointer stays, and so does a
+        // contradiction that was found before.
+        let no = with(&proved, "may", NOT_SP);
+        let done = repeat(&no, false, &[("may", LATE), ("last", TWO_WAYS)]);
+        assert_eq!(done.saved, [with(&proved, "may", Answer::UnknownNotSp)]);
+        let given = [("sum", LATE), ("may", NO), ("last", TWO_WAYS)];
+        let done = repeat(&proved, false, &given);
+        let first = contradicted(&proved, "may", NOT_SP);
+        let second = with(&first, "sum", Answer::Unknown);
+        assert_eq!(done.saved, [first, second]);
+        assert!(done.result.unwrap_err().starts_with("last: "));
+    }
+
+    /// Q498. The same for a rule that is proved again, but whose question about the stack
+    /// pointer has no answer any more.
+    #[test]
+    fn two_ways_keep_no_old_answer_about_the_stack_pointer() {
+        let proved = proved_file();
+        let sp_unknown = |way| Answer::Proved {
+            way: Way::Alone(way),
+            stack_pointer: Some(StackPointer::Unknown),
+        };
+        let late: Given = || {
+            Ok(decision(
+                Said::Proved,
+                Some(Ok(Said::Unknown("time".into()))),
+            ))
+        };
+        let late_in_other_way: Given = || {
+            let mut decision = decision(Said::Proved, Some(Ok(Said::Unknown("time".into()))));
+            decision.times = times(Method::WholeNumbers);
+            Ok(decision)
+        };
+        let expected = with(&proved, "may", sp_unknown(Method::Bits));
+        // The new proof is not stored, so the way stays the old one.
+        for given in [late, late_in_other_way] {
+            let done = repeat(&proved, false, &[("may", given), ("last", TWO_WAYS)]);
+            assert_eq!(done.saved, std::slice::from_ref(&expected));
+            assert!(done.result.unwrap_err().starts_with("last: "));
+            assert_eq!(ProofFile::read(&expected.to_string()), Ok(expected.clone()));
+        }
+        // Together with a rule that has no proof any more.
+        let given = [("sum", LATE), ("may", late), ("last", TWO_WAYS)];
+        let done = repeat(&proved, false, &given);
+        assert_eq!(done.saved, [with(&expected, "sum", Answer::Unknown)]);
+        // A normal end stores the same answer.
+        let done = repeat(&proved, false, &[("may", late)]);
+        assert_eq!((done.saved, done.result), (vec![], Ok(expected.clone())));
+
+        // `not-sp` stays, and `sp-unknown` and the lines of another prover do not change.
+        for (old, newer) in [
+            (with(&proved, "may", NOT_SP), false),
+            (expected, false),
+            (proved.clone(), true),
+        ] {
+            let done = repeat(&old, newer, &[("may", late), ("last", TWO_WAYS)]);
+            assert_eq!(done.saved, []);
+            assert!(done.result.is_err());
+        }
+        // An answer that is still there stays, and so does one that nobody asked for yet.
+        for given in [
+            &[("last", TWO_WAYS)][..],
+            &[("sum", TWO_WAYS), ("may", late)],
+        ] {
+            assert_eq!(repeat(&proved, false, given).saved, []);
         }
     }
 

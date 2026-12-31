@@ -72,6 +72,8 @@ pub struct Budget {
     /// An operation that kept whole numbers from getting a use.
     left_out: RefCell<Option<String>>,
     second: Second,
+    /// No question gets time after this, whatever the limit is.
+    end: Option<Instant>,
     /// Time of each method that is kept for later questions.
     kept: Cell<Duration>,
     /// When bits have no time any more. `None` if that is too late to be a time.
@@ -91,10 +93,16 @@ impl Budget {
             refused: RefCell::default(),
             left_out: RefCell::default(),
             second: whole::check,
+            end: None,
             kept: Cell::default(),
             end_of_bits: Cell::default(),
             whole_since: Cell::default(),
         }
+    }
+
+    /// The same, but both methods together have only time until `end`.
+    pub fn until(self, end: Option<Instant>) -> Self {
+        Self { end, ..self }
     }
 
     /// Another solver gets every question, in place of both methods.
@@ -182,7 +190,11 @@ impl Budget {
 
     /// The time for the next question to a method that was used for this long.
     fn left(&self, used: Duration) -> Duration {
-        self.limit.saturating_sub(self.kept.get() + used)
+        let left = self.limit.saturating_sub(self.kept.get() + used);
+        let end = self.end;
+        end.map_or(left, |end| {
+            left.min(end.saturating_duration_since(Instant::now()))
+        })
     }
 
     /// Runs `work`, which gets the time that is left for bits, and may call

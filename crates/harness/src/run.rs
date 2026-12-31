@@ -98,13 +98,15 @@ struct Submission {
     number: u64,
     rules: String,
     proofs: Option<String>,
-    /// The rules that have steps. Empty if nobody can read them.
-    in_steps: BTreeSet<String>,
+    /// The steps of each rule that has some, as the tool writes them. Empty if nobody can
+    /// read them.
+    in_steps: BTreeMap<String, String>,
     /// The facts in them that were proved, whatever happened to the rules.
     facts: Vec<ProvedFact>,
     replaces: Vec<RuleId>,
-    /// The entries that the submitted rules are for. Empty if nobody can read them.
-    entries: BTreeSet<String>,
+    /// The submitted rules, each with the entries that it is for. Empty if nobody can read
+    /// them.
+    entries: BTreeMap<String, BTreeSet<String>>,
     answer: Option<Result<Value, String>>,
 }
 
@@ -170,7 +172,7 @@ impl<'m> Harness<'m> for Selection {
                         return Err((Reason::Format, none.into()));
                     }
                     let proofs = arguments.proofs.as_deref().unwrap_or_default();
-                    let steps = run.read_steps(proofs, &rules)?;
+                    let steps = run.read_steps(proofs, &rules, notes)?;
                     Ok((rules, steps))
                 });
                 let added = rules.map_err(|(reason, text)| {
@@ -278,8 +280,8 @@ impl<'m> Run<'m> {
             let entry = state.own.entry(&name)?;
             let rules = state.rules.views().filter(|view| entry.is_for(view.rule));
             let submissions = state.own.submissions.values();
-            let attempts = submissions.filter(|submission| submission.entries.contains(&name));
-            let shown = attempts.map(|one| one.show(state.own.sees_steps(agent, &name, one)));
+            let attempts = submissions.filter(|submission| submission.is_for(&name));
+            let shown = attempts.map(|one| one.show(|rule| state.own.sees_steps(agent, one, rule)));
             let all: Vec<_> = shown.collect();
             let count = all.len();
             let mut attempts = fitting(all.into_iter().rev(), self.settings.shown_characters);
@@ -309,13 +311,12 @@ impl<'m> Run<'m> {
     /// The built-in facts, and those that this agent may see, without the same text twice.
     fn facts(&self, agent: &str, own: &Entries) -> FactList {
         let submissions = own.submissions.values().rev();
-        let seen = submissions.filter(|one| {
-            let mut entries = one.entries.iter();
-            one.agent == agent || entries.any(|entry| own.sees_steps(agent, entry, one))
+        let seen = submissions.flat_map(|one| {
+            let facts = one.facts.iter();
+            facts.filter(|fact| own.sees_steps(agent, one, &fact.rule))
         });
         let mut texts = BTreeSet::new();
-        let all = seen.flat_map(|one| &one.facts);
-        let all: Vec<_> = all.filter(|fact| texts.insert(&fact.text)).collect();
+        let all: Vec<_> = seen.filter(|fact| texts.insert(&fact.text)).collect();
         let count = all.len();
         let proved = fitting(all.into_iter().cloned(), self.settings.shown_characters);
         let built_in = steps::BUILT_IN.map(|fact| BuiltInFact {
@@ -800,12 +801,17 @@ impl Entries {
         }
     }
 
-    /// Whether an agent may see the steps of a submission for this entry: its own, and those
-    /// from before it took the entry over ("Facts and the proof helper" in
+    /// Whether an agent may see the steps of a submission for this rule: its own, and those
+    /// from before it took over an entry that the rule is for ("Facts and the proof helper" in
     /// docs/decisions.md). Only this decides it.
-    fn sees_steps(&self, agent: &str, entry: &str, submission: &Submission) -> bool {
-        let since = self.since.get(agent).and_then(|all| all.get(entry));
-        submission.agent == agent || since.is_some_and(|since| submission.number < *since)
+    fn sees_steps(&self, agent: &str, submission: &Submission, rule: &str) -> bool {
+        let since = self.since.get(agent);
+        let is_older = |entry: &String| {
+            let since = since.and_then(|all| all.get(entry));
+            since.is_some_and(|since| submission.number < *since)
+        };
+        let entries = submission.entries.get(rule);
+        submission.agent == agent || entries.is_some_and(|all| all.iter().any(is_older))
     }
 
     /// Remembers what follows from a line of the log. The breakdown of a run also follows
@@ -827,9 +833,12 @@ impl Entries {
                 Call::SubmitRule(arguments) => {
                     // The answer says what is wrong with rules that nobody can read.
                     let rules = RuleSet::split(model, &arguments.rules).unwrap_or_default();
-                    let entries = self.list.entries.iter();
-                    let entries =
-                        entries.filter(|entry| rules.iter().any(|(_, rule)| entry.is_for(rule)));
+                    let entries = rules.iter().map(|(_, rule)| {
+                        let entries = self.list.entries.iter();
+                        let entries = entries.filter(|entry| entry.is_for(rule));
+                        let names = entries.map(|entry| entry.name.clone()).collect();
+                        (rule.name.clone(), names)
+                    });
                     let proofs = arguments.proofs.as_deref().unwrap_or_default();
                     let proofs = steps::proofs(model, proofs).unwrap_or_default();
                     let submission = Submission {
@@ -837,10 +846,13 @@ impl Entries {
                         number,
                         rules: arguments.rules.clone(),
                         proofs: arguments.proofs.clone(),
-                        in_steps: proofs.into_iter().map(|proof| proof.rule).collect(),
+                        in_steps: proofs
+                            .into_iter()
+                            .map(|proof| (proof.rule.clone(), proof.text(model)))
+                            .collect(),
                         facts: vec![],
                         replaces: arguments.replaces.clone(),
-                        entries: entries.map(|entry| entry.name.clone()).collect(),
+                        entries: entries.collect(),
                         answer: None,
                     };
                     self.submissions.insert(number, submission);
@@ -910,19 +922,42 @@ fn proved_in(answer: &Value) -> BTreeSet<&str> {
 }
 
 impl Submission {
-    /// `sees_steps` is the answer of [`Entries::sees_steps`].
-    fn show(&self, sees_steps: bool) -> Attempt {
+    fn is_for(&self, entry: &str) -> bool {
+        self.entries.values().any(|names| names.contains(entry))
+    }
+
+    /// `sees_steps` is the answer of [`Entries::sees_steps`] for a rule.
+    fn show(&self, sees_steps: impl Fn(&str) -> bool) -> Attempt {
         let (mut answer, mut error) = match self.answer.clone() {
             Some(Ok(answer)) => (Some(answer), None),
             Some(Err(error)) => (None, Some(error)),
             None => (None, None),
         };
         let mut proofs = self.proofs.clone();
-        if !sees_steps && proofs.is_some() {
-            proofs = Some(HIDDEN_STEPS.into());
-            error = error.map(|_| HIDDEN_STEPS.into());
+        let (seen, hidden): (Vec<_>, Vec<_>) =
+            self.in_steps.iter().partition(|(rule, _)| sees_steps(rule));
+        let sees_all = self.entries.keys().all(|rule| sees_steps(rule));
+        if !sees_all && proofs.is_some() {
+            // An error can be about each block, and a block that nobody can read about each rule.
+            if seen.is_empty() || !hidden.is_empty() {
+                error = error.map(|_| HIDDEN_STEPS.into());
+            }
+            let hidden: BTreeSet<_> = hidden.into_iter().map(|(rule, _)| &**rule).collect();
+            proofs = Some(match seen.is_empty() {
+                true => HIDDEN_STEPS.into(),
+                // Without comments, which can be about the other rules.
+                false => {
+                    let seen = seen.into_iter().map(|(_, steps)| steps.clone());
+                    // A block can be for a rule that is not there. Its name is hidden too.
+                    let hidden = hidden
+                        .iter()
+                        .filter(|rule| self.entries.contains_key(**rule));
+                    let hidden = hidden.map(|rule| format!("; proof {rule}: {HIDDEN_STEPS}\n"));
+                    seen.chain(hidden).collect()
+                }
+            });
             if let Some(answer) = &mut answer {
-                self.hide_steps(answer);
+                hide_steps(answer, &hidden);
             }
         }
         Attempt {
@@ -951,28 +986,28 @@ impl Submission {
         }
         proved
     }
+}
 
-    /// Takes everything out of an answer that can name a step. What stays about a rule with
-    /// steps are the parts that come from the rule alone. An example against a rule is one
-    /// of them, because the evaluator has replayed it on the rule.
-    fn hide_steps(&self, answer: &mut Value) {
-        let rules = answer.get_mut("rules").and_then(Value::as_array_mut);
-        for result in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
-            let name = result.get("name").and_then(Value::as_str);
-            if name.is_some_and(|name| !self.in_steps.contains(name)) {
-                continue;
-            }
-            let problem = result.get_mut("problem").and_then(Value::as_object_mut);
-            for (kind, text) in problem.into_iter().flatten() {
-                if kind != "wrong" {
-                    *text = HIDDEN_STEPS.into();
-                }
-            }
-            if let Some(text) = result.get_mut("stack_pointer")
-                && !text.is_null()
-            {
+/// Takes everything out of an answer that can name a step of these rules. What stays about
+/// them are the parts that come from the rule alone. An example against a rule is one of
+/// them, because the evaluator has replayed it on the rule.
+fn hide_steps(answer: &mut Value, hidden: &BTreeSet<&str>) {
+    let rules = answer.get_mut("rules").and_then(Value::as_array_mut);
+    for result in rules.into_iter().flatten().filter_map(Value::as_object_mut) {
+        let name = result.get("name").and_then(Value::as_str);
+        if name.is_some_and(|name| !hidden.contains(name)) {
+            continue;
+        }
+        let problem = result.get_mut("problem").and_then(Value::as_object_mut);
+        for (kind, text) in problem.into_iter().flatten() {
+            if kind != "wrong" {
                 *text = HIDDEN_STEPS.into();
             }
+        }
+        if let Some(text) = result.get_mut("stack_pointer")
+            && !text.is_null()
+        {
+            *text = HIDDEN_STEPS.into();
         }
     }
 }

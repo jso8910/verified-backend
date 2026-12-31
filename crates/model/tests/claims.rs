@@ -17,7 +17,8 @@ use model::{
     TargetModel,
     conditions::{all, either},
     sequence::{
-        Case, Cases, Conclusion, Help, Optional, RequirementKind, Semantics, Sequence, Verdict,
+        Case, Cases, Conclusion, Help, Optional, Otherwise, RequirementKind, Semantics, Sequence,
+        Verdict,
     },
 };
 use rand::{
@@ -1125,6 +1126,50 @@ fn an_undecided_assumption_is_never_a_proof() {
         reason == Unknown::Assumptions(Reason::TimeLimit(limit))
     });
     assert!(is_undecided);
+}
+
+/// Z3 has no time for the question whether the assumptions can hold. An example answers it
+/// for 32 values in 32 registers. There is none for one more, and that is no proof.
+#[test]
+fn an_example_shows_that_assumptions_are_possible() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let out_of_time: Otherwise = &|claim, _| {
+        let limit = Duration::from_secs(1);
+        Ok(Some(Answer::Unknown(match claim.conclusion {
+            Expr::Const { .. } => Unknown::Assumptions(Reason::TimeLimit(limit)),
+            _ => Unknown::Conclusion(Reason::TimeLimit(limit)),
+        })))
+    };
+    let ask = |count: u16, conclusion: &Expr| {
+        let values: Vec<_> = (0..count).map(|n| semantics.unknown(n, 5)).collect();
+        let pairs = values.iter().enumerate();
+        let pairs = pairs.flat_map(|(n, a)| values[..n].iter().map(move |b| differ(a, b)));
+        let assumptions: Vec<_> = pairs.collect();
+        let conclusions = [Conclusion {
+            claim: conclusion,
+            has_time: false,
+            otherwise: out_of_time,
+        }];
+        let help = Help::default();
+        let verdict = semantics.prove_each(
+            &[],
+            &assumptions,
+            help,
+            &conclusions,
+            Duration::ZERO,
+            out_of_time,
+        );
+        verdict.unwrap().0
+    };
+    let is_true = bool_const(true);
+    assert_eq!(ask(32, &is_true), Verdict::Proved);
+    let is_open = |verdict: Verdict| matches!(verdict, Verdict::Unknown { .. });
+    assert!(is_open(ask(33, &is_true)));
+    // The question about the conclusion always needs the solver.
+    let first = semantics.unknown(0, 5);
+    assert!(is_open(ask(32, &equal(first.clone(), first))));
 }
 
 /// Every requirement is easy and takes a few milliseconds, but there are too many

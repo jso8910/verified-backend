@@ -798,7 +798,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 ##### Steps in a submission
 
-**State: built,** except for limits of their own and what [is missing](#times-and-methods-are-only-in-the-log). Three points are built as recommended, but are open questions for the designer: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
+**State: built,** except for what [is missing](#times-and-methods-are-only-in-the-log). Three points are built as recommended, but are open questions for the designer: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
 
 - **The argument `proofs`** has one `proof RULE` block for each rule that needs steps. A block for a rule that is not in the submission, two blocks for one rule, or a mistake in a block refuse the submission before anything is proved, and the answer names the line. Without the argument, nothing changes.
 - **A rule counts as proved only if the prover proved it with exactly these steps.** The log and [the file with the proofs](#the-file-with-the-proofs) have them. When a run continues or ends, each such rule is proved again with them.
@@ -806,7 +806,11 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **The same rule can come again** with other steps, and [every answer is compared](#the-state-of-a-run) with the earlier ones, with and without steps.
 - **`work_list` with `facts`** lists the facts that the agent may see: the built-in ones, and those that were proved for its own submissions and for earlier attempts at its entries.
 - **Another agent sees the rules of a submission, but not its steps,** nor what the answer says about them. A fact with the name of a hidden one works as if it were new, because each block has only its own facts.
-- **Existing limits hold:** the steps count for the 64 KiB of a submission. The limit of the solver counts for each fact, for each method again, and then for the rule. The question about the stack pointer proves the facts once more. So many slow facts can keep a call busy for hours. They cost only time, and never prove anything wrong. Limits for steps are an open question (Q465).
+- **Whoever takes over only some entries of a submission** sees only the steps and facts for the rules of these entries ([decided](decisions.md#facts-and-the-proof-helper), Q478), as the tool writes them, so without comments. The answer is hidden for the other rules with steps, and so is the name of a block that is for no submitted rule. An error is hidden completely, unless every step is visible, because it can be about each block. If the tool cannot read the blocks, all of them are hidden. Whoever takes over the entries of all its rules sees everything.
+- **Existing limits hold:** the steps count for the 64 KiB of a submission. The limit of the solver counts for each fact, for each method again, and then for the rule. The question about the stack pointer proves the facts once more.
+- **[Limits for the steps of each rule](decisions.md#steps-of-a-proof-in-a-submission)** (Q465): at most 64 steps and 8 KiB of text. Otherwise the submission is refused before anything is proved. All facts together get three times the solver's limit for a rule. If this time is over, the answer names the fact that was being proved, and says that the time was for all facts. All are settings: `rule_steps`, `rule_steps_bytes` and `fact_limits`. `vb prove` also gives facts three times its limit when it repeats a proof. Two details (Q499):
+  - The question about the stack pointer has its own time limit, and its facts get three times that.
+  - Each fact, each `use` inside a fact, each `use`, `unknown` and `then`, and each case counts as one step. The text is the block as the tool writes it, so comments do not count.
 - **For a `select` rule, whole numbers only help in facts.** With `DIV`, `MUL` and `SUB` on RISC-V, no steps for `rems` were found that work within 60 seconds. The `rewrite` rule for `rems` takes less than a second.
 
 #### Rules for the tool
@@ -1212,7 +1216,7 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 | Lanai, one rule replaced | 70 | 1.047 | 1.050 | 0.999 |
 
 - **No program gave a wrong result,** also not GCC's tests, the C tests and the libraries for small devices. At `-Os`, the means are nearly the same. Three tests of the tool failed, because they are written for the hand-written rules: `opposite_branches` on RV32IM, and `checks_before_operations` and `selection` on Lanai.
-- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule is proved, because [the proof assumes that an address fits](prover.md#what-a-proof-assumes), and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. So [a rule for an address must work for every 32-bit address](decisions.md#details-of-proofs) in the future (Q420, not built). The hand-written rules use two instructions, which reach every address, and LLVM's own backend for Lanai does the same in its usual setting. The run is not repeated: a new search without an LLM replaces this one rule.
+- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule was proved, because the proof assumed that an address fits, and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. Since then, [a rule for an address must work for every 32-bit address](decisions.md#details-of-proofs) (Q420), so the prover refuses this one. The hand-written rules use two instructions, which reach every address, and LLVM's own backend for Lanai does the same in its usual setting. The run is not repeated: a new search without an LLM replaces this one rule.
 
 **What this does not show:**
 
@@ -1230,7 +1234,37 @@ On 31 December 2026, from 9:07 to 10:08, as the designer ordered (Q458). The run
 - **46 candidates are undecided,** all because a proof reached its 60 seconds: 39 for `mul` by a constant, and 7 for `mins`, `maxs`, `minu`, `maxu`, `abds` and `abdu` with a constant. Each of these patterns has other rules that are proved. With 600 seconds for each pattern, [389 were undecided](search.md#sequences-of-two).
 - No pattern was left out because of time. For `(eq $a #c)`, some instructions were tried with only four constants, which is a fixed limit of the search.
 
-The search found nothing wrong with itself, so the run continues with all larger patterns and with agents.
+The search found nothing wrong with itself, so the run continued with all larger patterns and with agents.
+
+### ARM: the result of the agents
+
+The same run, from 10:15 to 10:46, with Haiku 5.5 at medium effort. The tool was at 9300ae3c. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered, and 44 of 51 optional ones.** The search alone had covered all required ones. All 3,033 rules are proved, but no program was compiled with them yet.
+
+| | ARM7TDMI |
+|---|---|
+| Open entries for agents, all optional | 24 |
+| – solved | 17 |
+| Agents | 10 |
+| Submissions, of them accepted | 23, 22 |
+| Rules by agents | 150 |
+| Proofs, of them without an answer | 6,088, 0 |
+| Weighted tokens, of 5,000,000 | 1,683,555 |
+| Cost at API prices | 16.8 cents |
+| Time, without the pause after the search | 5,538 s |
+
+- **Still open: `divu`, `divs`, `remu`, `rems`, `ctlznz`, `ctls` and `bitreverse`.** ARM7TDMI has no instruction for division, and a rule cannot contain a loop. The other three are possible: on OpenRISC, an agent wrote `bitreverse` with 30 instructions. Here, the agents mostly thought of rewrites, which cannot name values in between, or called the sequence too long.
+- **Lengths** in instructions, for any registers: `avgfloors` and `avgceils` 3, `shlsatu` 4, `fshl`, `fshr`, `addsats`, `subsats` and `bswap` 5, `cmps` and `cmpu` 6, `shlsats` 7, `ctpop` 15, `ctlz` 24.
+- **125 of the 150 rules are for one number each,** such as a division by 4. For `fshl` and `fshr`, 62 of them came before the general rule, and they need 2 instructions instead of 5. The 63 for `divu` and `remu` have no effect, because no rule covers any registers there.
+- **It cost more than the other three runs, probably because of long answers.** `find_instructions` often answered with 14,000 to 57,000 characters on ARM, and `work_list` with 24,000 to 31,000. Five of the ten agents were replaced because their conversation was too long, the first after 27 seconds.
+- **Second attempts solved 3 of 10 entries,** for 10% of the tokens: `bfxu`, `bfxs` and `cttznz`.
+- **Work was lost once again:** an agent had proved a rule for `ctpop` with `check`, but its successor got no text of it and wrote it again.
+- **One proof came near its limit:** `ctpop` took 41 and 45 of 60 seconds.
+- **Agents again called the limit in dollars tight,** and one gave up `remu` partly for this reason, with most of the budget left.
+- **Three submissions took 54 to 83 seconds, although their proofs took one second.** The reason is not known. The computer was short of memory during a part of this time, because of another test. No proof was lost.
+
+[What the other three runs do not show](#three-real-isas) holds here too.
 
 ## Experiment: areas or a message board
 

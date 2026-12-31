@@ -1,7 +1,7 @@
 //! Both questions about a rule, with the random inputs before them.
 use std::time::Duration;
 
-use prover::{Answer, Decision, Method, decide_in_steps, random_inputs};
+use prover::{Answer, Decision, Method, StepSettings, decide_in_steps, random_inputs};
 use rules::{
     RuleSet,
     stack_pointer::StackPointer,
@@ -35,7 +35,8 @@ fn decide(target: Toy, rule: &str, steps: &str, has_built_in: bool, limit: Durat
             assert!(!matches!(tested, Err(Failure::Example(_))), "{tested:?}");
         }
         let proof = &steps::proofs(model, &format!("proof {}\n{steps}", rule.name)).unwrap()[0];
-        let decided = decide_in_steps(model, rule, proof, has_built_in, limit);
+        let settings = StepSettings::with_built_in_fact(has_built_in);
+        let decided = decide_in_steps(model, rule, proof, settings, limit);
         decided.unwrap().0
     })
 }

@@ -43,6 +43,7 @@ use crate::{
         Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
         reads, resolve, written_value,
     },
+    inputs,
     instruction::is_multiple,
     products::{self, Shared},
     refuse_undescribed_effect,
@@ -282,6 +283,8 @@ impl<'a> Semantics<'a> {
                 deadline.saturating_duration_since(Instant::now())
             })
         };
+        // Each was shown to be possible: some state makes all of it true.
+        let possible_lists: RefCell<HashSet<PossibleList>> = RefCell::default();
         for (requirement, part, shown, conclusion) in parts {
             let has_time = conclusion.is_none_or(|conclusion| conclusion.has_time);
             let left = || match has_time {
@@ -322,7 +325,13 @@ impl<'a> Semantics<'a> {
                         .map_err(|error| NoVerdict::new(&claim, error))
                 };
             let check = |definitions: &[Definition], conclusion: &Expr, limit| {
-                ask(definitions, assumptions, conclusion, limit)
+                let claim = Claim {
+                    definitions,
+                    assumptions,
+                    conclusion,
+                    data_endianness: self.model.machine.data_endianness,
+                };
+                self.check(&claim, &possible_lists, limit)
             };
             // Whether two values are equal wherever these assumptions are true.
             let remember =
@@ -667,6 +676,21 @@ impl<'a> Semantics<'a> {
                 }
                 answer => answer,
             };
+            // The claim itself is shown. Only whether its assumptions contradict each other is
+            // open, and any state in which they are true answers that.
+            let answer = match answer {
+                Answer::Unknown(Unknown::Assumptions(Reason::TimeLimit(_)))
+                    // Whole numbers can have the uses as assumptions too.
+                    if self
+                        .inputs(&[assumptions, &steps.uses].concat(), &[], defined())
+                        .is_some() =>
+                {
+                    let list = PossibleList::new(self, assumptions, &needed(&[part])?);
+                    possible_lists.borrow_mut().extend(list);
+                    Answer::AlwaysTrue
+                }
+                answer => answer,
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             let verdict = match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
@@ -725,6 +749,69 @@ impl<'a> Semantics<'a> {
             }
             verdict => Err(verdict),
         })
+    }
+
+    /// Asks the solver about a claim: whether its assumptions imply the conclusion, and whether
+    /// they are possible at all. It gets the second question only once for each list.
+    fn check(
+        &self,
+        claim: &Claim,
+        possible: &RefCell<HashSet<PossibleList>>,
+        limit: Duration,
+    ) -> Result<Answer, NoVerdict> {
+        let ask = |claim: &Claim| {
+            let answer = claim.check(limit);
+            answer.map_err(|error| NoVerdict::new(claim, error))
+        };
+        let list = PossibleList::new(self, claim.assumptions, claim.definitions);
+        if let Some(list) = &list
+            && possible.borrow().contains(list)
+        {
+            let assumed = all(claim.assumptions.iter().cloned());
+            return ask(&Claim {
+                assumptions: &[],
+                conclusion: &either(negate(assumed), claim.conclusion.clone()),
+                ..*claim
+            });
+        }
+        let answer = ask(claim)?;
+        // An example has shown both that the conclusion is false and that they are possible.
+        if let Answer::AlwaysTrue | Answer::Counterexample(_) = answer {
+            possible.borrow_mut().extend(list);
+        }
+        Ok(answer)
+    }
+
+    /// Looks for a state in which the evaluator finds all of `wanted` true, without the
+    /// solver, for example if this ran out of time. `None` says nothing.
+    ///
+    /// `wanted` can have values of the sequences. If every requirement of these is shown, the
+    /// example is one for their claims. It must agree with them, or there is none.
+    pub fn example(&self, sequences: &[&Sequence], wanted: &[Expr]) -> Option<Example> {
+        let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+        let wanted: Vec<_> = wanted.iter().cloned().chain(possible).collect();
+        let requirements = sequences.iter().flat_map(|sequence| &sequence.requirements);
+        let shown: Vec<_> = requirements.map(|r| r.holds.clone()).collect();
+        let defined = sequences.iter().flat_map(|sequence| &sequence.definitions);
+        self.inputs(&wanted, &shown, defined)
+    }
+
+    /// The same for expressions with these definitions. Nobody looks for a state in which
+    /// `shown` is true, but it must be.
+    fn inputs<'d>(
+        &self,
+        wanted: &[Expr],
+        shown: &[Expr],
+        known: impl Iterator<Item = &'d Definition> + Clone,
+    ) -> Option<Example> {
+        let all = [wanted, shown].concat();
+        let definitions = self.needed(&all, known.clone())?;
+        let parts = self.split(wanted, known).into_iter().map(|part| {
+            let used = self.used([&part], &definitions);
+            (part, used)
+        });
+        let order = self.model.machine.data_endianness;
+        inputs::find(&all, parts.collect(), &definitions, order)
     }
 
     /// The definitions that these expressions depend on, in their old order. A name that has
@@ -905,6 +992,30 @@ impl Steps {
             cases: cases.collect(),
             ..*self
         }
+    }
+}
+
+/// A list of assumptions with everything that decides whether some state makes them true.
+#[derive(PartialEq, Eq, Hash)]
+struct PossibleList {
+    assumptions: Vec<Expr>,
+    /// Name and value of each definition that they need, also through others.
+    definitions: Vec<(BitWord, Expr)>,
+}
+
+impl PossibleList {
+    /// `None` if a name in it has no definition here. Then it stands for any value, such as
+    /// that of a product, and what is possible for any value says nothing about the real one.
+    fn new(
+        semantics: &Semantics,
+        assumptions: &[Expr],
+        definitions: &[Definition],
+    ) -> Option<Self> {
+        let needed = semantics.needed(assumptions, definitions)?.into_iter();
+        Some(Self {
+            assumptions: assumptions.to_vec(),
+            definitions: needed.map(|d| (d.name, d.value)).collect(),
+        })
     }
 }
 
@@ -1743,6 +1854,75 @@ mod tests {
         ] {
             assert_eq!(decided(&answer), expected, "{answer:?}");
         }
+    }
+
+    /// A list of assumptions is only shown to be possible once, but another list needs an
+    /// answer of its own, also if only a definition differs.
+    #[test]
+    fn each_list_of_assumptions_is_shown_to_be_possible() {
+        const LIMIT: Duration = Duration::from_secs(20);
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let semantics = Semantics::new(&model);
+        let possible = RefCell::default();
+        let a = semantics.unknown(0, 32);
+        let number = |value| constant(value, 32);
+        let [first, second] = [(); 2].map(|()| semantics.context.new_name());
+        let define = |name, value| Definition { name, value };
+        let read = |name| Definition::read(name, 32);
+        let check = |definitions: &[Definition], assumptions: &[Expr], conclusion: &Expr| {
+            let claim = Claim {
+                definitions,
+                assumptions,
+                conclusion,
+                data_endianness: machine.data_endianness,
+            };
+            semantics.check(&claim, &possible, LIMIT).unwrap()
+        };
+        let known = || possible.borrow().len();
+        let small = unsigned_less_than(a.clone(), number(5));
+        let large = unsigned_less_than(number(5), a.clone());
+        let below = |limit| unsigned_less_than(a.clone(), number(limit));
+
+        // First alone.
+        let never = [small.clone(), large.clone()];
+        let nothing = bool_const(false);
+        for conclusion in [&nothing, &below(9), &bool_const(true)] {
+            assert_eq!(check(&[], &never, conclusion), Answer::Contradiction);
+            assert_eq!(known(), 0);
+        }
+        // And after parts with possible ones, which still need every other answer.
+        let small = [small];
+        for (limit, is_true) in [(9, true), (6, true), (4, false), (5, true)] {
+            let answer = check(&[], &small, &below(limit));
+            assert_eq!(answer == Answer::AlwaysTrue, is_true, "{answer:?}");
+            assert_eq!(matches!(answer, Answer::Counterexample(_)), !is_true);
+            assert_eq!(known(), 1);
+        }
+        assert_eq!(check(&[], &[large], &bool_const(true)), Answer::AlwaysTrue);
+        assert_eq!(check(&[], &never, &nothing), Answer::Contradiction);
+        assert_eq!(known(), 2);
+
+        // The same assumption about a name, which gets its value through another one.
+        let is_seven = [equal(read(second), number(7))];
+        let through = |value| {
+            let increased = add(read(first), number(1));
+            [define(first, value), define(second, increased)]
+        };
+        let is_true = bool_const(true);
+        assert_eq!(check(&through(a), &is_seven, &is_true), Answer::AlwaysTrue);
+        assert_eq!(known(), 3);
+        for value in [5, 7] {
+            let answer = check(&through(number(value)), &is_seven, &nothing);
+            assert_eq!(answer, Answer::Contradiction);
+        }
+        // Without a definition, a name stands for any value, such as that of a product.
+        let any_value = [equal(read(first), number(3))];
+        let answer = check(&[], &any_value, &is_true);
+        assert_eq!(answer, Answer::AlwaysTrue);
+        assert_eq!(known(), 3);
+        let answer = check(&[define(first, number(4))], &any_value, &nothing);
+        assert_eq!(answer, Answer::Contradiction);
     }
 
     /// The texts are those of `replay` and `add_inputs` in `isa-spec`.
