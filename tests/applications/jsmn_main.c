@@ -7,7 +7,7 @@
 #include <jsmn.h>
 #include <string.h>
 
-#define REPEATS 16
+#define REPEATS 27
 #define MOST_TOKENS 160
 
 static char message[] =

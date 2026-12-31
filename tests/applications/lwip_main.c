@@ -8,7 +8,7 @@
 #include <lwip/timeouts.h>
 #include <lwip/udp.h>
 
-#define REPEATS 50
+#define REPEATS 64
 #define MEASUREMENTS_PORT 5683
 #define WEB_PORT 80
 #define PAGE_SIZE 3000
