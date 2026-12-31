@@ -1,18 +1,13 @@
 //! The list of benchmark programs, `tests/benchmark.txt`.
 use std::collections::HashSet;
 
+pub use programs::Arithmetic;
+
 use crate::names::Text;
 
 pub const LIST: &str = include_str!("../../../tests/benchmark.txt");
 
 const SUITES: [&str; 2] = ["Embench", "TACLeBench"];
-
-/// What most of the time of a group goes to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Arithmetic {
-    Integer,
-    FloatingPoint,
-}
 
 /// Programs that do nearly the same thing.
 #[derive(Debug, PartialEq, Eq)]

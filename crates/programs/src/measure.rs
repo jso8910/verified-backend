@@ -10,6 +10,13 @@ use source_hash::Hash;
 
 use crate::check;
 
+/// What most of the time of a group of programs goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arithmetic {
+    Integer,
+    FloatingPoint,
+}
+
 /// What a program needed in the simulator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cost {
