@@ -25,7 +25,7 @@ pub const LEADING: Leading = Leading {
 };
 const SOON: Duration = Duration::from_secs(60);
 
-fn begin(model: Target, name: &str) -> (Optimization<'static>, PathBuf) {
+pub fn begin(model: Target, name: &str) -> (Optimization<'static>, PathBuf) {
     begin_with(model, name, settings())
 }
 
@@ -212,7 +212,7 @@ fn the_orchestrator_hears_what_is_new() {
 /// The server waits for all calls, so each of these must wake one that waits.
 #[test]
 fn waiting_always_ends() {
-    let ends: [(&str, fn(&Optimization), &str); 5] = [
+    let ends: [(&str, fn(&Optimization), &str); 6] = [
         ("news", |run| end(run, 0), "`sums`"),
         ("stopped", |run| run.stop_waiting(), "the run stops"),
         (
@@ -233,6 +233,7 @@ fn waiting_always_ends() {
             },
             "area_too_large",
         ),
+        ("report", |run| report(run, "a"), "has reported a problem"),
     ];
     for (name, act, expected) in ends {
         let (run, _) = begin(model("toymin"), &format!("waiting-{name}"));
@@ -254,6 +255,41 @@ fn waiting_always_ends() {
         let after = call(&run, "o", "wait_for_news", json!({}));
         assert!(after.is_err(), "{name}: {after:?}");
     }
+}
+
+fn report(run: &Optimization, agent: &str) {
+    let arguments = json!({ "kind": "general", "text": "secret text" });
+    call(run, agent, "report_problem", arguments).unwrap();
+}
+
+/// Q524: one line for an agent that has reported something, without its text, once and also after a restart.
+#[test]
+fn the_orchestrator_hears_of_reports() {
+    let model = model("toymin");
+    let (run, folder) = begin(model, "news-reports");
+    two_agents(&run);
+    // Not its own ones.
+    report(&run, "o");
+    // One line for all that it has not heard of.
+    report(&run, "a");
+    report(&run, "a");
+    let expected =
+        json!(["The agent `a` of the area `sums` has reported a problem. `overview` shows it"]);
+    assert_eq!(wait(&run)["news"], expected);
+    drop(run);
+    // Nobody knows whether it has arrived.
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    assert_eq!(wait(&run)["news"], expected);
+    let all = call(&run, "o", "overview", json!({})).unwrap();
+    assert_eq!(all["reports"][1]["text"], "secret text", "{all}");
+    drop(run);
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    report(&run, "b");
+    let news = wait(&run)["news"].clone();
+    assert_eq!(news.as_array().unwrap().len(), 1, "{news}");
+    assert!(news[0].as_str().unwrap().contains("`shifts`"), "{news}");
 }
 
 /// What nobody has reacted to comes again, after a kill and for the next orchestrator.
@@ -571,12 +607,19 @@ fn nobody_waits_for_an_orchestrator_that_is_gone() {
     assert_eq!(run.questions().unwrap().len(), 3);
 
     // At the limit for open questions, no text says that an answer will come (Q425).
-    for number in 3..=options().open_questions {
-        let rule = XOR_XOR.replace("xor_xor", &format!("xor_{number}"));
-        let answer = submit(&run, "a", &rule, json!([])).unwrap();
+    // Each needs its own note, because rules of one idea can share a question (Q523).
+    let submit_new = |number: usize| {
+        let name = format!("idea{number}");
+        note(&run, "a", &name, "a note");
+        let arguments = json!({ "note": name, "rules": XOR_XOR });
+        call(&run, "a", "submit_change", arguments).unwrap()
+    };
+    let most = options().open_questions;
+    for number in 3..=most {
+        let answer = submit_new(number);
         assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
     }
-    let answer = submit(&run, "a", XOR_XOR, json!([])).unwrap();
+    let answer = submit_new(most + 1);
     assert_eq!(answer["state"], "refused", "{answer}");
     assert_eq!(answer["refused"], json!([expected]));
     let answer = submit(&run, "a", DOUBLE, json!([])).unwrap();

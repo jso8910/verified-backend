@@ -1229,7 +1229,43 @@ fn numbers(resolved: &ResolvedOperand, is_allowed: impl Fn(u64) -> bool) -> Stri
                 refused.collect::<Vec<_>>().join(" and ")
             )
         }
-        _ => format!("{range}, but not all of them"),
+        _ => runs(resolved, is_allowed)
+            .filter(|_| operand.low_zeros == 0)
+            .unwrap_or_else(|| format!("{range}, but not all of them")),
+    }
+}
+
+/// The allowed numbers as ranges without gaps, if there are at most [`FEW`] of them.
+fn runs(resolved: &ResolvedOperand, is_allowed: impl Fn(u64) -> bool) -> Option<String> {
+    let bits = resolved.bits.len();
+    // `numbers` looks at no more than these.
+    if bits > 16 {
+        return None;
+    }
+    let allowed = (0..1u64 << bits).filter(|raw| is_allowed(*raw));
+    let allowed = allowed.filter_map(|raw| resolved.decode(raw).ok());
+    // This one means 0, too.
+    let allowed: BTreeSet<_> = allowed.filter(|value| *value != NEGATIVE_ZERO).collect();
+    ranges(&allowed)
+}
+
+fn ranges(numbers: &BTreeSet<i64>) -> Option<String> {
+    let mut runs: Vec<(i64, i64)> = vec![];
+    for value in numbers {
+        match runs.last_mut() {
+            Some((_, high)) if *high + 1 == *value => *high = *value,
+            _ => runs.push((*value, *value)),
+        }
+    }
+    let shown = |(low, high): &(i64, i64)| match low == high {
+        true => Node::Literal(*low).to_string(),
+        false => format!("from {} to {}", Node::Literal(*low), Node::Literal(*high)),
+    };
+    match &runs[..] {
+        [] => None,
+        [(low, high)] if low == high => Some(format!("only {}", Node::Literal(*low))),
+        _ if runs.len() > FEW => None,
+        _ => Some(runs.iter().map(shown).collect::<Vec<_>>().join(" or ")),
     }
 }
 

@@ -2729,9 +2729,20 @@ fn finds_instructions_with_their_meaning() {
         names(json!({ "name": "ADD", "operation": "jump" })),
         [""; 0]
     );
+    // The names of operations in rules.
+    let words = find(json!({ "operation": "shrs" })).unwrap().words.unwrap();
+    let expected = "The effects have no word `shrs`, so these are the instructions with `>>`.";
+    assert!(words.starts_with(expected), "{words}");
+    assert_eq!(
+        names(json!({ "operation": "add" })),
+        names(json!({ "operation": "+" }))
+    );
+    assert_eq!(find(json!({ "operation": "+" })).unwrap().words, None);
+    let error = find(json!({ "operation": "bitreverse" })).unwrap_err();
+    assert!(error.contains("no word for `bitreverse`"), "{error}");
 
     for wrong in [
-        json!({ "operation": "add" }),
+        json!({ "operation": "plus" }),
         json!({ "changes": ["flag_x"] }),
         json!({ "operands": ["immediate"] }),
         json!({ "opcode": 1 }),

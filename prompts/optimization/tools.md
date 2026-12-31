@@ -2,7 +2,7 @@ What an agent of the optimization harness gets to know about its tools and their
 
 ### work_list
 
-Shows your submissions and their state, the newest last. With `submission`, shows that one, with its rules, its note and its result. If it is measured, `programs` has two numbers for each program: with the accepted rules, and with the submission. `totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most. With `wait`, returns only when there is something new, at most after two minutes.
+Shows your submissions and their state, the newest last. With `submission`, shows that one, with its rules, its note and its result. If it is measured, `programs` has two numbers for each program that changed or failed: with the accepted rules, and with the submission. `unchanged_programs` has the names of all others by their group. They passed, and all their cycles and bytes are the same as before. `totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most. With `wait`, returns only when there is something new, at most after two minutes.
 
 ### work_list.submission
 
@@ -54,7 +54,7 @@ Every accepted rule that goes away, because a new one replaces it or because it 
 
 ### submit_change.note
 
-The name of the note that explains the idea. Write it before with `write_notes`.
+The name of the note that explains the idea. It must exist already: call `write_notes` first, and wait for its answer before you call this.
 
 ### accept
 
@@ -146,7 +146,7 @@ Only the submissions and reports of this agent.
 
 ### overview.submission
 
-Everything about the submission with this number. Also give its agent, because each agent counts its own submissions.
+Everything about the submission with this number. `unchanged_programs` has the names of the programs whose cycles and bytes are all the same as before. Also give its agent, because each agent counts its own submissions.
 
 ### start_agent
 
@@ -170,7 +170,7 @@ A smaller limit than the normal one, in weighted tokens.
 
 ### wait_for_news
 
-Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
+Waits until something is new: an agent has ended, there is a question, a change was accepted, or an agent has reported a problem. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
 
 ### change_areas
 

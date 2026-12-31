@@ -14,7 +14,7 @@ the round has ended. Stop here
 
 ### no note
 
-there is no note named `{{name}}`. Write one with `write_notes` first. It explains the idea of the submission
+there is no note named `{{name}}`, so nothing was submitted. Write it with `write_notes`, wait for its answer, and then submit the same rules again. The note explains the idea of the submission
 
 ### no such note
 
@@ -38,7 +38,7 @@ switching off a rule of LLVM is not built yet. Submit the change without it
 
 ### too many questions
 
-the orchestrator would have to answer {{new}} questions about this submission, and {{open}} of your questions are still open. At most {{most}} can be open at the same time. Split the submission into smaller ones, or wait for answers and submit it again
+the orchestrator would have to answer {{new}} questions about this submission, and {{open}} of your questions are still open. At most {{most}} can be open at the same time. Split the submission into smaller ones, or wait for answers and submit it again. New rules of the same idea with the same outermost operation are one question
 
 ### ask too many
 
@@ -46,7 +46,7 @@ the orchestrator would have to answer {{new}} questions about this submission, a
 
 ### question too long
 
-with the rules and the note, a question to the orchestrator about this submission would have {{length}} characters, and at most {{most}} are allowed. Split the submission into smaller ones, or make the note shorter
+with the rules and the note, a question to the orchestrator about this submission would have {{length}} characters, and at most {{most}} are allowed. It has all rules of the idea with the same outermost operation. Split the submission into smaller ones and wait for the answer to the first one, or make the note shorter
 
 ### name taken
 
@@ -91,7 +91,7 @@ Say it in fewer words
 
 ### no question
 
-there is no open question {{number}}
+there is no open question {{number}}. `overview` shows the open ones. If you saw this one before, it is answered already, or its submission does not need the answer any more
 
 ### change areas first
 
@@ -220,7 +220,7 @@ No program of a group notices that these rules are removed. Whether that is righ
 
 ### accept not better
 
-New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. This is not accepted
+New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with the same cycles. Only programs with a `group` count for this. The others are only checked for mistakes. This is not accepted
 
 ### news proved
 
@@ -240,11 +240,11 @@ submission {{number}} is refused
 
 ### news in scope
 
-submission {{number}}: {{rules}} is in scope
+submission {{number}}, in scope: {{rules}}
 
 ### news outside
 
-submission {{number}}: {{rules}} is outside of your area
+submission {{number}}, outside of your area: {{rules}}
 
 ### news appeal
 
@@ -306,6 +306,10 @@ There is no total at a level where a program failed
 
 No program belongs to a group, so there are no totals
 
+### without a group
+
+without a group
+
 ### nothing changed
 
 No compiled program changed, so this change makes no difference to them
@@ -341,6 +345,10 @@ The agent of the area {{area}} has ended: {{reason}}
 ### news accepted
 
 Submission {{number}} of {{agent}}, in the area {{area}}, is accepted
+
+### news reported
+
+The agent {{agent}} of the area {{area}} has reported a problem. `overview` shows it
 
 ### run ended
 

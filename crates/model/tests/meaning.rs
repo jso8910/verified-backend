@@ -9,10 +9,8 @@ use std::collections::BTreeMap;
 
 use isa_abi::Abi;
 use isa_spec::{
-    evaluator::PreparedInstruction,
-    isa_specification::ArchitecturalRegister,
-    machine::Machine,
-    syntax::{OperandKind, ResolvedOperand},
+    evaluator::PreparedInstruction, isa_specification::ArchitecturalRegister, machine::Machine,
+    syntax::OperandKind,
 };
 
 use common::{Checker, TestState, toys};
@@ -270,15 +268,24 @@ impl Shown<'_> {
     }
 }
 
-/// The ends that the text gives can be encoded, and nothing outside of them.
-fn check_numbers(operand: &ResolvedOperand, text: &str) {
-    let Some((_, range)) = text.split_once(": from ") else {
+/// The ends that the text gives can be encoded, and nothing directly outside of them.
+fn check_numbers(checker: &mut Checker, form: usize, index: usize, text: &str) {
+    let resolved = &checker.model.syntax.forms[form];
+    let numbers = text.split_once(": ").map_or("", |(_, numbers)| numbers);
+    if !numbers.starts_with("from ") && !numbers.starts_with("only ") {
         return;
+    }
+    // Without these words, the text names exactly what some encoding of the form has.
+    let is_exact = !numbers.contains(", except ") && !numbers.contains(", but not all");
+    let mut is_allowed = |value: i64| {
+        let has_encoding = |checker: &mut Checker| {
+            let mut operands = checker.operands(form);
+            operands[index] = value;
+            resolved.encode(&operands).is_ok()
+        };
+        resolved.operands[index].encode(value).is_ok()
+            && (!is_exact || (0..200).any(|_| has_encoding(checker)))
     };
-    let range = range.split(',').next().unwrap();
-    let (range, step) = range.split_once(" in steps of ").unwrap_or((range, "1"));
-    let step: i64 = step.parse().unwrap();
-    let ends = range.split_once(" to ").unwrap();
     let read = |text: &str| {
         let (sign, digits) = text
             .strip_prefix('-')
@@ -288,16 +295,26 @@ fn check_numbers(operand: &ResolvedOperand, text: &str) {
             .map(|hex| i64::from_str_radix(hex, 16));
         sign * hex.unwrap_or_else(|| digits.parse()).unwrap()
     };
-    let (low, high) = (read(ends.0), read(ends.1));
-    for (value, is_allowed) in [
-        (low, true),
-        (low + step, true),
-        (high, true),
-        (low - step, false),
-        (high + step, false),
-        (low + 1, step == 1),
-    ] {
-        assert_eq!(operand.encode(value).is_ok(), is_allowed, "{text}: {value}");
+    for range in numbers.split(',').next().unwrap().split(" or ") {
+        let (range, step) = range.split_once(" in steps of ").unwrap_or((range, "1"));
+        let step: i64 = step.parse().unwrap();
+        let range = range
+            .trim_start_matches("from ")
+            .trim_start_matches("only ");
+        let (low, high) = range.split_once(" to ").unwrap_or((range, range));
+        let (low, high) = (read(low), read(high));
+        let mut tried = vec![
+            (low, true),
+            (high, true),
+            (low - step, false),
+            (high + step, false),
+        ];
+        if low < high {
+            tried.extend([(low + step, true), (low + 1, step == 1)]);
+        }
+        for (value, expected) in tried {
+            assert_eq!(is_allowed(value), expected, "{text}: {value}");
+        }
     }
 }
 
@@ -311,12 +328,8 @@ fn check(machine: &Machine, abi: &Abi) -> BTreeMap<String, Vec<String>> {
     for form in 0..model.syntax.forms.len() {
         let name = &model.syntax.forms[form].form.name;
         let meaning = meaning(&model, form).unwrap_or_else(|error| panic!("{name}: {error}"));
-        for (resolved, text) in model.syntax.forms[form]
-            .operands
-            .iter()
-            .zip(&meaning.operands)
-        {
-            check_numbers(resolved, text);
+        for (index, text) in meaning.operands.iter().enumerate() {
+            check_numbers(&mut checker, form, index, text);
         }
         let cannot_show =
             |line: &&String| line.starts_with("the new value") || line.starts_with("a store: ");
@@ -427,6 +440,25 @@ fn shows_what_real_instructions_do() {
     let is_known = |gap: &String| gap.starts_with("arm7tdmi LDM") && gap.ends_with(reason);
     assert!(missing.iter().all(is_known), "{missing:#?}");
     assert_eq!(missing.len(), 16);
+}
+
+/// A list of a few numbers or ranges, and not only that some are missing (Q415).
+#[test]
+fn shows_the_numbers_of_an_operand() {
+    let operands = |machine: Machine, abi: Abi, name: &str| {
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let mut forms = model.syntax.forms.iter();
+        let form = forms.position(|form| form.form.name == name).unwrap();
+        meaning(&model, form).unwrap().operands
+    };
+    let nop = operands(isa_or1k::machine(), isa_or1k::abi::abi(), "NOP");
+    assert_eq!(nop, ["imm: only 0"]);
+    let shift = operands(isa_lanai::machine(), isa_lanai::abi::abi(), "SH_RI");
+    let range = "imm: from -31 to 31";
+    assert!(
+        shift.iter().any(|text| text.starts_with(range)),
+        "{shift:?}"
+    );
 }
 
 #[test]
