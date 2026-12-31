@@ -395,6 +395,22 @@ pub enum RunnerEvent {
         #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
         optional: BTreeSet<String>,
     },
+    /// A place for agents that was added while the round went on. The groups of such a round
+    /// are empty, and the numbers of its places count from 0 like those of groups.
+    Place {
+        round: usize,
+        group: usize,
+        /// The weighted tokens of all its agents together.
+        limit: f64,
+        /// What the agents of this place should do, in the words of whoever added it.
+        text: String,
+        /// It does not count in the number of agents that work at once.
+        is_outside: bool,
+        /// Its agent writes the final report, and may use the reserve of the budget.
+        is_report: bool,
+    },
+    /// This round gets no more places.
+    RoundClosed { round: usize },
     /// A new agent for a group, and everything that it gets to read at the start.
     Agent {
         agent: String,
@@ -454,7 +470,25 @@ pub enum RunnerEvent {
     Unpaused,
     /// The longest silence of this agent through the end of this process.
     Silence { agent: String, milliseconds: u64 },
-    /// The budget stopped the run, which can go on with a larger one.
+    /// The agents of this place have used this share of its limit. The next process for it
+    /// gets the text, and no later one.
+    LimitNear {
+        round: usize,
+        group: usize,
+        share: f64,
+        text: String,
+    },
+    /// Agents start in a run that keeps a part of its budget back.
+    BudgetDivided {
+        /// In weighted tokens, with the reserve.
+        budget: f64,
+        /// Only for the final report.
+        reserve: f64,
+        /// A round starts only if so much is left without the reserve.
+        for_a_round: f64,
+    },
+    /// The budget stopped the run, which can go on with a larger one. If there is a reserve,
+    /// this is the budget without it, except while an agent writes the final report.
     BudgetStopped,
     /// All agents were stopped before their work was done.
     Stopped { reason: String },

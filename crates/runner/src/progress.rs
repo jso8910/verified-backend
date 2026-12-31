@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use harness::log::{Count, RunnerEvent, Tokens};
 
-use crate::{SecondAttempts, tokens::Weights};
+use crate::{Budget, SecondAttempts, tokens::Weights};
 
 /// A round, and a group in it.
 pub type Place = (usize, usize);
@@ -13,6 +13,8 @@ pub type Place = (usize, usize);
 pub struct Progress {
     pub began: Option<Began>,
     pub budget: Option<f64>,
+    /// If a part was kept back.
+    pub divided: Option<Budget>,
     pub budget_raises: Vec<(f64, f64)>,
     pub budget_stopped: bool,
     /// The entries that somebody chose for the run, instead of those that are errors.
@@ -21,6 +23,12 @@ pub struct Progress {
     pub optional: BTreeSet<String>,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
+    /// The places that were added to a round, whose groups are empty then.
+    added: BTreeMap<Place, Added>,
+    /// The place of the final report, unless agents worked on something else afterwards.
+    pub report: Option<Place>,
+    /// The rounds that get no more places.
+    pub closed: BTreeSet<usize>,
     groups: BTreeMap<Place, Group>,
     agents: BTreeMap<String, Agent>,
     pub pause: Option<Pause>,
@@ -63,6 +71,17 @@ pub struct Waits {
     pub again: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct Added {
+    /// In weighted tokens, for all agents of the place together.
+    pub limit: f64,
+    pub text: String,
+    /// It does not count in the number of agents that work at once.
+    pub is_outside: bool,
+    /// It is not one of the places that a round works on.
+    pub is_report: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct Group {
     /// The agent that works on it.
@@ -73,6 +92,18 @@ pub struct Group {
     /// How many agents it had.
     pub agents: usize,
     pub is_ended: bool,
+    pub told: Told,
+}
+
+/// Whether an agent of a place was told that the limit is near.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Told {
+    #[default]
+    No,
+    /// The next process gets the message.
+    Next,
+    /// It is in a session, like every message with which a process has started.
+    Yes,
 }
 
 #[derive(Clone)]
@@ -129,8 +160,29 @@ impl Progress {
             RunnerEvent::Round {
                 groups, optional, ..
             } => {
+                self.report = None;
                 self.rounds.push(groups);
                 self.optional.extend(optional);
+            }
+            RunnerEvent::Place {
+                round,
+                group,
+                limit,
+                text,
+                is_outside,
+                is_report,
+            } => {
+                let new = Added {
+                    limit,
+                    text,
+                    is_outside,
+                    is_report,
+                };
+                self.added.insert((round, group), new);
+                self.report = is_report.then_some((round, group));
+            }
+            RunnerEvent::RoundClosed { round } => {
+                self.closed.insert(round);
             }
             RunnerEvent::Agent {
                 agent,
@@ -158,7 +210,27 @@ impl Progress {
             RunnerEvent::Session { agent, session } => {
                 if let Some(agent) = self.agents.get_mut(&agent) {
                     agent.session = Some(session);
+                    let place = agent.place;
+                    self.report = self.report.filter(|report| *report == place);
+                    let group = self.groups.entry(place).or_default();
+                    if group.told == Told::Next {
+                        group.told = Told::Yes;
+                    }
                 }
+            }
+            RunnerEvent::LimitNear { round, group, .. } => {
+                self.groups.entry((round, group)).or_default().told = Told::Next;
+            }
+            RunnerEvent::BudgetDivided {
+                budget,
+                reserve,
+                for_a_round,
+            } => {
+                self.divided = Some(Budget {
+                    whole: budget,
+                    reserve,
+                    for_a_round,
+                });
             }
             RunnerEvent::Tokens { agent, count } => {
                 if let Some(agent) = self.agents.get_mut(&agent) {
@@ -258,6 +330,52 @@ impl Progress {
         places
             .filter(|place| !self.group(*place).is_ended)
             .collect()
+    }
+
+    /// Fails if this is not the division that the log has. Only a raise, which the log has
+    /// too, changes the budget, and nothing changes the reserve: agents would get a part of it.
+    pub fn check_division(&self, new: &Budget) -> Result<(), String> {
+        let Budget {
+            whole,
+            reserve,
+            for_a_round,
+        } = *new;
+        let is_right = reserve >= 0.0 && for_a_round >= 0.0 && reserve + for_a_round <= whole;
+        if new.is_divided() && !(is_right && whole.is_finite() && reserve < whole) {
+            return Err(format!("the budget cannot be divided like this: {new:?}"));
+        }
+        let old = self.divided;
+        let before = self.budget.or(old.map(|old| old.whole));
+        let is_same = before.is_none_or(|before| before == whole)
+            && old.is_none_or(|old| (old.reserve, old.for_a_round) == (reserve, for_a_round));
+        match is_same {
+            true => Ok(()),
+            false => Err(format!(
+                "the run cannot continue with {new:?}: its budget was {before:?}, divided as {old:?}"
+            )),
+        }
+    }
+
+    /// How many places this round has got, with those of final reports.
+    pub fn count_added(&self, round: usize) -> usize {
+        self.added.range((round, 0)..=(round, usize::MAX)).count()
+    }
+
+    /// The places that were added to this round, in their order, without final reports.
+    pub fn added_to(&self, round: usize) -> impl Iterator<Item = (Place, &Added)> {
+        let added = self.added.range((round, 0)..=(round, usize::MAX));
+        let added = added.filter(|(_, added)| !added.is_report);
+        added.map(|(place, added)| (*place, added))
+    }
+
+    pub fn added(&self, place: Place) -> Option<&Added> {
+        self.added.get(&place)
+    }
+
+    /// Those that have not ended.
+    pub fn open_added(&self, round: usize) -> impl Iterator<Item = (Place, &Added)> {
+        self.added_to(round)
+            .filter(|(place, _)| !self.groups.get(place).is_some_and(|group| group.is_ended))
     }
 
     /// The tokens of all agents that work on these groups.

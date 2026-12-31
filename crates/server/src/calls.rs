@@ -1,5 +1,6 @@
 //! Translates between MCP and the tools of a run.
 use std::{
+    collections::BTreeMap,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::{sync::oneshot, time};
 
 use crate::{
-    agents::{Agents, Running},
+    agents::{Agents, Role, Running},
     server::AGENT,
 };
 
@@ -53,12 +54,16 @@ impl ToolCall {
 pub struct Tools {
     agents: Agents,
     calls: mpsc::Sender<ToolCall>,
-    tools: Arc<[Tool]>,
+    roles: Arc<BTreeMap<Role, Vec<Tool>>>,
 }
 
 impl Tools {
-    pub fn new(tools: Vec<Description>, agents: Agents, calls: mpsc::Sender<ToolCall>) -> Self {
-        let tools = tools.into_iter().map(|tool| {
+    pub fn new(
+        roles: BTreeMap<Role, Vec<Description>>,
+        agents: Agents,
+        calls: mpsc::Sender<ToolCall>,
+    ) -> Self {
+        let describe = |tool: Description| {
             let Value::Object(arguments) = tool.arguments else {
                 unreachable!("the arguments of every tool are an object")
             };
@@ -69,13 +74,44 @@ impl Tools {
                 unreachable!("it is written as an object")
             };
             Tool::new(tool.name, tool.description, arguments).with_meta(MetaObject(meta))
-        });
+        };
+        let roles = roles
+            .into_iter()
+            .map(|(role, tools)| (role, tools.into_iter().map(describe).collect()));
         Self {
             agents,
             calls,
-            tools: tools.collect(),
+            roles: Arc::new(roles.collect()),
         }
     }
+
+    /// The tools of the role of this agent. The error is for an agent that has ended.
+    fn of(&self, agent: &str) -> Result<&[Tool], ErrorData> {
+        let role = self.agents.role(agent);
+        let tools = role.and_then(|role| self.roles.get(&role));
+        tools.map(Vec::as_slice).ok_or_else(has_ended)
+    }
+
+    /// Whether the run may see a call of this tool. A run with one role gets all of them,
+    /// because its log shows wrong names too. With several, it cannot know whether the tool
+    /// belongs to another role.
+    fn may_reach_the_run(&self, agent: &str, tool: &str) -> Result<bool, ErrorData> {
+        let own = self.of(agent)?;
+        Ok(self.roles.len() == 1 || own.iter().any(|known| known.name == *tool))
+    }
+}
+
+fn has_ended() -> ErrorData {
+    let ended = "your work has ended, and the tools do not answer you any more. Stop here";
+    ErrorData::invalid_request(ended, None)
+}
+
+/// The agent that sent this request. The runner wrote this header, and the LLM cannot see or
+/// change it.
+fn caller(context: &RequestContext<RoleServer>) -> &str {
+    let parts = context.extensions.get::<hyper::http::request::Parts>();
+    let agent = parts.and_then(|parts| parts.headers.get(AGENT)?.to_str().ok());
+    agent.unwrap_or_default()
 }
 
 impl ServerHandler for Tools {
@@ -88,9 +124,10 @@ impl ServerHandler for Tools {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.to_vec()))
+        let tools = self.of(caller(&context))?;
+        Ok(ListToolsResult::with_all_items(tools.to_vec()))
     }
 
     async fn call_tool(
@@ -98,13 +135,14 @@ impl ServerHandler for Tools {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // The runner wrote this header, and the LLM cannot see or change it.
-        let parts = context.extensions.get::<hyper::http::request::Parts>();
-        let agent = parts.and_then(|parts| parts.headers.get(AGENT)?.to_str().ok());
-        let agent = agent.unwrap_or_default().to_owned();
+        let agent = caller(&context).to_owned();
+        if !self.may_reach_the_run(&agent, &request.name)? {
+            // The same for every name, so nobody learns that others have such a tool.
+            let text = "you have no tool with this name. Nothing was changed";
+            return Ok(CallToolResult::error(vec![ContentBlock::text(text)]).into());
+        }
         let running = self.agents.begin(&agent, &request.name);
-        let ended = "your work has ended, and the tools do not answer you any more. Stop here";
-        let running = running.ok_or_else(|| ErrorData::invalid_request(ended, None))?;
+        let running = running.ok_or_else(has_ended)?;
         let (answer, mut waiting) = oneshot::channel();
         let call = ToolCall {
             agent,
