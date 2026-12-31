@@ -62,7 +62,6 @@ pub(crate) struct Decisions<'a> {
     instructions: usize,
     model: &'a TargetModel<'a>,
     patterns: &'a [Pattern],
-    looked: &'a HashMap<Shape, Looked>,
     open: Mutex<HashMap<Shape, Open>>,
 }
 
@@ -84,7 +83,6 @@ impl<'a> Decisions<'a> {
         instructions: usize,
         model: &'a TargetModel<'a>,
         patterns: &'a [Pattern],
-        looked: &'a HashMap<Shape, Looked>,
     ) -> Self {
         let open = by_shape(patterns).into_iter().map(|(shape, same)| {
             let open = Open {
@@ -99,13 +97,13 @@ impl<'a> Decisions<'a> {
             instructions,
             model,
             patterns,
-            looked,
             open: Mutex::new(open.collect()),
         }
     }
 
-    /// Everything about one pattern is decided.
-    pub fn end(&self, pattern: usize, candidates: usize, judged: &Judged) {
+    /// Everything about one pattern is decided. `looked` is about its shape, for two
+    /// instructions.
+    pub fn end(&self, pattern: usize, candidates: usize, judged: &Judged, looked: Looked) {
         let shape = self.patterns[pattern].shape;
         let mut open = self.open.lock().expect("no other thread has crashed");
         let open = open.get_mut(&shape).expect("every shape is there");
@@ -121,7 +119,6 @@ impl<'a> Decisions<'a> {
         if open.left > 0 {
             return;
         }
-        let looked = self.looked.get(&shape).copied().unwrap_or_default();
         let pairs = match self.instructions {
             1 => String::new(),
             _ => format!(" {:.1} s for pairs,", looked.time.as_secs_f64()),

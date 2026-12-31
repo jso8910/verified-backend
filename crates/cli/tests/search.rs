@@ -17,7 +17,7 @@ use search::{
     Compared, Found, LIMIT, Progress, Undecided, Unread, Versions, candidates, find_and_measure,
     find_larger,
     judge::{Group, judge},
-    pairs::pairs,
+    pairs::{Search, pairs},
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, patterns},
     reading::read,
 };
@@ -301,8 +301,14 @@ fn finds_the_instructions_of_hand_written_rules() {
                     .for_each(|(limit, _)| *limit = 0);
             }
             let start = Instant::now();
-            let found =
-                pairs(model, &patterns, &limits, Duration::MAX, &Progress::quiet()).unwrap();
+            let found = {
+                let search = Search {
+                    limits: &limits,
+                    time: Duration::MAX,
+                    most: usize::MAX,
+                };
+                pairs(model, &patterns, search, &Progress::quiet()).unwrap()
+            };
             println!(
                 "{}: {:?}, left out {:?}",
                 machine.name,

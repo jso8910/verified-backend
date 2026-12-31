@@ -13,10 +13,11 @@ use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap},
     hash::{DefaultHasher, Hash, Hasher},
+    mem,
     num::NonZero,
     ops::Range,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -29,6 +30,7 @@ use isa_spec::{
     syntax::OperandKind,
 };
 use model::{Destination, TargetModel, Write, sequence::Semantics};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
     cost::least_cycles,
@@ -43,7 +45,7 @@ use crate::{
         BETWEEN, Choice, Name, Names, Position, choices, has_result, implicit_reads, kind, label,
         needed, pool,
     },
-    judge::tried,
+    judge::{Judging, quality, tried},
     numbers::all_of,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape, by_shape},
     progress::{Looked, Progress},
@@ -100,32 +102,71 @@ pub fn samples(shape: Shape) -> Vec<Sample> {
     .collect()
 }
 
-/// A pair that applies to only a few of the constants was compared with only a few
-/// inputs, and so was one for a pattern that seldom has a defined result. It runs again
-/// with other registers, until each pattern had about this many that say something.
-/// Lanai has thousands of wrong pairs for each multiplication, division and bit field
-/// that agree by chance, and the prover needs up to two seconds for each.
+/// Each pattern is compared with about this many inputs that say something.
+///
+/// A pair that applies to only a few of the constants would be compared with only a few,
+/// and so would one for a pattern that seldom has a defined result. Lanai has thousands
+/// of wrong pairs for each multiplication, division and bit field that agree by chance,
+/// and the prover needs up to two seconds for each. ARM has millions of wrong pairs that
+/// do the same as a comparison for 16 inputs.
 const ENOUGH: usize = 128;
+
+/// How often the same constants can come again.
+const ROUNDS: usize = 2 * (SAMPLES.len() - 1);
+
+/// The samples of a shape, and more if it has no constants: then nothing but the
+/// registers can make them differ, and [`SAMPLES`] are too few.
+fn enough_samples(shape: Shape) -> Vec<Sample> {
+    let mut all = samples(shape);
+    if shape.constants == 0 {
+        let more = (ENOUGH - all.len()) as u64;
+        all.extend((0..more).map(|seed| Sample {
+            registers: any_registers(seed),
+            constants: vec![],
+            symbol: any_registers(seed)[0],
+        }));
+    }
+    all
+}
+
+/// Different registers for each seed, always the same ones. Comparisons differ close to
+/// certain numbers and for equal operands, and distances and sizes are small.
+fn any_registers(seed: u64) -> [u32; REGISTERS.len()] {
+    let mut random = StdRng::seed_from_u64(seed);
+    let mut registers = [0; REGISTERS.len()];
+    for place in 0..registers.len() {
+        registers[place] = match random.random_range(0..8) {
+            0 => random.random_range(0..3u32).wrapping_sub(1),
+            1 | 2 => SAMPLES[random.random_range(0..SAMPLES.len())][random.random_range(0..4)],
+            3 => random.random_range(0..40),
+            4 => registers[random.random_range(0..=place)],
+            5 => random.random::<u32>() >> random.random_range(0..32),
+            _ => random.random(),
+        };
+    }
+    registers
+}
 
 /// The same constants again, each time with other registers. What is in an operand
 /// depends only on the constants and on the place of the sample, so [`Filled`] and
 /// [`Ready::applies`] stay the same.
 fn more_samples(samples: &[Sample]) -> Vec<Vec<Sample>> {
-    let again = |round: usize, registers: &dyn Fn(usize, &Sample) -> [u32; REGISTERS.len()]| {
+    let again = |registers: &dyn Fn(usize, &Sample) -> [u32; REGISTERS.len()]| {
         let all = samples.iter().enumerate();
         all.map(|(index, sample)| Sample {
-            registers: registers(index + round, sample),
+            registers: registers(index, sample),
             constants: sample.constants.clone(),
             symbol: sample.symbol,
         })
-        .collect()
+        .collect::<Vec<_>>()
     };
-    let rounds = (1..SAMPLES.len()).flat_map(|round| {
-        let others = again(round, &|index, sample| values(index, &sample.constants));
+    let rounds = (1..=ROUNDS / 2).flat_map(|round| {
+        let others = again(&|index, sample| values(index + round, &sample.constants));
         // A register can be the distance of a shift or the size of a bit field. Then
         // there is seldom a result, unless it is small. Any of them can be: here, each
         // bit of the round chooses whether one is.
-        let small = again(round, &|index, _| {
+        let small = again(&|index, _| {
+            let index = index + round;
             let mut registers = SAMPLES[index % SAMPLES.len()];
             for (place, register) in registers.iter_mut().enumerate() {
                 if round >> place & 1 == 1 {
@@ -136,6 +177,12 @@ fn more_samples(samples: &[Sample]) -> Vec<Vec<Sample>> {
         });
         [others, small]
     });
+    if samples.iter().all(|sample| sample.constants.is_empty()) {
+        // The registers above would be the same ones again.
+        let rounds = (1..=ROUNDS)
+            .map(|round| again(&|index, _| any_registers((round * samples.len() + index) as u64)));
+        return rounds.collect();
+    }
     rounds.collect()
 }
 
@@ -913,8 +960,13 @@ pub fn in_parallel<T: Send>(
 /// Rules with two instructions, and what it took to find them.
 #[derive(Clone, Debug, Default)]
 pub struct Pairs {
-    /// For each pattern, in the order of the patterns.
+    /// For each pattern, in the order of the patterns. The best ones first, in the order
+    /// in which they are decided. At most as many as wanted.
     pub candidates: Vec<Vec<Rule>>,
+    /// The last candidate of each pattern that has more behind it.
+    pub last: BTreeMap<usize, Last>,
+    /// How many pairs agree with each pattern.
+    pub agreed: Vec<usize>,
     /// For each shape that was searched.
     pub effort: Vec<(Shape, Effort)>,
     /// Instructions that could not run, with the reason.
@@ -927,21 +979,52 @@ pub struct Pairs {
     pub looked: HashMap<Shape, Looked>,
 }
 
-/// Compares every sequence of two instructions with the patterns. `limits` has the
-/// largest cost for each pattern, in cycles. With 0, nothing is compared with it.
-///
-/// `time` is for looking for the pairs of one shape. What a shape has found until then
-/// does not count, because it depends on how busy the computer was.
+/// A candidate with others behind it.
+#[derive(Clone, Debug)]
+pub struct Last {
+    rule: Rule,
+    place: Steps,
+}
+
+/// Decides between candidates that are equally good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Steps {
+    /// The position among all [`Filled`], and the choice.
+    second: (u32, u64),
+    first: (u32, u64),
+}
+
+/// What to look for.
+#[derive(Clone, Copy)]
+pub struct Search<'s> {
+    /// The largest cost for each pattern, in cycles. With 0, nothing is compared with it.
+    pub limits: &'s [u32],
+    /// For looking for the pairs of one shape, also if it is searched several times. What
+    /// a search has found until then does not count, because it depends on how busy the
+    /// computer was.
+    pub time: Duration,
+    /// How many candidates of each pattern are kept. ARM has millions of right ones for
+    /// some, and nearly always one of the first ones is enough.
+    pub most: usize,
+}
+
+/// A pattern that is searched again, for the candidates behind the last one.
+pub struct Again<'a> {
+    pub last: Last,
+    /// Leaves out what is no longer needed.
+    pub judging: &'a Judging,
+}
+
+/// Compares every sequence of two instructions with the patterns.
 pub fn pairs(
     model: &TargetModel,
     patterns: &[Pattern],
-    limits: &[u32],
-    time: Duration,
+    search: Search,
     progress: &Progress,
 ) -> Result<Pairs, String> {
     let mut result = Pairs::new(patterns.len());
     for (shape, patterns) in by_shape(patterns) {
-        result.add(model, shape, patterns, limits, time, progress)?;
+        result.add(model, shape, patterns, search, None, progress)?;
     }
     Ok(result)
 }
@@ -950,30 +1033,39 @@ impl Pairs {
     pub fn new(patterns: usize) -> Self {
         Self {
             candidates: vec![vec![]; patterns],
+            agreed: vec![0; patterns],
             ..Self::default()
         }
     }
 
-    /// Like [`pairs`], for the patterns of one shape. Each has its number.
+    /// Like [`pairs`], for the patterns of one shape. Each has its number. With `again`,
+    /// only for the patterns that it has.
     pub fn add(
         &mut self,
         model: &TargetModel,
         shape: Shape,
         mut patterns: Vec<(usize, &Pattern)>,
-        limits: &[u32],
-        time: Duration,
+        search: Search,
+        again: Option<&BTreeMap<usize, Again>>,
         progress: &Progress,
     ) -> Result<(), String> {
-        patterns.retain(|(index, _)| limits[*index] > 0);
-        // All parts of a shape share the time.
-        let deadline = Instant::now().checked_add(time);
+        patterns.retain(|(index, _)| {
+            search.limits[*index] > 0 && again.is_none_or(|again| again.contains_key(index))
+        });
+        // All parts of a shape and all searches share the time.
+        let before = self.looked.get(&shape).map_or(Duration::ZERO, |l| l.time);
+        let deadline = Instant::now().checked_add(search.time.saturating_sub(before));
         for patterns in patterns.chunks(Patterns::BITS as usize) {
             let start = Instant::now();
             progress.say(format_args!(
-                "{shape}, 2 instruction(s): begins. {} patterns",
+                "{shape}, 2 instruction(s): {}. {} patterns",
+                match again {
+                    None => "begins",
+                    Some(_) => "is searched again, because the best candidates were not enough",
+                },
                 patterns.len()
             ));
-            let slowest = one_shape(model, shape, patterns, limits, deadline, self)?;
+            let slowest = self.one_shape(model, shape, patterns, search, deadline, again)?;
             let is_over = patterns
                 .iter()
                 .any(|(index, _)| self.not_searched.contains(index));
@@ -991,254 +1083,378 @@ impl Pairs {
         }
         Ok(())
     }
-}
 
-/// Also says where the time went.
-fn one_shape(
-    model: &TargetModel,
-    shape: Shape,
-    patterns: &[(usize, &Pattern)],
-    limits: &[u32],
-    deadline: Option<Instant>,
-    result: &mut Pairs,
-) -> Result<String, String> {
-    let is_over = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
-    let samples = samples(shape);
-    let wanted = samples
-        .iter()
-        .map(|sample| Wanted::new(model, patterns, sample));
-    let wanted: Vec<_> = wanted.collect();
-    let semantics = Semantics::new(model);
-    let mut filled = |position| {
-        let mut all = vec![];
-        for form in 0..model.syntax.forms.len() {
-            let name = &model.syntax.forms[form].form.name;
-            let does = kind(model, form, position).map_err(|error| format!("{name}: {error}"))?;
-            match Filled::new(model, &semantics, (form, does), shape, position, &samples) {
-                Ok(filled) => all.extend(filled),
-                Err(reason) => {
-                    result.left_out.insert(format!("{name}: {reason}"));
+    /// Also says where the time went.
+    fn one_shape(
+        &mut self,
+        model: &TargetModel,
+        shape: Shape,
+        patterns: &[(usize, &Pattern)],
+        Search { limits, most, .. }: Search,
+        deadline: Option<Instant>,
+        again: Option<&BTreeMap<usize, Again>>,
+    ) -> Result<String, String> {
+        let is_over = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        let samples = enough_samples(shape);
+        let wanted = samples
+            .iter()
+            .map(|sample| Wanted::new(model, patterns, sample));
+        let wanted: Vec<_> = wanted.collect();
+        let semantics = Semantics::new(model);
+        let mut filled = |position| {
+            let mut all = vec![];
+            for form in 0..model.syntax.forms.len() {
+                let name = &model.syntax.forms[form].form.name;
+                let does =
+                    kind(model, form, position).map_err(|error| format!("{name}: {error}"))?;
+                match Filled::new(model, &semantics, (form, does), shape, position, &samples) {
+                    Ok(filled) => all.extend(filled),
+                    Err(reason) => {
+                        self.left_out.insert(format!("{name}: {reason}"));
+                    }
+                }
+            }
+            Ok::<_, String>(all)
+        };
+        let firsts = filled(Position::FirstOfTwo)?;
+        let seconds = filled(Position::SecondOfTwo)?;
+        let count = |all: &[Filled]| all.iter().map(Filled::count).sum::<u64>() as usize;
+        let mut effort = Effort {
+            first: count(&firsts),
+            second: count(&seconds),
+            ..Effort::default()
+        };
+        let between = (0..BETWEEN.len()).map(|index| Name::Between(index).bit());
+        let between = between.fold(0, |all, bit| all | bit);
+
+        // Second instructions that read the same parts share their trees.
+        let mut all_reads: Vec<Reads> = vec![];
+        for second in &seconds {
+            let mut sets = BTreeSet::from([0]);
+            for choices in &second.choices {
+                let uses: BTreeSet<Names> = choices.iter().map(|c| c.uses & between).collect();
+                let sums = sets
+                    .iter()
+                    .flat_map(|set| uses.iter().map(move |uses| set | uses));
+                sets = sums.collect();
+            }
+            for values in sets {
+                let reads = reads(model, second.form, values);
+                let is_empty = values == 0 && reads.registers.is_empty();
+                if !is_empty && !all_reads.contains(&reads) {
+                    all_reads.push(reads);
                 }
             }
         }
-        Ok::<_, String>(all)
-    };
-    let firsts = filled(Position::FirstOfTwo)?;
-    let seconds = filled(Position::SecondOfTwo)?;
-    let count = |all: &[Filled]| all.iter().map(Filled::count).sum::<u64>() as usize;
-    let mut effort = Effort {
-        first: count(&firsts),
-        second: count(&seconds),
-        ..Effort::default()
-    };
-    let between = (0..BETWEEN.len()).map(|index| Name::Between(index).bit());
-    let between = between.fold(0, |all, bit| all | bit);
 
-    // Second instructions that read the same parts share their trees.
-    let mut all_reads: Vec<Reads> = vec![];
-    for second in &seconds {
-        let mut sets = BTreeSet::from([0]);
-        for choices in &second.choices {
-            let uses: BTreeSet<Names> = choices.iter().map(|c| c.uses & between).collect();
-            let sums = sets
-                .iter()
-                .flat_map(|set| uses.iter().map(move |uses| set | uses));
-            sets = sums.collect();
-        }
-        for values in sets {
-            let reads = reads(model, second.form, values);
-            let is_empty = values == 0 && reads.registers.is_empty();
-            if !is_empty && !all_reads.contains(&reads) {
-                all_reads.push(reads);
-            }
-        }
-    }
-
-    let mut found: Vec<Match> = vec![];
-    let mut not_compared: Patterns = 0;
-    let mut of_trees = Duration::ZERO;
-    let mut of_forms: BTreeMap<usize, Duration> = BTreeMap::new();
-    for reads in &all_reads {
-        let start = Instant::now();
-        let trees = trees(model, &samples, &firsts, reads, &mut result.left_out);
-        of_trees += start.elapsed();
-        let search = |(runner, state): &mut (Runner, Walked), index: usize| {
-            let second = &seconds[index];
-            if self::reads(model, second.form, reads.values) != *reads {
-                return;
-            }
-            let start = Instant::now();
-            for choice in 0..second.count() {
-                if is_over() {
-                    return;
-                }
-                let chosen = second.chosen(choice);
-                let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
-                if uses & between != reads.values || !has_result(shape, &chosen) {
+        let decoder = model.machine.isa.decode_index();
+        let best = patterns.iter().map(|(index, _)| {
+            let last = again.map(|again| &again[index].last);
+            let last = last
+                .map(|last| Ok::<_, String>((quality(model, &decoder, &last.rule)?, last.place)));
+            Ok(Mutex::new(Best::new(most, last.transpose()?)))
+        });
+        let best = best.collect::<Result<Vec<_>, String>>()?;
+        let step = |[second, first]: [(u32, u64); 2]| {
+            [
+                (&firsts[first.0 as usize], first.1),
+                (&seconds[second.0 as usize], second.1),
+            ]
+        };
+        // The first candidates of a pattern are written as rules, and the others only for a
+        // moment, because there can be millions.
+        let keep = |found: &Match| {
+            let steps = step([found.second, found.first]);
+            let forms = steps.map(|(filled, _)| least_cycles(model, filled.form));
+            let least = forms.iter().sum();
+            for (bit, (index, pattern)) in patterns.iter().enumerate() {
+                if found.same >> bit & 1 == 0 || best[bit].lock().expect(WHOLE).leaves_out(least) {
                     continue;
                 }
-                let uses = uses | loads(model, second.form);
-                let mut applies = None;
-                for (kept, tree) in &trees {
-                    if (kept.uses | uses) & needed(shape) != needed(shape) {
+                let Some(rule) = rule(model, &pattern.node, steps)? else {
+                    continue;
+                };
+                // The least cost of the forms was only a first look.
+                let cost = rule.cost_with(model, &decoder)?;
+                if cost > limits[*index] {
+                    continue;
+                }
+                if let Some(again) = again
+                    && !again[index].judging.needs(model, &rule)?
+                {
+                    continue;
+                }
+                let place = Steps {
+                    second: found.second,
+                    first: found.first,
+                };
+                let key = (quality(model, &decoder, &rule)?, place);
+                best[bit].lock().expect(WHOLE).insert(key, cost);
+            }
+            Ok::<_, String>(())
+        };
+        let more = More::new(model, shape, patterns, (&samples, &wanted));
+        let check = |state: &mut Walked| {
+            let found = mem::take(&mut state.found);
+            state.agreed.0 += found.len();
+            let start = Instant::now();
+            let filled = [&firsts[..], &seconds];
+            let found = more.compare(filled, found, &is_over)?;
+            state.comparing += start.elapsed();
+            state.agreed.1 += found.len();
+            let start = Instant::now();
+            for found in &found {
+                if is_over() {
+                    break;
+                }
+                for bit in (0..patterns.len()).filter(|bit| found.same >> bit & 1 == 1) {
+                    *state.of_patterns.entry(bit).or_default() += 1;
+                }
+                let forms = step([found.second, found.first]).map(|(filled, _)| filled.form);
+                *state.of_pairs.entry(forms).or_default() += 1;
+                keep(found)?;
+            }
+            state.ordering += start.elapsed();
+            Ok::<_, String>(())
+        };
+        let mut agreed = (0, 0);
+        let mut of_parts = [Duration::ZERO; 2];
+        let mut of_pairs: BTreeMap<[usize; 2], usize> = BTreeMap::new();
+        let mut not_compared: Patterns = 0;
+        let mut of_trees = Duration::ZERO;
+        let mut of_forms: BTreeMap<usize, Duration> = BTreeMap::new();
+        for reads in &all_reads {
+            let start = Instant::now();
+            let trees = trees(model, &samples, &firsts, reads, &mut self.left_out);
+            of_trees += start.elapsed();
+            let search = |(runner, state): &mut (Runner, Walked), index: usize| {
+                let second = &seconds[index];
+                if self::reads(model, second.form, reads.values) != *reads {
+                    return;
+                }
+                let start = Instant::now();
+                for choice in 0..second.count() {
+                    if state.failure.is_some() || is_over() {
+                        return;
+                    }
+                    let chosen = second.chosen(choice);
+                    let uses = chosen.iter().fold(0, |all, choice| all | choice.uses);
+                    if uses & between != reads.values || !has_result(shape, &chosen) {
                         continue;
                     }
-                    let least = kept.cycles + least_cycles(model, second.form);
-                    let mut left = 0;
-                    for (bit, (index, _)) in patterns.iter().enumerate() {
-                        left |= Patterns::from(limits[*index] >= least) << bit;
-                    }
-                    if left == 0 {
-                        continue;
-                    }
-                    let mut ready = match runner.ready(second, choice, &reads.registers) {
-                        Ok(ready) => ready,
-                        Err(reason) => {
-                            let name = &model.syntax.forms[second.form].form.name;
-                            state.left_out.insert(format!("{name}: {reason}"));
-                            break;
+                    let uses = uses | loads(model, second.form);
+                    let mut applies = None;
+                    for (kept, tree) in &trees {
+                        if (kept.uses | uses) & needed(shape) != needed(shape) {
+                            continue;
                         }
-                    };
-                    let applies = applies.get_or_insert_with(|| ready.applies());
-                    let mut walk = Walk {
-                        model,
-                        kind: shape.kind,
-                        applies,
-                        ready,
-                        wanted: &wanted,
-                        tree,
-                        runs: 0,
-                        never_applied: 0,
-                        not_compared: 0,
-                        found: vec![],
-                    };
-                    walk.nodes(tree.roots.clone(), 0, left, 0);
-                    state.runs += walk.runs;
-                    state.never_applied += walk.never_applied;
-                    state.not_compared |= walk.not_compared;
-                    for (group, same) in walk.found {
-                        let members = tree.groups[group].1.iter();
-                        state.found.extend(members.map(|member| Match {
-                            second: (index as u32, choice),
-                            first: (member.form, member.choice),
-                            same,
-                        }));
+                        let least = kept.cycles + least_cycles(model, second.form);
+                        let mut left = 0;
+                        for (bit, (index, _)) in patterns.iter().enumerate() {
+                            left |= Patterns::from(limits[*index] >= least) << bit;
+                        }
+                        if left == 0 {
+                            continue;
+                        }
+                        let mut ready = match runner.ready(second, choice, &reads.registers) {
+                            Ok(ready) => ready,
+                            Err(reason) => {
+                                let name = &model.syntax.forms[second.form].form.name;
+                                state.left_out.insert(format!("{name}: {reason}"));
+                                break;
+                            }
+                        };
+                        let applies = applies.get_or_insert_with(|| ready.applies());
+                        let mut walk = Walk {
+                            model,
+                            kind: shape.kind,
+                            applies,
+                            ready,
+                            wanted: &wanted,
+                            tree,
+                            runs: 0,
+                            never_applied: 0,
+                            not_compared: 0,
+                            found: vec![],
+                        };
+                        walk.nodes(tree.roots.clone(), 0, left, 0);
+                        state.runs += walk.runs;
+                        state.never_applied += walk.never_applied;
+                        state.not_compared |= walk.not_compared;
+                        for (group, same) in walk.found {
+                            let members = tree.groups[group].1.iter();
+                            state.found.extend(members.map(|member| Match {
+                                second: (index as u32, choice),
+                                first: (member.form, member.choice),
+                                same,
+                            }));
+                        }
+                        if state.found.len() >= AT_ONCE
+                            && let Err(error) = check(state)
+                        {
+                            state.failure = Some(error);
+                            return;
+                        }
                     }
                 }
-            }
-            state.times.push((second.form, start.elapsed()));
-        };
-        let new = || (Runner::new(model, &samples), Walked::default());
-        for (_, state) in in_parallel(seconds.len(), new, search) {
-            effort.runs += state.runs;
-            effort.never_applied += state.never_applied;
-            not_compared |= state.not_compared;
-            found.extend(state.found);
-            result.left_out.extend(state.left_out);
-            for (form, time) in state.times {
-                *of_forms.entry(form).or_default() += time;
-            }
-        }
-    }
-    let before = found.len();
-    let start = Instant::now();
-    let filled = [&firsts[..], &seconds];
-    let found = compare_again(
-        model,
-        shape,
-        patterns,
-        (&samples, &wanted),
-        filled,
-        found,
-        &is_over,
-    )?;
-    let again = format!(
-        "{before} pairs agree with a pattern, and {} also with more registers, after {:.1} s",
-        found.len(),
-        start.elapsed().as_secs_f64()
-    );
-    let mut of_forms: Vec<_> = of_forms.into_iter().collect();
-    of_forms.sort_by_key(|(_, time)| Reverse(*time));
-    let slowest = of_forms.iter().take(5).map(|(form, time)| {
-        let name = &model.syntax.forms[*form].form.name;
-        format!("{name} {:.1} s", time.as_secs_f64())
-    });
-    let slowest = format!(
-        "{} x {} ways, {} runs, {:.1} s for first instructions. Slowest second ones, added up over all processors: {}",
-        effort.first,
-        effort.second,
-        effort.runs,
-        of_trees.as_secs_f64(),
-        slowest.collect::<Vec<_>>().join(", ")
-    );
-    if is_over() {
-        // How far it came depends on the computer.
-        effort.never_applied = 0;
-        result.effort.push((shape, effort));
-        let patterns = patterns.iter().map(|(index, _)| *index);
-        result.not_searched.extend(patterns);
-        return Ok(slowest);
-    }
-    result.effort.push((shape, effort));
-    for (bit, (index, _)) in patterns.iter().enumerate() {
-        if not_compared >> bit & 1 == 1 {
-            result.not_compared.insert(*index);
-        }
-    }
-    let mut each: Vec<(usize, (u32, u64), (u32, u64))> = vec![];
-    for found in found {
-        for (bit, (pattern, _)) in patterns.iter().enumerate() {
-            if found.same >> bit & 1 == 1 {
-                each.push((*pattern, found.second, found.first));
+                if let Err(error) = check(state) {
+                    state.failure = Some(error);
+                }
+                state.times.push((second.form, start.elapsed()));
+            };
+            let new = || (Runner::new(model, &samples), Walked::default());
+            for (_, state) in in_parallel(seconds.len(), new, search) {
+                effort.runs += state.runs;
+                effort.never_applied += state.never_applied;
+                not_compared |= state.not_compared;
+                if let Some(error) = state.failure {
+                    return Err(error);
+                }
+                agreed.0 += state.agreed.0;
+                agreed.1 += state.agreed.1;
+                of_parts[0] += state.comparing;
+                of_parts[1] += state.ordering;
+                for (forms, count) in state.of_pairs {
+                    *of_pairs.entry(forms).or_default() += count;
+                }
+                for (bit, count) in state.of_patterns {
+                    // The same ones again, if this is not the first search.
+                    if again.is_none() {
+                        self.agreed[patterns[bit].0] += count;
+                    }
+                }
+                self.left_out.extend(state.left_out);
+                for (form, time) in state.times {
+                    *of_forms.entry(form).or_default() += time;
+                }
             }
         }
-    }
-    let mut found = each;
-    // Threads finish in any order.
-    found.sort_unstable();
-    let decoder = model.machine.isa.decode_index();
-    let write = |rules: &mut Vec<_>, index: usize| {
-        let (pattern, second, first) = found[index];
-        let steps = [(&firsts, first), (&seconds, second)];
-        let steps = steps.map(|(all, (form, choice))| (&all[form as usize], choice));
-        let mut known = patterns.iter();
-        let (_, node) = known.find(|(i, _)| *i == pattern).expect("known");
-        // The least cost of the forms was only a first look.
-        let is_cheap = |rule: &Rule| {
-            let limit = limits[pattern];
-            Ok::<_, String>(limit == u32::MAX || rule.cost_with(model, &decoder)? <= limit)
-        };
-        let rule = rule(model, &node.node, steps).and_then(|rule| match rule {
-            Some(rule) if is_cheap(&rule)? => Ok(Some(rule)),
-            _ => Ok(None),
+        let mut of_forms: Vec<_> = of_forms.into_iter().collect();
+        of_forms.sort_by_key(|(_, time)| Reverse(*time));
+        let slowest = of_forms.iter().take(5).map(|(form, time)| {
+            let name = &model.syntax.forms[*form].form.name;
+            format!("{name} {:.1} s", time.as_secs_f64())
         });
-        rules.push((index, pattern, rule));
-    };
-    let mut of_pairs: BTreeMap<[usize; 2], usize> = BTreeMap::new();
-    for (_, second, first) in &found {
-        let forms = [
-            firsts[first.0 as usize].form,
-            seconds[second.0 as usize].form,
-        ];
-        *of_pairs.entry(forms).or_default() += 1;
+        let mut of_pairs: Vec<_> = of_pairs.into_iter().collect();
+        of_pairs.sort_by_key(|(_, count)| Reverse(*count));
+        let most_pairs = of_pairs.iter().take(5).map(|(forms, count)| {
+            let [first, second] = forms.map(|form| &model.syntax.forms[form].form.name);
+            format!("{first} + {second} {count}")
+        });
+        let slowest = format!(
+            "{} x {} ways, {} runs, {:.1} s for first instructions. Added up over all processors, {:.1} s for \
+         more registers and {:.1} s for the order. Slowest second ones: {}. {} pairs agree with a \
+         pattern, and {} also with more registers. Most of them are from {}",
+            effort.first,
+            effort.second,
+            effort.runs,
+            of_trees.as_secs_f64(),
+            of_parts[0].as_secs_f64(),
+            of_parts[1].as_secs_f64(),
+            slowest.collect::<Vec<_>>().join(", "),
+            agreed.0,
+            agreed.1,
+            most_pairs.collect::<Vec<_>>().join(", ")
+        );
+        for (index, _) in patterns {
+            self.candidates[*index].clear();
+            self.last.remove(index);
+        }
+        if is_over() {
+            // How far it came depends on the computer.
+            effort.never_applied = 0;
+            self.effort.push((shape, effort));
+            let patterns = patterns.iter().map(|(index, _)| *index);
+            for index in patterns {
+                self.not_searched.insert(index);
+                self.agreed[index] = 0;
+            }
+            return Ok(slowest);
+        }
+        if again.is_some() {
+            // The first search has counted them.
+            effort.never_applied = 0;
+        }
+        self.effort.push((shape, effort));
+        for (bit, (index, _)) in patterns.iter().enumerate() {
+            if not_compared >> bit & 1 == 1 {
+                self.not_compared.insert(*index);
+            }
+        }
+        let best = best.into_iter().map(|best| best.into_inner().expect(WHOLE));
+        for ((index, pattern), best) in patterns.iter().zip(best) {
+            let places: Vec<_> = best.kept.keys().map(|(_, place)| *place).collect();
+            let write = |rules: &mut Vec<_>, number: usize| {
+                let Steps { second, first } = places[number];
+                rules.push((number, rule(model, &pattern.node, step([second, first]))));
+            };
+            let written = in_parallel(places.len(), Vec::new, write);
+            let written: BTreeMap<_, _> = written.into_iter().flatten().collect();
+            for rule in written.into_values() {
+                self.candidates[*index].extend(rule?);
+            }
+            if best.has_more
+                && let (Some(rule), Some(place)) = (self.candidates[*index].last(), places.last())
+            {
+                let last = Last {
+                    rule: rule.clone(),
+                    place: *place,
+                };
+                self.last.insert(*index, last);
+            }
+        }
+        Ok(slowest)
     }
-    let mut of_pairs: Vec<_> = of_pairs.into_iter().collect();
-    of_pairs.sort_by_key(|(_, count)| Reverse(*count));
-    let most = of_pairs.iter().take(5).map(|(forms, count)| {
-        let [first, second] = forms.map(|form| &model.syntax.forms[form].form.name);
-        format!("{first} + {second} {count}")
-    });
-    let slowest = format!(
-        "{slowest}. {again}. Most of them are from {}",
-        most.collect::<Vec<_>>().join(", ")
-    );
-    let written = in_parallel(found.len(), Vec::new, write);
-    let mut written: Vec<_> = written.into_iter().flatten().collect();
-    written.sort_unstable_by_key(|(index, ..)| *index);
-    for (_, pattern, rule) in written {
-        result.candidates[pattern].extend(rule?);
+}
+
+const WHOLE: &str = "no thread has crashed";
+
+/// A thread compares about this many pairs again at once. They are sorted by their
+/// instructions first, because it takes long to prepare one.
+const AT_ONCE: usize = 1 << 16;
+
+/// The best candidates of a pattern. `Q` says how good one is.
+struct Best<Q> {
+    most: usize,
+    /// Only those behind this one count.
+    after: Option<(Q, Steps)>,
+    /// Each with its cost.
+    kept: BTreeMap<(Q, Steps), u32>,
+    /// Whether some were left out, all of them behind those that are kept.
+    has_more: bool,
+}
+
+impl<Q: Ord> Best<Q> {
+    fn new(most: usize, after: Option<(Q, Steps)>) -> Self {
+        assert!(most > 0, "nothing would ever be decided");
+        Self {
+            most,
+            after,
+            kept: BTreeMap::new(),
+            has_more: false,
+        }
     }
-    Ok(slowest)
+
+    /// Whether everything that costs at least this much is behind all that are kept, and
+    /// no more fit. For one pattern, the cost is the first thing that decides. Equal ones
+    /// need the exact order.
+    fn leaves_out(&mut self, least: u32) -> bool {
+        let last = self.kept.last_key_value();
+        let is_worse = self.kept.len() >= self.most && last.is_some_and(|(_, cost)| least > *cost);
+        self.has_more |= is_worse;
+        is_worse
+    }
+
+    fn insert(&mut self, key: (Q, Steps), cost: u32) {
+        if self.after.as_ref().is_some_and(|after| key <= *after) {
+            return;
+        }
+        self.kept.insert(key, cost);
+        if self.kept.len() > self.most {
+            self.kept.pop_last();
+            self.has_more = true;
+        }
+    }
 }
 
 /// Two instructions that do the same as some patterns, for all samples so far. Each has
@@ -1249,110 +1465,155 @@ struct Match {
     same: Patterns,
 }
 
-/// Compares each match with [`more_samples`], and leaves out the patterns for which one
-/// of them shows that it is wrong. Stops when `is_over`.
-fn compare_again(
-    model: &TargetModel,
+/// Compares pairs with [`more_samples`].
+struct More<'m> {
+    model: &'m TargetModel<'m>,
     shape: Shape,
-    patterns: &[(usize, &Pattern)],
-    (samples, first_wanted): (&[Sample], &[Wanted]),
-    [firsts, seconds]: [&[Filled]; 2],
-    mut found: Vec<Match>,
-    is_over: &(dyn Fn() -> bool + Sync),
-) -> Result<Vec<Match>, String> {
-    if shape.constants == 0 || found.is_empty() {
-        return Ok(found);
-    }
-    let rounds = more_samples(samples);
-    let calculate = |all: &mut Vec<_>, round: usize| {
-        let wanted = rounds[round].iter();
-        let wanted = wanted.map(|sample| Wanted::new(model, patterns, sample));
-        all.push((round, wanted.collect::<Vec<_>>()));
-    };
-    let wanted = in_parallel(rounds.len(), Vec::new, calculate);
-    let wanted: BTreeMap<usize, _> = wanted.into_iter().flatten().collect();
-    // Runners keep only the instructions of one form.
-    let forms = |found: &Match| (found.second.0, found.first.0);
-    found.sort_unstable_by_key(|found| (forms(found), found.second.1, found.first.1));
-    let parts: Vec<_> = found.chunk_by(|a, b| forms(a) == forms(b)).collect();
-    let compare = |all: &mut Vec<Result<Match, String>>, part: usize| {
-        let (second, first) = forms(&parts[part][0]);
-        let (first, second) = (&firsts[first as usize], &seconds[second as usize]);
-        let mut runners = [(); 2].map(|()| Runner::new(model, samples));
-        let [first_runner, second_runner] = &mut runners;
-        let [mut first_applies, mut second_applies] = [(); 2].map(|()| HashMap::new());
-        for found in parts[part] {
-            if is_over() {
-                return;
-            }
-            let mut again = || {
-                let uses = second.chosen(found.second.1);
-                let uses = uses.iter().fold(0, |all, choice| all | choice.uses);
-                let names = names_between(uses);
-                let registers = reads(model, second.form, uses).registers;
-                let mut second = second_runner.ready(second, found.second.1, &registers)?;
-                let mut first = first_runner.ready(first, found.first.1, &[])?;
-                let of_second = second_applies.entry(found.second.1);
-                let of_second = of_second.or_insert_with(|| second.applies());
-                let of_first = first_applies.entry(found.first.1);
-                let of_first = of_first.or_insert_with(|| first.applies());
-                let applies = (0..samples.len()).filter(|s| of_first[*s] && of_second[*s]);
-                let applies: Vec<_> = applies.collect();
-                let mut same = found.same;
-                let mut counts = [0; Patterns::BITS as usize];
-                let mut count = |compared: Patterns| {
-                    let bits = (0..patterns.len()).filter(|bit| compared >> bit & 1 == 1);
-                    bits.for_each(|bit| counts[bit] += 1);
-                    let bits = (0..patterns.len()).filter(|bit| counts[*bit] < ENOUGH);
-                    bits.fold(0, |all, bit| all | 1 << bit)
-                };
-                // The patterns that need more inputs.
-                let mut open = Patterns::MAX;
-                for sample in &applies {
-                    open = count(first_wanted[*sample].compared);
-                }
-                for (samples, wanted) in rounds.iter().zip(wanted.values()) {
-                    if same & open == 0 {
-                        break;
-                    }
-                    first.samples = samples;
-                    second.samples = samples;
-                    let says_something = |s: &usize| wanted[*s].compared & same & open != 0;
-                    let samples: Vec<_> = applies.iter().copied().filter(says_something).collect();
-                    for some in samples.chunks(LANES) {
-                        for sample in some {
-                            open = count(wanted[*sample].compared);
-                        }
-                        first.run(some, &[]);
-                        let mut rows = vec![];
-                        let mut defined = vec![];
-                        for (lane, sample) in some.iter().enumerate() {
-                            if !first.assigned.code.is_defined(lane) {
-                                same &= wanted[*sample].anything;
-                                continue;
-                            }
-                            let mut row = vec![0; names.len() + registers.len()];
-                            first.leave(&names, &registers, lane, &mut row);
-                            rows.push(row);
-                            defined.push(*sample);
-                        }
-                        let rows: Vec<_> = rows.iter().map(|row| &row[..]).collect();
-                        second.run(&defined, &rows);
-                        for (lane, sample) in defined.iter().enumerate() {
-                            let outcome = second.outcome(model, shape.kind, lane);
-                            same &= wanted[*sample].agree(outcome);
-                        }
-                    }
-                }
-                Ok::<_, String>(Match { same, ..*found })
-            };
-            all.push(again());
+    patterns: &'m [(usize, &'m Pattern)],
+    samples: &'m [Sample],
+    first_wanted: &'m [Wanted],
+    /// The patterns for which the first samples can be too few.
+    can_be_open: Patterns,
+    rounds: OnceLock<Vec<(Vec<Sample>, Vec<Wanted>)>>,
+}
+
+impl<'m> More<'m> {
+    fn new(
+        model: &'m TargetModel<'m>,
+        shape: Shape,
+        patterns: &'m [(usize, &'m Pattern)],
+        (samples, first_wanted): (&'m [Sample], &'m [Wanted]),
+    ) -> Self {
+        let bits = (0..patterns.len()).filter(|bit| {
+            let compared = first_wanted.iter().filter(|w| w.compared >> bit & 1 == 1);
+            // Which constants an instruction applies to is different for each one.
+            // Without constants, it applies to all samples or to none.
+            shape.constants > 0 || compared.count() < ENOUGH
+        });
+        Self {
+            model,
+            shape,
+            patterns,
+            samples,
+            first_wanted,
+            can_be_open: bits.fold(0, |all, bit| all | 1 << bit),
+            rounds: OnceLock::new(),
         }
-    };
-    let kept = in_parallel(parts.len(), Vec::new, compare);
-    let mut kept = kept.into_iter().flatten().collect::<Result<Vec<_>, _>>()?;
-    kept.retain(|found| found.same != 0);
-    Ok(kept)
+    }
+
+    /// Leaves out the patterns for which one of the samples shows that a match is wrong.
+    /// Stops when `is_over`.
+    fn compare(
+        &self,
+        [firsts, seconds]: [&[Filled]; 2],
+        found: Vec<Match>,
+        is_over: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<Match>, String> {
+        let is_open = |found: &Match| found.same & self.can_be_open != 0;
+        let (mut found, mut kept): (Vec<_>, Vec<_>) = found.into_iter().partition(is_open);
+        if found.is_empty() {
+            return Ok(kept);
+        }
+        let rounds = self.rounds.get_or_init(|| {
+            let rounds = more_samples(self.samples).into_iter().map(|samples| {
+                let wanted = samples.iter();
+                let wanted = wanted.map(|s| Wanted::new(self.model, self.patterns, s));
+                let wanted = wanted.collect();
+                (samples, wanted)
+            });
+            rounds.collect()
+        });
+        // Runners keep only the instructions of one form.
+        let forms = |found: &Match| (found.second.0, found.first.0);
+        found.sort_unstable_by_key(|found| (forms(found), found.second.1, found.first.1));
+        for part in found.chunk_by(|a, b| forms(a) == forms(b)) {
+            let (second, first) = forms(&part[0]);
+            let (first, second) = (&firsts[first as usize], &seconds[second as usize]);
+            let mut runners = [(); 2].map(|()| Runner::new(self.model, self.samples));
+            let mut applies = [(); 2].map(|()| HashMap::new());
+            for found in part {
+                if is_over() {
+                    return Ok(vec![]);
+                }
+                let same = self.one(rounds, [first, second], found, &mut runners, &mut applies)?;
+                if same != 0 {
+                    kept.push(Match { same, ..*found });
+                }
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The patterns that still agree.
+    fn one<'r>(
+        &'r self,
+        rounds: &'r [(Vec<Sample>, Vec<Wanted>)],
+        [first, second]: [&'r Filled; 2],
+        found: &Match,
+        [first_runner, second_runner]: &mut [Runner<'r>; 2],
+        [first_applies, second_applies]: &mut [HashMap<u64, Vec<bool>>; 2],
+    ) -> Result<Patterns, String> {
+        let (model, patterns) = (self.model, self.patterns);
+        let uses = second.chosen(found.second.1);
+        let uses = uses.iter().fold(0, |all, choice| all | choice.uses);
+        let names = names_between(uses);
+        let registers = reads(model, second.form, uses).registers;
+        let mut second = second_runner.ready(second, found.second.1, &registers)?;
+        let mut first = first_runner.ready(first, found.first.1, &[])?;
+        let of_second = second_applies.entry(found.second.1);
+        let of_second = of_second.or_insert_with(|| second.applies());
+        let of_first = first_applies.entry(found.first.1);
+        let of_first = of_first.or_insert_with(|| first.applies());
+        let applies = (0..self.samples.len()).filter(|s| of_first[*s] && of_second[*s]);
+        let applies: Vec<_> = applies.collect();
+        let mut same = found.same;
+        let mut counts = [0; Patterns::BITS as usize];
+        let mut count = |compared: Patterns| {
+            let bits = (0..patterns.len()).filter(|bit| compared >> bit & 1 == 1);
+            bits.for_each(|bit| counts[bit] += 1);
+            let bits = (0..patterns.len()).filter(|bit| counts[*bit] < ENOUGH);
+            bits.fold(0, |all, bit| all | 1 << bit)
+        };
+        // The patterns that need more inputs.
+        let mut open = Patterns::MAX;
+        for sample in &applies {
+            open = count(self.first_wanted[*sample].compared);
+        }
+        for (samples, wanted) in rounds {
+            if same & open == 0 {
+                break;
+            }
+            first.samples = samples;
+            second.samples = samples;
+            let says_something = |s: &usize| wanted[*s].compared & same & open != 0;
+            let samples: Vec<_> = applies.iter().copied().filter(says_something).collect();
+            for some in samples.chunks(LANES) {
+                for sample in some {
+                    open = count(wanted[*sample].compared);
+                }
+                first.run(some, &[]);
+                let mut rows = vec![];
+                let mut defined = vec![];
+                for (lane, sample) in some.iter().enumerate() {
+                    if !first.assigned.code.is_defined(lane) {
+                        same &= wanted[*sample].anything;
+                        continue;
+                    }
+                    let mut row = vec![0; names.len() + registers.len()];
+                    first.leave(&names, &registers, lane, &mut row);
+                    rows.push(row);
+                    defined.push(*sample);
+                }
+                let rows: Vec<_> = rows.iter().map(|row| &row[..]).collect();
+                second.run(&defined, &rows);
+                for (lane, sample) in defined.iter().enumerate() {
+                    let outcome = second.outcome(model, self.shape.kind, lane);
+                    same &= wanted[*sample].agree(outcome);
+                }
+            }
+        }
+        Ok(same)
+    }
 }
 
 /// What a thread has found.
@@ -1361,7 +1622,17 @@ struct Walked {
     runs: usize,
     never_applied: usize,
     not_compared: Patterns,
+    /// Pairs that agree, and were not compared with more registers yet.
     found: Vec<Match>,
+    /// How many agree, before and after the comparison with more registers.
+    agreed: (usize, usize),
+    /// How many of the latter for each pattern, by its position in the shape.
+    of_patterns: BTreeMap<usize, usize>,
+    /// The same by the forms.
+    of_pairs: BTreeMap<[usize; 2], usize>,
+    comparing: Duration,
+    ordering: Duration,
+    failure: Option<String>,
     left_out: BTreeSet<String>,
     /// For each second instruction, by its form.
     times: Vec<(usize, Duration)>,
@@ -1513,7 +1784,6 @@ fn rule(
 #[cfg(test)]
 mod tests {
     use prover::{Answer, prove};
-    use rand::{RngExt, SeedableRng, rngs::StdRng};
     use rules::{
         RuleSet,
         test::{Failure, test},
@@ -1521,6 +1791,14 @@ mod tests {
 
     use super::*;
     use crate::{instructions::tests::shifts_only_by_0, pattern::patterns};
+
+    fn everything(limits: &[u32]) -> Search<'_> {
+        Search {
+            limits,
+            time: Duration::MAX,
+            most: usize::MAX,
+        }
+    }
 
     /// The random tester must find an example against pairs that the trees leave out.
     /// Otherwise the search would miss rules. There are too many to look at all.
@@ -1534,8 +1812,7 @@ mod tests {
         let found = pairs(
             &model,
             &all,
-            &vec![u32::MAX; all.len()],
-            Duration::MAX,
+            everything(&vec![u32::MAX; all.len()]),
             &Progress::quiet(),
         )
         .unwrap();
@@ -1623,11 +1900,15 @@ mod tests {
         let patterns = &patterns()[..20];
         // The first one needs no sequence.
         let limits: Vec<_> = (0..20).map(|index| 3 * u32::from(index > 0)).collect();
-        let search = |time| pairs(&model, patterns, &limits, time, &Progress::quiet()).unwrap();
+        let within = |time| Search {
+            time,
+            ..everything(&limits)
+        };
+        let search = |time| pairs(&model, patterns, within(time), &Progress::quiet()).unwrap();
         let lines = Mutex::new(vec![]);
         let write = |line: &str| lines.lock().unwrap().push(line.to_owned());
         let progress = Progress::new(&write);
-        let hasty = pairs(&model, patterns, &limits, Duration::ZERO, &progress).unwrap();
+        let hasty = pairs(&model, patterns, within(Duration::ZERO), &progress).unwrap();
         // Each shape says when it begins and when its pairs end.
         let count = |part: &str| {
             let lines = lines.lock().unwrap();
@@ -1663,14 +1944,7 @@ mod tests {
             patterns.retain(|p| p.shape.kind == Kind::Store && p.shape.registers == 2);
             let search = |limit| {
                 let limits = vec![limit; patterns.len()];
-                pairs(
-                    &model,
-                    &patterns,
-                    &limits,
-                    Duration::MAX,
-                    &Progress::quiet(),
-                )
-                .unwrap()
+                pairs(&model, &patterns, everything(&limits), &Progress::quiet()).unwrap()
             };
             let mut all = search(3).candidates;
             let count = all.iter().flatten().count();
@@ -1771,8 +2045,7 @@ mod tests {
             let found = pairs(
                 &model,
                 &patterns,
-                &[u32::MAX],
-                Duration::MAX,
+                everything(&[u32::MAX]),
                 &Progress::quiet(),
             );
             found.unwrap().candidates[0].contains(rule)

@@ -28,7 +28,7 @@ use rules::Rule;
 
 pub use found::{
     Compared, Found, LIMIT, Undecided, Unread, Versions, Work, Works, find, find_and_measure,
-    find_larger,
+    find_in_parts, find_larger,
 };
 
 pub use progress::{Looked, Progress};
