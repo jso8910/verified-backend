@@ -126,7 +126,7 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
 
 With rules for branches, there is a way, but it can be dearer: in a random example, 24 instead of 18. The author found no such circle in the hand-written rules. The rules of an LLM can have one.
 
-- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. How to build it, and how much time it costs, is not known yet. The author of #112 looks into both.
+- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. The author of #112 expects about 60 lines in the tool, the same in the compiler, and at most one more pass over the rules for each operation that no rule can write. This is an estimate, and nobody has tried it.
 - **(b)** No, as now, and the documentation says so.
 
 **Q413: How does the limit of steps count constants that grow?** This is only about the tool, when it looks at all constants at once. If a rewrite names the same constant twice and follows itself, the expression of the constant doubles each time. In the review, 14 such rewrites inside each other took 23 s, and 20 did not end within 60 s. The limit of steps does not notice it, although Q367 wants a clear error. The search on main has the same growth, but is faster (2 s for 14).
@@ -173,4 +173,19 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(a, recommended)** Only the notes of the agents that it follows. Two agents in one area should have independent ideas, and other notes would mix them. The table then says this.
 - **(b)** All notes about the area, as the table says.
 
-The next one is Q418.
+## Two limits of the search by cost: Q418, Q419
+
+**Waits:** merging #112 and `costs-3`, like Q412. Both come from the author of #112.
+
+**Q418: May the search stop at a depth of nested operations?** It calls itself for each operation inside another one. In a thread with 2 MB of stack, 220 nested operations work, and 240 crash the program (measured by the author, in the tool). A rewrite that makes long expressions could reach this. The finished compiler has the same structure, and its depth is not measured yet.
+
+- **(a, recommended, also by the author)** Yes. The search counts the depth, and stops like at the limit of steps (Q367): the entry stays undecided in the tool, and the compiler takes the best way so far. In the tool, the search runs in a thread with a fixed stack, so that the limit always fits. You get the number with a measurement before it is merged.
+- **(b)** The search is written again without calling itself. That needs no limit, but it is a large change of code that was just reviewed.
+- **(c)** Leave it. The program can crash with such rules.
+
+**Q419: What happens if a cost does not fit into 32 bits?** Now the whole work list fails with an error. Q367 names only the limit of steps.
+
+- **(a, recommended, also by the author)** Only this entry is undecided. The error says nothing about the others.
+- **(b)** The whole list fails, as now.
+
+The next one is Q420.
