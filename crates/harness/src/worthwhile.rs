@@ -28,16 +28,20 @@ pub struct ComparedSides {
     pub costs: Costs,
 }
 
-/// Only [`Costs::Worthwhile`] lets a rule go on.
+/// Only [`Costs::Worthwhile`] and [`Costs::Unknown`] let a rule go on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Costs {
     /// A `combine` rule is cheaper for all constants that it allows. A `select` rule does not
     /// cost more for all of them, because the compiler only takes it where it is the best.
     Worthwhile,
-    /// A `select` rule costs more than the others for all of its constants.
+    /// A `select` rule costs more than the others that can be used wherever it can (Q527), for
+    /// all of its constants.
     Dearer { examples: Vec<Example> },
-    /// A `combine` rule is cheaper for none of its constants.
+    /// Nobody knows whether a `select` rule costs more, because the search reached its limit or
+    /// the solver had no answer in time. It does not wait (Q514).
+    Unknown,
+    /// A `combine` rule is cheaper for none of its constants. No examples if there are none.
     NotCheaper { examples: Vec<Example> },
     /// Only for some of them.
     PartlyCheaper {
@@ -47,7 +51,8 @@ pub enum Costs {
     /// For these constants, the rules cannot write one of the sides, or both. So there is
     /// nothing to compare.
     NoCost { examples: Vec<Example> },
-    /// Nobody knows one of the costs. This is neither cheaper nor not cheaper.
+    /// Nobody knows one of the costs of a `combine` rule. This is neither cheaper nor not
+    /// cheaper.
     Undecided { side: Undecided, why: String },
 }
 
@@ -91,8 +96,9 @@ impl From<Cost> for Price {
 }
 
 impl ComparedSides {
-    pub fn is_worthwhile(&self) -> bool {
-        matches!(self.costs, Costs::Worthwhile)
+    /// Whether the submission waits because of this rule.
+    pub fn waits(&self) -> bool {
+        !matches!(self.costs, Costs::Worthwhile | Costs::Unknown)
     }
 
     /// Why the rule waits, for its agent. None if it does not.
@@ -103,11 +109,12 @@ impl ComparedSides {
             fill(name, &[&[rule], values].concat())
         };
         Some(match &self.costs {
-            Costs::Worthwhile => return None,
+            Costs::Worthwhile | Costs::Unknown => return None,
             Costs::Dearer { examples } => {
                 let costs = shown(examples, ["prices with a select", "price of a select"]);
                 fill("dearer select", &[("costs", &costs)])
             }
+            Costs::NotCheaper { examples } if examples.is_empty() => fill("never applies", &[]),
             Costs::NotCheaper { examples } => fill("not cheaper", &[("costs", &sides(examples))]),
             Costs::PartlyCheaper { cheaper, others } => fill(
                 "partly cheaper",
@@ -197,6 +204,10 @@ pub fn compare(
             Some(Side::After) => Undecided::Replacement,
             None => Undecided::Constants,
         };
+        let undecided = |side, why| match rule.action {
+            Action::Combine(_) => Costs::Undecided { side, why },
+            Action::Select(_) | Action::Rewrite(_) => Costs::Unknown,
+        };
         let costs = match sides {
             Ok(sides) => judge(rule, &sides),
             Err(NotCompared { side, why }) => {
@@ -204,7 +215,7 @@ pub fn compare(
                 let error = match why {
                     NoCosts::Undecided(why) => {
                         let rule = rule.name.clone();
-                        let costs = Costs::Undecided { side, why };
+                        let costs = undecided(side, why);
                         return Ok(ComparedSides { rule, costs });
                     }
                     NoCosts::Failed(error) => error,
@@ -212,10 +223,7 @@ pub fn compare(
                 let failure = compiler.failure();
                 match failure.map_or(NoList::Failed(error), NoList::from) {
                     // The time for a question ran out. Another set of rules can have an answer.
-                    late @ NoList::NoAnswer(_) => Costs::Undecided {
-                        side,
-                        why: no_list(model, late).1,
-                    },
+                    late @ NoList::NoAnswer(_) => undecided(side, no_list(model, late).1),
                     failed => return Err(failed),
                 }
             }
@@ -275,8 +283,10 @@ fn judge(rule: &Rule, sides: &[Sides]) -> Costs {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
-    use crate::common::model;
+    use crate::common::{model, model_within};
 
     /// They are never proved, so they may be wrong. Only what they cost counts.
     const ADDITION: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
@@ -290,12 +300,98 @@ mod tests {
                            XOR rd=$w ra=$v rb=$a\nXOR rd=$dst ra=$w rb=$a\n\n";
 
     fn compared(selection: &str, combine: &str) -> ComparedSides {
-        let model = model("toymin");
+        compared_on(model("toymin"), selection, combine)
+    }
+
+    /// The first rule of `rule`, with these selection rules.
+    fn compared_on(model: &TargetModel, selection: &str, rule: &str) -> ComparedSides {
         let rules = |text| RuleSet::parse(model, text).unwrap();
-        let combine = rules(combine).rules.remove(0);
-        let mut compared = compare(model, &rules(selection), &[&combine]).unwrap();
+        let rule = rules(rule).rules.remove(0);
+        let mut compared = compare(model, &rules(selection), &[&rule]).unwrap();
         assert_eq!(compared.len(), 1);
         compared.remove(0)
+    }
+
+    /// A `select` rule, which is one of the selection rules.
+    fn selected_on(model: &TargetModel, rule: &str, others: &str) -> ComparedSides {
+        compared_on(model, &[rule, "\n\n", others].concat(), rule)
+    }
+
+    /// Q514: only a `select` rule that certainly costs more waits. For a `combine` rule, the
+    /// same is no yes.
+    #[test]
+    fn a_select_rule_goes_on_if_nobody_knows_the_costs() {
+        // Without temporary registers, so that these rules count for `far`.
+        let times = "(mul $a 0x40000000)";
+        let far =
+            format!("select far\n(add (add {times} {times}) {times})\nSUB rd=$dst ra=$a rb=$a\n");
+        let one = QUARTER.find("select one").unwrap();
+        let one = [
+            &QUARTER[..one],
+            "select one\n(mul $a 1)\nXOR rd=$dst ra=$a rb=$a\n",
+        ]
+        .concat();
+        let others = [ADDITION, &one].concat();
+        let answer = selected_on(model("toymin"), &far, &others);
+        assert_eq!(answer.costs, Costs::Unknown, "the limit of the search");
+        assert!(!answer.waits());
+        assert_eq!(answer.why_it_waits(), None);
+
+        // The solver has no time, and no example says for which constants `other` applies.
+        let slow = model_within("toymin", Duration::ZERO);
+        let odd = "(mul $a #c)\nif c * 3 == 21";
+        let select = format!("select odd\n{odd}\nSUB rd=$dst ra=$a rb=$a\n");
+        let other = "select other\n(mul $a #c)\nif c * 5 == 35\nSUB rd=$dst ra=$a rb=$a\n";
+        let answer = selected_on(slow, &select, other);
+        assert_eq!(answer.costs, Costs::Unknown, "no answer of the solver");
+        assert!(!answer.waits());
+        let combine = format!("combine odd\n{odd}\n(add $a $a)\n");
+        let answer = compared_on(slow, &[ADDITION, other].concat(), &combine);
+        assert!(
+            matches!(answer.costs, Costs::Undecided { .. }),
+            "{answer:?}"
+        );
+        assert!(answer.waits());
+    }
+
+    /// Q527: a rule that changes the flags cannot be used where one that leaves them alone can.
+    #[test]
+    fn only_rules_that_can_be_used_as_widely_count_for_a_select_rule() {
+        let model = model("toyshort");
+        let copy = "select copy\n  (copy $a)\n  MOV rd=$dst rs=$a\n";
+        let slow = "select slow\n  (copy $a)\n  MOV rd=$t rs=$a\n  MOV rd=$u rs=$t\n  \
+                    MOV rd=$dst rs=$u\n";
+        let answer = selected_on(model, slow, copy);
+        assert!(matches!(answer.costs, Costs::Dearer { .. }), "{answer:?}");
+        assert!(answer.waits());
+        let flags = [copy, "  CMP rs=$dst rb=$dst\n"].concat();
+        let answer = selected_on(model, slow, &flags);
+        assert_eq!(answer.costs, Costs::Worthwhile);
+    }
+
+    /// Cheaper for small constants, and no way to write the others.
+    #[test]
+    fn a_rule_without_a_cost_for_some_constants_is_not_worthwhile() {
+        let small = "select small\n(mul $a #c)\nif c >= 0 && c < 4\n\
+                     XOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
+        let combine = |condition| format!("combine one\n(mul $a #c)\n{condition}(add $a $a)\n");
+        let rules = [ADDITION, small].concat();
+        let answer = compared(&rules, &combine("if c >= 0 && c < 4\n"));
+        assert_eq!(answer.costs, Costs::Worthwhile);
+        let answer = compared(&rules, &combine(""));
+        assert!(matches!(answer.costs, Costs::NoCost { .. }), "{answer:?}");
+        assert!(answer.waits());
+    }
+
+    #[test]
+    fn a_rule_that_never_applies_waits_and_says_so() {
+        let answer = compared(
+            ADDITION,
+            "combine never\n(add $a #c)\nif c < 0 && c > 0\n$a\n",
+        );
+        assert!(answer.waits());
+        let why = answer.why_it_waits().unwrap();
+        assert!(why.contains("its condition allows no constants"), "{why}");
     }
 
     /// Neither cheaper nor not cheaper, whichever side has no answer.

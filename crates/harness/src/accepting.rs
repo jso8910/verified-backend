@@ -46,7 +46,7 @@ pub enum No {
     /// It is good enough, but not as good as what the agent saw.
     WorseThanSeen,
     /// No program notices that rules are removed. The costs would have to say
-    /// whether that is right, and nobody can compare them yet.
+    /// whether that is right, and nobody compares them for this yet.
     NotNoticed,
     /// New rules without fewer cycles, and without fewer bytes at the same cycles.
     NotBetter,

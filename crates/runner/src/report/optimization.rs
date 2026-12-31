@@ -1045,6 +1045,9 @@ impl Submission<'_> {
             }
             (State::Checking | State::Checked { .. }, _) => "in the checks",
             (State::Asking { .. }, _) => "waits for the orchestrator",
+            (State::Waiting { costs, .. }, _) if costs.is_empty() => {
+                "waits without a proof, until fewer questions are open"
+            }
             (State::Waiting { .. }, _) => "waits without a proof, because of its costs",
             (State::Proving, _) => "in the proof",
             (State::Proved { .. }, None) => "proved, without a measurement",

@@ -55,7 +55,7 @@ use crate::{
         SubmissionDetails, SubmissionLine, SubmissionState, SubmissionsArguments,
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
-    worthwhile::{ComparedSides, compare, is_rewrite},
+    worthwhile::{ComparedSides, Costs, compare, is_rewrite},
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
@@ -248,6 +248,10 @@ struct Submission {
     has_waited: bool,
     /// The orchestrator does not know yet that it no longer waits.
     is_waking: bool,
+    /// How many questions of its agent were open when there was no room for its own ones. It is
+    /// looked at again when there are fewer. This does not follow from the log, but after a
+    /// restart, it is looked at again anyway.
+    too_many: Option<usize>,
     /// Its agent has asked for its first measurement with `accept`.
     is_wanted: bool,
     /// Whether any program has proved its rules, also if it is checked again now.
@@ -294,6 +298,8 @@ enum Question {
 enum Item {
     /// See [`Submission::end`].
     Ended(u64),
+    /// It waits because of its costs, and the call that submitted it did not say so.
+    Waits(u64),
     Decided {
         submission: u64,
         rule: String,
@@ -998,7 +1004,8 @@ fn start_from<'m>(
     if from.is_some() {
         check_origins(model, runs, run, &first.rules)?;
     }
-    let costs = "costs, because they cannot be compared yet";
+    let costs = "the costs of `rewrite` rules, and whether programs outside of the benchmark get \
+                 slower if a rule is removed, because the tool does not compare that yet";
     first.not_checked.push(costs.into());
     let line = Line {
         number: 0,
@@ -1798,10 +1805,7 @@ impl<'m> Optimization<'m> {
             _ => (vec![], Value::Array(vec![])),
         };
         let not_worthwhile = match &submission.state {
-            Progress::Waiting { costs } => costs
-                .iter()
-                .filter_map(ComparedSides::why_it_waits)
-                .collect(),
+            Progress::Waiting { costs, held } => why_it_waits(costs, held.as_ref()),
             _ => vec![],
         };
         // Like the proof, it only counts after this program has proved the rules.
@@ -2186,7 +2190,17 @@ impl<'m> Optimization<'m> {
                 Err(why) => Ok(Some(Err(why))),
             })?;
             let Some(next) = next else {
-                let why = text("accept goes on").to_owned();
+                let state = self.locked()?;
+                let own = &state.own;
+                let is_first = own.submission(agent, number).is_ok_and(|call| {
+                    let submission = &own.submissions[&call];
+                    submission.is_wanted && submission.measured.is_none()
+                });
+                let what = match is_first {
+                    true => "accept measures first",
+                    false => "accept goes on",
+                };
+                let why = text(what).to_owned();
                 return accepted(Some(why), Accepted::default());
             };
             let (call, version, after) = match next.map_err(&mut refuse)? {
@@ -2367,7 +2381,10 @@ impl<'m> Optimization<'m> {
             return Ok(Some(Next::Refuse(call, (Reason::ProgramFailed, why))));
         }
         // Only this starts the measurement of one that has waited because of its costs.
-        if submission.has_waited && submission.measured.is_none() {
+        // Before it is proved, it is like any other one without a result.
+        let is_proved =
+            matches!(submission.state, Progress::Proved { .. }) && !own.is_proved_before(call);
+        if submission.has_waited && submission.measured.is_none() && is_proved {
             let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
             if count >= most {
                 let error = fill("too many", &[("count", &count), ("most", &most)]);
@@ -2514,6 +2531,12 @@ impl<'m> Optimization<'m> {
         let mut state = self.locked()?;
         if done.is_err() && state.own.going_on(*call).is_some() {
             let to = refusal([(Reason::ToolFailed, text("crashed").into())]);
+            let to = state.own.keeps_waiting(*call, to);
+            // Otherwise, one that waits would be looked at again at once, and crash again.
+            let now = (state.own.generation, state.rules.version());
+            if let Some(submission) = state.own.submissions.get_mut(call) {
+                submission.checked_for = Some(now);
+            }
             return self.moved(&mut state, *call, to, &mut questions);
         }
         // The round or the whole run ended in the meantime. The log needs all answers of the
@@ -2576,9 +2599,10 @@ impl<'m> Optimization<'m> {
             if checked_for != (state.own.generation, state.rules.version()) {
                 continue;
             }
-            let to = match self.may_wait(&state.own, call, &to) {
-                Ok(()) => to,
-                Err(why) => refusal([why]),
+            let own = &state.own;
+            let (to, too_many) = match self.may_wait(own, call, &to) {
+                Ok(()) => (own.keeps_waiting(call, to), None),
+                Err(why) => own.has_no_room(call, &to, self.harness.options(), why),
             };
             match (&to, &marked) {
                 (Progress::Waiting { .. }, Some(marked)) => {
@@ -2594,6 +2618,7 @@ impl<'m> Optimization<'m> {
             }
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
+                submission.too_many = too_many;
             }
             return Ok(());
         }
@@ -2707,12 +2732,16 @@ impl<'m> Optimization<'m> {
         let all = all.expect("the same worked before");
         let own: Vec<_> = new.iter().map(|(_, rule)| rule).collect();
         let costs = match compare(self.model, &set_of(&selection(&all)), &own) {
-            Ok(costs) => costs.into_iter().filter(|c| !c.is_worthwhile()),
+            Ok(costs) => costs,
             Err(why) => return Ok(refusal([why])),
         };
-        let costs: Vec<_> = costs.collect();
+        // Q514: a `select` rule goes on if nobody knows whether it costs more.
+        let is_known = |compared: &ComparedSides| !matches!(compared.costs, Costs::Unknown);
+        let are_costs_compared =
+            new.iter().all(|(_, rule)| !is_rewrite(rule)) && costs.iter().all(is_known);
+        let costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
         if !costs.is_empty() {
-            return Ok(Progress::Waiting { costs });
+            return Ok(Progress::Waiting { costs, held: None });
         }
         let asked = decisions.iter().enumerate().flat_map(|(edit, decision)| {
             let parts = match decision {
@@ -2725,7 +2754,7 @@ impl<'m> Optimization<'m> {
         Ok(match parts.is_empty() {
             false => Progress::Asking { parts },
             true => Progress::Checked {
-                are_costs_compared: new.iter().all(|(_, rule)| !is_rewrite(rule)),
+                are_costs_compared,
                 areas: decisions.to_vec(),
             },
         })
@@ -3186,12 +3215,16 @@ impl<'m> Work<'m> {
             Some((*call, stage))
         };
         // Those that wait because of their costs come last, so nobody waits for them. They are
-        // looked at again after each change of the rules, and after a restart.
+        // looked at again after each change of the rules, after a restart, and if there is room
+        // for their questions.
         let may_wake = || {
             let mut calls = self.submissions.iter();
             let found = calls.find(|(call, submission)| {
+                let has_room = submission
+                    .too_many
+                    .is_some_and(|open| self.open_questions(&submission.agent) < open);
                 matches!(submission.state, Progress::Waiting { .. })
-                    && submission.checked_for != now
+                    && (submission.checked_for != now || has_room)
                     && self.going_on(**call).is_some()
                     && !self.busy.contains_key(call)
             });
@@ -3202,8 +3235,57 @@ impl<'m> Work<'m> {
         Some((call, stage))
     }
 
-    /// What the areas say now. Nobody compares costs yet, so no rule counts as needed by
-    /// another one.
+    /// The state after a check. One that waits already is not refused because the tool failed or
+    /// had no answer in time: that says nothing about its rules.
+    fn keeps_waiting(&self, call: u64, to: Progress) -> Progress {
+        let (Progress::Waiting { costs, .. }, Progress::Refused { refused, why, .. }) =
+            (&self.submissions[&call].state, &to)
+        else {
+            return to;
+        };
+        let is_from_tool = |reason: &Reason| {
+            use Reason::{NoAnswer, ProofError, ToolFailed, Unknown};
+            matches!(reason, NoAnswer | ProofError | ToolFailed | Unknown)
+        };
+        if refused.is_empty() || !refused.iter().all(is_from_tool) {
+            return to;
+        }
+        let held = fill("held by the tool", &[("why", &why.join(". Also, "))]);
+        Progress::Waiting {
+            costs: costs.clone(),
+            held: Some(held),
+        }
+    }
+
+    /// The state if [`Optimization::may_wait`] says no, and how many questions are open if a
+    /// submission that waits already keeps waiting until there are fewer. If its questions
+    /// alone are too many, or one is too long, that can never happen.
+    fn has_no_room(
+        &self,
+        call: u64,
+        to: &Progress,
+        options: &Options,
+        (reason, why): (Reason, String),
+    ) -> (Progress, Option<usize>) {
+        let submission = &self.submissions[&call];
+        let can_fit =
+            matches!(to, Progress::Asking { parts } if parts.len() <= options.open_questions);
+        let is_waiting = matches!(submission.state, Progress::Waiting { .. });
+        if !is_waiting || !can_fit || reason != Reason::TooManyQuestions {
+            return (refusal([(reason, why)]), None);
+        }
+        let held = self
+            .nobody_answers()
+            .unwrap_or_else(|| text("held by questions"));
+        let to = Progress::Waiting {
+            costs: vec![],
+            held: Some(held.into()),
+        };
+        (to, Some(self.open_questions(&submission.agent)))
+    }
+
+    /// What the areas say now. A rule that is worthwhile only together with a new one outside of
+    /// the area does not count as needing it, because nobody compares that yet.
     fn decisions(&self, model: &TargetModel, call: u64) -> Vec<Decision> {
         self.submissions[&call].judged(|submission| {
             let checked = self.areas.check(model, submission);
@@ -3250,6 +3332,16 @@ impl<'m> Work<'m> {
                     _ => return None,
                 };
                 fill(what, &[("number", &number(submission))])
+            }
+            Item::Waits(submission) => {
+                let Progress::Waiting { costs, held } = &self.submissions[submission].state else {
+                    return None;
+                };
+                let why = why_it_waits(costs, held.as_ref()).join(". ");
+                fill(
+                    "news waits",
+                    &[("number", &number(submission)), ("why", &why)],
+                )
             }
             Item::Decided {
                 submission,
@@ -3408,7 +3500,7 @@ impl<'m> Work<'m> {
 
     fn tell(&mut self, agent: &str, line: u64, item: Item) {
         // Each one shows the last state, so an earlier one would say the same.
-        if let Item::Ended(call) = item {
+        if let Item::Ended(call) | Item::Waits(call) = item {
             self.forget_end(call, line);
         }
         if let Some(agent) = self.agents.get_mut(agent) {
@@ -3523,6 +3615,14 @@ impl<'m> Work<'m> {
                     }
                     let agent = submission.agent.clone();
                     self.tell(&agent, line, Item::Ended(*call));
+                }
+                let waits = json!(SubmissionState::NotWorthwhileYet);
+                if let Some(submission) = self.submissions.get(call)
+                    && matches!(submission.state, Progress::Waiting { .. })
+                    && (is_lost || told != Some(&waits))
+                {
+                    let agent = submission.agent.clone();
+                    self.tell(&agent, line, Item::Waits(*call));
                 }
                 if let Some(caller) = caller
                     && let Some(caller) = self.agents.get_mut(&caller)
@@ -3675,6 +3775,7 @@ impl<'m> Work<'m> {
                     had_wrong_result: false,
                     has_waited: false,
                     is_waking: false,
+                    too_many: None,
                     is_wanted: false,
                     was_proved: false,
                     is_accepted: false,
@@ -3820,7 +3921,8 @@ impl<'m> Work<'m> {
     /// Up to this line, the agent gets to know what became of a submission in another way.
     fn forget_end(&mut self, call: u64, line: u64) {
         for agent in self.agents.values_mut() {
-            let is_it = |item: &Item| matches!(item, Item::Ended(ended) if *ended == call);
+            let is_it =
+                |item: &Item| matches!(item, Item::Ended(one) | Item::Waits(one) if *one == call);
             agent.news.retain(|(at, item)| *at > line || !is_it(item));
         }
     }
@@ -3894,6 +3996,8 @@ impl<'m> Work<'m> {
         let Some(submission) = self.submissions.get_mut(&call) else {
             return;
         };
+        // If it only stopped waiting for a moment, nobody heard of that.
+        let starts_to_wait = matches!(to, Progress::Waiting { .. }) && !submission.is_waking;
         let before = mem::replace(&mut submission.state, to.clone());
         submission.was_proved |= matches!(to, Progress::Proved { .. });
         match to {
@@ -3945,6 +4049,9 @@ impl<'m> Work<'m> {
         // The answer to the call says it, if the agent still waits for that.
         if is_new_end && !self.calls.contains_key(&call) {
             self.tell(&agent, line, Item::Ended(call));
+        }
+        if starts_to_wait && !self.calls.contains_key(&call) {
+            self.tell(&agent, line, Item::Waits(call));
         }
         if is_awake {
             self.tell_orchestrator(line, Item::Worthwhile(call));
@@ -4004,7 +4111,8 @@ impl<'m> Work<'m> {
 impl Telling {
     fn is_about(&self, at: u64, item: &Item) -> bool {
         let is_before = self.end.is_some_and(|line| at < line);
-        is_before && matches!(item, Item::Ended(call) if *call == self.submission)
+        is_before
+            && matches!(item, Item::Ended(call) | Item::Waits(call) if *call == self.submission)
     }
 }
 
@@ -4128,6 +4236,12 @@ fn without_comments(model: &TargetModel, rule: &Rule) -> String {
 fn quoted(names: &[String]) -> String {
     let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
     names.join(", ")
+}
+
+/// For the agent: each rule that is not worthwhile, and what else is in the way.
+fn why_it_waits(costs: &[ComparedSides], held: Option<&String>) -> Vec<String> {
+    let costs = costs.iter().filter_map(ComparedSides::why_it_waits);
+    costs.chain(held.cloned()).collect()
 }
 
 fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
@@ -4705,6 +4819,190 @@ mod tests {
         let version = state.rules.version();
         state.own.accepts.insert(0, call);
         run.commit(&mut state, 0, call, version).unwrap();
+    }
+
+    const LONG: &str = "select long\n  (add $a $b)\n  SUB rd=$u ra=$a rb=$a\n  \
+                        ADD rd=$t ra=$a rb=$b\n  MOV rd=$dst ra=$t";
+
+    fn submit_as_first(run: &Optimization, rules: &str, replaces: Value) -> SubmissionState {
+        let arguments = json!({ "rules": rules, "replaces": replaces, "note": "idea" });
+        run.call_json("a", "submit_change", &arguments).unwrap();
+        state(run)
+    }
+
+    /// `first` is accepted. The first submission is any rule, and the second one is proved.
+    fn start_before_change(
+        name: &str,
+        first: &str,
+        (second, replaces): (&str, Value),
+        between: impl FnOnce(&Optimization),
+    ) -> (Optimization<'static>, PathBuf) {
+        let folder = folder(name);
+        let first = StartRule {
+            text: first.into(),
+            line: 0,
+            optimization: None,
+        };
+        let run = start_in(&folder, name, vec![first]);
+        between(&run);
+        submit_as_first(&run, second, replaces);
+        while run.work().unwrap() {}
+        assert_eq!(state(&run), SubmissionState::Proved);
+        run.state().unwrap().own.measures = true;
+        measured(&run, 2, 0);
+        (run, folder)
+    }
+
+    /// `LONG` waits because of `add`, and is worthwhile once the second submission is accepted.
+    fn start_waiting(name: &str) -> (Optimization<'static>, PathBuf) {
+        start_before_change(name, ADD, slower(), |run| {
+            let state = submit_as_first(run, LONG, json!([]));
+            assert_eq!(state, SubmissionState::NotWorthwhileYet);
+        })
+    }
+
+    /// Four instructions instead of `add`.
+    fn slower() -> (&'static str, Value) {
+        let rule = "select slower\n  (add $a $b)\n  MOV rd=$t ra=$a\n  MOV rd=$u ra=$t\n  \
+                    MOV rd=$v ra=$u\n  ADD rd=$dst ra=$v rb=$b";
+        (rule, json!([{ "name": "add", "number": 0 }]))
+    }
+
+    fn why_it_waits_now(run: &Optimization, number: u64) -> String {
+        let arguments = json!({ "submission": number });
+        let shown = json!(run.call_json("a", "work_list", &arguments).unwrap());
+        assert_eq!(shown["state"], "not_worthwhile_yet", "{shown}");
+        shown["not_worthwhile"].to_string()
+    }
+
+    fn log_of(folder: &Path) -> String {
+        fs::read_to_string(folder.join("log.jsonl")).unwrap()
+    }
+
+    /// The costs were compared with rules that are gone, so the answer does not count.
+    #[test]
+    fn costs_with_old_rules_make_nothing_wait() {
+        let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let (run, folder) = start_before_change("optimization-old-costs", ADD, slower(), |run| {
+            submit_as_first(run, sub, json!([]));
+        });
+        at(&run, Step::Checked, commit_other);
+        let state = submit_as_first(&run, LONG, json!([]));
+        assert_eq!(state, SubmissionState::WaitsForProof);
+        assert!(!log_of(&folder).contains("\"waiting\""));
+    }
+
+    /// The answer said something else, so its agent hears it afterwards, once.
+    #[test]
+    fn waiting_that_is_faster_than_the_answer_is_news() {
+        let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let (slower, _) = slower();
+        let (run, _) = start_before_change(
+            "optimization-fast-waiting",
+            slower,
+            (ADD, json!([])),
+            |run| {
+                submit_as_first(run, sub, json!([]));
+            },
+        );
+        run.news("a", Duration::ZERO).unwrap();
+        at(&run, Step::Described, |run| {
+            commit_other(run);
+            while run.work().unwrap() {}
+        });
+        let state = submit_as_first(&run, LONG, json!([]));
+        assert_eq!(state, SubmissionState::NotWorthwhileYet);
+        let news = run.news("a", Duration::ZERO).unwrap();
+        let [News::Text(news)] = &news[..] else {
+            panic!("{news:?}");
+        };
+        assert!(news.starts_with("submission 3 waits"), "{news}");
+        assert_eq!(run.news("a", Duration::ZERO).unwrap(), []);
+    }
+
+    /// That says nothing about its rules.
+    #[test]
+    fn a_waiting_submission_is_not_refused_because_of_the_tool() {
+        let (run, folder) = start_waiting("optimization-waiting-crash");
+        commit_other(&run);
+        at(&run, Step::Checked, |_| panic!("a crash in the checks"));
+        // It ends, so nobody looks at it again and again.
+        while run.work().unwrap() {}
+        let why = why_it_waits_now(&run, 1);
+        assert!(why.contains("the tool had a problem"), "{why}");
+        assert!(!log_of(&folder).contains("[\"tool_failed\"]"));
+        // The next change.
+        let entries = ["(add _ _)", "(sub _ _)"];
+        run.change_areas(vec![area(&entries)]).unwrap();
+        assert!(run.work().unwrap());
+        assert_eq!(state_of(&run, 1), SubmissionState::WaitsForProof);
+    }
+
+    /// It waits for room for its question, and is only refused if there can never be any.
+    #[test]
+    fn a_waiting_submission_waits_for_room_for_its_questions() {
+        for (most, has_room) in [(1, true), (0, false)] {
+            let (mut run, folder) = start_waiting("optimization-waiting-questions");
+            run.harness.options.as_mut().unwrap().open_questions = 1;
+            let arguments = json!({ "about": "area_too_large", "text": "text" });
+            run.call_json("a", "ask_orchestrator", &arguments).unwrap();
+            run.harness.options.as_mut().unwrap().open_questions = most;
+            commit_other(&run);
+            run.change_areas(vec![area(&["(sub _ _)"])]).unwrap();
+            while run.work().unwrap() {}
+            if !has_room {
+                assert_eq!(state_of(&run, 1), SubmissionState::Refused);
+                assert!(log_of(&folder).contains("[\"too_many_questions\"]"));
+                continue;
+            }
+            let why = why_it_waits_now(&run, 1);
+            assert!(why.contains("too many of your questions"), "{why}");
+            assert!(!log_of(&folder).contains("[\"too_many_questions\"]"));
+            let [question] = &run.questions().unwrap()[..] else {
+                panic!("one question");
+            };
+            run.decide(question.question, false, "").unwrap();
+            while run.work().unwrap() {}
+            assert_eq!(state_of(&run, 1), SubmissionState::WaitsForOrchestrator);
+        }
+    }
+
+    /// `accept` starts the first measurement only after the proof, and within the limit of
+    /// unfinished submissions, where this one does not count itself.
+    #[test]
+    fn only_a_proved_submission_is_measured_for_accept() {
+        let (mut run, folder) = start("optimization-wanted");
+        submit(&run);
+        let wanted = || log_of(&folder).matches("\"measurement_wanted\"").count();
+        let has_waited = |run: &Optimization| {
+            let mut state = run.state().unwrap();
+            state.own.measures = true;
+            let call = state.own.submission("a", 1).unwrap();
+            state.own.submissions.get_mut(&call).unwrap().has_waited = true;
+        };
+        has_waited(&run);
+        run.harness.options.as_mut().unwrap().unfinished = 1;
+        let error = accept(&run).unwrap_err();
+        assert!(error.contains("not measured yet"), "{error}");
+        assert_eq!(wanted(), 0);
+        while run.work().unwrap() {}
+        assert_eq!(state(&run), SubmissionState::Proved);
+
+        let other = "select other\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+        assert_eq!(
+            submit_as_first(&run, other, json!([])),
+            SubmissionState::WaitsForProof
+        );
+        let error = accept(&run).unwrap_err();
+        assert!(error.contains("at most 1 can be"), "{error}");
+        assert_eq!(wanted(), 0);
+
+        run.harness.options.as_mut().unwrap().unfinished = 2;
+        for _ in 0..2 {
+            let answer = accept(&run).unwrap();
+            assert_eq!(answer.why.as_deref(), Some(text("accept measures first")));
+        }
+        assert_eq!(wanted(), 1);
     }
 
     /// Before `accept` locks the state for the last time, something else can change. Then it

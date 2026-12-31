@@ -109,6 +109,10 @@ the run stopped before this area was finished
 
 {{rule}} waits without a proof, because it is not cheaper with the accepted rules and the `select` and `rewrite` rules of this submission. {{costs}}
 
+### never applies
+
+{{rule}} waits without a proof, because its condition allows no constants, so it would never apply. Correct the condition and submit it again
+
 ### partly cheaper
 
 {{rule}} waits without a proof, because it is cheaper only for some of its constants. Cheaper, for example: {{cheaper}}. Not cheaper, for example: {{others}}. You can submit it again with a condition that allows only constants for which it is cheaper
@@ -139,7 +143,7 @@ Pattern: {{before}}, replacement: {{after}}
 
 ### pattern unknown
 
-the cost of the pattern without this rule
+the cost of the pattern
 
 ### replacement unknown
 
@@ -161,9 +165,17 @@ Other rules: {{before}}. This rule: {{after}}
 
 {{cycles}} cycles, {{registers}} additional registers, {{bytes}} bytes and {{flags}} changed flags
 
+### held by the tool
+
+It was looked at again, but the tool had a problem, which says nothing about its rules: {{why}}. It is looked at again after the next change of the accepted rules or areas
+
+### held by questions
+
+Its rules do not have to wait because of their costs now, but the orchestrator would have to answer questions about them, and too many of your questions are open. It goes on by itself when fewer are open
+
 ### accept not worthwhile
 
-Submission {{number}} waits, because the tool cannot say that its rules are cheaper with the accepted rules. Nothing of it is proved now. `work_list` with this number shows why
+Submission {{number}} waits, so it cannot be accepted. Nothing of it is proved now. `work_list` with this number shows why
 
 ### no costs
 
@@ -233,6 +245,10 @@ submission {{number}} is refused: {{why}}
 
 This submission is not accepted yet. It is being checked, proved or measured again, or waits for the orchestrator, because the rules or the areas have changed, or the tool was restarted. Wait for it with `work_list`, look at its result, and call `accept` again
 
+### accept measures first
+
+This submission is not accepted yet. It had waited because of its costs, so it was not measured. Your call has started its first measurement, which is not finished. Wait for it with `work_list`, look at its result, and call `accept` again
+
 ### accept failed program
 
 A program failed in the measurement, so this is not accepted
@@ -276,7 +292,7 @@ You have not seen the current result of this submission, so nothing is accepted 
 
 ### accept not noticed
 
-No program of a group notices that these rules are removed. Whether that is right depends on their costs, and nobody can compare them yet, so this is not accepted
+No program of a group notices that these rules are removed. The tool does not check yet whether the rules that are left cost more, so this is not accepted
 
 ### accept not better
 
@@ -286,9 +302,13 @@ New rules need an improvement: fewer cycles at -O2, or fewer bytes at -Os with t
 
 submission {{number}} is proved
 
+### news waits
+
+submission {{number}} waits. Nothing of it is proved. {{why}}
+
 ### news worthwhile
 
-submission {{number}} waited because of its costs. Its rules are worthwhile with the accepted rules now, and are proved. It is not measured. If you want the change, call `accept`, which measures it first
+submission {{number}} waited because of its costs. With the accepted rules now, it does not have to wait any more, and its rules are proved. It is not measured. If you want the change, call `accept`, which measures it first
 
 ### news measured
 
@@ -404,7 +424,7 @@ The agent of the area {{area}} has ended: {{reason}}
 
 ### news other worthwhile
 
-Submission {{number}} of {{agent}}, in the area {{area}}, waited because of its costs. Its rules are worthwhile now, and are proved, but not measured
+Submission {{number}} of {{agent}}, in the area {{area}}, waited because of its costs. It does not have to wait any more. Its rules are proved, but not measured
 
 ### news accepted
 

@@ -23,7 +23,7 @@ The rules for single operations come from a search that tries short sequences of
 
 ### without costs
 
-**Do not guess costs.** The tool cannot compare the costs of both sides of a rule yet, only measure the programs. So submit every rule that could make programs faster, and let the measurement decide. Use your own idea of costs only to choose what to try first.
+**Do not guess costs.** Submit every rule that could make programs faster, and let the measurement decide. Use your own idea of costs only to choose what to try first. Before the measurement, the tool compares only one thing: whether the other rules already do the same as a new `select` rule for less, for all constants of that rule. Then the submission waits without a proof, and you see both costs. That is no failure. Another change can make it worthwhile later. Then it is proved, you hear about it, and `accept` starts its measurement.
 
 ### with costs, unnoticed
 

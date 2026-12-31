@@ -388,7 +388,7 @@ An orchestrator and subagents, both LLMs (decided on 28 December 2026). There is
 Submitting and accepting are separate (decided on 28 December 2026):
 
 1. A subagent submits a change: one or more rules to add, replace or remove together, and the name of the [note](#notes) that explains the idea. It gets a number.
-2. The tool tests the rules with random inputs and compares the [costs](#costs) of both sides. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
+2. The tool tests the rules with random inputs and compares [costs](#costs): both sides of each `combine` rule, and each `select` rule with the other rules. If the change is worthwhile, the prover checks the rules. Otherwise it [waits without a proof](decisions.md#costs-before-the-proof).
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
@@ -532,14 +532,16 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 ##### Waiting because of costs
 
-**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted.
+**State: partly built.** A submission can have `combine` rules. Before the proof, the tool compares what both sides cost, and the submission waits if a rule is not worthwhile. Not built: waiting ideas for the next agent of an area, switching off accepted rules, and the costs of `combine` rules in `list_rules`. **No compiler applies `combine` rules yet,** so measuring a submission that has one fails as a problem of the tool, and it cannot be accepted. So the instructions for agents do not offer them yet (`BUILT` in `crates/server/src/prompt/optimization.rs`).
 
 - **Both sides are compared for each case of the constants** that the rule allows, with [the cheapest way to write each side](instruction-costs.md#the-cheapest-way-to-write-an-expression). The accepted selection rules count, without those that the submission removes, and with its own. Another `combine` rule is no way to write a side.
 - **The agent hears the costs.** For a rule that is cheaper only for some of its constants, it gets examples of both kinds.
-- **A `select` rule** waits only if it costs more than the other rules for all of its constants, in [the order between selection rules](decisions.md#choosing-by-the-cost-of-whole-expressions). At the same cost it goes on. `rewrite` rules are not compared.
-- **A side without a cost** is nothing to compare with: the rules cannot write it, the cost has more than 32 bits, or the search reached its limit. The submission waits, and the answer says which side it is.
+- **A `select` rule** waits only if it costs more than the other rules for all of its constants. Only the rules that can be used wherever it can count, as for [the warning that a rule is never used](work-list.md#warnings) (Q527): with all of its registers, and at least as late, for example while flags are in use. So a rule with a temporary register does not count for one that can take `sp`, because a temporary register is never `sp`. What the compiler does as its last resort counts, such as adding 0 for a copy. The costs are in [the order between selection rules](decisions.md#choosing-by-the-cost-of-whole-expressions). At the same cost it goes on, and also if the search reaches its limit or the solver has no answer (Q514). `rewrite` rules are not compared.
+- **A side of a `combine` rule without a cost** is nothing to compare with: the rules cannot write it, the cost has more than 32 bits, the search reached its limit, or the solver had no answer. The submission waits, and the answer says which side it is.
 - **Nothing is proved while it waits,** and no answer calls it proved. Its state is `not_worthwhile_yet`, and `not_worthwhile` says why for each such rule.
 - **It is looked at again** after each change of the accepted rules, and once after a restart, when a thread has nothing else to do. The log only gets a line if the answer is another one.
+- **Its agent hears that it waits:** the answer to `submit_change` says it, or a message if that begins later, for example after an answer of the orchestrator.
+- **A problem of the tool does not refuse it** when it is looked at again, and neither do too many open questions. It keeps waiting, and `not_worthwhile` says why (`held` in the log). In the second case, it is looked at again when fewer questions are open. If it needs more questions than an agent may have at all, or no longer fits the rules or areas, it is refused.
 - **If it becomes worthwhile,** it goes through all later steps like any other, so it is proved then. It is not measured by itself. Its agent and the orchestrator hear it. `accept` then starts the measurement, waits at most two minutes, and is refused once with the numbers, because the agent has not seen any.
 - **It does not count as unfinished,** and nobody waits for it. Other agents hear nothing of it.
 
@@ -662,7 +664,7 @@ The client, its version and the usage of the account are checked first. Once age
 | `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `waiting` with the costs, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `waiting` with the costs, and with `held` if something else is in the way, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
 | `measurement_wanted` | `accept` was called for a submission that has waited because of its costs and is proved now, so it is measured. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |

@@ -39,7 +39,8 @@ struct Built {
 
 const BUILT: Built = Built {
     costs: false,
-    combine: true,
+    // Only when compilers apply these rules, because no such rule can be accepted before.
+    combine: false,
     time: false,
     switching_off: false,
 };
@@ -421,18 +422,19 @@ mod tests {
         let now = agent(BUILT, StartingRules::WithSearch).unwrap();
         let later = agent(ALL, StartingRules::WithSearch).unwrap();
         for (part, is_now) in [
-            ("cannot compare the costs", true),
+            ("the tool compares only one thing", true),
+            ("- `combine`: a kind of rule", true),
             ("- `time shares`", true),
             ("- `switch off`", true),
-            ("waits without a proof", false),
+            ("The tool compares the cost of both sides", false),
+            ("`combine NAME`", false),
             ("**Rules that belong together:**", false),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
             assert_eq!(later.contains(part), !is_now, "{part}");
         }
         for text in [&now, &later] {
-            assert!(text.contains("`combine NAME`"));
-            assert!(!text.contains("- `combine`: a kind of rule"));
+            assert!(text.contains("waits without a proof"));
             assert!(!text.contains("\n\n\n"), "a part left an empty place");
             assert!(!text.contains("too_many_values"));
         }

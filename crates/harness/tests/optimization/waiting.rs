@@ -2,7 +2,7 @@
 use harness::log::Progress;
 
 use super::{
-    accepting::{accept_and_work, start_with_areas, together},
+    accepting::{accept, accept_and_work, start_with_areas, together},
     measuring::{OTHERS, RUNS, Test, finish},
     *,
 };
@@ -154,6 +154,10 @@ fn a_combine_rule_that_is_not_cheaper_waits_without_a_proof() {
     assert!(whole.to_string().contains("not_worthwhile_yet"), "{whole}");
 }
 
+/// Three instructions for one addition.
+const LONG: &str = "select long\n  (add $a $b)\n  SUB rd=$u ra=$a rb=$a\n  \
+                    ADD rd=$t ra=$a rb=$b\n  MOV rd=$dst ra=$t";
+
 /// A `select` rule waits only if it is worse for all of its constants, and never at the same cost.
 #[test]
 fn a_select_rule_waits_only_if_it_always_costs_more() {
@@ -161,9 +165,7 @@ fn a_select_rule_waits_only_if_it_always_costs_more() {
     let folder = base("waiting-select");
     let run = with_agents(model, &folder);
     note(&run, "a", "idea", "text");
-    let long = "select long\n  (add $a $b)\n  SUB rd=$u ra=$a rb=$a\n  \
-                ADD rd=$t ra=$a rb=$b\n  MOV rd=$dst ra=$t";
-    let answer = submit(&run, "a", long, json!([])).unwrap();
+    let answer = submit(&run, "a", LONG, json!([])).unwrap();
     assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
     let why = answer["not_worthwhile"][0].as_str().unwrap();
     let start = "`long` waits without a proof, because the other rules already do the same";
@@ -186,6 +188,18 @@ fn a_select_rule_waits_only_if_it_always_costs_more() {
     }
 }
 
+/// It costs more than `add` for all constants, but `add` is gone afterwards.
+#[test]
+fn removed_rules_do_not_count_for_the_costs() {
+    let folder = base("waiting-removed");
+    let run = with_agents(model("toymin"), &folder);
+    note(&run, "a", "idea", "text");
+    let old = id(&run, "a", "add");
+    let answer = submit(&run, "a", LONG, json!([old])).unwrap();
+    assert_eq!(answer["state"], "waits_for_proof", "{answer}");
+    assert_eq!(waits(&folder), 0);
+}
+
 /// Three instructions on both sides, until `ADD_SUB` covers a part of the second one.
 const REGROUPED: &str = "combine regrouped\n  (sub (sub $a $b) (sub $c $b))\n  \
                          (sub $a (add (sub $c $b) $b))";
@@ -200,20 +214,25 @@ fn a_rule_that_becomes_worthwhile_is_proved() {
     assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     assert_eq!(finish(&run, "a", 1)["state"], "measured");
-    news(&run, "b");
+    // The answer said already that it waits.
+    assert_eq!(news(&run, "b"), [""; 0]);
+    // After a restart, nobody looks at it before the rules change.
+    drop(run);
+    let run = test.resume();
     let before = asked_proofs(&test.folder);
     let answer = accept_and_work(&run, "a", 1).unwrap();
     assert_eq!(answer["is_accepted"], true, "{answer}");
     assert!(!answer.to_string().contains("regrouped"), "{answer}");
 
     work(&run);
-    assert_eq!(asked_proofs(&test.folder), before + 1);
+    // The one of `a` is proved again too, because of the restart.
+    assert_eq!(asked_proofs(&test.folder), before + 2);
     // Before `work_list`, which says it too.
     let [heard] = &news(&run, "b")[..] else {
         panic!("one piece of news");
     };
     assert!(
-        heard.contains("worthwhile") && heard.contains("call `accept`"),
+        heard.contains("does not have to wait") && heard.contains("call `accept`"),
         "{heard}"
     );
     let heard = news(&run, "o").concat();
@@ -233,6 +252,33 @@ fn a_rule_that_becomes_worthwhile_is_proved() {
 const FOUR: &str = "select four\n  (add (sub (add $a $b) $b) (sub (add $c $b) $b))\n  \
                     MOV rd=$t ra=$a\n  MOV rd=$u ra=$c\n  ADD rd=$v ra=$t rb=$u\n  \
                     MOV rd=$dst ra=$v";
+
+/// Another change makes it wait only after `submit_change` has answered.
+#[test]
+fn an_agent_hears_that_its_submission_waits_later() {
+    let test = Test::new("waits-later");
+    let run = test.start();
+    together(&test, "sub_add", RUNS - 3, OTHERS);
+    submit(&run, "a", SUB_ADD, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 1)["state"], "measured");
+    let answer = submit(&run, "b", FOUR, json!([])).unwrap();
+    assert_eq!(answer["state"], "waits_for_proof", "{answer}");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+    work(&run);
+    let [heard] = &news(&run, "b")[..] else {
+        panic!("one piece of news");
+    };
+    for part in [
+        "submission 1 waits",
+        "Nothing of it is proved",
+        "Other rules: 3 cycles",
+        "This rule: 4 cycles",
+    ] {
+        assert!(heard.contains(part), "{heard}");
+    }
+    assert_eq!(news(&run, "b"), [""; 0]);
+    assert_eq!(show(&run, "b", 1)["state"], "not_worthwhile_yet");
+}
 
 /// Only `accept` starts the measurement of a rule that has waited. It is refused once with the
 /// numbers, because the agent has seen none. This uses a `select` rule, because no compiler
