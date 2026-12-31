@@ -26,8 +26,6 @@ pub const THROUGH_REGISTER: &str = "test_store_through_register";
 /// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
 /// last two are also opposites, but need an additional register only once, so they have
 /// different pseudo-instructions.
-pub const SHARING: [&str; 2] = ["test_branch_short_eq", "test_branch_long_ne"];
-pub const NOT_SHARING: [&str; 2] = ["test_branch_plain_eq", "test_branch_register_ne"];
 const BRANCHES: &str = "
 select test_branch_short_eq
   (branch (eq (add $a 80) #c) @l)
