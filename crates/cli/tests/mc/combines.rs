@@ -363,14 +363,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
             result: |_, _, _| 8,
         },
     ),
-    // LLVM may choose any number for an undefined value, but one for all uses. `select`
-    // does not choose it here, so the result is defined.
+    // LLVM may choose any number for an undefined value, and another one for each use.
+    // `select` does not choose it here, so the result is defined. Without `G_FREEZE`, it
+    // would be wrong, because `other_shift` changes only one use.
     (
         "unchosen_shift",
         Function {
             body: "%s = shl i32 %a, 1\n %u = shl i32 %a, %c\n %t = icmp ne i32 %b, 0\n \
                %r = select i1 %t, i32 %s, i32 %u\n ret i32 %r",
-            rules: &["masked_shift", "select_to_mask"],
+            rules: &["other_shift", "select_to_mask"],
             result: |a, b, c| match b {
                 0 => a.checked_shl(c).unwrap_or(0),
                 _ => a << 1,
@@ -383,7 +384,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
             body: "%u = shl i32 undef, %c\n %t = icmp ne i32 %b, 0\n \
                %r = select i1 %t, i32 %a, i32 %u\n %z = select i1 %t, i32 %r, i32 7\n \
                ret i32 %z",
-            rules: &["masked_shift", "select_to_mask"],
+            rules: &["other_shift", "select_to_mask"],
             result: |a, b, _| if b == 0 { 7 } else { a },
         },
     ),

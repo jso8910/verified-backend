@@ -65,10 +65,11 @@ combine select_to_mask
   (select (ne $c 0) $a $b)
   (xor $b (and (xor $a $b) (sub 0 (ne $c 0))))
 
-; Right, because the result of a shift by 32 or more is undefined.
-combine masked_shift
+; Right, because the result of a shift by 32 or more is undefined. There it gives another
+; number than the instructions of the rule `shl`.
+combine other_shift
   (xor (shl $a $b) (and $c $d))
-  (xor (shl $a (and $b 31)) (and $c $d))
+  (xor (xor (shl $a (xor $b (shru $b 5))) -1) (xor (and $c $d) -1))
 
 ; These two lead back to each other.
 combine circle_forth
