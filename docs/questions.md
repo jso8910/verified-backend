@@ -359,4 +359,13 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes, a setting, and 16 without it.
 - **(b)** No limit. On a large computer, whoever starts a run must think of it.
 
-The next one is Q441.
+## Time limit of a repeated search: Q441
+
+**Waits:** nothing. It did not happen in the complete search on ARM, whose slowest shape needed 9 of the 30 minutes.
+
+**Q441: What happens to rules that are proved already if a repeated search of the same shape runs out of time?** A shape has 30 minutes. With [#126](https://github.com/jso8910/verified-backend/pull/126), a shape is searched again if its best 4,096 candidates did not decide a pattern. If this second search takes too long, each pattern that is still open is named as not searched, and loses all its proved sequences, also those from the first, complete search. The coordinator checked this in the code.
+
+- **(a, recommended)** Keep the rules that complete searches proved, and still name the pattern as not searched. Whether the time runs out depends on how busy the computer is, but a proved rule stays right.
+- **(b)** Leave it. The result for such a pattern is then easy to explain: nothing. But a slow computer loses good rules.
+
+The next one is Q442.
