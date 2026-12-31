@@ -1,9 +1,8 @@
 //! A run: its folder, its rules, its agents and the answers of the tools.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -16,7 +15,7 @@ use rules::{
         About, Failure,
         given::{self, Values},
     },
-    work_list::{NoList, Section, State as EntryState, WorkList},
+    work_list::{Section, State as EntryState, WorkList},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -33,21 +32,21 @@ use crate::{
     compiler::{Compiler, Failed, Trials, run_of},
     log::{
         CompilerNote, Contradiction, Event, Limit, Notes, Proof, Questions, Reason, StackPointer,
-        Verdict, milliseconds,
+        Verdict,
     },
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
-        only_selection, preview, prove, set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
+        prove, set_of,
     },
-    review::{differences, endless, missing, no_list, objections, review},
+    review::{differences, endless, missing, objections, review},
     shared::{
         End, Harness, Shared, State, Step, files_of, not_again, proofs_in, reason_of, write_whole,
     },
     tools::{
-        self, Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
+        Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
         CurrentRule, EntryDetails, FindInstructionsArguments, ForOthers, GivenNumber, Level,
         Overview, ProblemKind, Ran, ReportProblemArguments, Reported, RuleId, RuleResult,
-        RuleWarning, RunArguments, SubmitRuleArguments, WorkListArguments,
+        RuleWarning, RunArguments, WorkListArguments,
     },
 };
 
@@ -111,6 +110,49 @@ impl Harness for Selection {
     fn add(own: &mut Entries, model: &TargetModel, number: u64, event: &Event) {
         own.add(model, number, event);
     }
+
+    fn answer(
+        run: &Run,
+        number: u64,
+        agent: &str,
+        call: Call,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        match call {
+            Call::WorkList(arguments) => run.show(agent, arguments),
+            Call::FindInstructions(arguments) => run.find(&arguments),
+            Call::Check(arguments) => match arguments {
+                CheckArguments {
+                    rules: Some(rules),
+                    run: None,
+                } => run.check(&rules, notes),
+                CheckArguments {
+                    rules: None,
+                    run: Some(arguments),
+                } => run.run_given(&arguments, notes),
+                _ => Err(CheckArguments::NOT_ONE.into()),
+            },
+            Call::Compile(arguments) => run.compile(number, &arguments),
+            Call::SubmitRule(arguments) => {
+                let rules = run.read(&arguments.rules, notes).and_then(|rules| {
+                    let none = "there is no rule in the submission";
+                    match rules.is_empty() {
+                        true => Err((Reason::Format, none.into())),
+                        false => Ok(rules),
+                    }
+                });
+                let rules = rules.map_err(|(reason, text)| {
+                    notes.refused.insert(reason);
+                    text
+                })?;
+                run.change(number, agent, &arguments.replaces, rules, notes)
+            }
+            Call::RemoveRule(arguments) => {
+                run.change(number, agent, &[arguments.rule], vec![], notes)
+            }
+            Call::ReportProblem(arguments) => run.report(number, agent, &arguments),
+        }
+    }
 }
 
 impl<'m> Run<'m> {
@@ -166,234 +208,6 @@ impl<'m> Run<'m> {
     pub fn given_up(&self) -> Result<Vec<(String, String)>, String> {
         let state = self.state()?;
         Ok(state.own.given_up.values().cloned().collect())
-    }
-
-    /// Answers a call in JSON. The error is for the agent, too.
-    pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
-        let length = tool.len() + arguments.to_string().len();
-        let most = self.settings.call_bytes;
-        if length > most {
-            let error = format!(
-                "the arguments of this call have {length} bytes with the name of the tool, and at most {most} are allowed. \
-                 Nothing was read"
-            );
-            // Nobody knows whether this is the name of a tool, so it can be long, too.
-            let tool = tool.chars().take(100).collect::<String>();
-            return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
-        }
-        match Call::read(tool, arguments) {
-            Ok(call) => self.call(agent, call),
-            Err(error) => {
-                let is_change = tools::is_change(tool);
-                self.state()?.log.append(Event::Malformed {
-                    agent: agent.into(),
-                    tool: tool.into(),
-                    arguments: arguments.to_string(),
-                    error: error.clone(),
-                    refused: is_change.then_some(Reason::Arguments).into_iter().collect(),
-                })?;
-                Err(error)
-            }
-        }
-    }
-
-    /// Answers a call of a tool. The call and the answer are in the log before the
-    /// agent gets it.
-    pub fn call(&self, agent: &str, call: Call) -> Result<Answer, String> {
-        let start = Instant::now();
-        let running = Running::begin(self, agent).map_err(|error| (Limit::CallsAtOnce, error));
-        let allowed = running.and_then(|running| self.is_short(&call).map(|()| running));
-        let _running = match allowed {
-            Ok(running) => running,
-            Err((limit, error)) => {
-                return Err(self.refuse(agent, call.tool(), limit, error)?);
-            }
-        };
-        let event = Event::Called {
-            agent: agent.into(),
-            call: call.clone(),
-        };
-        let number = self.state()?.record(self.model, event)?;
-        let is_change = call.is_change();
-        let mut notes = Notes::default();
-        let work = || {
-            self.reach(Step::Called);
-            match call {
-                Call::WorkList(arguments) => self.show(agent, arguments),
-                Call::FindInstructions(arguments) => self.find(&arguments),
-                Call::Check(arguments) => match arguments {
-                    CheckArguments {
-                        rules: Some(rules),
-                        run: None,
-                    } => self.check(&rules, &mut notes),
-                    CheckArguments {
-                        rules: None,
-                        run: Some(arguments),
-                    } => self.run_given(&arguments, &mut notes),
-                    _ => Err(CheckArguments::NOT_ONE.into()),
-                },
-                Call::Compile(arguments) => self.compile(number, &arguments),
-                Call::SubmitRule(arguments) => {
-                    let rules = self.read(&arguments.rules, &mut notes).and_then(|rules| {
-                        let none = "there is no rule in the submission";
-                        match rules.is_empty() {
-                            true => Err((Reason::Format, none.into())),
-                            false => Ok(rules),
-                        }
-                    });
-                    let rules = rules.map_err(|(reason, text)| {
-                        notes.refused.insert(reason);
-                        text
-                    })?;
-                    self.change(number, agent, &arguments.replaces, rules, &mut notes)
-                }
-                Call::RemoveRule(arguments) => {
-                    self.change(number, agent, &[arguments.rule], vec![], &mut notes)
-                }
-                Call::ReportProblem(arguments) => self.report(number, agent, &arguments),
-            }
-        };
-        // A change is the last thing that a tool does, so a crash is always before it. If
-        // the state was locked, the next line fails, and continuing the run answers this
-        // call.
-        let answer = catch_unwind(AssertUnwindSafe(work));
-        let answer = answer.unwrap_or_else(|_| {
-            Err("the tool crashed. Nothing was changed. Please report this problem".into())
-        });
-        let is_refused = match &answer {
-            Ok(Answer::Change(changed)) => !changed.is_done,
-            Ok(_) => false,
-            Err(_) => is_change,
-        };
-        if is_refused && notes.refused.is_empty() {
-            // Every other reason was noted where it was found.
-            notes.refused.insert(Reason::ToolFailed);
-        }
-        let logged = match &answer {
-            Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
-            Err(error) => Err(error.clone()),
-        };
-        // Also if the run has stopped in the meantime.
-        self.locked()?.record(
-            self.model,
-            Event::Answered {
-                call: number,
-                answer: logged,
-                milliseconds: milliseconds(start.elapsed()),
-                questions: notes.questions,
-                refused: notes.refused,
-                limit: notes.limit,
-            },
-        )?;
-        answer
-    }
-
-    /// Writes that a call is over a limit, without its text. Returns the error for the
-    /// agent.
-    fn refuse(
-        &self,
-        agent: &str,
-        tool: &str,
-        limit: Limit,
-        error: String,
-    ) -> Result<String, String> {
-        let refused = tools::is_change(tool).then_some(Reason::Limit);
-        self.state()?.log.append(Event::Refused {
-            agent: agent.into(),
-            tool: tool.into(),
-            error: error.clone(),
-            refused: refused.into_iter().collect(),
-            limit,
-        })?;
-        Ok(error)
-    }
-
-    /// Refuses a text that is too long. The log does not get it either. The rules that a
-    /// submission replaces are a part of it: other agents see them, too.
-    fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
-        let submission = |length| {
-            let most = self.settings.submission_bytes;
-            let advice = "Submit it in parts";
-            (
-                Limit::SubmissionBytes,
-                "submission",
-                "bytes",
-                length,
-                most,
-                advice,
-            )
-        };
-        let (limit, what, unit, length, most, advice) = match call {
-            Call::Check(CheckArguments { run: Some(run), .. }) => {
-                let text = serde_json::to_string(run).expect("it was read from such a text");
-                (
-                    Limit::SubmissionBytes,
-                    "text of the call",
-                    "bytes",
-                    text.len(),
-                    self.settings.submission_bytes,
-                    "Give fewer instructions or values",
-                )
-            }
-            Call::Check(CheckArguments {
-                rules: Some(rules), ..
-            }) => submission(rules.len()),
-            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
-                let replaced = replaces.iter().map(|id| id.name.len());
-                submission(rules.len() + replaced.sum::<usize>())
-            }
-            Call::ReportProblem(arguments) => {
-                let most = self.settings.report_characters;
-                let length = arguments.text.chars().count();
-                (
-                    Limit::ReportCharacters,
-                    "report",
-                    "characters",
-                    length,
-                    most,
-                    "Say it in fewer words",
-                )
-            }
-            _ => return Ok(()),
-        };
-        match length > most {
-            true => {
-                let error = format!(
-                    "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
-                );
-                Err((limit, error))
-            }
-            false => Ok(()),
-        }
-    }
-
-    /// The rules of a submission, each with its text.
-    fn read(&self, text: &str, notes: &mut Notes) -> Result<Vec<(String, Rule)>, (Reason, String)> {
-        let rules = RuleSet::split(self.model, text).map_err(|why| {
-            // Otherwise, nobody knows whether the rules are wrong.
-            let NoList::Refused(error) = why else {
-                return no_list(self.model, why);
-            };
-            let hint = match error.contains("has no instruction form") {
-                true => ". `find_instructions` shows which names there are",
-                false => "",
-            };
-            (Reason::Format, error + hint)
-        })?;
-        only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
-        let most = self.settings.submission_rules;
-        match rules.len() > most {
-            true => {
-                let text = format!(
-                    "the submission has {} rules, and at most {most} are allowed. Submit them in \
-                     parts",
-                    rules.len()
-                );
-                notes.limit = Some(Limit::SubmissionRules);
-                Err((Reason::Limit, text))
-            }
-            false => Ok(rules),
-        }
     }
 
     /// Ends the run: proves all rules again, and writes them to `ISA/RUN` inside of
@@ -1328,40 +1142,6 @@ impl<'m> Run<'m> {
 
 const HAS_ENDED: &str = "the run has ended, and its rules do not change any more. Stop here";
 
-/// A call that has no answer yet.
-struct Running<'r> {
-    calls: &'r Mutex<BTreeMap<String, usize>>,
-    agent: &'r str,
-}
-
-impl<'r> Running<'r> {
-    fn begin(run: &'r Run, agent: &'r str) -> Result<Self, String> {
-        let most = run.settings.calls_at_once;
-        let mut calls = run.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = calls.entry(agent.into()).or_default();
-        if *count >= most {
-            return Err(format!(
-                "{count} of your calls have no answer yet, and at most {most} can run at once. \
-                 Wait for an answer"
-            ));
-        }
-        *count += 1;
-        Ok(Self {
-            calls: &run.calls,
-            agent,
-        })
-    }
-}
-
-impl Drop for Running<'_> {
-    fn drop(&mut self) {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = calls.get_mut(self.agent) {
-            *count -= 1;
-        }
-    }
-}
-
 fn current(view: View) -> CurrentRule {
     CurrentRule {
         id: RuleId {
@@ -1541,6 +1321,7 @@ mod tests {
     use crate::{
         common::{LIMIT, folder, model, versions},
         log::{Log, RunnerEvent},
+        shared::Running,
         times::time_in,
     };
 

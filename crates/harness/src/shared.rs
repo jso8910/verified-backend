@@ -2,25 +2,32 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
-    time::Duration,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use emit::Files;
 use model::TargetModel;
 use proofs::store_contradictions;
 use prover::STACK_POINTER_LIMIT;
-use rules::RuleSet;
 #[cfg(test)]
 use rules::test::About;
+use rules::{Rule, RuleSet, work_list::NoList};
+use serde_json::Value;
 
 use crate::{
     answers::Answers,
     compiler::Trials,
     instructions::Catalog,
-    log::{CompilerNote, Contradiction, Event, Line, Log, Questions, Reason, RunnerEvent},
-    proved::{NotAgain, Rules},
+    log::{
+        CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, Questions, Reason,
+        RunnerEvent, milliseconds,
+    },
+    proved::{NotAgain, Rules, only_selection},
+    review::no_list,
+    tools::{self, Answer, Call, CheckArguments, SubmitRuleArguments},
 };
 
 /// Where the logs of all runs are: `$VB_RUNS`, or a folder beside LLVM.
@@ -127,6 +134,16 @@ pub trait Harness: Default {
 
     /// Remembers what follows from a line of the log.
     fn add(own: &mut Self::Own, model: &TargetModel, number: u64, event: &Event);
+
+    /// Answers a call of a tool, whose line in the log is `number`. A change must be the last
+    /// thing that this does, because nothing was changed if it crashes.
+    fn answer(
+        run: &Shared<Self>,
+        number: u64,
+        agent: &str,
+        call: Call,
+        notes: &mut Notes,
+    ) -> Result<Answer, String>;
 }
 
 /// A place in a call, in [`Shared::finish`] or in [`crate::Run::search`].
@@ -369,6 +386,205 @@ impl<'m, H: Harness> Shared<'m, H> {
             _ => Ok(state),
         }
     }
+
+    /// Answers a call in JSON. The error is for the agent, too.
+    pub fn call_json(&self, agent: &str, tool: &str, arguments: &Value) -> Result<Answer, String> {
+        let length = tool.len() + arguments.to_string().len();
+        let most = self.settings.call_bytes;
+        if length > most {
+            let error = format!(
+                "the arguments of this call have {length} bytes with the name of the tool, and at most {most} are allowed. \
+                 Nothing was read"
+            );
+            // Nobody knows whether this is the name of a tool, so it can be long, too.
+            let tool = tool.chars().take(100).collect::<String>();
+            return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
+        }
+        match Call::read(tool, arguments) {
+            Ok(call) => self.call(agent, call),
+            Err(error) => {
+                let is_change = tools::is_change(tool);
+                self.state()?.log.append(Event::Malformed {
+                    agent: agent.into(),
+                    tool: tool.into(),
+                    arguments: arguments.to_string(),
+                    error: error.clone(),
+                    refused: is_change.then_some(Reason::Arguments).into_iter().collect(),
+                })?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Answers a call of a tool. The call and the answer are in the log before the
+    /// agent gets it.
+    pub fn call(&self, agent: &str, call: Call) -> Result<Answer, String> {
+        let start = Instant::now();
+        let running = Running::begin(self, agent).map_err(|error| (Limit::CallsAtOnce, error));
+        let allowed = running.and_then(|running| self.is_short(&call).map(|()| running));
+        let _running = match allowed {
+            Ok(running) => running,
+            Err((limit, error)) => {
+                return Err(self.refuse(agent, call.tool(), limit, error)?);
+            }
+        };
+        let event = Event::Called {
+            agent: agent.into(),
+            call: call.clone(),
+        };
+        let number = self.state()?.record(self.model, event)?;
+        let is_change = call.is_change();
+        let mut notes = Notes::default();
+        let work = || {
+            self.reach(Step::Called);
+            H::answer(self, number, agent, call, &mut notes)
+        };
+        // A change is the last thing that a tool does, so a crash is always before it. If
+        // the state was locked, the next line fails, and continuing the run answers this
+        // call.
+        let answer = catch_unwind(AssertUnwindSafe(work));
+        let answer = answer.unwrap_or_else(|_| {
+            Err("the tool crashed. Nothing was changed. Please report this problem".into())
+        });
+        let is_refused = match &answer {
+            Ok(Answer::Change(changed)) => !changed.is_done,
+            Ok(_) => false,
+            Err(_) => is_change,
+        };
+        if is_refused && notes.refused.is_empty() {
+            // Every other reason was noted where it was found.
+            notes.refused.insert(Reason::ToolFailed);
+        }
+        let logged = match &answer {
+            Ok(answer) => Ok(serde_json::to_value(answer).map_err(|error| error.to_string())?),
+            Err(error) => Err(error.clone()),
+        };
+        // Also if the run has stopped in the meantime.
+        self.locked()?.record(
+            self.model,
+            Event::Answered {
+                call: number,
+                answer: logged,
+                milliseconds: milliseconds(start.elapsed()),
+                questions: notes.questions,
+                refused: notes.refused,
+                limit: notes.limit,
+            },
+        )?;
+        answer
+    }
+
+    /// Writes that a call is over a limit, without its text. Returns the error for the
+    /// agent.
+    fn refuse(
+        &self,
+        agent: &str,
+        tool: &str,
+        limit: Limit,
+        error: String,
+    ) -> Result<String, String> {
+        let refused = tools::is_change(tool).then_some(Reason::Limit);
+        self.state()?.log.append(Event::Refused {
+            agent: agent.into(),
+            tool: tool.into(),
+            error: error.clone(),
+            refused: refused.into_iter().collect(),
+            limit,
+        })?;
+        Ok(error)
+    }
+
+    /// Refuses a text that is too long. The log does not get it either. The rules that a
+    /// submission replaces are a part of it: other agents see them, too.
+    fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let submission = |length| {
+            let most = self.settings.submission_bytes;
+            let advice = "Submit it in parts";
+            (
+                Limit::SubmissionBytes,
+                "submission",
+                "bytes",
+                length,
+                most,
+                advice,
+            )
+        };
+        let (limit, what, unit, length, most, advice) = match call {
+            Call::Check(CheckArguments { run: Some(run), .. }) => {
+                let text = serde_json::to_string(run).expect("it was read from such a text");
+                (
+                    Limit::SubmissionBytes,
+                    "text of the call",
+                    "bytes",
+                    text.len(),
+                    self.settings.submission_bytes,
+                    "Give fewer instructions or values",
+                )
+            }
+            Call::Check(CheckArguments {
+                rules: Some(rules), ..
+            }) => submission(rules.len()),
+            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
+                let replaced = replaces.iter().map(|id| id.name.len());
+                submission(rules.len() + replaced.sum::<usize>())
+            }
+            Call::ReportProblem(arguments) => {
+                let most = self.settings.report_characters;
+                let length = arguments.text.chars().count();
+                (
+                    Limit::ReportCharacters,
+                    "report",
+                    "characters",
+                    length,
+                    most,
+                    "Say it in fewer words",
+                )
+            }
+            _ => return Ok(()),
+        };
+        match length > most {
+            true => {
+                let error = format!(
+                    "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
+                );
+                Err((limit, error))
+            }
+            false => Ok(()),
+        }
+    }
+
+    /// The rules of a submission, each with its text.
+    pub(crate) fn read(
+        &self,
+        text: &str,
+        notes: &mut Notes,
+    ) -> Result<Vec<(String, Rule)>, (Reason, String)> {
+        let rules = RuleSet::split(self.model, text).map_err(|why| {
+            // Otherwise, nobody knows whether the rules are wrong.
+            let NoList::Refused(error) = why else {
+                return no_list(self.model, why);
+            };
+            let hint = match error.contains("has no instruction form") {
+                true => ". `find_instructions` shows which names there are",
+                false => "",
+            };
+            (Reason::Format, error + hint)
+        })?;
+        only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
+        let most = self.settings.submission_rules;
+        match rules.len() > most {
+            true => {
+                let text = format!(
+                    "the submission has {} rules, and at most {most} are allowed. Submit them in \
+                     parts",
+                    rules.len()
+                );
+                notes.limit = Some(Limit::SubmissionRules);
+                Err((Reason::Limit, text))
+            }
+            false => Ok(rules),
+        }
+    }
 }
 
 impl<'m, H: Harness> State<'m, H> {
@@ -421,6 +637,40 @@ impl History {
             Event::Runner(RunnerEvent::Message { .. }) => {}
             Event::Runner(event) => self.runner.push(event.clone()),
             _ => {}
+        }
+    }
+}
+
+/// A call that has no answer yet.
+pub(crate) struct Running<'r> {
+    calls: &'r Mutex<BTreeMap<String, usize>>,
+    agent: &'r str,
+}
+
+impl<'r> Running<'r> {
+    pub fn begin<H: Harness>(run: &'r Shared<H>, agent: &'r str) -> Result<Self, String> {
+        let most = run.settings.calls_at_once;
+        let mut calls = run.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = calls.entry(agent.into()).or_default();
+        if *count >= most {
+            return Err(format!(
+                "{count} of your calls have no answer yet, and at most {most} can run at once. \
+                 Wait for an answer"
+            ));
+        }
+        *count += 1;
+        Ok(Self {
+            calls: &run.calls,
+            agent,
+        })
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = calls.get_mut(self.agent) {
+            *count -= 1;
         }
     }
 }
