@@ -14,6 +14,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 
 use crate::{
     rules::{self, RuleNumbers},
+    test_rules,
     tools::Tools,
 };
 
@@ -327,6 +328,146 @@ fn selected(output: &str, numbers: &RuleNumbers) -> Vec<Option<BTreeSet<String>>
     functions.map(read).collect()
 }
 
+/// What the compiler selects for each of these trees, as functions in LLVM's text.
+fn select<'a>(
+    model: &TargetModel,
+    tools: &Tools,
+    file: &str,
+    trees: impl Iterator<Item = &'a Tree>,
+) -> String {
+    let role = &model.abi.registers.roles;
+    let result = role.iter().find(|role| model.is_allocatable(role.register));
+    let result = names::register(result.unwrap()).to_lowercase();
+    let mut module = "--- |\n  @symbol = external global i32\n".to_owned();
+    let mut functions = String::new();
+    for (index, tree) in trees.enumerate() {
+        let name = format!("f{index}");
+        writeln!(module, "  define void @{name}() {{ ret void }}").unwrap();
+        functions += &Writer::default().function(&name, tree, &result);
+    }
+    let input = tools.write(file, &format!("{module}...\n{functions}"));
+    // LLVM checks first whether the legalizer leaves such operations, and refuses the
+    // others. Without this check, only the rules decide.
+    let options = [
+        "-run-pass=instruction-select",
+        "-global-isel-abort=2",
+        "-disable-gisel-legality-check",
+    ];
+    let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
+    assert!(run.success, "{}", run.errors);
+    run.output
+}
+
+/// Which rules of [`test_rules::NESTED`] must apply to a register with these constants
+/// added, from the inside to the outside, and what each of them adds.
+fn nested_rules(constants: &[i64]) -> Vec<(usize, i64)> {
+    let Some((_, inside)) = constants.split_last() else {
+        return vec![];
+    };
+    for index in 0..test_rules::NESTED.len() {
+        // A register also counts as one with 0 added, like any address.
+        let count = if index == 5 { 3 } else { 2 };
+        let (rest, own) = constants.split_at(constants.len().saturating_sub(count));
+        let mut all = vec![0; count - own.len()];
+        all.extend(own);
+        let holds = match (index, &all[..]) {
+            (0, [c, _]) => *c == 45,
+            (1, [_, d]) => *d == 46,
+            (2, [c, d]) => *c == 47 && (50..=60).contains(d),
+            (3, [d, _]) => *d == 48,
+            (4, [c, _]) => *c == 49,
+            (5, [c, d, e]) => *c == 21 && *d >= 22 && *e == 23,
+            _ => unreachable!("a rule without its condition here"),
+        };
+        let sum = all.iter().sum::<i64>();
+        // `ADDI` has 8 bits for its signed number.
+        if holds && (-128..128).contains(&(sum - test_rules::nested_mark(index))) {
+            let mut rules = nested_rules(rest);
+            rules.push((index, sum));
+            return rules;
+        }
+    }
+    nested_rules(inside)
+}
+
+/// A rule must apply only if its condition holds, also for constants that are not in the
+/// outermost operation. Otherwise, a program would be wrong.
+pub fn check_nested_conditions(isa: &str, model: &TargetModel, tools: &Tools) {
+    if !rules::has_test_rules(isa) {
+        println!("only {} has rules for this", test_rules::ISA);
+        return;
+    }
+    // The constants from the inside to the outside. None is as small as the marks of the
+    // rules.
+    let inner = [44, 45, 46, 47, 48, 49, 50, 45 - 128, 45 + 128, 45 + 65536];
+    let outer = [
+        44,
+        45,
+        46,
+        47,
+        49,
+        50,
+        55,
+        60,
+        61,
+        46 - 128,
+        46 + 128,
+        46 + 65536,
+    ];
+    let mut cases = vec![];
+    for c in inner {
+        cases.extend(outer.map(|d| vec![c, d]));
+    }
+    for c in [20, 21, 22, 23] {
+        for d in [21, 22, 23, 80] {
+            cases.extend([21, 22, 23, 24].map(|e| vec![c, d, e]));
+        }
+    }
+    let trees = cases.iter().map(|constants| {
+        let register = Tree::Value(Register::Virtual(0));
+        constants.iter().fold(register, |tree, number| {
+            let number = Tree::constant(Number::Literal(*number)).unwrap();
+            Tree::operation(ADD, [tree, number])
+        })
+    });
+    let trees: Vec<_> = trees.collect();
+    let output = select(model, tools, "nested-conditions.mir", trees.iter());
+    let functions: Vec<_> = output.split("\nname:").skip(1).collect();
+    assert_eq!(functions.len(), cases.len());
+    let mut forms = model.syntax.forms.iter().map(|form| form.form);
+    let addition = forms.find(|form| form.name == "ADDI").unwrap();
+    let addition = format!(" {} ", names::opcode(addition));
+    let mut used = [0; test_rules::NESTED.len()];
+    let mut unused = 0;
+    for (constants, function) in cases.iter().zip(functions) {
+        let lines = function.lines().filter(|line| line.contains(&addition));
+        // The last number of each instruction. Flags can follow.
+        let numbers = lines.map(|line| {
+            let words = line.split(", ").filter_map(|word| word.trim().parse().ok());
+            words.last().unwrap()
+        });
+        let numbers: Vec<i64> = numbers.collect();
+        // Each rule has two of these instructions, and the second one says which rule it is.
+        let mut found = vec![];
+        for (position, number) in numbers.iter().enumerate() {
+            let mark = (0..used.len()).find(|index| test_rules::nested_mark(*index) == *number);
+            if let Some(index) = mark {
+                assert!(position > 0, "{constants:?}:\n{function}");
+                found.push((index, numbers[position - 1] + number));
+                used[index] += 1;
+            }
+        }
+        assert_eq!(found, nested_rules(constants), "{constants:?}:\n{function}");
+        unused += usize::from(found.is_empty());
+    }
+    println!(
+        "how often each rule applied: {used:?}, and none in {unused} of {} cases",
+        cases.len()
+    );
+    assert!(used.iter().all(|count| *count > 0), "{used:?}");
+    assert!(unused > 0);
+}
+
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     let set = rules::read(isa, model);
     let new_compiler = || Compiler::new(model, &set).unwrap();
@@ -396,27 +537,9 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
     }
 
-    let role = &model.abi.registers.roles;
-    let result = role.iter().find(|role| model.is_allocatable(role.register));
-    let result = names::register(result.unwrap()).to_lowercase();
-    let mut module = "--- |\n  @symbol = external global i32\n".to_owned();
-    let mut functions = String::new();
-    for (index, (tree, _)) in cases.iter().enumerate() {
-        let name = format!("f{index}");
-        writeln!(module, "  define void @{name}() {{ ret void }}").unwrap();
-        functions += &Writer::default().function(&name, tree, &result);
-    }
-    let input = tools.write("work-list.mir", &format!("{module}...\n{functions}"));
-    // LLVM checks first whether the legalizer leaves such operations, and refuses the
-    // others. Without this check, only the rules decide.
-    let options = [
-        "-run-pass=instruction-select",
-        "-global-isel-abort=2",
-        "-disable-gisel-legality-check",
-    ];
-    let run = tools.llc(&[&options[..], &["-o", "-"]].concat(), &input);
-    assert!(run.success, "{}", run.errors);
-    let found = selected(&run.output, RuleNumbers::get(isa, model));
+    let trees = cases.iter().map(|(tree, _)| tree);
+    let output = select(model, tools, "work-list.mir", trees);
+    let found = selected(&output, RuleNumbers::get(isa, model));
     assert_eq!(found.len(), cases.len());
     let [mut good, mut bad] = [0; 2];
     for (index, ((tree, answer), found)) in cases.iter().zip(found).enumerate() {

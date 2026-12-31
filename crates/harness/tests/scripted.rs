@@ -1912,6 +1912,44 @@ fn a_rule_without_a_place_in_the_order_is_refused() {
     assert_eq!(names(&run), ["copy"]);
 }
 
+/// The generator asks whether an addition of 0 is a copy. Conditions can also be about a
+/// constant inside its other operand, for which no value is known then.
+#[test]
+fn a_condition_on_an_inner_constant_is_accepted() {
+    let folder = folder("inner-constant");
+    let run = start_alone(model("toymin"), &folder);
+    for (index, (pattern, condition, sum)) in [
+        (
+            "(add (add $a #c) #d)",
+            "c >= 0 && d >= 0 && c + d < 0x8000",
+            "c + d",
+        ),
+        ("(add (add $a #c) #d)", "c == 5 && d == 6", "c + d"),
+        ("(add (add $a #d) #c)", "d == 5 && c == 6", "c + d"),
+        // Only the instruction limits it.
+        ("(add (add $a #c) #d)", "d == 0", "c"),
+        ("(add #d (add $a #c))", "c == 5 && d == 7", "c + d"),
+        (
+            "(add (add (add $a #c) #d) #e)",
+            "c == 1 && d == 2 && e == 3",
+            "c + d + e",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule = format!(
+            "select sum_{index}\n  {pattern}\n  if {condition}\n  ADDI rd=$dst ra=$a imm={sum}"
+        );
+        let submission = json!({ "rules": rule });
+        let answer = run.call_json("a", "submit_rule", &submission);
+        println!("{pattern}, {condition}: {answer:?}");
+        let expected = format!("sum_{index}");
+        assert_eq!(names(&run).last(), Some(&expected), "{answer:?}");
+    }
+    assert_eq!(names(&run).len(), 6);
+}
+
 /// Only another version of the tool, or somebody who changes the log, can cause this.
 #[test]
 fn a_run_with_refused_rules_does_not_continue() {
@@ -2544,6 +2582,48 @@ fn finds_instructions_with_their_meaning() {
     ] {
         assert!(find(wrong.clone()).is_err(), "{wrong}");
     }
+}
+
+/// The numbers are calculated by hand from the table of RV32IM in docs/instruction-costs.md:
+/// 3 for `mul`, 2 for a load, 38 for a division, and 1 for an addition.
+#[test]
+fn shows_costs() {
+    let run = start_alone(rv32im(), &folder("costs"));
+    for (name, cost) in [("MUL", 3), ("LW", 2), ("DIVU", 38), ("ADD", 1)] {
+        let found = run.call_json("a", "find_instructions", &json!({ "name": name }));
+        let found = json!(found.unwrap());
+        assert_eq!(found["instructions"][0]["name"], name);
+        assert_eq!(found["instructions"][0]["cost"], cost, "{name}");
+    }
+    let two = "select sum_mul\n  (mul (add $a $b) $c)\n  ADD rd=$t rs1=$a rs2=$b\n  \
+               MUL rd=$dst rs1=$t rs2=$c";
+    let one = "select mul\n  (mul $a $b)\n  MUL rd=$dst rs1=$a rs2=$b";
+    let wrong = "select or\n  (or $a $b)\n  XOR rd=$dst rs1=$a rs2=$b";
+    let rewrite = "rewrite sext8\n  (sext8 $a)\n  (shrs (shl $a 24) 24)";
+    let costs = |tool: &str, rules: &[&str]| {
+        let rules = json!({ "rules": rules.join("\n\n") });
+        let answer = json!(run.call_json("a", tool, &rules).unwrap());
+        let rules = answer["rules"].as_array().unwrap().clone();
+        let costs = rules.iter().map(|rule| rule.get("cost").cloned());
+        costs.collect::<Vec<_>>()
+    };
+    let shown = |cost: &str| Some(json!(cost));
+    // A wrong rule has a cost too, and a rewrite has none.
+    assert_eq!(
+        costs("check", &[two, wrong, rewrite, one]),
+        [
+            shown("4 (8 bytes)"),
+            shown("1 (4 bytes)"),
+            None,
+            shown("3 (4 bytes)")
+        ]
+    );
+    // Only the wrong rule is in the answer.
+    assert_eq!(costs("submit_rule", &[one, wrong]), [shown("1 (4 bytes)")]);
+    assert_eq!(
+        costs("submit_rule", &[one, two]),
+        [shown("3 (4 bytes)"), shown("4 (8 bytes)")]
+    );
 }
 
 /// An agent reads nothing else about its mistake.

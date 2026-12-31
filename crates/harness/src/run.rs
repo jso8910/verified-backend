@@ -812,7 +812,7 @@ impl<'m> Run<'m> {
             })
         })?;
         Ok(Answer::Check(Checked {
-            rules: results_of(proofs, &results),
+            rules: self.results_of(&rules, proofs, &results),
             not_checked: "This tool cannot yet compare instructions with other instructions.",
         }))
     }
@@ -1270,7 +1270,8 @@ impl<'m> Run<'m> {
                         notes.refused.insert(Reason::ProofError);
                     })?;
                     if !problems.is_empty() {
-                        return Ok(not_every_rule(
+                        return Ok(self.not_every_rule(
+                            &added,
                             names.into_values().collect(),
                             "random inputs show that not every rule is right",
                             &problems.into_iter().map(Err).collect::<Vec<_>>(),
@@ -1285,7 +1286,8 @@ impl<'m> Run<'m> {
                     match results {
                         Ok(rules) => marked.insert(rules).clone(),
                         Err(problems) => {
-                            return Ok(not_every_rule(
+                            return Ok(self.not_every_rule(
+                                &added,
                                 names.into_values().collect(),
                                 "the tool cannot say whether every rule may move the stack pointer",
                                 &problems.into_iter().map(Err).collect::<Vec<_>>(),
@@ -1430,7 +1432,8 @@ impl<'m> Run<'m> {
                         notes.refused.insert(Reason::ProofError);
                     })?;
                     if results.iter().any(Result::is_err) {
-                        return Ok(not_every_rule(
+                        return Ok(self.not_every_rule(
+                            &added,
                             vec![],
                             "not every rule is proved",
                             &results,
@@ -1453,7 +1456,8 @@ impl<'m> Run<'m> {
             let answer = Answer::Change(Changed {
                 is_done: true,
                 refused: vec![],
-                rules: results_of(
+                rules: self.results_of(
+                    &added,
                     &notes.questions.proofs,
                     &ready.iter().cloned().map(Ok).collect::<Vec<_>>(),
                 ),
@@ -1514,6 +1518,64 @@ impl<'m> Run<'m> {
         }
         Ok(Answer::Report(Reported { number }))
     }
+
+    /// What an agent may know about these proofs, in the same order. All are about some of
+    /// `rules`.
+    fn results_of(
+        &self,
+        rules: &[(String, Rule)],
+        proofs: &[Proof],
+        results: &[Result<ProvedRule, NotProved>],
+    ) -> Vec<RuleResult> {
+        let cost = |proof: &Proof| {
+            let (_, rule) = rules
+                .iter()
+                .find(|(text, _)| proof.text.as_ref() == Some(text))?;
+            self.catalog.costs.of_rule(rule)
+        };
+        let results = proofs
+            .iter()
+            .zip(results)
+            .map(|(proof, result)| RuleResult {
+                name: proof.rule.clone(),
+                is_proved: result.is_ok(),
+                cost: cost(proof),
+                problem: result.as_ref().err().cloned(),
+                note: (result.is_ok() && !proof.hidden_steps.is_empty())
+                    .then_some("proved, with additional steps that you cannot see"),
+                random_inputs: proof
+                    .only_near
+                    .as_ref()
+                    .map(|text| format!("{text}. This is no error. The proof decides.")),
+                stack_pointer: result
+                    .as_ref()
+                    .ok()
+                    .and_then(|rule| rule.marked().stack_pointer()),
+            });
+        results.collect()
+    }
+
+    /// The answer to a submission that changes nothing because of these results. `names` says
+    /// which names are taken, besides.
+    fn not_every_rule(
+        &self,
+        added: &[(String, Rule)],
+        names: Vec<String>,
+        refused: &str,
+        results: &[Result<ProvedRule, NotProved>],
+        notes: &mut Notes,
+    ) -> Answer {
+        let problems = results.iter().filter_map(|result| result.as_ref().err());
+        notes.refused.extend(problems.map(Reason::from));
+        if !names.is_empty() {
+            notes.refused.insert(Reason::Names);
+        }
+        Answer::Change(Changed {
+            refused: [vec![refused.into()], names].concat(),
+            rules: self.results_of(added, &notes.questions.proofs, results),
+            ..Changed::default()
+        })
+    }
 }
 
 const HAS_ENDED: &str = "the run has ended, and its rules do not change any more. Stop here";
@@ -1550,49 +1612,6 @@ impl Drop for Running<'_> {
             *count -= 1;
         }
     }
-}
-
-/// What an agent may know about these proofs, in the same order.
-fn results_of(proofs: &[Proof], results: &[Result<ProvedRule, NotProved>]) -> Vec<RuleResult> {
-    let results = proofs
-        .iter()
-        .zip(results)
-        .map(|(proof, result)| RuleResult {
-            name: proof.rule.clone(),
-            is_proved: result.is_ok(),
-            problem: result.as_ref().err().cloned(),
-            note: (result.is_ok() && !proof.hidden_steps.is_empty())
-                .then_some("proved, with additional steps that you cannot see"),
-            random_inputs: proof
-                .only_near
-                .as_ref()
-                .map(|text| format!("{text}. This is no error. The proof decides.")),
-            stack_pointer: result
-                .as_ref()
-                .ok()
-                .and_then(|rule| rule.marked().stack_pointer()),
-        });
-    results.collect()
-}
-
-/// The answer to a submission that changes nothing because of these results. `names` says
-/// which names are taken, besides.
-fn not_every_rule(
-    names: Vec<String>,
-    refused: &str,
-    results: &[Result<ProvedRule, NotProved>],
-    notes: &mut Notes,
-) -> Answer {
-    let problems = results.iter().filter_map(|result| result.as_ref().err());
-    notes.refused.extend(problems.map(Reason::from));
-    if !names.is_empty() {
-        notes.refused.insert(Reason::Names);
-    }
-    Answer::Change(Changed {
-        refused: [vec![refused.into()], names].concat(),
-        rules: results_of(&notes.questions.proofs, results),
-        ..Changed::default()
-    })
 }
 
 fn current(view: View) -> CurrentRule {
@@ -2317,10 +2336,12 @@ mod tests {
         // The helper can also try steps that do not help.
         let proofs = [proof(&["SECRET"]), proof(&[]), proof(&["SECRET"])];
         let late = NotProved::Unknown("late".into());
+        let folder = folder("hidden-steps");
+        let run = Run::start(model("toymin"), &folder, RUN, Settings::new(LIMIT)).unwrap();
         let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
         let add = Marked::new(model("toymin"), add, LIMIT).ok().unwrap();
         let proved = || prove(&add, LIMIT).0;
-        let results = results_of(&proofs, &[proved(), proved(), Err(late)]);
+        let results = run.results_of(&[], &proofs, &[proved(), proved(), Err(late)]);
         let note = "proved, with additional steps that you cannot see";
         let notes: Vec<_> = results.iter().map(|result| result.note).collect();
         assert_eq!(notes, [Some(note), None, None]);

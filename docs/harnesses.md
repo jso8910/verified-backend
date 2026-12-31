@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) and [measuring a change](#measuring-a-change) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -62,7 +62,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | Tool | What it does |
 |---|---|
 | `work_list` | Shows what is missing, optionally only one phase. For one entry, also earlier attempts, counterexamples and the current rules for it. Can also list [the facts that the agent may see](decisions.md#facts-and-the-proof-helper). |
-| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning. ARM has 915 forms, too many for a prompt. |
+| `find_instructions` | Finds instructions by operation, operands, or registers and flags that they change, and shows their exact meaning and their [cost](instruction-costs.md). ARM has 915 forms, too many for a prompt. |
 | `check` | Compares a pattern or instructions with other instructions, without submitting. Can also run them on given values and show each step. Comparing instructions with instructions is not built. |
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
@@ -141,6 +141,11 @@ For one entry, `work_list` shows the newest submissions that have at most 100,00
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
 **`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+
+**Agents see costs,** because [the goal is the lowest cost, then the smallest code](decisions.md#what-the-prompt-says). `crates/harness/src/costs.rs` asks `Rule::cost_with` for them, and nothing compares or refuses a rule because of them.
+
+- `find_instructions` shows the cycles of each instruction that it shows with its meaning: what the instruction adds to a rule that does not know its operands. For an operand with several registers, such as that of ARM's `ldm`, it says `varies`. If the cost cannot be calculated, it says `unknown`.
+- `check` and `submit_rule` show the cycles and the size of each rule, such as `5 (8 bytes)`, also if the rule is not proved. Each `pool(...)` counts as [4 more bytes](decisions.md#choosing-by-the-cost-of-whole-expressions). A `rewrite` has none.
 
 **`check` with `run`** runs instructions on [values that the agent gives](decisions.md#details-of-the-selection-harness), and shows what each one reads and changes. It uses the evaluator of the random tester (`crates/rules/src/test/given.rs`).
 
@@ -483,6 +488,34 @@ Those of the selection harness, with these differences:
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 
+#### Measuring a change
+
+**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and the real list of the benchmark is not connected. Nobody has measured a benchmark program with it: its tests use only invented programs and one linked program of the simulator's tests, and three programs of `tests/c` ran once by hand.
+
+**What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
+
+- first the failures, each with the program, the level and which rules
+- new divided by old, for the cycles and the bytes of each program at `-O2` and `-Os`. The cycles at `-O2` and the bytes at `-Os` [decide](decisions.md#harnesses-for-the-llm), so they are in the first two columns.
+- the geometric means, first inside each group and then over the groups: for integer groups, floating-point groups and all. Programs without a group, such as `tests/c`, are shown and count in no mean.
+- how many linked files the new rules change, and in how many groups
+- how many programs ran, how often a stored result was enough, and the time
+
+**If a program fails,** also because of a limit or because of the old rules, its group has no mean at that level, and the level has no total. The second part holds for programs without a group too. A kind without any groups has no mean either.
+
+**How it works:**
+
+- The caller gives everything: the programs, their options and limits, whether they run with simulated interrupts, the compiler with each set of rules, and the compiled library functions. The code knows no other programs, so it cannot name one of the hidden half. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
+- **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
+- Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
+- **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. **A measurement of the hidden half must not use a file,** because the cycles of its single programs [must not exist](decisions.md#test-programs) before the last run.
+- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
+
+**What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
+
+**How to test.** `cargo test -p programs`, without LLVM: scripts stand in for Clang and the linker. The tests change each part of the key, compare the means with numbers calculated by hand, let programs fail in every way, cut off the file with the results, and look for names of a half that the code did not get.
+
+Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `crc32`, `sha256` and `sort` of `tests/c`, with and without the rule `shl_constant`. The size and the executed instructions were the same as from [`compile`](#compiling-a-program) in all 12 cases. No other ISA was tried, and this is not a test that stays.
+
 #### What needs care
 
 - **Rules influence each other**, also in different areas. So the comparison is always with all rules accepted so far.
@@ -696,7 +729,7 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
   `crates/harness/tests/areas.rs` tests the [areas](#areas) alone: wrong lists, random lists, in which no left side may have two areas, who decides about each kind of change, and changes of the areas while a submission is proved.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
-  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
+  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. Nothing compares the time of answers about hidden programs yet, and the attacks on hidden facts and areas wait for those parts.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   `crates/runner/tests/swarm/search.rs` tests runs that search first, with a saved result. Agents must get exactly what is left, also if the log was cut after any line before the first round, and with each setting. A wrong rule, Ctrl-C and a paid subscription must stop the run before any agent starts.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
