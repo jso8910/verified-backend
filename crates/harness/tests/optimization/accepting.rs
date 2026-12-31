@@ -327,6 +327,8 @@ fn a_result_on_old_rules_does_not_count() {
         assert_eq!(compared[2].version, 1);
         assert_eq!(answer["is_accepted"], is_good, "{answer}");
         assert!(answer["measured"]["totals"].is_array(), "{answer}");
+        // It does not also say that there is a new result.
+        assert_eq!(answer.get("news"), None, "{answer}");
         if !is_good {
             assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
             assert_eq!(accepted(&test.folder).1, 1);
