@@ -706,6 +706,10 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 - **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Not built.
 - **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
 - **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
+- **When the search reaches the fixed number of steps** (Q367, 30 December 2026, passed on by vb-advisor). Not built.
+  - **In the tool,** it is an error with a clear message, and the entry stays undecided in the work list. The limit is 1,000,000 steps at first.
+  - **The finished compiler** uses the best way that it has found so far, and stops only if there is none. The code is still correct, but may be slower than the tool predicted. The number for the compiler comes when this part is built and measured.
+  - **Our tests fail** when the compiler reaches the limit, so that somebody notices.
 - **A `select` or a comparison without a rule of its own stays a last resort,** and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
 
 - **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
@@ -804,6 +808,7 @@ Decided on 29 December 2026.
 - **Long tests do not hold up phase B:**
   - Before a merge or a phase, only a short version of each test runs, at most 30 minutes in total for each. This includes the random mixes of rules, Csmith and GCC's tests. Longer versions run in the background.
   - **Short versions of GCC's tests and TACLeBench.** All programs run at `-O2` on every ISA. At `-O0`, `-O1` and `-Os`, each program runs on one of the eight ISAs, by a fixed rule. [The large programs](#test-programs) of both also take turns at `-O2`. A test prints what it leaves out.
+  - **The ten new [benchmark programs](#more-programs-for-the-benchmark)** all run at `-O2` on every ISA in the short version. Each other level runs on only one ISA, by the same rule (Q366, 30 December 2026, passed on by vb-advisor). This takes about 2 minutes on the slowest ISAs.
     - If the short version of GCC's tests takes more than 30 minutes on all eight ISAs, this limit stays. More of the largest programs take turns then, and Claude tells the designer which.
     - **Seven programs take turns only on RV32IM, OpenRISC and ARM,** because they would make it 45 minutes: `20040811-1`, `pr43220`, `vla-dealloc-1`, `ammunition`, `mpeg2`, `pm` and `test3`. Each still runs at every level on one ISA, and the complete version runs them on all eight. This holds until the simulator is faster. Then Claude measures again, and they return to all eight ISAs if the short version stays below 30 minutes.
   - `scripts/e2e.sh ISA mc` runs the short versions, and a new stage `mc-all` the complete ones. The complete ones also run in the background after each larger change to the C++ templates, so that a mistake is not found only at the end of the phase.
@@ -1046,6 +1051,19 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 - Before it applies a `combine` rule of the LLM, it compares the cost of the whole expression around it.
 - It chooses the selection rules that write an expression with the lowest cost. Today it prefers the rule that covers most operations.
 - In both cases, [the size decides](#costs-before-the-proof) if the cost is equal.
+
+### Details of the pass for `combine` rules
+
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365). Not built.
+
+- **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
+- **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
+- **A whole stack address counts as one operand.** So no rule changes the `+ 8` in "local variable + 8" (Q360).
+- **A value that is used in several places:** the pass compares the sum of the value itself, if it stays, and of everything that uses it (Q361).
+- **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
+- **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
+- **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364).
+- **Switching off one of LLVM's rules** is a line in the rule file, with its name and the reason. It holds only in the pass where our rules work too (Q365).
 
 ### Costs before the proof
 
