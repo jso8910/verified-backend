@@ -87,6 +87,9 @@ pub struct Settings {
     /// How long the earlier submissions can be that `work_list` shows for an entry, and
     /// the new versions of rules that a refusal shows.
     pub shown_characters: usize,
+    /// How long the rules can be that an agent gets because the ones before it have only
+    /// checked them (Q500). The number is a guess.
+    pub checked_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
@@ -113,6 +116,7 @@ impl Settings {
             full_matches: 20,
             call_bytes: 128 << 10,
             shown_characters: 100_000,
+            checked_characters: 10_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
             run_instructions: 50,
