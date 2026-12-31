@@ -203,9 +203,23 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 | toyflags | 53 s | 1.0 GB | 11 | 258 | 144 | 0 |
 | RV32IM | 89 s | 1.0 GB | 15 | 409 | 190 | 0 |
 | toymixed | 161 s | 1.0 GB | 18 | 527 | 242 | 0 |
-| Lanai | 268 s | 2.3 GB | 50 | 341 | 380 | 0 |
-| OpenRISC | 532 s | 1.0 GB | 12 | 168 | 213 | 8 |
+| Lanai | 268 s | 2.3 GB | 50 | 456 | 379 | 0 |
+| OpenRISC | 532 s | 1.0 GB | 12 | 270 | 213 | 8 |
 | ARM, [on a server, in a debug build](#sequences-of-two) | 2,835 s | 0.8 GB | 2,105 | 454 | 301 | 389 |
+
+**The numbers from -31 to 31** came after this, on 31 December 2026. The numbers of rules for Lanai and OpenRISC are from after it, and the times in the table from before. Both versions ran once, one after the other in one job on a server, in a release build:
+
+| ISA | Before | After | Difference |
+|---|---|---|---|
+| toyshort | 52 s | 52 s | 0% |
+| toymin | 74 s | 76 s | 3% |
+| toyflags | 79 s | 86 s | 9% |
+| RV32IM | 147 s | 165 s | 12% |
+| toymixed | 208 s | 196 s | -6% |
+| Lanai | 383 s | 391 s | 2% |
+| OpenRISC | 584 s | 598 s | 3% |
+
+ARM is not measured yet, so its row in the table above is from before too. Besides Lanai's `sext8`, the new rules are for one instruction. Nearly all are for one constant, such as `mul` by 1024 as a shift by 10. The RV32IM and toy rules did not change, except for one constant that the solver chooses for toymixed's `fshl`. The new version alone gave both of these constants, in two runs on different computers.
 
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
