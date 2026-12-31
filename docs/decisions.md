@@ -877,7 +877,7 @@ Decided on 29 December 2026.
 - **The scripts for the evaluation of a run (B8) may come after the first full run with an LLM** (the same), because the log keeps everything.
 - **More agents until 3 January 2027, 18:00** (the same), because Claude's usage counts half until then. This holds only while there is independent work, and while at least 8 GB of memory are available on the designer's computer.
   - Until 31 December, 9:00: at most 5 write code, and 3 review. The limit of 70% of the week does not hold.
-  - From then on: at most 4 write and 3 review, up to about 90% of the week. The designer wants about 95% (31 December 2026, passed on by vb-advisor). That is a larger budget, so 90% holds until they confirm it to Claude.
+  - From then on: at most 4 write and 3 review, up to about 95% of the week (31 December 2026, the designer's own message; before that 90%).
   - After 3 January, 18:00, there is only small finishing work until the reset on 7 January, 9:00. Then the designer continues the work with Claude (31 December 2026, the same).
 
 ## The ISA that nobody used
