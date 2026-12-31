@@ -1264,6 +1264,7 @@ In the order in which the designer made them, since this work began:
   - Q525 a and Q526 b, [the comparison before a `combine` rule](decisions.md#details-of-the-pass-for-combine-rules)
   - Q527 a, [new `select` rules](decisions.md#runs-of-the-optimization-harness)
   - the first real run on RV32IM does not wait for the raise of its budget. This does not start the run
+- 31 December 2026, about 13:15, passed on by vb-advisor ("sure." to "Should I tell vb-build that all of these new texts are OK as written?"): the wording of Q415, points 2 to 7 ([decision](decisions.md#what-the-prompt-says)), and the other texts after the practice run: the message at 80% of an agent's limit, some refusals, and the texts for Q523 and Q524. The complete final prompts still come to the designer before the run on RV32IM.
 
 ## 5. Merged pull requests
 
