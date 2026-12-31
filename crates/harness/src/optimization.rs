@@ -445,7 +445,7 @@ impl News {
 }
 
 /// `RUNS/RUN/NAME`: an optimization is a part of its run.
-fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
+pub fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
     // The files of `compile` are there.
     if name == COMPILER {
         return Err("an optimization cannot be named `compiler`".into());

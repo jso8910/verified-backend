@@ -9,7 +9,7 @@ use cli::{
     benchmark::{self, Group},
     targets, versions,
 };
-use harness::{Compiler, Measuring, Optimization, default_folder, log_of};
+use harness::{Compiler, Measuring, Optimization, default_folder, folder_in, log_of};
 use model::TargetModel;
 use programs::{
     PROGRAMS, Tools, at,
@@ -231,7 +231,11 @@ impl Options {
 
 fn parts(place: &str) -> Result<(&str, &str), String> {
     let parts = place.split_once('/');
-    parts.ok_or_else(|| format!("an optimization is named <run>/<name>, and not {place}"))
+    let (run, name) =
+        parts.ok_or_else(|| format!("an optimization is named <run>/<name>, and not {place}"))?;
+    // Before anything uses it as a folder.
+    folder_in(Path::new(""), run, name)?;
+    Ok((run, name))
 }
 
 /// The groups of the benchmark that agents may see. `path` is [`VISIBLE`], except in tests.
