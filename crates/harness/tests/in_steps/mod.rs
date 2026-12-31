@@ -495,6 +495,18 @@ fn nobody_sees_the_steps_of_others() {
 
     assert!(submit_with(&run, "author", &rule, &good).unwrap().is_done);
     is_hidden(&details(&run, "a"));
+    // A new assignment with the same entry is not a take-over.
+    assign_all(&run, "a");
+    let other = details(&run, "a");
+    is_hidden(&other);
+    // It says for each attempt that there were steps.
+    let other: Value = serde_json::from_str(&other).unwrap();
+    let attempts = other["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 4);
+    for attempt in attempts {
+        let proofs = attempt["proofs"].as_str().unwrap();
+        assert!(proofs.contains("not shown"), "{attempt}");
+    }
     let list = overview(&run, "a", json!({}));
     is_hidden(&serde_json::to_string(&list).unwrap());
     // The author can list what was proved, and nobody else.
@@ -532,11 +544,21 @@ fn nobody_sees_the_steps_of_others() {
     is_hidden(&answer);
 
     assert_eq!(facts(&run, "later")["proved"], json!([]));
-    // Whoever gets the entry later sees what was there before, also after a restart.
+    // Whoever gets the entry later sees what was there before, also after a restart. That
+    // includes what came while somebody else had the entry.
+    run.assign("later", &["`add`".to_owned()]).unwrap();
+    run.assign("later", &["`sub`".to_owned()]).unwrap();
+    let between = block("    (eq $hidden 4711)\n");
+    assert!(
+        !submit_with(&run, "author", &rule, &between)
+            .unwrap()
+            .is_done
+    );
+    assert!(!details(&run, "later").contains("4711"));
     run.assign("later", &["`add`".to_owned()]).unwrap();
     let later = details(&run, "later");
     assert!(
-        later.contains("secret") && later.contains("0xbeef"),
+        later.contains("secret") && later.contains("0xbeef") && later.contains("4711"),
         "{later}"
     );
     assert_eq!(facts(&run, "later")["proved"], mine["proved"]);
@@ -547,6 +569,58 @@ fn nobody_sees_the_steps_of_others() {
         ["a", "later", "author"].map(|agent| details(&run, agent)),
         all
     );
+    is_hidden(&details(&run, "a"));
+    assert_eq!(facts(&run, "a")["proved"].as_array().unwrap().len(), 1);
     assert_eq!(facts(&run, "author"), mine);
     lines(&folder);
+}
+
+/// The question about the stack pointer gets the steps too, and then its answer can name one.
+#[test]
+fn nobody_sees_the_steps_in_the_question_about_the_stack_pointer() {
+    let model = arm();
+    let settings = Settings {
+        stack_pointer_limit: Duration::ZERO,
+        ..alone(LIMIT)
+    };
+    let run = Run::start(model, &folder("hidden-question"), RUN, settings).unwrap();
+    for agent in ["a", "author"] {
+        assign_all(&run, agent);
+    }
+    let rule = EQUAL.replace("select equal", "select mine");
+    let steps = "proof mine\n  fact secret $x\n    (eq $x $x)\n  use secret $a\n";
+    let changed = submit_with(&run, "author", &rule, steps).unwrap();
+    assert!(changed.is_done, "{changed:?}");
+    let details = |agent: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "entry": "`eq`" }));
+        serde_json::to_value(answer.unwrap()).unwrap()
+    };
+    let text = |agent: &str| {
+        let details = details(agent);
+        let answer = &details["attempts"][0]["answer"];
+        answer["rules"][0]["stack_pointer"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(text("author").contains("secret"), "{}", text("author"));
+    assert!(text("a").starts_with("not shown"), "{}", text("a"));
+    assert!(!details("a").to_string().contains("secret"));
+}
+
+/// A proof has steps too if none of them is a fact.
+#[test]
+fn steps_without_a_fact_are_stored() {
+    let model = model("toymin");
+    let folder = folder("steps-without-a-fact");
+    let run = start_in_steps(model, &folder, LIMIT);
+    let steps = "  unknown $q (add $a $b)\n";
+    let changed = submit_with(&run, "a", ADD, &format!("proof add\n{steps}")).unwrap();
+    assert!(changed.is_done, "{changed:?}");
+    drop(run);
+    let rules = folder.join("rules");
+    let run = Run::resume(model, &folder, RUN, &rules, alone(LIMIT)).unwrap();
+    run.finish(&rules, &versions(run.model())).unwrap();
+    let expected = ("add".to_owned(), Way::InSteps, Some(steps.to_owned()));
+    assert_eq!(stored(model, &folder), [expected]);
 }
