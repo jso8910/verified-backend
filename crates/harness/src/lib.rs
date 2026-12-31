@@ -12,6 +12,10 @@
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+// `tests/common/compiler.rs` names this crate, as in the other tests that use it.
+#[cfg(test)]
+extern crate self as harness;
+
 mod answers;
 pub mod areas;
 #[cfg(test)]
@@ -32,6 +36,10 @@ mod run;
 #[allow(dead_code)]
 mod saved;
 mod shared;
+#[cfg(test)]
+#[path = "../tests/common/compiler.rs"]
+#[allow(dead_code)]
+mod stand_in;
 mod texts;
 #[cfg(test)]
 #[path = "../tests/common/times.rs"]
