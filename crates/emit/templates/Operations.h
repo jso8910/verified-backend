@@ -29,6 +29,9 @@ struct Access {
 };
 Access accessOf(const GLoadStore &MI);
 
+/// Whether an access of at most a word has less alignment than the ISA requires.
+bool isUnderaligned(uint64_t Bits, uint64_t AlignInBits);
+
 /// The stack object and the offset in it, if Reg is such an address.
 std::optional<std::pair<int, int64_t>>
 frameAddress(const MachineRegisterInfo &MRI, Register Reg);
@@ -66,6 +69,8 @@ public:
                  Register Reg = Register());
   /// The comparison that is true if Reg is not 0.
   Node condition(Register Reg);
+  /// A load or store with the operations that calculate its operands.
+  Node access(GLoadStore &MI);
 };
 
 } // namespace llvm::@ID@

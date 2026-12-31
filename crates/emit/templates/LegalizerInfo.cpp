@@ -1,6 +1,7 @@
 #include "LegalizerInfo.h"
 #include "ABI.h"
 #include "MachineFunctionInfo.h"
+#include "Operations.h"
 #include "Rules.h"
 #include "Subtarget.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
@@ -33,8 +34,7 @@ bool needsSplit(const LegalityQuery &Query) {
   uint64_t Bits = Query.MMODescrs[0].MemoryTy.getSizeInBits();
   return Bits % 8 == 0 &&
          (!isPowerOf2_64(Bits) ||
-          (Bits <= 32 && StrictAlignment &&
-           Query.MMODescrs[0].AlignInBits < Bits));
+          isUnderaligned(Bits, Query.MMODescrs[0].AlignInBits));
 }
 
 /// Whether an access of several words also extends or truncates. LLVM cannot

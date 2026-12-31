@@ -1,4 +1,5 @@
 #include "Operations.h"
+#include "ABI.h"
 #include "MCTargetDesc/MCTargetDesc.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/GlobalISel/GenericMachineInstrs.h"
@@ -66,6 +67,10 @@ Access llvm::@ID@::accessOf(const GLoadStore &MI) {
                    : Access{RuleOp::Load32, P_FRAME_LOAD32};
   }
   llvm_unreachable("not legal");
+}
+
+bool llvm::@ID@::isUnderaligned(uint64_t Bits, uint64_t AlignInBits) {
+  return StrictAlignment && Bits <= 32 && AlignInBits < Bits;
 }
 
 Node OperationReader::tree(Register Reg, unsigned Depth) {
@@ -139,6 +144,13 @@ Node OperationReader::condition(Register Reg) {
   if (N->Kind == SelectNode::Operation && isComparison(N->Op))
     return N;
   return Selector.operation(RuleOp::Ne, {N, Selector.constant(0)});
+}
+
+Node OperationReader::access(GLoadStore &MI) {
+  SmallVector<Node, 2> Operands = {tree(MI.getPointerReg())};
+  if (isa<GStore>(MI))
+    Operands.push_back(tree(MI.getReg(0)));
+  return Selector.operation(accessOf(MI).Op, Operands, &MI.getMMO());
 }
 
 std::optional<std::pair<int, int64_t>>

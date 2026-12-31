@@ -63,22 +63,18 @@ bool @ID@InstructionSelector::selectAccess(GLoadStore &MI,
                                            RuleSelector &Selector) {
   MachineRegisterInfo &MRI = MF->getRegInfo();
   Register Value = MI.getReg(0);
-  auto [Op, FrameOpcode] = accessOf(MI);
   if (auto Place = frameAddress(MRI, MI.getPointerReg())) {
     const TargetInstrInfo &TII = *MF->getSubtarget().getInstrInfo();
-    BuildMI(*MI.getParent(), MI, MI.getDebugLoc(), TII.get(FrameOpcode))
+    BuildMI(*MI.getParent(), MI, MI.getDebugLoc(),
+            TII.get(accessOf(MI).FrameOpcode))
         .addReg(Value, isa<GStore>(MI) ? RegState() : RegState::Define)
         .addFrameIndex(Place->first)
         .addImm(Place->second)
         .cloneMemRefs(MI);
     return RBI.constrainGenericRegister(Value, GPRRegClass, MRI);
   }
-  OperationReader Reader(Selector, MRI);
-  Node Address = Reader.tree(MI.getPointerReg());
-  if (isa<GStore>(MI))
-    return Selector.select(Selector.operation(
-        Op, {Address, Reader.tree(Value)}, &MI.getMMO()));
-  return Selector.select(Selector.operation(Op, Address, &MI.getMMO()), Value);
+  return Selector.select(OperationReader(Selector, MRI).access(MI),
+                         isa<GStore>(MI) ? Register() : Value);
 }
 
 bool @ID@InstructionSelector::selectBranch(MachineInstr &MI) {
