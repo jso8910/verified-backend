@@ -146,8 +146,7 @@ impl Combines {
         let usual = rules.filter(|rule| matches!(rule.action, Action::Combine(_)));
         let mut for_tests = vec![];
         if rules::has_test_rules(isa) {
-            for_tests = test_rules::right_combines();
-            for_tests.push(test_rules::USUAL);
+            for_tests = test_rules::mixed_combines();
         }
         Self {
             usual: usual.map(|rule| rule.name).collect(),
@@ -334,7 +333,7 @@ fn check_random_steps(isa: &str, model: &TargetModel, tools: &Tools) {
     assert_eq!(after(&["seed=1", "random-combines=0"]), usual);
 
     // No random steps may reach the limit for all steps. It is lowest for functions with few
-    // operations. A rule alone has all random steps, also one that fits its own result.
+    // operations. Each rule is alone too, so that no other one takes its place.
     let bodies = [
         "%x = xor i32 %a, %b\n ret i32 %x",
         "%x = xor i32 %a, 5\n ret i32 %x",

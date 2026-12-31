@@ -140,7 +140,7 @@ static Node read(MachineInstr &MI, RuleSelector &Selector,
 const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                                          const CombinerHelper &Helper,
                                          GISelCSEInfo &CSE, StepCosts &Costs,
-                                         unsigned Earlier) {
+                                         SmallVectorImpl<const Rule *> &RandomSteps) {
   MachineRegisterInfo &MRI = *B.getMRI();
   // It inserts nothing here.
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
@@ -148,7 +148,7 @@ const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
   if (!N)
     return nullptr;
   auto Combined =
-      Selector.combine(N, Earlier, [&](const RuleSelector::Combination &C) {
+      Selector.combine(N, RandomSteps, [&](const RuleSelector::Combination &C) {
         return Costs.changeOf(MI, Selector, C);
       });
   if (!Combined)

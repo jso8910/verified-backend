@@ -77,8 +77,10 @@ cl::opt<bool> ComparesNamed("@NAME@-test-compare-combines", cl::Hidden,
 // The options for random mixes of rules. See docs/testing.md.
 cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
                        cl::desc("Pick at random among the rules that fit"));
+/// So small that these steps, with those of LLVM's rules after them, do not reach the limit
+/// of steps in Combiner.cpp by themselves, not even in the smallest functions.
 cl::opt<unsigned> RandomCombines(
-    "@NAME@-test-random-combines", cl::Hidden, cl::init(12),
+    "@NAME@-test-random-combines", cl::Hidden, cl::init(8),
     cl::desc("How many random steps of `combine` rules each function gets"));
 cl::opt<std::string>
     UsedRules("@NAME@-test-used-rules", cl::Hidden,
@@ -684,52 +686,63 @@ RuleSelector::Combination RuleSelector::combination(const Rule &R, Node N,
 }
 
 std::optional<RuleSelector::Combination> RuleSelector::combine(
-    Node N, unsigned Earlier,
+    Node N, SmallVectorImpl<const Rule *> &RandomSteps,
     function_ref<std::optional<Change>(const Combination &)> ChangeOf) {
   std::optional<Combination> Best;
-  Change Least = {0, 0};
   const bool HasSeed = Seed.getNumOccurrences();
-  // After the random steps, the usual ones follow. They end, because each saves something.
   const bool ComparesCosts = TestCombines.empty() || ComparesNamed || HasSeed;
-  std::optional<RandomOrder> Random;
-  SmallVector<uint16_t> Order(CombinesByOperation[unsigned(N->Op)]);
-  if (HasSeed && Earlier < RandomCombines) {
-    Random.emplace(MBB, *N, N->Reg);
-    Random->sort(Order);
-  }
-  for (uint16_t Index : Order) {
-    const Rule &R = Combines[Index];
-    if (TestCombines.empty() ? R.IsForTests : !isNamed(R))
-      continue;
-    std::optional<unsigned> Swaps;
-    firstMatch(R, N, [&](Match &M) -> std::optional<bool> {
-      Combination C = combination(R, N, M);
-      if (!ComparesCosts) {
-        Best = std::move(C);
-        return true;
-      }
-      std::optional<Change> Changed = ChangeOf(C);
-      if (TestCosts) {
-        errs() << "step " << MBB.getParent()->getName() << ": " << R.Name;
-        if (Changed)
-          errs() << ' ' << Changed->first << ' ' << Changed->second;
-        errs() << '\n';
-      }
-      // Without a known cost, there may be no way to select the result, so not even a
-      // random step follows. It only ignores how much the step costs.
-      if (!Changed)
+  // Looks for the step that saves most, or for a random one.
+  auto Find = [&](const RandomOrder *Random) {
+    Change Least = {0, 0};
+    SmallVector<uint16_t> Order(CombinesByOperation[unsigned(N->Op)]);
+    if (Random)
+      Random->sort(Order);
+    for (uint16_t Index : Order) {
+      const Rule &R = Combines[Index];
+      if (TestCombines.empty() ? R.IsForTests : !isNamed(R))
+        continue;
+      // Otherwise a rule that fits its own result could take all random steps.
+      if (Random && is_contained(RandomSteps, &R))
+        continue;
+      std::optional<unsigned> Swaps;
+      firstMatch(R, N, [&](Match &M) -> std::optional<bool> {
+        Combination C = combination(R, N, M);
+        if (!ComparesCosts) {
+          Best = std::move(C);
+          return true;
+        }
+        std::optional<Change> Changed = ChangeOf(C);
+        if (TestCosts) {
+          errs() << "step " << MBB.getParent()->getName() << ": " << R.Name;
+          if (Changed)
+            errs() << ' ' << Changed->first << ' ' << Changed->second;
+          errs() << '\n';
+        }
+        // Without a known cost, there may be no way to select the result. So this holds for
+        // random steps too. They only ignore how much a step costs.
+        if (!Changed)
+          return std::nullopt;
+        if (Random ? !Swaps || (*Random)(M.Swaps) < (*Random)(*Swaps)
+                   : *Changed < Least) {
+          Least = *Changed;
+          Swaps = M.Swaps;
+          Best = std::move(C);
+        }
         return std::nullopt;
-      if (Random ? !Swaps || (*Random)(M.Swaps) < (*Random)(*Swaps)
-                 : *Changed < Least) {
-        Least = *Changed;
-        Swaps = M.Swaps;
-        Best = std::move(C);
-      }
-      return std::nullopt;
-    });
-    if (Best && (Random || !ComparesCosts))
-      break;
+      });
+      if (Best && (Random || !ComparesCosts))
+        break;
+    }
+  };
+  if (HasSeed && RandomSteps.size() < RandomCombines) {
+    RandomOrder Random(MBB, *N, N->Reg);
+    Find(&Random);
+    if (Best)
+      RandomSteps.push_back(Best->From);
   }
+  // These steps end, because each one saves something.
+  if (!Best)
+    Find(nullptr);
   if (Best)
     noteUse(*Best->From);
   return Best;

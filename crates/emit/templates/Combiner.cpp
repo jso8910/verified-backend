@@ -86,8 +86,8 @@ class @ID@@STAGE@CombinerImpl : public Combiner {
   const std::optional<unsigned> Limit;
   // The base class wants a constant function, but steps have to be counted.
   mutable unsigned Steps = 0;
-  /// How many of them were by our own rules.
-  mutable unsigned OwnSteps = 0;
+  /// See `RuleSelector::combine`.
+  mutable SmallVector<const @ID@::Rule *, 0> RandomSteps;
   mutable std::deque<std::string> LastSteps;
   mutable @ID@::StepCosts Costs;
 
@@ -192,11 +192,9 @@ bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
   if (@IS_FIRST@)
     return false;
   const char *Rule =
-      @ID@::applyCombineRule(I, B, Helper, *CSEInfo, Costs, OwnSteps);
-  if (Rule) {
-    ++OwnSteps;
+      @ID@::applyCombineRule(I, B, Helper, *CSEInfo, Costs, RandomSteps);
+  if (Rule)
     countStep(Operation, "the rule " + Twine(Rule));
-  }
   return Rule;
 }
 

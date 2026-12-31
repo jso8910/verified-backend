@@ -2,7 +2,7 @@
 //! and when that ends.
 use std::{fmt::Write, fs, path::Path, time::Duration};
 
-use ::rules::{Action, Node, RuleSet, number::Constants};
+use ::rules::{Action, Node, number::Constants};
 use model::TargetModel;
 use programs::suites::lists::Excuse;
 use programs::{programs, stem};
