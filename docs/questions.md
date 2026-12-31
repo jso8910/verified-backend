@@ -65,9 +65,9 @@ A review of the texts on 31 December found five more. The first four are being c
 - **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
 - **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
 
-## Two details of the budget: Q407 and Q408
+## Three details of the budget: Q407, Q408 and Q411
 
-Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and both are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
+Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and all are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
 
 **Q407: May you raise the budget of an optimization run that ended because too little was left for another round?** Decided is that [a run whose budget is used up can go on with a larger one](decisions.md#the-runner), if you say so. But an optimization run also ends earlier: it starts no round for which the rest is too small. The code allows a raise only after the budget is really used up.
 - **(a, recommended)** Yes, also then, because the budget is the reason for the end here too. It still needs your order each time.
@@ -76,6 +76,10 @@ Nothing waits for these before the practice run. The orchestrator is built with 
 **Q408: How many tokens may the agent that writes the final report use?** Decided is only that the runner keeps a part back for the report, 500,000 weighted tokens in the practice run. If a run ends early, much more is left.
 - **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
 - **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
+
+**Q411: Does an agent that replaces a crashed one hear again that its limit is near?** Each area has one limit of tokens, which its replacements share. At 80%, the agent hears that it should accept its best submission or leave it. If it crashes afterwards, a new agent takes over the rest.
+- **(a, recommended by the coordinator)** Yes, right at the start. Otherwise the new agent does not know that its work ends soon, begins new ideas, and good results can be lost. This costs one short message, and is a small change.
+- **(b, recommended by the agent that built it)** No, once for each area, as it is built now. The new agent sees the notes and submissions of the old one anyway.
 
 ## Flags of Lanai's conditional instructions: Q409
 
@@ -105,4 +109,4 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
    - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
    - **(b)** No second search. A set of rules that works today could then stop working.
 
-The next one is Q411.
+The next one is Q412.
