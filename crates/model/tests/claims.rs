@@ -736,6 +736,46 @@ fn it_says_how_many_conclusions_are_shown() {
     assert!(ask(&loads, &is_4, &[]).is_err());
 }
 
+/// A conclusion that only another solver gets takes no time from the next one.
+#[test]
+fn another_solver_has_its_own_time() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is_right = equal(add(a.clone(), a.clone()), mul(a, constant(2, 32)));
+    let limit = Duration::from_secs(1);
+    let slow = |_: &Claim, _: &[Optional]| {
+        thread::sleep(limit + limit / 10);
+        Ok(Some(Answer::AlwaysTrue))
+    };
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let conclusions = [
+        Conclusion {
+            claim: &is_right,
+            has_time: false,
+            otherwise: &slow,
+        },
+        Conclusion {
+            claim: &is_right,
+            has_time: true,
+            otherwise: &nothing_more,
+        },
+    ];
+    let (verdict, shown) = semantics
+        .prove_each(
+            &[&empty],
+            &[],
+            Help::default(),
+            &conclusions,
+            limit,
+            &nothing_more,
+        )
+        .unwrap();
+    assert_eq!((verdict, shown), (Verdict::Proved, 2));
+}
+
 /// Cases only show the claim for which they are shown to cover everything.
 #[test]
 fn cases_are_for_one_claim() {

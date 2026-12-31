@@ -314,7 +314,8 @@ fn each_step_has_its_own_method() {
     let wrong = rule.replace(" 1))", " 2))");
     assert_ne!(rule, wrong);
     // A step without an answer leaves half of the time for the rule itself.
-    for method in [whole, bits] {
+    let with_cases = format!("{bits}  case $a\n  case else\n");
+    for method in [whole, bits, &with_cases] {
         is_wrong(&ask(toymin(), &wrong, method).0, "");
     }
 
@@ -334,7 +335,13 @@ fn each_step_has_its_own_method() {
 fn a_method_that_does_not_know_an_operation() {
     let rule = "(add $a $a)\n (shl $a 1)";
     let answer = rewrite(rule, "  then (xor (mul $a 2) 0)\n    with whole-numbers");
-    is_unknown(&answer, "`: whole numbers do not know `Xor`");
+    // This is all: what the later question about the rule itself did does not count.
+    let expected = "the step from the pattern to `(xor (mul $a 2) 0)`: whole numbers do not know \
+                    `Xor`";
+    let Answer::Unknown(open) = &answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!([&*open.reason, &*open.for_agents], [expected; 2]);
     let answer = rewrite(rule, "  then (mul $a 3)\n    with whole-numbers");
     is_unknown(
         &answer,
