@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q316](questions.md#which-entries-get-an-agent-after-the-search-q316), which entries get an agent after the search, for the small runs, [Q317](questions.md#when-a-finished-run-turns-out-to-have-a-contradiction-q317), what happens to the files of a run if a proof is contradicted later, and [Q318](questions.md#more-fixed-numbers-in-the-search-q318), which fixed numbers the search tries. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+None is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1140,6 +1140,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("agree. also message board comparison can wait until C."): [three small runs replace the 18 runs of stage 3](next-steps.md#stages), the large comparison of models moves to phase C, and phase C gets priority once everything for the small runs is built. Open, asked with the proposal: whether stage 4 stays, and how its model is chosen.
 - 30 December 2026, passed on by vb-advisor ("that Q sounds good"): Q315 c, [a warning about additional register classes](decisions.md#harnesses-for-the-llm), and [the trial of a stochastic search](decisions.md#the-search-inside-a-run) also tries open optional entries and to make a few existing sequences cheaper.
 - 30 December 2026, passed on by vb-advisor: the goal for the week's usage is about 100% at 9:00 on 31 December, used evenly ([section 3](#extra-agents-until-31-december-900)).
+- 30 December 2026, passed on by vb-advisor ("all Qs sound good."), a for all: Q316.1 to Q316.4, [which entries get an agent after the search](decisions.md#the-search-inside-a-run), Q317, [the files of a run whose proof is contradicted later](decisions.md#stored-proofs), and Q318, [more fixed numbers in the search](decisions.md#the-search-inside-a-run). This starts no run with an LLM.
 
 ## 5. Merged pull requests
 
