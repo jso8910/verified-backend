@@ -487,13 +487,31 @@ fn an_idea_with_a_rule_of_another_area_goes_to_nobody() {
 /// Its author heard that it no longer has to wait, but stopped without `accept` (Q546).
 #[test]
 fn an_idea_that_nobody_wanted_goes_to_the_next_round() {
-    let (_test, run) = in_a_round("not-wanted", REGROUPED);
+    never_measured("not-wanted", false);
+}
+
+/// Its author wanted it, but the round ended before the measurement.
+#[test]
+fn an_idea_that_was_not_measured_in_time_goes_to_the_next_round() {
+    never_measured("not-in-time", true);
+}
+
+fn never_measured(name: &str, is_wanted: bool) {
+    let (test, run) = in_a_round(name, REGROUPED);
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     assert_eq!(finish(&run, "a", 1)["state"], "measured");
     assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
     work(&run);
     assert_eq!(state_of_the_idea(&run), "proved");
     assert!(news(&run, "b").concat().contains("waited because"));
+    if is_wanted {
+        // Nobody measures it here, so this has no result.
+        let _ = accept(&run, "b", 1);
+    }
+    let wanted = happened(&test.folder).into_iter();
+    let wanted =
+        wanted.filter(|event| matches!(event, OptimizationEvent::MeasurementWanted { .. }));
+    assert_eq!(wanted.count(), usize::from(is_wanted));
     end(&run, 0);
     end(&run, 1);
     call(&run, "o", "end_round", json!({})).unwrap();

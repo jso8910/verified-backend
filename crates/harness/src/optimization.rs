@@ -2899,7 +2899,7 @@ impl<'m> Optimization<'m> {
         };
         let decisions = submission.decided(self.model, areas, Some(&found.needed));
         let outside = submission.outside(&decisions);
-        // What was allowed before waits with the rule that needed it. Q549, part 3, is open.
+        // What was allowed before waits with the rule that needed it.
         let waits = |need: &&Needed| costs.iter().any(|one| one.rule == need.by && one.waits());
         let before: Vec<_> = needed.iter().filter(waits).collect();
         let was_allowed = |rule: &String| before.iter().any(|need| need.rule == *rule);
@@ -2955,8 +2955,7 @@ impl<'m> Optimization<'m> {
 
     /// Which new rules outside of the area a `combine` rule needs: with the whole submission it
     /// is worthwhile, and without this one it is not. `all` has the rules after the change, and
-    /// `costs` compares the new ones with them. No other kind of rule needs one (Q549, part 2,
-    /// is open).
+    /// `costs` compares the new ones with them. No other kind of rule needs one (Q549).
     fn needs(
         &self,
         submission: &Submission,
@@ -2982,7 +2981,7 @@ impl<'m> Optimization<'m> {
             for ComparedSides { rule: by, costs } in spent.compare(self.model, &without, &others)? {
                 match costs {
                     Costs::Worthwhile => {}
-                    // This does not show that it is needed (Q549, part 1, is open).
+                    // This does not show that it is needed (Q549).
                     Costs::Unknown => {}
                     Costs::Undecided { why, .. } => {
                         let (by, rule) = (format!("`{by}`"), format!("`{rule}`"));
@@ -4361,9 +4360,10 @@ impl<'m> Work<'m> {
         let ideas = self.submissions.iter().filter(|(_, left)| {
             let is_proved = matches!(left.state, Progress::Proved { .. });
             let has_result = is_proved && matches!(left.measured, Some(Measurement::Compared(_)));
-            // Either nobody had its area when that ended, or its author never got a measurement
-            // (Q546).
-            let has_waited = is_proved && left.has_waited && left.measured.is_none();
+            // Either nobody had its area when that ended, or its author never got a measurement,
+            // also if it asked for one with `accept` (Q546).
+            let has_waited = left.has_waited || left.is_wanted;
+            let has_waited = is_proved && has_waited && left.measured.is_none();
             (has_result || has_waited || left.was_asking)
                 && self.can_inherit(model, left, agent, area)
         });
@@ -4386,7 +4386,7 @@ impl<'m> Work<'m> {
 
     /// Who gets a submission of an earlier round that has waited because of its costs and is
     /// proved now: the agent that works on its area. If there is none, a later one gets it from
-    /// [`Self::ideas_for`].
+    /// [`Self::ideas_for`]. Without areas, it is the first one by its name (Q551).
     fn heir_of(&self, model: &TargetModel, call: u64, to: &Progress) -> Option<Heir> {
         let left = &self.submissions[&call];
         if !matches!(to, Progress::Proved { .. }) || !left.goes_on_alone() {
