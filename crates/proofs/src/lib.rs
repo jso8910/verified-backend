@@ -334,9 +334,9 @@ pub struct Task<'t> {
 /// run stops before its end. That needs an old file which is not out of date. Without one,
 /// no answer counts, and the next run asks about every rule again.
 ///
-/// A rule that was proved in steps is proved again with the same ones. It is an error if they
-/// are not for the rule any more, or if there is no proof this time. The old file then stays,
-/// so that nobody loses the steps.
+/// A rule that was proved in steps is proved again with the same ones. They stay in the file
+/// if there is no proof this time, so that the next run can try them again. If the rule has
+/// changed, it is an error, and the old file stays.
 pub fn prove(
     model: &TargetModel,
     versions: Versions,
@@ -381,10 +381,6 @@ fn prove_with(
             }
         }
         let steps = known.and_then(|known| known.steps.as_ref());
-        // Before the first proof, too.
-        let steps = steps.map(|steps| steps.proof(model, rule).map(|_| steps));
-        let steps = steps.transpose();
-        let steps = steps.map_err(|error| format!("{}: {error}", rule.name))?;
         let hash = rule_hash(model, rule, steps)?;
         let origin = known.map_or(origin, |known| &known.origin);
         rules.push((rule, hash, known, steps, origin));
@@ -445,15 +441,6 @@ fn prove_with(
         result?;
         // Only now, because this rule may have a contradiction too.
         ways?;
-        if steps.is_some() && !matches!(entry.answer, Answer::Proved { .. }) && !entry.contradicted
-        {
-            return Err(format!(
-                "{}: it was proved in steps, and this time there is no proof: the answer is \
-                 `{}`. The file with the proofs stays as it was",
-                rule.name,
-                entry.answer.word()
-            ));
-        }
         entries.push(entry);
     }
     Ok(ProofFile { versions, entries })

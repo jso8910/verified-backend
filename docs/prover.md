@@ -468,7 +468,9 @@ remu 9e44… proved steps llm:2026-12-30-1
 - **Every fact says how it is proved.** If the agent chose nothing, that is the method that worked, and a repetition uses only this one. `steps` also stands for the answer about the stack pointer, which gets the same steps.
 - **The hash of the line covers the rule and all of its steps.** Each rule has all facts that it uses, so it can be repeated alone.
 - **`vb generate` also reads the steps.** It refuses them if they are not for this rule, have an unknown word or another notation, or if a fact does not say how it is proved. It does not prove them. If somebody writes a wrong fact and its hash by hand, only a repetition finds it.
-- **`vb prove` repeats the proof with the same steps.** It stops with an error that names the rule, and leaves the file as it was, if the rule or its steps have changed, or if there is no proof this time. A contradiction is stored at once as always, and the steps stay below the line. What should happen in the first two cases, and how a person can give steps to `vb prove`, is not decided (Q442, Q443, Q444).
+- **`vb prove` repeats the proof with the same steps.** If there is no proof this time, the line says so, as for every rule, and `vb generate` refuses the rule. The steps stay below the line, and the next `vb prove` tries them again (recommended in Q444, not decided yet).
+- **If the rule or its steps have changed,** `vb prove` stops with an error that names the rule, and leaves the file as it was.
+- **A person cannot give steps to `vb prove`** (Q442, not decided yet).
 - **Nothing writes such a proof yet** except the tests: `proofs::Steps::new` is for the harness, once `submit_rule` takes steps.
 - **An older version of the tool refuses the file,** because it does not know the word `steps`.
 

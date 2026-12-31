@@ -27,8 +27,8 @@ pub struct Entry {
     /// See [`crate::rule_hash`].
     pub hash: String,
     pub answer: Answer,
-    /// Below the line of a rule that is proved with them. If the answer is another one after a
-    /// contradiction, they stay, because the hash covers them.
+    /// Below the line of a rule that is proved with them. If the answer is another one now,
+    /// they stay, so that `vb prove` can try them again. The hash covers them.
     pub steps: Option<Steps>,
     /// Two answers about the rule contradict each other, now or earlier. It stays until the
     /// rule or something in the first line changes, and `vb prove` fails until then. For a rule
@@ -46,8 +46,8 @@ impl Entry {
         self.contradicted && self.origin.run().is_some()
     }
 
-    /// Whether there are steps exactly if the line says so. After a contradiction, only the
-    /// hash can say whether some are missing.
+    /// Whether a proof has steps exactly if the line says so. Without a proof, only the hash
+    /// can say whether some are missing.
     fn check_steps(&self) -> Result<(), String> {
         let name = &self.name;
         match (self.answer, &self.steps) {
@@ -65,9 +65,7 @@ impl Entry {
             ) => Err(format!(
                 "{name}: it has steps, but its line does not say so"
             )),
-            (Answer::Proved { .. }, _) | (_, None) => Ok(()),
-            (_, Some(_)) if self.contradicted => Ok(()),
-            (_, Some(_)) => Err(format!("{name}: it has steps, but no proof")),
+            _ => Ok(()),
         }
     }
 }

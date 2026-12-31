@@ -7,7 +7,7 @@ use toy_isas::{toymin, toymixed};
 
 use super::*;
 use crate::{
-    Allowed, Answer, Entry, Origin, ProofFile, Task, Versions, Way, prove_with, rule_hash,
+    Allowed, Answer, Entry, Origin, ProofFile, Task, Versions, Way, prove, prove_with, rule_hash,
     store_contradictions,
 };
 
@@ -237,6 +237,7 @@ fn changed_steps_do_not_count() {
 fn steps_that_mean_nothing_do_not_count() {
     with(|model| {
         let (set, file) = stored(model);
+        let mut in_files = 0;
         for (steps, expected) in [
             // Of another rule.
             (
@@ -278,13 +279,19 @@ fn steps_that_mean_nothing_do_not_count() {
             let [_, new_hash] = changed(model, &set, &file, &steps);
             let error = allow(model, &set, &new_hash).unwrap_err();
             assert!(error.contains(expected), "{steps}{error}");
-            let nobody = |_: &Rule, _: Option<&Steps>| panic!("nobody asks");
-            let error = repeat(model, &set, &new_hash, true, nobody).0.unwrap_err();
-            assert!(
-                error.starts_with("remu: ") && error.contains(expected),
-                "{steps}{error}"
-            );
+            // The other steps cannot be in a file.
+            if ProofFile::read(&new_hash.to_string()).as_ref() != Ok(&new_hash) {
+                continue;
+            }
+            in_files += 1;
+            // The prover says it too, and all rules are asked.
+            let (new, _, asked) = repeat(model, &set, &new_hash, true, really(model, LIMIT));
+            let mut without_proof = new_hash.clone();
+            without_proof.entries[0].answer = Answer::Error;
+            assert_eq!(new, Ok(without_proof));
+            assert_eq!(asked.len(), 2);
         }
+        assert!(in_files >= 8, "{in_files}");
     });
 }
 
@@ -296,8 +303,6 @@ fn a_damaged_file_with_steps_does_not_count() {
         let text = file.to_string();
         for (old, new, expected) in [
             ("proved steps", "proved bits", "does not say so"),
-            ("proved steps", "unknown", "no proof"),
-            ("proved steps", "wrong", "no proof"),
             ("proved bits", "proved steps", "are missing"),
             (STORED, "", "are missing"),
             ("proved steps", "proved step", "no way to prove a rule"),
@@ -343,10 +348,86 @@ fn a_repetition_proves_the_steps_again() {
         assert_ne!(steps, STORED);
         let [_, new_hash] = changed(model, &set, &file, &steps);
         assert!(allow(model, &set, &new_hash).is_ok());
-        let (result, saved, asked) = repeat(model, &set, &new_hash, true, really(model, LIMIT));
-        let error = result.unwrap_err();
-        assert!(error.contains("this time there is no proof"), "{error}");
-        assert_eq!((saved.len(), asked), (0, vec!["remu".into()]));
+        // What `vb prove` calls, with the built-in fact. That does not help a wrong one.
+        let versions = Versions::new(model, "toy-isas").unwrap();
+        let task = Task {
+            set: &set,
+            old: Some(&new_hash),
+            again: true,
+            origin: &Origin::HandWritten,
+            limit: LIMIT,
+        };
+        let new = prove(model, versions.clone(), task, |_| Ok(()), |_| {}).unwrap();
+        let mut without_proof = new_hash.clone();
+        without_proof.entries[0].answer = Answer::Unknown;
+        assert_eq!(new, without_proof);
+        // The right steps work there too.
+        let task = Task {
+            old: Some(&file),
+            ..task
+        };
+        let new = prove(model, versions, task, |_| Ok(()), |_| {});
+        assert_eq!(new.unwrap(), file);
+    });
+}
+
+/// The proofs are forgotten, also of the rules before and after it. The steps are not.
+#[test]
+fn a_missing_answer_forgets_every_proof_and_no_steps() {
+    with(|model| {
+        let (_, mut file) = stored(model);
+        let plain = "rewrite plain\n  (add $a $b)\n  (add $b $a)\n\n";
+        let set = RuleSet::parse(model, &format!("{plain}{RULES}")).unwrap();
+        let first = Entry {
+            name: "plain".into(),
+            hash: rule_hash(model, &set.rules[0], None).unwrap(),
+            ..file.entries[1].clone()
+        };
+        file.entries.insert(0, first);
+        assert_eq!(allow(model, &set, &file).map(|_| ()), Ok(()));
+        for (answer, word) in [
+            (Said::Unknown("time".into()), "unknown"),
+            (Said::Unsupported("text".into()), "unsupported"),
+            // Not a contradiction for another version.
+            (Said::Wrong("example".into()), "wrong"),
+        ] {
+            let late = |rule: &Rule, _: Option<&Steps>| {
+                let mut decision = prover::decide_each(model, rule, None, LIMIT)?;
+                decision.answer = answer.clone();
+                Ok(decision)
+            };
+            let mut old = file.clone();
+            if word == "wrong" {
+                old.versions.prover = "0".repeat(64);
+            }
+            let (new, saved, asked) = repeat(model, &set, &old, true, late);
+            let new = new.unwrap();
+            assert_eq!(
+                (saved.len(), &asked[..]),
+                (0, &["plain", "remu", "zero"].map(String::from)[..])
+            );
+            for (old, new) in file.entries.iter().zip(&new.entries) {
+                assert_eq!(new.answer.word(), word);
+                assert_eq!((&new.steps, &new.hash), (&old.steps, &old.hash));
+            }
+            let text = new.to_string();
+            let line = format!(
+                "remu {} {word} hand-written\n{STORED}zero ",
+                file.entries[1].hash
+            );
+            assert!(text.contains(&line), "{text}");
+            let new = ProofFile::read(&text).unwrap();
+            let error = allow(model, &set, &new).unwrap_err();
+            assert_eq!(
+                error,
+                format!("plain, remu, zero: the stored answer is `{word}`")
+            );
+            // The next run tries them again.
+            if word != "wrong" {
+                let (again, ..) = repeat(model, &set, &new, false, really(model, LIMIT));
+                assert_eq!(again, Ok(file.clone()));
+            }
+        }
     });
 }
 
