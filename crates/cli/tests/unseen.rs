@@ -11,12 +11,14 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
+    io::Write,
     os::unix::{
         ffi::OsStringExt,
         fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -72,9 +74,9 @@ fn main() -> ExitCode {
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
                 Ok(0) => {}
-                Ok(count) => println!(
-                    "NOT CHECKED: Git leaves out {count} files for the unseen ISA in this \
-                     sparse checkout, so nothing checked their warnings."
+                Ok(_) => println!(
+                    "NOT CHECKED: Git leaves out files for the unseen ISA in this sparse \
+                     checkout, so nothing checked their warnings."
                 ),
                 Err(problem) => panic!("files for the unseen ISA: {problem}"),
             }
@@ -395,14 +397,26 @@ fn git_attributes() {
     assert!(!files.is_empty(), "git does not list the made-up files");
     // Files that somebody adds later, in any folder.
     files.extend(["unseen-isa/new", "new/unseen-isa/deep/new.rs"]);
-    for file in files {
-        let answer = git(&repository(), &["check-attr", "-z", "binary", "--", file]);
-        let value = answer.split_terminator('\0').nth(2);
-        assert!(
-            value == Some("set"),
-            "a protected file is not binary for Git"
-        );
-    }
+    // Not as arguments: everybody can see those of a running program.
+    let mut command = Command::new("git");
+    command.args(["check-attr", "--stdin", "-z", "binary"]);
+    command.current_dir(repository());
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut command = command.spawn().unwrap();
+    let mut input = command.stdin.take().unwrap();
+    let names = files.join("\0") + "\0";
+    // While Git answers, so that neither waits for the other.
+    let writer = thread::spawn(move || input.write_all(names.as_bytes()));
+    let output = command.wait_with_output().unwrap();
+    let is_written = writer.join().unwrap().is_ok();
+    assert!(output.status.success() && is_written, "git check-attr");
+    // For each file: its name, the attribute and the value.
+    let answer: Vec<_> = output.stdout.split(|byte| *byte == 0).collect();
+    let values = answer.chunks_exact(3).map(|answer| answer[2]);
+    assert!(
+        values.len() == files.len() && values.into_iter().all(|value| value == b"set"),
+        "a protected file is not binary for Git"
+    );
 }
 
 fn normal_searches() {

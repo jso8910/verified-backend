@@ -78,7 +78,7 @@ specification. The header check reads only the first line of each file, in every
 folder `unseen-isa` that has files in Git, and also of files there that Git does not
 know yet. A missing file is a failure. **It only prints how many files are wrong,**
 never a name or a line. Only if a sparse checkout leaves out a whole folder, as on the
-server, the test prints how many files are not checked. Leaving out some files of a
+server, the test prints that files are not checked, without their number. Leaving out some files of a
 folder is a failure.
 
 `.ignore` excludes these directories from ordinary `rg` searches. `.gitattributes`
