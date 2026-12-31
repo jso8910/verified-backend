@@ -63,4 +63,21 @@ The commands `vb find-operations` and `vb work-list` get no option for this, and
 - **(a, recommended)** Yes, keep all of this.
 - **(b)** Other names, or also an option for the other two commands.
 
-The next one is Q355.
+## Contradictions of the prover in a run: Q355 to Q357
+
+**Waits:** the last part of [#107](https://github.com/jso8910/verified-backend/pull/107), from about 31 December, 1:00. Needed before the first full run with an LLM. None of these cases has ever happened in a real run. The reviewer found them. The decisions so far are Q246, Q308 and Q317 in [stored proofs](decisions.md#stored-proofs).
+
+**Q355: In a run, the prover calls a rule wrong. Later, somebody submits the same rule again, and it is proved. Does the run end for good?** This can happen after a run continues with another version of the prover. Q308 decides it only for answers about the stack pointer. Today, nothing compares the two answers (read in the code, not tested).
+- **(a, recommended)** Yes. The run compares every new answer with all earlier ones in its log about the same rule. One of the two answers must be a mistake of the prover.
+- **(b)** No. Only rules that the run still has are compared, when it continues.
+
+**Q356: A run ended because a newer version of the prover contradicted an older one. Somebody then runs `vb prove` with the newer version on the files of this run. Does the file keep the word `contradicted`?** With Q246, it goes away when the prover changes. So `vb generate` then accepts the rules of a run that ended for good (tested).
+- **(a, recommended)** The word stays in files of a run, also with another version. The evaluation of a run also refuses a log with a contradiction.
+- **(b)** The word goes away as now, and only the evaluation refuses such a log.
+
+**Q357: The contradiction is about a rule that is in the run's file under another name, or not at all. What happens?** Today the file stays as it is, and nobody is told (tested).
+- **(a, recommended)** The message says that the file does not have this rule. If the same rule is there under another name, it is marked too.
+- **(b)** Only the message says it.
+- **(c)** Like (a), and the files of all other runs are searched for the same rule too.
+
+The next one is Q358.
