@@ -413,7 +413,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 **Q448: How much of the time limit may the steps use?** If a step has no proof, the tool still asks about the original rule, because only that can show that the rule is wrong. Both share the limit of the rule. For cases, you decided the same question in Q302: at most half for the check.
 
-- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured.
+- **(a, recommended)** Half, together with the check of the cases. A right rule whose steps need longer stays "unknown". How often that happens is not measured. As built, a `select` rule needs two proofs, and all the time of the first one counts against this half, so the steps of the second one can get much less (found by the strict review on 31 December).
 - **(b)** All that is left. Then more right rules are proved, but some wrong ones are "unknown" instead of "wrong".
 
 ## An appeal for a submission with two kinds of refusals: Q449
@@ -426,4 +426,38 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** Yes, but the question names only the rule that the comparison refused. The submission still cannot pass as it is.
 - **(c)** As today.
 
-The next one is Q450.
+## A submission that made a program give a wrong result: Q450
+
+**Waits:** merging C6 part 4 (`accept`), together with Q435 to Q439. Until the answer, (a) is built, in one place.
+
+**Q450: May a submission be accepted later if a program gave a wrong result with it?** All rules are proved, so a wrong result means that the tool has a mistake. The [decision about failed programs](decisions.md#harnesses-for-the-llm) (Q380) says only that the report names them first. If other rules are accepted afterwards, the submission can be measured again, and then all programs may pass. The strict review of `accept` found on 31 December that the code would accept it then, but the documentation on that branch says never.
+
+- **(a, recommended)** No, never. Other rules can hide the mistake in the measured programs, although it is still there for other programs. The agent can still submit the same rules again under a new number, and then the new measurement decides. So this stops no determined agent, but nobody accepts such a change by just trying again.
+- **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
+- **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
+
+## Starting and continuing an optimization run: Q451 to Q454
+
+**Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
+
+**Q451: What is in the public file with the visible programs?** This only matters if you choose (a) in Q402. A group of programs is [visible or hidden as a whole](decisions.md#test-programs).
+
+- **(a, recommended)** The names of the visible groups, one per line. The tool takes their programs from the list of all groups, without those that are [not measured](decisions.md#test-programs) (Q271). It refuses the file if it doesn't have exactly one group of each pair, and the error names no group.
+- **(b)** Each visible program by itself. Then a mistake in the file could make only a part of a group visible.
+
+**Q452: Which origin do rules have if an optimization starts from another one that was stopped?** You decided that [this is possible](decisions.md#runs-of-the-optimization-harness), and that a file may have the rules of one run and one of its parts. Here, the result has rules of the run, of the stopped optimization and of the new one.
+
+- **(a, recommended)** Each rule keeps its true origin. A file may then also have rules of the optimizations that the log of the new one names as its start.
+- **(b)** All rules of the stopped optimization get the name of the new one. This needs no exception, but the origin then names an agent that did not write the rule.
+
+**Q453: May an optimization also start from one that has ended normally?** Decided is only that it may start from a stopped one.
+
+- **(a, recommended)** No, with a clear error. A normal end means that it had all of its rounds or its budget, so going on from there is a larger budget, and you decide about that.
+- **(b)** Yes. As for a stopped one, the report says so, and it doesn't count in comparisons.
+
+**Q454: Which changes of our own code stop an optimization from continuing?** [Decided](decisions.md#runs-of-the-optimization-harness) is that it doesn't continue if the compiler, LLVM, the simulator, the cost tables or the programs changed. But it is not said which source files count as "the compiler".
+
+- **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
+- **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
+
+The next one is Q455.
