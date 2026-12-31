@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. No command, server or runner uses them yet, and an optimization cannot be finished. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. [`vb run optimization`](#starting-an-optimization) starts and continues one, but no server or runner uses it yet, and it cannot be finished. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -512,6 +512,35 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 `submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
 
+##### Starting an optimization
+
+**State: `vb run optimization ISA RUN/NAME` checks everything, starts or continues, and then stops with the error that the agents are not built yet.** The help of `vb` has all options. No LLM is called.
+
+**What it does:**
+
+1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished` and `--note-characters` have the decided values if they are not given.
+2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **This file does not exist before the halves are chosen, and without it, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones.
+3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It prints which of them cannot work on this ISA, and leaves them out.
+4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
+
+The log and all other files are in the folder `NAME`, inside the folder of `RUN`. Another optimization of `RUN` starts with the rules of `RUN` again, and sees nothing of the first one.
+
+**`--from RUN/OTHER`** starts with the rules that `OTHER` had accepted when it stopped. It must be an optimization of the same `RUN`, and one that has not ended normally. The rules are proved again. The log says where it started, because its result does not count in comparisons.
+
+**`--continue`** goes on with the same optimization. It refuses if one of these has changed since the start, and names it: the generated compiler, LLVM, the simulator, the ISA with its costs, or the programs. Old and new measurements must not be mixed. Each of them has a hash in the log:
+
+| Name | What the hash covers |
+|---|---|
+| The generated compiler | The crate `emit` with everything that it uses, and how the harness builds with it |
+| LLVM | The revision, our patch, and the scripts that build it |
+| The simulator | The crate `sim` with everything that it uses, and whether it has debug assertions |
+| The ISA with its costs | The specification and the ABI, as for the proofs |
+| The programs | Our folders in `tests`, the script that downloads the rest, and the names, C files and expected outputs of the measured programs. **A change in a downloaded header is not noticed.** |
+
+**Not decided yet:** the format of `tests/visible-half.txt` (Q451), what a rule from `OTHER` has as its origin (Q452), whether `--from` may use an optimization that ended normally (Q453), and what counts as the same compiler (Q454).
+
+**What is missing:** the client, its version, the model, the effort and the cache time are not checked yet when it continues, and the report does not say yet that a result after `--from` does not count.
+
 ##### Measuring a submission
 
 **What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Only [`accept`](#accepting-a-submission) changes the rules.
@@ -574,7 +603,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 | Event | When |
 |---|---|
-| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. |
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
@@ -857,7 +886,7 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
   `crates/harness/tests/compile` tests `compile` without LLVM: a script stands in for its build, Clang and the linker, and the program that it links is one for RV32IM. The tests cover new rules with and without a build, several calls at once, builds that fail, that somebody stops or deletes, a build of an earlier start, wrong results, crashes, endless programs, a register class that no rule needs, every kind of error, and that no answer has a path. The two minutes of `wait` are not tested, and the limit of a build only with one second and without LLVM, in `crates/harness/src/compiler.rs`. `real_llvm` in the same file does it with the real LLVM, Clang and simulator for `toymin`. It needs two builds of LLVM, so it only runs with `--ignored`. It compiles every program at both levels, and changes a rule without a build.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
   `crates/harness/tests/areas.rs` tests the [areas](#areas) alone: wrong lists, random lists, in which no left side may have two areas, who decides about each kind of change, and changes of the areas while a submission is proved.
-  `crates/harness/tests/optimization.rs` tests [the state of an optimization](#the-state-of-an-optimization) on `toymin`. It submits changes without a note, outside of the area, that random inputs or only the proof find to be wrong, and that leave a required entry open. It looks for the notes, rules and results of one agent in all answers to another one. Two agents work at once with three threads. It cuts the log after each step of a submission: afterwards each one must have the same result, and a new proof if it is right. Tests in `optimization.rs` itself change the areas, end the round, crash and contradict a proof in the middle of a step.
+  `crates/harness/tests/optimization.rs` tests [the state of an optimization](#the-state-of-an-optimization) on `toymin`. It submits changes without a note, outside of the area, that random inputs or only the proof find to be wrong, and that leave a required entry open. It looks for the notes, rules and results of one agent in all answers to another one. Two agents work at once with three threads. It cuts the log after each step of a submission: afterwards each one must have the same result, and a new proof if it is right. Tests in `optimization.rs` itself change the areas, end the round, crash and contradict a proof in the middle of a step. `crates/cli/src/optimization/tests.rs` tests [the command](#starting-an-optimization): its options, and that it starts, continues and uses `--from` with a stand-in for LLVM and without programs.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. Nothing compares the time of answers about hidden programs yet, and the attacks on hidden facts and areas wait for those parts.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
