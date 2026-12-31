@@ -940,7 +940,8 @@ pub struct Pairs {
     pub effort: Vec<(Shape, Effort)>,
     /// Instructions that could not run, with the reason.
     pub left_out: BTreeSet<String>,
-    /// Patterns for which the time was over. They have no candidates.
+    /// Patterns for which the time was over, in the first search or in a later one. They have
+    /// no candidates of that search.
     pub not_searched: BTreeSet<usize>,
     /// Patterns with sequences that apply to none of the constants that are tried.
     pub not_compared: BTreeSet<usize>,
@@ -1341,7 +1342,10 @@ impl Pairs {
             let patterns = patterns.iter().map(|(index, _)| *index);
             for index in patterns {
                 self.not_searched.insert(index);
-                self.agreed[index] = 0;
+                // A complete search before this one has counted all of them.
+                if again.is_none() {
+                    self.agreed[index] = 0;
+                }
             }
             return Ok(slowest);
         }
