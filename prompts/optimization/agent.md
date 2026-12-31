@@ -56,7 +56,7 @@ Other agents work at the same time. Each has an area, so that they do not get in
 
 - **A rule that fits your list** is in your area. You may add, replace and remove such rules.
 - **A rule that fits the list of another area** is refused. The answer is "outside of your area". That does not mean that the rule is bad.
-- **For a rule that fits no list,** the orchestrator reads the rule and your note, and decides whether it is in scope. This is no decision about its quality. The answer comes later, so go on with something else. It holds for all versions of this idea with the same outermost operation. Replacing or removing a rule of somebody else that fits no list is a question of its own, and the tool asks it for you.
+- **For a rule that fits no list,** the orchestrator reads the rule and your note, and decides whether it is in scope. This is no decision about its quality. The answer comes later, so go on with something else. It holds for all versions of this idea with the same outermost operation, as long as the text of the note stays the same. If you change the note, the next rule that needs an answer asks again. So write results into another note, such as your running note. Replacing or removing a rule of somebody else that fits no list is a question of its own, and the tool asks it for you.
 - **If your list is empty,** you look for larger patterns wherever they are, and the orchestrator decides about each idea.
 {{together}}
 Your area can change while you work. The next answer of a tool then tells you.

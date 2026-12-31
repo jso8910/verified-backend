@@ -74,7 +74,7 @@ The name of an accepted rule.
 
 ### write_notes
 
-Writes a note, and replaces all of its text if you have one with this name already. Keep a note for each idea that you submit, and a running note about your work. Each submission keeps a copy of its note as it was then.
+Writes a note, and replaces all of its text if you have one with this name already. Keep a note for each idea that you submit, and a running note about your work. Each submission keeps a copy of its note as it was then. If the orchestrator has allowed the idea of a note, that only holds until you change its text, so write results into another note.
 
 ### write_notes.name
 

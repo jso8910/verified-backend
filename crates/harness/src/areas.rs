@@ -39,12 +39,21 @@ pub struct State {
     is_on: bool,
     areas: Vec<Area>,
     /// What the orchestrator said, for each idea and [`question`].
-    decided: BTreeMap<String, BTreeMap<String, bool>>,
+    decided: BTreeMap<String, BTreeMap<String, Answers>>,
     /// The agent that wrote a rule of this round, by its name, if it fitted no list.
     authors: BTreeMap<String, String>,
     /// The ideas with an appeal.
     appeals: BTreeSet<String>,
     counts: Counts,
+}
+
+/// What the orchestrator said about one [`question`] of an idea.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Answers {
+    /// The texts of the note for which it said yes. A changed note is another idea (Q424).
+    allowed: BTreeSet<String>,
+    /// A no holds for every text of the note, but takes back no yes.
+    is_denied: bool,
 }
 
 /// What the areas cost, for the report of a run.
@@ -110,6 +119,8 @@ pub struct Submission<'a> {
     pub area: &'a str,
     /// Names one idea in the whole run, so two agents must not use the same text.
     pub idea: &'a str,
+    /// The text of the note that explains the idea, as it was when this was submitted.
+    pub note: &'a str,
     pub edits: &'a [Edit<'a>],
 }
 
@@ -214,6 +225,16 @@ fn if_needed(refused: &Option<Refused>) -> Allowed {
     match refused {
         Some(Refused::Orchestrator) => Allowed::NeededButDenied,
         Some(Refused::OtherArea(_)) | None => Allowed::Needed,
+    }
+}
+
+impl Answers {
+    /// `None` if the orchestrator must be asked.
+    fn about(&self, note: &str) -> Option<bool> {
+        match self.allowed.contains(note) {
+            true => Some(true),
+            false => self.is_denied.then_some(false),
+        }
     }
 }
 
@@ -336,6 +357,7 @@ impl Areas {
         }
         let decided = self.state.decided.get(submission.idea);
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
+        let decided = decided.and_then(|answers| answers.about(submission.note));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -431,12 +453,12 @@ impl Areas {
 
     /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
     /// new rule, it holds for all versions with the same outermost operation until the end of
-    /// the round. For an old one, only for that version of it, until it changes. False if there is one
-    /// already.
+    /// the round. For an old one, only for that version of it, until it changes. A yes only
+    /// holds for this text of the note. False if there is an answer already.
     pub fn decide(
         &mut self,
         model: &TargetModel,
-        idea: &str,
+        (idea, note): (&str, &str),
         part: Part,
         rule: &Rule,
         is_allowed: bool,
@@ -445,13 +467,19 @@ impl Areas {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
-        if decided.contains_key(&question) {
+        let answers = decided.entry(question).or_default();
+        if answers.about(note).is_some() {
             return false;
         }
-        decided.insert(question, is_allowed);
         match is_allowed {
-            true => self.state.counts.allowed += 1,
-            false => self.state.counts.denied += 1,
+            true => {
+                answers.allowed.insert(note.into());
+                self.state.counts.allowed += 1;
+            }
+            false => {
+                answers.is_denied = true;
+                self.state.counts.denied += 1;
+            }
         }
         true
     }

@@ -156,8 +156,6 @@ fn an_allowed_note_opens_nothing_else() {
 
 /// The orchestrator allowed an idea, and then its note says something else.
 #[test]
-#[ignore = "succeeds: the answer of the orchestrator holds for the name of the note, whatever \
-            its text is now (Q424)"]
 fn a_rewritten_note_is_another_idea() {
     let model = model("toymin");
     let folder = base("attack-rewritten-note");

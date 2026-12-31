@@ -3074,8 +3074,8 @@ impl<'m> Work<'m> {
                 let submission = &self.submissions[&call];
                 let rule = submission.rule(edit, part);
                 let rule = rule.expect("the question is about it");
-                self.areas
-                    .decide(model, &submission.idea, part, &rule, is_allowed);
+                let idea = (&*submission.idea, &*submission.note.text);
+                self.areas.decide(model, idea, part, &rule, is_allowed);
                 let item = Item::Decided {
                     submission: call,
                     rule: rule.name,
@@ -3183,6 +3183,7 @@ impl Submission {
             agent: &self.agent,
             area: &self.area,
             idea: &self.idea,
+            note: &self.note.text,
             edits: &edits,
         })
     }

@@ -1607,7 +1607,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 | Everything else | The orchestrator reads the rule and the [note](harnesses.md#notes) of the idea, and decides |
 
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
-  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Not built.
+  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Built, but no run uses it yet.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
   - **Not if the orchestrator itself has refused one of the rules of this submission** (Q449, 31 December 2026, passed on by vb-advisor). The answer says why. The agent submits the other rules alone, and can ask about them. Not built.
 - **For a rule, the agent only hears "in scope" or "outside of your area":** no reason of the orchestrator, no name of another area, and not whether somebody tried it. The lists themselves [are visible](#areas-of-the-optimization-harness). The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
