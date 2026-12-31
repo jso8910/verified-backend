@@ -772,8 +772,10 @@ fn a_trial_stays_out_of_a_protected_folder() {
 /// place of the C++ compiler.
 #[test]
 fn a_trial_needs_a_build_that_fits() {
-    let rules = hand_written::rule_file("toymin");
-    let rules = rules.parent().unwrap().to_str().unwrap();
+    // Without the stored proofs of the repository, which are only valid for one Z3.
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    let folder = write_rules("trial-rules", &text);
+    let rules = folder.to_str().unwrap();
     let from = [&["--rules", rules], &ALLOW[..]].concat();
     let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial");
     let _ = fs::remove_dir_all(&place);
@@ -831,9 +833,15 @@ fn a_trial_needs_a_build_that_fits() {
     refused("was not built from");
     describe(&target);
     refused("is older than");
-    fs::write(&object, "vb-trial-").unwrap();
-    refused("is older than");
     let header = fs::read_to_string(target.join("Trial/RuleTable.h")).unwrap();
+    // The same header with the fingerprint of another target.
+    let (before, hash) = header.split_once("\"vb-trial-\"").unwrap();
+    let (space, hash) = hash.split_once('"').unwrap();
+    let other = if hash.starts_with('0') { "1" } else { "0" };
+    let other = format!("{before}\"vb-trial-\"{space}\"{other}{}", &hash[1..]);
+    assert_eq!(other.len(), header.len());
+    fs::write(&object, other).unwrap();
+    refused("is older than");
     fs::write(&object, header).unwrap();
     refused("cannot start");
     // It fails halfway through its output.
@@ -862,10 +870,9 @@ fn a_trial_needs_a_build_that_fits() {
     assert_eq!(left, 4, "the build, both targets and the library");
 
     // Everything else fits now, so only the missing option can stop these.
-    let text = read(&hand_written::rule_file("toymin"));
-    let unproved = write_rules("trial-unproved", &text);
-    let unproved = unproved.to_str().unwrap();
+    refused_with(rules, &ALLOW[..1], "needs --allow-unproved");
+    refused_with(rules, &ALLOW[1..], "needs --allow-hand-written");
+    let file = folder.join("toymin.rules");
+    run(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]).unwrap();
     refused_with(rules, &[], "needs --allow-hand-written");
-    refused_with(unproved, &ALLOW[..1], "needs --allow-unproved");
-    refused_with(unproved, &ALLOW[1..], "needs --allow-hand-written");
 }
