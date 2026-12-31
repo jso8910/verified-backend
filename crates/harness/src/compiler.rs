@@ -27,6 +27,7 @@ use std::{
 };
 
 use emit::trial::{self, Outcome, Target};
+use isa_abi::Abi;
 use model::TargetModel;
 use nix::{
     sys::signal::{Signal, killpg},
@@ -134,6 +135,14 @@ impl Compiler {
                 host_output(tools, stem(file), &[file.to_owned()], &[])
             }),
         })
+    }
+
+    /// The ABI of the programs from this compiler, for the simulator. Their machine number is
+    /// not that of the processor, because LLVM's own target may use that one.
+    pub fn abi(&self, model: &TargetModel) -> Abi {
+        let mut abi = model.abi.clone();
+        abi.elf.machine = self.machine_number;
+        abi
     }
 }
 
@@ -853,7 +862,8 @@ impl<'m> Trials<'m> {
             why,
         };
         let simulator = self.simulator.get_or_init(|| {
-            let simulator = Simulator::new(self.model.machine, self.model.abi)?;
+            let abi = self.compiler.abi(self.model);
+            let simulator = Simulator::new(self.model.machine, &abi)?;
             Ok(simulator.with_syntax(&self.model.syntax))
         });
         let program = load(simulator.as_ref().map_err(Clone::clone)?, program)?;
