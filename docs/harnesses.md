@@ -898,7 +898,7 @@ Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 in
 **What this does not show:**
 
 - Each combination ran once. So it shows no difference between the models for certain.
-- Nothing was compiled with these rules. They say nothing about the speed or size of programs.
+- Nothing was compiled with the rules of runs 2 and 3. Those of run 1 were compiled later, on 31 December 2026: all programs of `mc` on OpenRISC gave the right results, among them `tests/c`. Two tests of the tool failed, because they expect optional instructions and branches of the hand-written rules (`special_operations` and `turned_branches`). Speed and size were not measured in any of the three.
 - 26 optional entries of `toymin` stay open, such as `mul` and `divu`. No agent got them, [as decided](decisions.md#the-search-inside-a-run), and LLVM's own replacement is used. In run 1, all 51 optional ones stay open for the same reason, although the search finds instructions for 23 of them on OpenRISC.
 - The search tries only one and two instructions.
 
