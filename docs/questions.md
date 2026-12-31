@@ -6,24 +6,6 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The size of micro-ecc in the benchmark: Q343
-
-**Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
-
-You chose micro-ecc (signatures) for the benchmark. A program above 200 million instructions on any ISA is not measured until the simulator is faster (Q271). micro-ecc is above that on our made-up ISAs and on Lanai, mostly because of slow multiplication. All results were right. The largest numbers at `-O2` and `-Os` are on toyshort (measured on commit b94d6669, before the new memory functions):
-
-| Work | Million instructions |
-|---|---|
-| P-256, one signature | 407 |
-| P-256, one verification | 470 |
-| P-192, one signature and one verification | 371 |
-| P-192, one signature | about 171, calculated and not measured |
-
-**Q343: How does it fit?**
-- **(a, recommended)** One signature with P-192. The result is compared with the official example of RFC 6979. P-192 has smaller keys than P-256, which newer devices mostly use (from memory, not checked), but the code does the same kind of work. If the measured number is above 200 million, you are asked again.
-- **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
-- **(c)** Another program instead.
-
 ## A refused rule that another rule needs: Q344
 
 **Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
@@ -34,4 +16,19 @@ An agent may add a rule that fits no list without asking, if a rule inside its a
 - **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
 - **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
 
-The next one is Q345.
+## The 10 minutes for the proofs of one pattern: Q345 and Q346
+
+**Waits:** the change that builds the 10 minutes (Q311, Q320), from tomorrow, and so the run with only the search on ARM. It is written with both recommendations for now. The small runs don't wait.
+
+You decided that all proofs of one pattern together get 10 minutes, and that no new one starts afterwards. Two details are missing.
+
+**Q345: What happens to the other candidates of the pattern when the time is over?** Each candidate is first tried with random inputs, without the solver, for at most about one second (`RANDOM_LIMIT` in `crates/prover/src/lib.rs`).
+- **(a, recommended)** Random inputs still sort out the wrong ones, and only the rest is listed as undecided. The list then has fewer rules that are certainly wrong, and fewer optional entries get an agent only because of them.
+- **(b)** All are listed as undecided at once. This is faster, but many of them can be wrong.
+
+**Q346: Which times of the solver count?** For a candidate, it answers two questions: is the rule right, and may its result be in the stack pointer? Before that, the search asks it other questions, which look for a fitting constant for a whole group of instructions (`crates/search/src/constant.rs`). Each of these has a limit of its own.
+- **(a, recommended)** Both questions about a candidate count. Those that look for constants don't, because they prove no rule.
+- **(b)** All three kinds count. Then looking for constants can use up the time before the first proof.
+- **(c)** Only the question whether the rule is right.
+
+The next one is Q347.

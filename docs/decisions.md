@@ -955,6 +955,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at about 19:15 | The reviewer of the protection (#85 and #87) | The output of a test on the server says how many protected files it leaves out, so the reviewer saw this number. It saw no name and no contents. The test is being corrected, so that it does not print the number. | No |
 | 30 December 2026, reported at about 20:47 | The reviewer of the proofs that a run writes (#91) | An error of Cargo printed the name of one file from the folder with the tests of the protection, because its copy of the repository left this folder out. It opened neither the file nor the folder, and saw no contents. | No |
 | 30 December 2026, reported at 21:17 | The agent for unknown values in proofs (#96) | A search for a file of Z3 by its name went over the whole disk, and did not leave out the protected folders, nor the folder for the hidden half of the benchmark, which had not been chosen yet. It says that the search printed one path, in another project, and nothing from these folders. | No |
+| 30 December 2026, reported at 22:05 | The agent for combine rules | Listed the files of git with a filter, and forgot to leave out the protected folders. It saw the paths of three files below a folder with tests, opened none, and told the coordinator at once. | No |
 
 ## Stand-in rules †
 
@@ -1636,6 +1637,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
+- **micro-ecc signs once with P-192** (30 December 2026, Q343, passed on by vb-advisor). The result is compared with the official example of RFC 6979. P-256 would be above 200 million instructions on the slowest ISAs. If the measured number for P-192 is above that on any ISA, the designer is asked again. About 171 million are calculated, not measured. Not built.
 - **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
 - **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
 - **The linker leaves out functions that a program never calls** (`--gc-sections`), for all programs of the benchmark (30 December 2026, Q312, passed on by vb-advisor). So the size counts only code that can be used, as in usual embedded projects. Sizes measured before cannot be compared with those after it. Not built. It comes before the lengths are measured for the last time.
