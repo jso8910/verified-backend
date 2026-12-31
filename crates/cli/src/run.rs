@@ -2,7 +2,7 @@
 //! `vb run search`: only takes the rules that the search finds, without an LLM.
 use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
 
-use harness::{Run, default_folder};
+use harness::{Compiler, Run, default_folder};
 use model::TargetModel;
 use runner::{Commit, Job, Open, Settings};
 
@@ -137,7 +137,13 @@ impl Options {
     }
 
     /// Returns the report when the run is finished. After an error, `--continue` goes on.
-    pub fn run(self, model: &TargetModel, name: &str) -> Result<String, String> {
+    /// The number is that of the ELF files for this target.
+    pub fn run(
+        self,
+        model: &TargetModel,
+        machine_number: u16,
+        name: &str,
+    ) -> Result<String, String> {
         let logs = default_folder()?;
         let job = Job {
             model,
@@ -147,6 +153,7 @@ impl Options {
             harness: harness::Settings::new(self.proof_limit),
             settings: self.settings,
             entries: self.entries,
+            compiler: Some(Compiler::of_run(name, machine_number)?),
         };
         let outcome = match self.is_continued {
             true => job.resume_with_budget(self.raise_budget_to),

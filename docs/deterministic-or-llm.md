@@ -46,6 +46,7 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Which agent makes a call, and who may call at all | Deterministic, from the connection. Nothing that an LLM writes counts. | Yes, for the selection harness | 4 |
 | How long a submission or a report can be, and how many calls an agent can make at once | Deterministic, settings of a run | Yes, for the selection harness | 4 |
 | How many instructions a rule can have, and how long its name can be | Deterministic, [fixed](rules.md) | Yes | 4 |
+| [What the compiler makes of a sample program](harnesses.md#compiling-a-program) with the rules of the run | Deterministic, with LLVM and the simulator. An agent chooses the program. | Yes, for the selection harness | 4 |
 | Budget, rate limits, restarts and logs | Deterministic. [The runner](harnesses.md#the-runner) counts tokens and starts, stops and replaces agents. | Yes, for the selection harness | 4 |
 | [The breakdown of a run](harnesses.md#the-breakdown-of-a-run) | Deterministic, from the log | Yes, for the selection harness | 4 |
 | Larger patterns that the search does not find | **LLM** | No | 6 |

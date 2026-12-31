@@ -51,7 +51,7 @@ use cli::{
     versions, with_model_within,
 };
 use emit::trial::{self, Outcome};
-use harness::{Run, Settings, default_folder, missing, work_list};
+use harness::{Compiler, Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
 use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
@@ -199,8 +199,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             // Before the model, which takes a while, and before anything starts.
             let options =
                 Options::parse(options).map_err(|error| anyhow!("{error}\n{}", usage()))?;
-            with_model_within(isa, question_limit, |model, _| {
-                let report = options.run(model, name).map_err(Error::msg)?;
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(model, number, name).map_err(Error::msg)?;
                 write!(std::io::stdout(), "{report}")?;
                 Ok(())
             })
@@ -230,8 +230,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
         }
         ["mcp", "selection", isa, run, "--seconds", limit] => {
             let limit = seconds(limit)?;
-            with_model_within(isa, question_limit, |model, _| {
-                serve(model, run, limit).map_err(Error::msg)
+            with_model_within(isa, question_limit, |model, number| {
+                serve(model, number, run, limit).map_err(Error::msg)
             })
         }
         ["generate", directory, "--rules", rules, rest @ ..] => {
@@ -353,10 +353,17 @@ fn print_work_list(
 }
 
 /// Answers the tools of a new run until the input ends. One agent has all entries.
-fn serve(model: &TargetModel, name: &str, limit: Duration) -> Result<(), String> {
+fn serve(
+    model: &TargetModel,
+    machine_number: u16,
+    name: &str,
+    limit: Duration,
+) -> Result<(), String> {
     const AGENT: &str = "client";
     let folder = default_folder()?;
-    let run = Run::start(model, &folder, name, Settings::new(limit))?;
+    let compiler = Compiler::of_run(name, machine_number)?;
+    let run = Run::start(model, &folder, name, Settings::new(limit))?.with_compiler(compiler);
+    run.prepare_compiler()?;
     let list = run.work_list()?;
     let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
     run.assign(AGENT, &entries)?;

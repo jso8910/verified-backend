@@ -21,7 +21,7 @@ use std::{
 };
 
 use harness::{
-    Run,
+    Compiler, Run,
     log::{RunnerEvent, RunnerSettings, Tokens},
 };
 use model::TargetModel;
@@ -293,6 +293,8 @@ pub struct Job<'a> {
     /// Another optional entry needs an instruction that the search found, and the runner
     /// does not use the search yet.
     pub entries: Option<Vec<String>>,
+    /// Without it, `compile` only says that there is none.
+    pub compiler: Option<Compiler>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -340,6 +342,7 @@ impl<'a> Job<'a> {
             self.check_client()?;
             self.check_usage(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
+            let run = self.with_compiler(run);
             let budget = self.settings.budget;
             // Before everything else, because only this says that it is a run with agents.
             self.record_start(&run, budget, None)?;
@@ -385,7 +388,15 @@ impl<'a> Job<'a> {
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
-        Run::resume(self.model, self.logs, self.name, self.harness.clone())
+        let run = Run::resume(self.model, self.logs, self.name, self.harness.clone())?;
+        Ok(self.with_compiler(run))
+    }
+
+    fn with_compiler(&self, run: Run<'a>) -> Run<'a> {
+        match &self.compiler {
+            Some(compiler) => run.with_compiler(compiler.clone()),
+            None => run,
+        }
     }
 
     fn check_client(&self) -> Result<(), String> {
@@ -458,6 +469,7 @@ impl<'a> Job<'a> {
                 self.check_usage(interrupts)?;
                 self.record_start(run, budget, None)?;
             }
+            run.prepare_compiler()?;
             self.work(run, budget, entries, interrupts)
         })
     }
@@ -493,6 +505,8 @@ impl<'a> Job<'a> {
                     return Err("stopped by Ctrl-C. Use --continue to resume the run".into());
                 }
                 Err(Stop::Everyone(reason)) => return Err(reason),
+                // Somebody must look at it first.
+                Err(Stop::Run(reason)) if run.has_wrong_program() => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     // A tool crashed, for example. The log stays right and has all
                     // tokens. It must be closed before it is opened again.
@@ -643,6 +657,7 @@ mod tests {
                 open: Open { group_size: 1 },
             },
             entries: None,
+            compiler: None,
         })
     }
 
