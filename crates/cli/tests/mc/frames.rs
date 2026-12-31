@@ -26,8 +26,8 @@ use crate::{
     codegen::{assert_error, assert_internal_error, format_mir, mir_reg_of, return_mir},
     rules as rule_files,
     run::{call, check_return, compile, library, steps_of},
-    test_rules::{self, THROUGH_REGISTER},
-    tools::{ElfFile, Tools, decode, nop},
+    test_rules::{self, THROUGH_REGISTER, WITH_FOUR, WITH_THREE},
+    tools::{ElfFile, Run, Tools, decode, nop},
 };
 
 /// Stack objects: one of the tested size, and one for the registers' contents,
@@ -1688,7 +1688,10 @@ fn check_distinct(isa: &str, model: &TargetModel, tools: &Tools) {
         let mir = mir.replace("RETURN,", "RETURN");
         let path = tools.write("distinct.mir", &mir);
         let stop = format!("-stop-before={}-asm-printer", model.names.triple);
-        let arguments = [&FROM_FRAMES[..], &[&stop, "-o", "-"]].concat();
+        // Another way can be cheaper. This is about the registers of this rule.
+        let triple = &model.names.triple;
+        let prefer = format!("-{triple}-test-preferred-rule={}", rule.name);
+        let arguments = [&FROM_FRAMES[..], &[&prefer, &stop, "-o", "-"]].concat();
         let run = tools.llc(&arguments, &path);
         run.succeeded();
         for opcode in &opcodes {
@@ -1696,7 +1699,7 @@ fn check_distinct(isa: &str, model: &TargetModel, tools: &Tools) {
         }
         // The encoder refuses equal registers.
         let object = tools.path("distinct.o");
-        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        let output = [&prefer, "-filetype=obj", "-o", object.to_str().unwrap()];
         let arguments = [&FROM_FRAMES[..], &output].concat();
         tools.llc(&arguments, &path).succeeded();
         println!("stack addresses keep registers of {} apart", rule.name);
@@ -1739,32 +1742,50 @@ pub fn check_scavenger_slots(isa: &str, model: &TargetModel, tools: &Tools) {
         .collect();
     // No instruction reaches this far, so the address needs registers. All of
     // them are in use before and after.
-    let mir = format!(
-        "---\nname: slots\ntracksRegLiveness: true\nselected: true\n\
-         stack:\n  - {{ id: 0, size: 8000, alignment: 4 }}\nbody: |\n\
-         \x20 bb.0:\n    liveins: {}\n\
-         \x20   P_FRAME_STORE32 {}, %stack.0, 6000\n\
-         \x20   RETURN implicit {}\n...\n",
-        registers.join(", "),
-        registers[0],
-        registers.join(", implicit "),
-    );
-    let input = tools.write("scavenger-slots.mir", &mir);
-    let option = format!(
-        "-{}-test-preferred-rule={THROUGH_REGISTER}",
-        model.names.triple
-    );
-    let run = tools.llc(
-        &[
-            "-run-pass=prolog-epilog",
-            "-verify-machineinstrs",
-            &option,
-            "-o",
-            "-",
-        ],
-        &input,
-    );
+    let store = |offset: i64, preferred: Option<&str>| {
+        let mir = format!(
+            "---\nname: slots\ntracksRegLiveness: true\nselected: true\n\
+             stack:\n  - {{ id: 0, size: 8000, alignment: 4 }}\nbody: |\n\
+             \x20 bb.0:\n    liveins: {}\n\
+             \x20   P_FRAME_STORE32 {}, %stack.0, {offset}\n\
+             \x20   RETURN implicit {}\n...\n",
+            registers.join(", "),
+            registers[0],
+            registers.join(", implicit "),
+        );
+        let input = tools.write("scavenger-slots.mir", &mir);
+        let mut options = vec![
+            "-run-pass=prolog-epilog".to_owned(),
+            "-verify-machineinstrs".into(),
+            "-o".into(),
+            "-".into(),
+        ];
+        let prefer = |rule| format!("-{}-test-preferred-rule={rule}", model.names.triple);
+        options.extend(preferred.map(prefer));
+        let options: Vec<_> = options.iter().map(String::as_str).collect();
+        tools.try_llc(&options, &input)
+    };
+    let run = store(6000, Some(THROUGH_REGISTER)).unwrap();
     run.succeeded();
     // Otherwise the scavenger saved nothing, and this tests nothing.
     assert!(run.output.contains("(store (s32) into %stack.1)"));
+
+    // The compiler has places for three new values. The work list refuses rules that need
+    // more, see `frame_values.rs`. With such a rule, the compiler must stop, and never use
+    // a place twice.
+    let saved = |run: &Run| {
+        (1..=4)
+            .filter(|n| run.output.contains(&format!("into %stack.{n})")))
+            .count()
+    };
+    let run = store(test_rules::FAR, Some(WITH_THREE)).unwrap();
+    run.succeeded();
+    assert_eq!(saved(&run), 3, "{}", run.output);
+    let error = store(test_rules::FAR, Some(WITH_FOUR)).err().unwrap();
+    let wanted = "Cannot scavenge register without an emergency spill slot";
+    assert!(error.contains(wanted), "{error}");
+    // Without the option, it takes a way that needs less.
+    let run = store(test_rules::FAR, None).unwrap();
+    run.succeeded();
+    assert!(saved(&run) <= 3, "{}", run.output);
 }

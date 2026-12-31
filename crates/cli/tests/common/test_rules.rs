@@ -25,6 +25,13 @@ pub const THROUGH_REGISTER: &str = "test_store_through_register";
 /// first, so LLVM uses it only if a test asks for it.
 pub const FROM_WORD: &str = "test_store_from_word";
 
+/// Stores to the stack with so many new values at the same time, only for offsets that no
+/// program has. The compiler has places for three, so the second one cannot always work.
+pub const WITH_THREE: &str = "test_store_with_three";
+pub const WITH_FOUR: &str = "test_store_with_four";
+/// The smallest offset for these.
+pub const FAR: i64 = 1 << 20;
+
 /// Branches after a sum with 80 or 81, which no hand-written rule needs. The first two
 /// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
 /// last two are also opposites, but need an additional register only once, so they have
@@ -460,7 +467,14 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
         "select {THROUGH_REGISTER}\n  (store32 (add sp #c) $v)\n  MOVSP rd=$t\n  \
          ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n\
          select {FROM_WORD}\n  (store32 (add $a #c) $v)\n  if c == 64\n  \
-         LDPC rd=$t target=pool(c)\n  ADD rd=$t -> $u rs=$a\n  SW rs=$v imm=0 rb=$u\n"
+         LDPC rd=$t target=pool(c)\n  ADD rd=$t -> $u rs=$a\n  SW rs=$v imm=0 rb=$u\n\
+         select {WITH_THREE}\n  (store32 (add sp #c) $v)\n  if c >= {FAR}\n  \
+         LDPC rd=$t target=pool(c)\n  MOVSP rd=$x\n  MOVI rd=$y imm=0\n  \
+         ADD rd=$t -> $s rs=$x\n  ADD rd=$s -> $u rs=$y\n  SW rs=$v imm=0 rb=$u\n\
+         select {WITH_FOUR}\n  (store32 (add sp #c) $v)\n  if c >= {FAR}\n  \
+         LDPC rd=$t target=pool(c)\n  MOVSP rd=$x\n  MOVI rd=$y imm=0\n  \
+         MOVI rd=$z imm=0\n  ADD rd=$t -> $r rs=$x\n  ADD rd=$r -> $s rs=$y\n  \
+         ADD rd=$s -> $u rs=$z\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules
         .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);

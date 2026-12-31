@@ -40,7 +40,7 @@ use crate::{
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
-/// LLVM writes it as assembly text first. Reaching the limit of combining steps is an error.
+/// LLVM writes it as assembly text first. Reaching a limit of steps is an error.
 pub fn compile<'a>(
     tools: &Tools<'a>,
     name: &str,
@@ -54,7 +54,7 @@ pub fn compile<'a>(
         let filetype = format!("-filetype={kind}");
         let limit = tools.fails_at_limit(arguments);
         let own = [&*filetype, "-o", output.to_str().unwrap()];
-        let own = own.into_iter().chain(limit.as_deref());
+        let own = own.into_iter().chain(limit.iter().map(String::as_str));
         let arguments: Vec<_> = own.chain(arguments.iter().copied()).collect();
         tools.llc(&arguments, &input).succeeded();
         output

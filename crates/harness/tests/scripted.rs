@@ -1604,13 +1604,14 @@ fn a_covered_entry_stays_decided() {
     }
     let rotate = "rewrite rotl_b\n  (rotl $a $b)\n  \
                   (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
-    // This is right and ends, but only after millions of steps.
-    let slowly = "rewrite rotl_c\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c - 32))";
+    // This is right, but the operation only grows.
+    let slowly = "rewrite rotl_c\n  (rotl $a $b)\n  (rotl (xor $a 0) $b)";
     let state = || entry(&run, "`rotl`").entry.state;
     let first = add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 
-    let changed = submit(&run, "a", &[slowly]);
+    let rotate_id = id("rotl_b", &first);
+    let changed = replace(&run, "a", &[&rotate_id], &[slowly]);
     let [reason] = &changed.refused[..] else {
         panic!("{changed:?}");
     };
@@ -1621,9 +1622,11 @@ fn a_covered_entry_stays_decided() {
 
     // What counts is the state after the whole submission. This one leaves it open first.
     let remove = |id: RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
-    assert!(!remove(id("rotl_b", &first)).is_done);
-    assert!(!replace(&run, "a", &[&id("rotl_b", &first)], &[rotate, slowly]).is_done);
-    assert_eq!(names(&run).len(), all.len() + 1);
+    assert!(!remove(rotate_id.clone()).is_done);
+    // The compiler does without the new one, so the old one is enough.
+    assert!(replace(&run, "a", &[&rotate_id], &[rotate, slowly]).is_done);
+    assert_eq!(state(), State::Covered);
+    assert_eq!(names(&run).len(), all.len() + 2);
     drop(run);
 
     // From open to undecided, and other rules can still come.
@@ -1633,19 +1636,13 @@ fn a_covered_entry_stays_decided() {
     let (last, others) = texts.split_last().unwrap();
     add(&run, "a", others);
     assert_eq!(state(), State::Open);
-    let both = add(&run, "a", &[rotate, slowly]);
+    let new = add(&run, "a", &[slowly]);
     assert_eq!(state(), State::Undecided);
-    let rotl = both.entries.iter().find(|entry| entry.name == "`rotl`");
+    let rotl = new.entries.iter().find(|entry| entry.name == "`rotl`");
     assert_eq!(rotl.unwrap().state, State::Undecided);
     add(&run, "a", &[last]);
     assert_eq!(state(), State::Undecided);
-    let changed = change(
-        &run,
-        "a",
-        "remove_rule",
-        json!({ "rule": id("rotl_c", &both) }),
-    );
-    assert!(changed.is_done, "{changed:?}");
+    add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 }
 
@@ -1668,7 +1665,10 @@ fn rewrites_that_lead_back_are_refused_at_once() {
     };
     let itself = rewrite("same", "(rotl $a #c)", "(rotl $a #c)");
     let text = "the rewrite `same` leads back to itself, for example the pattern of `same` for #c";
-    refused(submit(&run, "a", &[&itself]), &[text, "never finish"]);
+    refused(
+        submit(&run, "a", &[&itself]),
+        &[text, "no other rule helps"],
+    );
     assert_eq!(entry(&run, "`rotl`").entry.state, State::Open);
 
     // Each one alone ends, but not both.

@@ -37,12 +37,12 @@ All values have 32 bits. The last column says when an operation is undefined:
 
 ## What the tool does by itself
 
-- **Ranges.** A rule applies only if every number fits its operand. So you need no condition for the range of a constant. Several rules for the same operation are normal. Of those that apply, the compiler takes the one with the largest pattern, then the most specific one, then `select` before `rewrite`. After that, it takes the one with the fewest cycles, then the fewest additional registers, then the fewest bytes, then the fewest changed flags, then the oldest.
+- **Ranges.** A rule applies only if every number fits its operand. So you need no condition for the range of a constant. Several rules for the same operation are normal. The compiler takes the rules that write the whole expression with the fewest cycles, then the fewest additional registers, then the fewest bytes, then the fewest changed flags. After that, it takes the rule with the largest pattern, then the most specific one, then the oldest. A `rewrite` costs as much as the best way to write its result.
 - **Order of operands.** The compiler also tries `(add $b $a)` for `(add $a $b)`, and `a > b` for `b < a`. One rule is enough for both.
 - **Changed flags.** If an instruction also changes flags or other registers, the tool knows it, and you do not have to write it.
 - **Copies.** If an instruction overwrites a value that is still needed, the compiler copies the value first. For this, some rule must copy the register and change no other register. The copy may change flags, except between the instructions of a rule that uses flags or branches. If it is missing, the submission is refused and says so. You can add that rule in the same submission.
 - **Delay slots.** If your CPU still runs the instruction after a jump before it jumps, the compiler fills that place. Your rule ends with the jump.
-- **Warnings.** An answer can warn that a rule is never used, because another one always comes first. That is no error, but the rule is useless. Remove it.
+- **Warnings.** An answer can warn that a rule is never used, because there is always a better way without it. That is no error, but the rule is useless. Remove it.
 - **Comparisons.** A comparison or a `select` without a rule becomes a branch. That is correct, but slower.
 
 ## Limits
