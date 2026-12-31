@@ -1070,6 +1070,50 @@ mod tests {
         }
     }
 
+    /// The opposite of the answers from when the run continued, or from its end. The log then
+    /// names the line with these, also if the run has finished, and the file says it too.
+    #[test]
+    fn a_continued_or_finished_run_notices_the_opposite_answer() {
+        let model = model("toymin");
+        for is_finished in [false, true] {
+            let folder = folder(&format!("opposite-{is_finished}"));
+            let finished = folder.join("rules");
+            let settings = Settings::new(LIMIT);
+            let run = Run::start(model, &folder, RUN, settings.clone()).unwrap();
+            run.assign("a", &["`add`".into()]).unwrap();
+            submit(&run, "add", "ADD").unwrap();
+            run.write_unfinished(&finished, &versions(model)).unwrap();
+            drop(run);
+            let run = Run::resume(model, &folder, RUN, &finished, settings).unwrap();
+            if is_finished {
+                run.finish(&finished, &versions(model)).unwrap();
+            }
+            let rules = RuleSet::split(model, &run.rules().unwrap()).unwrap();
+            let wrong = |_| {
+                let wrong = NotProved::Wrong("an example".into());
+                Ok((Err(wrong), Proof::default()))
+            };
+            let error = run.prove_all(&rules, &mut vec![], wrong).err().unwrap();
+            assert!(error.contains("`proved` before, and now `"), "{error}");
+            assert_eq!(run.rules().unwrap_err(), error);
+            drop(run);
+            let mut lines = Log::open(&folder.join(RUN)).unwrap().1;
+            let Some(Event::Contradicted(all)) = lines.pop().map(|line| line.event) else {
+                panic!("the log does not have it");
+            };
+            let last = lines.into_iter().rfind(|line| match line.event {
+                Event::ProvedAgain(_) => is_finished,
+                Event::Continued { .. } => !is_finished,
+                _ => false,
+            });
+            let [why] = &all[..] else { panic!("{all:?}") };
+            assert_eq!(why.earlier.as_ref().unwrap().line, last.unwrap().number);
+            let file = proofs_in(&files_of(&finished, "toymin", RUN), "toymin");
+            let stored = fs::read_to_string(&file).unwrap();
+            assert!(stored.contains(" wrong contradicted "), "{stored}");
+        }
+    }
+
     /// What is written must be the rules that the run has at the end.
     #[test]
     fn a_change_while_the_run_ends_is_not_lost() {

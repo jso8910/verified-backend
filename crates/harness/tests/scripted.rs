@@ -1075,6 +1075,25 @@ fn a_rule_that_is_wrong_and_proved_ends_the_run() {
     }
 }
 
+/// The condition belongs to the rule: without it, this one is wrong for most constants.
+#[test]
+fn a_rule_with_another_condition_is_another_rule() {
+    let folder = folder("another-condition");
+    let run = start_alone(model("toymin"), &folder);
+    let small = "select small\n  (add $a #c)\n  if c >= 0 && c < 100\n  \
+                 ADDI rd=$dst ra=$a imm=c & 0xff";
+    let always = small.replace("  if c >= 0 && c < 100\n", "");
+    for (rule, expected) in [(&*always, "wrong"), (small, "proved"), (&*always, "wrong")] {
+        check(&run, rule).unwrap();
+        let last = lines(&folder).pop().unwrap();
+        let proofs = &last.event.questions().unwrap().proofs;
+        let answers = proofs.iter().map(|proof| json!(proof.answer));
+        assert_eq!(answers.collect::<Vec<_>>(), [expected]);
+    }
+    add(&run, "a", &[small]);
+    assert!(contradictions(&folder).is_empty());
+}
+
 /// Q355, if the run still has the rule. Then the answer when it continues is compared.
 #[test]
 fn a_rule_of_the_run_that_was_wrong_before_ends_it() {

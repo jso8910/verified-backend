@@ -3,7 +3,7 @@
 //!
 //! The same rule can be in several calls, and can have several names. So [`Answers`] compares
 //! the rules themselves. Every new answer to one of the two questions about a rule goes
-//! through [`Answers::add_new`], or through [`Answers::against`] when a run continues.
+//! through [`Answers::add_new`].
 use std::{cell::LazyCell, collections::BTreeMap};
 
 use model::TargetModel;

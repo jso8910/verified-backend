@@ -14,7 +14,7 @@
 //!
 //! Whether a change is allowed or useful is decided elsewhere.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
@@ -544,11 +544,12 @@ impl<'m> Rules<'m> {
 
     /// The rules after the changes in a log. For each one that is left, both questions
     /// are asked again, several at the same time, and the log gets the answers in the order
-    /// of the rules. An error if one contradicts an answer in the log, which `answers` has.
+    /// of the rules. An error if one contradicts another one, or an answer in the log.
+    /// `answers` has those in the log, and gets the new ones.
     pub fn restore(
         model: &'m TargetModel<'m>,
         lines: &[Line],
-        answers: &Answers,
+        answers: &mut Answers,
         settings: &Settings,
     ) -> Result<(Self, Questions), NotAgain> {
         Self::restore_with(model, lines, answers, settings, |text, limit| {
@@ -559,7 +560,7 @@ impl<'m> Rules<'m> {
     fn restore_with(
         model: &'m TargetModel<'m>,
         lines: &[Line],
-        answers: &Answers,
+        answers: &mut Answers,
         settings: &Settings,
         mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
@@ -567,49 +568,57 @@ impl<'m> Rules<'m> {
         let changes = lines.iter().map(|line| &line.event);
         let version = changes.filter(|event| matches!(event, Event::Changed(_)));
         let version = version.count() as u64;
-        // By the index of the rule. They are no error yet, because another one can be worse:
-        // the rule itself can be wrong. And each such rule must be known at the end, because
-        // the others stay as they are in the files of the run.
-        let contradictions = Mutex::new(BTreeMap::<_, Vec<_>>::new());
+        // The answers, with the index of the rule. Contradictions are no error yet, because
+        // another one can be worse: the rule itself can be wrong. And each such rule must be
+        // known at the end, because the others stay as they are in the files of the run.
+        let found = Mutex::new(vec![]);
         let ask = |(index, rule): &(usize, &Logged)| {
             let Logged { name, text, .. } = rule;
-            let found = |both| {
-                let all = contradictions.lock();
+            let find = |about, answer: Result<Marked<'m>, Contradiction>| {
+                let all = found.lock();
                 let mut all = all.unwrap_or_else(PoisonError::into_inner);
-                all.entry(*index).or_default().push(both);
+                all.push((*index, about, answer));
             };
             let marked = mark_longer(settings.stack_pointer_limit, |limit| mark(text, limit));
-            let (marked, contradiction) = match marked {
+            let marked = match marked {
                 Err(NotProved::Contradicted(both)) => {
                     let both = contradiction(About::StackPointer, name, text, &both);
+                    find(About::StackPointer, Err(both));
                     // Only to ask about the rule itself. It never gets into the run.
-                    (Marked::with(model, text, |_| Ok(None)), Some(both))
+                    Marked::with(model, text, |_| Ok(None))
                 }
-                Ok(marked) => {
-                    let new = New::stack_pointer(&marked);
-                    let both = new.and_then(|new| answers.against(&new));
-                    (Ok(marked), both)
+                marked => {
+                    if let Ok(marked) = &marked {
+                        find(About::StackPointer, Ok(marked.clone()));
+                    }
+                    marked
                 }
-                error => (error, None),
             };
-            if let Some(both) = contradiction {
-                found(both);
-            }
             let marked = marked.map_err(|why| unproved(name, text, why))?;
             let proved = prove_again(settings.proof_limit, &marked);
-            let new = New::rule(marked.rule(), text, &proved);
-            if proved.is_ok()
-                && let Some(both) = new.as_ref().and_then(|new| answers.against(new))
-            {
-                found(both);
+            if proved.is_ok() {
+                find(About::Rule, Ok(marked.clone()));
             }
             proved.map_err(|why| unproved_again(answers, marked.rule(), text, why))
         };
         let indexed: Vec<_> = texts.iter().enumerate().collect();
         let proved = try_in_parallel(&indexed, ask, is_wrong);
-        let contradictions = contradictions.into_inner();
-        let contradictions = contradictions.unwrap_or_else(PoisonError::into_inner);
-        let contradictions: Vec<_> = contradictions.into_values().flatten().collect();
+        let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
+        found.sort_by_key(|(index, ..)| *index);
+        // One after the other, because the same rule can be there with two names: then both
+        // answers are new.
+        let contradictions = found.into_iter().filter_map(|(_, about, answer)| {
+            let marked = match answer {
+                Ok(marked) => marked,
+                Err(both) => return Some(both),
+            };
+            let new = match about {
+                About::StackPointer => New::stack_pointer(&marked),
+                About::Rule => New::rule(marked.rule(), marked.text(), &Ok(())),
+            };
+            answers.add_new(&new?)
+        });
+        let contradictions: Vec<_> = contradictions.collect();
         let proved = match proved {
             Err(NotAgain::Wrong(wrong)) => {
                 let all = wrong.into_iter().chain(contradictions);
@@ -805,7 +814,7 @@ fn exchange_any<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, sync::Mutex, thread};
+    use std::{cell::RefCell, slice, sync::Mutex, thread};
 
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
@@ -1121,6 +1130,48 @@ mod tests {
         );
     }
 
+    /// The log says nothing about the rule, which the run has under two names. So only the two
+    /// new answers show that one is wrong.
+    #[test]
+    fn two_new_answers_are_compared_with_each_other() {
+        let model = model("toymin");
+        let renamed = ADD.replace("select add", "select again");
+        let line = Line {
+            number: 3,
+            milliseconds: 0,
+            event: Event::Changed(Change {
+                call: 2,
+                removed: vec![],
+                added: vec![ADD.into(), renamed.clone()],
+            }),
+        };
+        let restore = |other: Answer| {
+            let mut answers = Answers::default();
+            let restored = Rules::restore_with(
+                model,
+                slice::from_ref(&line),
+                &mut answers,
+                &settings(LIMIT),
+                |text, _| {
+                    let answer = match text == ADD {
+                        true => Answer::Proved,
+                        false => other.clone(),
+                    };
+                    Marked::with(model, text, |_| Ok(Some((answer, Times::default()))))
+                },
+            );
+            restored.err()
+        };
+        assert_eq!(restore(Answer::Proved), None);
+        let Some(NotAgain::Wrong(all)) = restore(Answer::Wrong("text".into())) else {
+            panic!("the answers contradict each other");
+        };
+        let [why] = &all[..] else { panic!("{all:?}") };
+        assert_eq!((&why.rule, why.about()), (&renamed, About::StackPointer));
+        assert_eq!(why.earlier, None);
+        assert!(why.reason.contains("`yes` before, and now `no: "));
+    }
+
     /// Q184: when a run continues, this question gets more time as a proof does.
     #[test]
     fn asks_about_the_stack_pointer_again() {
@@ -1145,7 +1196,7 @@ mod tests {
             let rules = Rules::restore_with(
                 model,
                 &[line],
-                &Answers::default(),
+                &mut Answers::default(),
                 &settings,
                 |text, limit| {
                     if text == ADD {
@@ -1276,7 +1327,7 @@ mod tests {
         let (_, lines) = Log::open(&folder).unwrap();
         assert_eq!(lines.len(), 2);
         let (restored, _) =
-            Rules::restore(model, &lines, &Answers::default(), &settings(LIMIT)).unwrap();
+            Rules::restore(model, &lines, &mut Answers::default(), &settings(LIMIT)).unwrap();
         assert_eq!(
             (texts(&restored), restored.version()),
             (vec![SUB.to_owned()], 2)
@@ -1307,7 +1358,13 @@ mod tests {
             }),
         };
         let restore = |added: &[&str], limit| {
-            Rules::restore(model, &[line(added)], &Answers::default(), &settings(limit)).err()
+            Rules::restore(
+                model,
+                &[line(added)],
+                &mut Answers::default(),
+                &settings(limit),
+            )
+            .err()
         };
         assert_eq!(restore(&[ADD, SUB], LIMIT), None);
         for (added, limit, message) in [
@@ -1367,7 +1424,7 @@ mod tests {
             Rules::restore_with(
                 model,
                 &[line],
-                &Answers::default(),
+                &mut Answers::default(),
                 &settings(LIMIT),
                 |text, _| {
                     let index = texts.iter().position(|other| other == text).unwrap();
@@ -1429,7 +1486,7 @@ mod tests {
         let restored = Rules::restore(
             model,
             &[line],
-            &Answers::default(),
+            &mut Answers::default(),
             &settings(Duration::ZERO),
         );
         let Err(NotAgain::Wrong(why)) = restored else {
