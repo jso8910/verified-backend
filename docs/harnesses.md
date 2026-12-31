@@ -534,10 +534,10 @@ If the prover now gives another answer than the log of `OTHER` has, nothing star
 | Name | What the hash covers |
 |---|---|
 | The generated compiler | The crate `emit` with everything that it uses, and how the harness builds with it |
-| LLVM | The revision, our patch, and the scripts that build it |
+| LLVM | The revision, our patch, the scripts that download, patch and build it, and the source of compiler-rt's functions |
 | The simulator | The crate `sim` with everything that it uses, and whether it has debug assertions |
 | The ISA with its costs | The specification and the ABI, as for the proofs |
-| The programs | Our folders in `tests`, the script that downloads the rest, and the names, C files and expected outputs of the measured programs. **A change in a downloaded header is not noticed.** |
+| The programs | Our folders in `tests`, the script that downloads the rest, the names, C files and expected outputs of the measured programs, and which groups count as integer or floating point. **A change in a downloaded header is not noticed.** |
 
 **`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. If somebody has made the run again under the same name, for example, nothing starts.
 

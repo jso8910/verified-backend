@@ -13,7 +13,7 @@ use harness::{Compiler, Measuring, Optimization, default_folder, folder_in, log_
 use model::TargetModel;
 use programs::{
     PROGRAMS, Tools, at,
-    measure::{self, List, Named, named},
+    measure::{self, Arithmetic, List, Named, named},
     stem,
     suites::{Suite, lists::Target},
 };
@@ -25,6 +25,30 @@ use super::run::{COMMAND, RULES, agent_settings, no_more, positive, raised_budge
 /// The visible half of the benchmark. [`benchmark::visible`] explains the format, which is
 /// still open (Q402 and Q451).
 pub const VISIBLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/visible-half.txt");
+
+/// The source of the library functions of compiler-rt, in that of LLVM.
+const BUILTINS: &str = "compiler-rt/lib/builtins";
+
+/// What decides which LLVM is built, as it was when this program was built.
+const LLVM: [(&str, &str); 5] = [
+    ("llvm/revision", include_str!("../../../llvm/revision")),
+    (
+        "llvm/fixed.patch",
+        include_str!("../../../llvm/fixed.patch"),
+    ),
+    (
+        "scripts/fetch-llvm.sh",
+        include_str!("../../../scripts/fetch-llvm.sh"),
+    ),
+    (
+        "scripts/patch-llvm.sh",
+        include_str!("../../../scripts/patch-llvm.sh"),
+    ),
+    (
+        "scripts/build-llvm.sh",
+        include_str!("../../../scripts/build-llvm.sh"),
+    ),
+];
 
 /// Q395 and Q401.6. Both are settings.
 const UNFINISHED: usize = 2;
@@ -207,7 +231,7 @@ impl Options {
         measuring: Measuring,
     ) -> Result<Optimization<'m>, String> {
         let options = harness::Options {
-            versions: measured_versions(model, &measuring.list)?,
+            versions: measured_versions(model, &measuring)?,
             has_areas: true,
             unfinished: self.unfinished,
             note_characters: self.note_characters,
@@ -308,7 +332,18 @@ fn programs_of(
 
 /// Everything that can change a measurement, by its name. An optimization never continues with
 /// another version. **Which source code counts is open** (Q454).
-fn measured_versions(model: &TargetModel, list: &List) -> Result<BTreeMap<String, String>, String> {
+fn measured_versions(
+    model: &TargetModel,
+    Measuring { compiler, list, .. }: &Measuring,
+) -> Result<BTreeMap<String, String>, String> {
+    // The patch and its script do not cover this folder.
+    let builtins = source_hash::hash(&compiler.source, &[BUILTINS.into()]);
+    let builtins = builtins.map_err(|error| {
+        format!(
+            "{}. If LLVM's source is missing, scripts/fetch-llvm.sh downloads it",
+            at(&compiler.source.join(BUILTINS), error)
+        )
+    })?;
     let of = |parts: &[&str]| {
         let mut hash = Hash::default();
         parts.iter().for_each(|part| hash.add(part.as_bytes()));
@@ -331,12 +366,11 @@ fn measured_versions(model: &TargetModel, list: &List) -> Result<BTreeMap<String
         ),
         (
             "LLVM",
-            of(&[
-                include_str!("../../../llvm/revision"),
-                include_str!("../../../llvm/fixed.patch"),
-                include_str!("../../../scripts/patch-llvm.sh"),
-                include_str!("../../../scripts/build-llvm.sh"),
-            ]),
+            of(&LLVM
+                .map(|(_, text)| text)
+                .into_iter()
+                .chain([&*builtins])
+                .collect::<Vec<_>>()),
         ),
         (
             "the simulator",
@@ -358,6 +392,15 @@ fn version_of_programs(list: &List) -> Result<String, String> {
     let mut hash = Hash::default();
     hash.add(ours.map_err(|error| at(tests, error))?.as_bytes());
     hash.add(include_bytes!("../../../scripts/fetch-programs.sh"));
+    // Which mean a group belongs to.
+    for group in &list.groups {
+        hash.add(group.name.as_bytes());
+        hash.add(match group.arithmetic {
+            Arithmetic::Integer => b"integer",
+            Arithmetic::FloatingPoint => b"floating point",
+        });
+        hash.add(&group.programs.len().to_le_bytes());
+    }
     let grouped = list.groups.iter().flat_map(|group| &group.programs);
     for program in grouped.chain(&list.others) {
         hash.add(program.name.as_bytes());

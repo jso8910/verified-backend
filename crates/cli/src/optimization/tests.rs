@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 
-use programs::measure::Arithmetic;
-
 use super::*;
 
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
@@ -225,6 +223,17 @@ fn another_program_is_another_version() {
     assert_ne!(before, version("b", "x"));
     assert_ne!(before, version("a", "y"));
     assert_ne!(before, version_of_programs(&no_programs()).unwrap());
+    let group = |arithmetic| {
+        let programs = vec![program("a", file.clone(), "x")];
+        let groups = vec![measure::Group {
+            name: "g".into(),
+            arithmetic,
+            programs,
+        }];
+        let others = vec![];
+        version_of_programs(&List { groups, others }).unwrap()
+    };
+    assert_ne!(group(Arithmetic::Integer), group(Arithmetic::FloatingPoint));
     fs::write(&file, "2").unwrap();
     assert_ne!(before, version("a", "x"));
 }
@@ -235,17 +244,23 @@ fn starts_and_continues_up_to_the_agents() {
     let logs = base::base("command");
     let rules = logs.join("rules");
     let stand_in = compiler::StandIn::new(model, &logs.join("stand-in"));
+    let measuring = Measuring {
+        compiler: stand_in.compiler.clone(),
+        list: no_programs(),
+        left_out: vec!["x: needs more".into()],
+    };
     let open = |place: &str, more: &str| {
-        let measuring = Measuring {
-            compiler: stand_in.compiler.clone(),
-            list: no_programs(),
-            left_out: vec!["x: needs more".into()],
-        };
+        let measuring = measuring.clone();
         parse(place, more)
             .unwrap()
             .open(model, &logs, &rules, measuring)
     };
     let refused = |place, more| open(place, more).err().expect("it cannot start");
+    let error = refused("run/a", "");
+    assert!(error.contains("fetch-llvm.sh"), "{error}");
+    let builtins = stand_in.compiler.source.join(BUILTINS);
+    fs::create_dir_all(&builtins).unwrap();
+    fs::write(builtins.join("a.c"), "1").unwrap();
     refused("run/a", "--continue");
     drop(open("run/a", "").unwrap());
     refused("run/a", "");
@@ -278,9 +293,14 @@ fn starts_and_continues_up_to_the_agents() {
     assert!(!first("a").contains(r#""from""#));
     assert!(first("a").contains(r#""left_out":["x: needs more"]"#));
 
+    fs::write(builtins.join("a.c"), "2").unwrap();
+    let error = refused("run/b", "--continue");
+    assert!(error.contains("LLVM"), "{error}");
+    fs::write(builtins.join("a.c"), "1").unwrap();
+
     // A log that another version of the simulator wrote.
     let log = logs.join("run/a/log.jsonl");
-    let version = &measured_versions(model, &no_programs()).unwrap()["the simulator"];
+    let version = &measured_versions(model, &measuring).unwrap()["the simulator"];
     let text = fs::read_to_string(&log).unwrap();
     assert!(text.contains(version));
     fs::write(&log, text.replace(version, "another")).unwrap();
