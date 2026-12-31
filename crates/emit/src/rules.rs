@@ -9,7 +9,7 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
-    cost::RuleCost,
+    cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     pseudo::Pseudo,
@@ -605,10 +605,12 @@ const UNKNOWN_COST: RuleCost = RuleCost {
     covered: Reverse(0),
     fixed: Reverse(0),
     is_rewrite: true,
-    cycles: 0,
-    registers: 0,
-    bytes: 0,
-    flags: 0,
+    cost: Cost {
+        cycles: 0,
+        registers: 0,
+        bytes: 0,
+        flags: 0,
+    },
 };
 
 /// The numbers in the order of `RuleCost` in `Rules.h`. The table has `IsRewrite` already.
@@ -617,10 +619,13 @@ fn emit_cost(cost: &RuleCost) -> String {
         covered: Reverse(covered),
         fixed: Reverse(fixed),
         is_rewrite: _,
-        cycles,
-        registers,
-        bytes,
-        flags,
+        cost:
+            Cost {
+                cycles,
+                registers,
+                bytes,
+                flags,
+            },
     } = cost;
     format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}}}")
 }

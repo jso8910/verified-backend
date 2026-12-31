@@ -3,6 +3,7 @@
 mod common;
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
     time::Duration,
@@ -26,6 +27,7 @@ use rand::{SeedableRng, rngs::StdRng};
 use rules::{
     RuleSet, choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
+    cost::{Cost, RuleCost},
     number::Number,
     operation::{Binary, Comparison, Operation},
     registers::{Assignment, Registers},
@@ -2639,6 +2641,12 @@ fn additional_registers_are_those_at_the_same_time() {
         ("t=a+a; MUL rd=$u rm=$b rs=$t; dst=u+b", 1),
         // `MLA` only reads three operands, and the third one counts too.
         ("t=a+a; MLA rd=$dst rm=$a rs=$b rn=$t", 1),
+        // An early result can share the register of an operand that is copied to the other
+        // result.
+        (
+            "t=a+a; UMLAL rdlo=$t -> $low rdhi=$a -> $dst rm=$a rs=$b",
+            1,
+        ),
         // In a pseudo-instruction, LLVM reserves one for each value, except if the
         // result replaces it in the same operand.
         ("t=a+a; CMP_R rn=$t rm=$b; ADC_R rd=$dst rn=$t rm=$b", 1),
@@ -2707,6 +2715,88 @@ fn additional_registers_are_those_at_the_same_time() {
     let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
     let zero = "select rule\n(copy $a)\nADD rd=x0 rs1=$a rs2=$a\nADD rd=$dst rs1=$a rs2=x0";
     riscv.with(|model| assert_eq!(additional(model, zero), 0));
+}
+
+/// Each word near the code counts 4, whatever it holds.
+#[test]
+fn the_size_has_the_words_near_the_code() {
+    for (instructions, expected) in [
+        ("ADD_R rd=$dst rn=$a rm=$b", 4),
+        ("LDR_I_PCREL rd=$dst offset=pool(@s)", 8),
+        (
+            "LDR_I_PCREL rd=$t offset=pool(7)\nLDR_I_PCREL rd=$u offset=pool(7)\n\
+             ADD_R rd=$dst rn=$t rm=$u",
+            20,
+        ),
+    ] {
+        let pattern = match instructions.contains("@s") {
+            true => "(value @s)",
+            false => "(sub $a $b)",
+        };
+        let text = format!("select rule\n{pattern}\n{instructions}");
+        let rules = RuleSet::parse(arm(), &text).unwrap();
+        assert_eq!(rules.rules[0].bytes_with_words(arm()), expected, "{text}");
+    }
+}
+
+/// Each number is added to the same one of the other cost, and compares before the next one.
+/// The next one always says the opposite.
+#[test]
+fn costs_of_whole_expressions_compare_field_by_field() {
+    let cost = |[cycles, registers, bytes, flags]: [u32; 4]| Cost {
+        cycles,
+        registers,
+        bytes,
+        flags,
+    };
+    assert_eq!(
+        cost([1, 20, 300, 4000]).checked_add(cost([5, 60, 700, 8000])),
+        Some(cost([6, 80, 1000, 12000]))
+    );
+    let way = |[covered, fixed]: [usize; 2], own, others| {
+        let rule = RuleCost {
+            covered: Reverse(covered),
+            fixed: Reverse(fixed),
+            is_rewrite: false,
+            cost: cost(own),
+        };
+        rule.with(cost(others))
+    };
+    for (what, first, second) in [
+        // The rule alone costs more, and covers less.
+        (
+            "cycles",
+            way([1, 0], [2, 1, 0, 0], [0; 4]),
+            way([2, 0], [1, 0, 0, 0], [2, 0, 0, 0]),
+        ),
+        (
+            "registers",
+            way([1, 0], [1, 1, 4, 0], [1, 0, 4, 0]),
+            way([1, 0], [2, 1, 4, 0], [0, 1, 0, 0]),
+        ),
+        (
+            "bytes",
+            way([1, 0], [1, 0, 4, 1], [0, 0, 0, 1]),
+            way([1, 0], [1, 0, 4, 0], [0, 0, 4, 0]),
+        ),
+        (
+            "flags",
+            way([1, 0], [1, 0, 4, 1], [0; 4]),
+            way([2, 0], [1, 0, 4, 1], [0, 0, 0, 1]),
+        ),
+        (
+            "covered",
+            way([2, 0], [1, 0, 4, 1], [0; 4]),
+            way([1, 1], [1, 0, 4, 0], [0, 0, 0, 1]),
+        ),
+        (
+            "fixed",
+            way([2, 1], [1, 0, 4, 1], [0; 4]),
+            way([2, 0], [1, 0, 4, 1], [0; 4]),
+        ),
+    ] {
+        assert!(first < second, "{what}");
+    }
 }
 
 /// Each value that takes the place of the one before could be in several registers.

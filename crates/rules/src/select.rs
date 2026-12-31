@@ -9,8 +9,12 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet, Step, cost::RuleCost, number::Constants,
-    operation::Operation, refuse_combines, registers::Registers,
+    Action, Node, Operand, Rule, RuleSet, Step,
+    cost::{Cost, RuleCost},
+    number::Constants,
+    operation::Operation,
+    refuse_combines,
+    registers::Registers,
 };
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
@@ -147,14 +151,18 @@ impl Rule {
             Action::Select(_) => false,
             Action::Rewrite(_) | Action::Combine(_) => true,
         };
+        let number =
+            |count: usize| u32::try_from(count).map_err(|_| "it costs too much".to_string());
         Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
             is_rewrite,
-            cycles: self.cost_with(model, decoder)?,
-            registers: Registers::new(model, self)?.additional(model, self)?,
-            bytes: self.bytes_with_words(model),
-            flags: flags.count(),
+            cost: Cost {
+                cycles: self.cost_with(model, decoder)?,
+                registers: number(Registers::new(model, self)?.additional(model, self)?)?,
+                bytes: number(self.bytes_with_words(model))?,
+                flags: number(flags.count())?,
+            },
         })
     }
 

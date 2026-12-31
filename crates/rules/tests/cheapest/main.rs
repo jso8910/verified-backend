@@ -1,0 +1,1157 @@
+//! The cheapest way to write a whole expression.
+//!
+//! The rules here are never proved, and most are wrong: only their patterns and the costs of
+//! their instructions count. Each rule has an instruction of its own, so that a test can
+//! choose what it costs.
+#[path = "../common/mod.rs"]
+mod common;
+mod every_way;
+
+use std::{collections::BTreeSet, fs, rc::Rc};
+
+use isa_spec::{
+    cost::{CostTable, cycles},
+    machine::Machine,
+};
+use model::TargetModel;
+use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
+use rules::{
+    Node, RuleSet,
+    compiler::{Case, Compiler, Register, Tree, everything},
+    cost::Cost,
+    number::{Constants, Number},
+    operation::{Binary, Comparison, Operation},
+};
+
+use common::Target;
+use every_way::EveryWay;
+
+const SUB: Operation = Operation::Binary(Binary::Sub);
+const ADD: Operation = Operation::Binary(Binary::Add);
+const SHL: Operation = Operation::Binary(Binary::ShiftLeft);
+const MUL: Operation = Operation::Binary(Binary::Mul);
+
+/// The toy ISA, whose instructions cost 1, except for these.
+fn with_costs(costs: &[(&str, u16)]) -> Machine {
+    let (mut machine, _) = common::toymin();
+    let names: Vec<_> = machine
+        .isa
+        .instructions
+        .iter()
+        .map(|i| i.name.clone())
+        .collect();
+    for (known, _) in costs {
+        assert!(
+            names.iter().any(|name| name.eq_ignore_ascii_case(known)),
+            "{known}"
+        );
+    }
+    let rows = names.into_iter().map(|name| {
+        let mut known = costs.iter();
+        let known = known.find(|(other, _)| other.eq_ignore_ascii_case(&name));
+        (
+            vec![name],
+            cycles(known.map_or(1, |(_, cost)| *cost)).into(),
+        )
+    });
+    machine.costs = vec![CostTable {
+        processor: "a test".into(),
+        rows: rows.collect(),
+    }];
+    machine
+}
+
+/// Calls the test with a model of the toy ISA with these costs, and these rules.
+fn with(costs: &[(&str, u16)], text: &str, test: impl FnOnce(&TargetModel, &RuleSet)) {
+    let machine = with_costs(costs);
+    let (_, abi) = common::toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let rules = RuleSet::parse(&model, text).unwrap_or_else(|error| panic!("{error}\n{text}"));
+    test(&model, &rules);
+}
+
+fn register(number: u32) -> Tree {
+    Tree::Value(Register::Virtual(number))
+}
+
+fn literal(number: i64) -> Tree {
+    Tree::Constant(Number::Literal(number))
+}
+
+fn costs(compiler: &Compiler, tree: &Rc<Tree>, shared: &[Rc<Tree>]) -> Case {
+    let is_used = vec![true; compiler.rules().count()];
+    let mut cases = compiler
+        .costs(&is_used, tree, shared, None, everything(0))
+        .unwrap();
+    assert_eq!(cases.len(), 1);
+    cases.remove(0)
+}
+
+/// The names of the rules that write an expression without unknown constants, and its
+/// cycles. A branch around a copy has no name.
+fn chosen(model: &TargetModel, rules: &RuleSet, tree: Tree) -> Option<(Vec<String>, u32)> {
+    chosen_with(model, rules, &Rc::new(tree), &[])
+}
+
+fn chosen_with(
+    model: &TargetModel,
+    rules: &RuleSet,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+) -> Option<(Vec<String>, u32)> {
+    let compiler = Compiler::new(model, rules).unwrap();
+    let case = costs(&compiler, tree, shared);
+    let names: Vec<_> = compiler.rules().map(|rule| rule.name.clone()).collect();
+    let used = case.used.iter();
+    let used = used.map(|rule| rule.map_or("-".into(), |rule| names[rule].clone()));
+    Some((used.collect(), case.cost?.cycles))
+}
+
+fn found(names: &[&str], cycles: u32) -> Option<(Vec<String>, u32)> {
+    Some((names.iter().map(|name| (*name).into()).collect(), cycles))
+}
+
+fn node(operation: Operation, operands: &[&Rc<Tree>]) -> Rc<Tree> {
+    let operands = operands.iter().map(|operand| (*operand).clone());
+    Rc::new(Tree::Operation(operation, operands.collect()))
+}
+
+const ADDITION: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
+const SHIFT: &str = "select shift\n(shl $a #c)\nSLLI rd=$dst ra=$a shamt=c\n\n";
+const SHIFT_AND_ADD: &str = "select shift_add\n(add $a (shl $b #c))\nXORI rd=$dst ra=$b imm=c\n\n";
+const CONSTANT: &str = "select constant\n(value #c)\nLUI rd=$dst imm=0\n\n";
+const COPY: &str = "select copy\n(copy $a)\nMOV rd=$dst ra=$a\n\n";
+const BRANCH: &str = "select branch\n(branch (ltu $a $b) @l)\nBLTU ra=$a rb=$b target=@l\n\n";
+const ADD_THREE: &str = "select add_three\n(add $a (add $b $c))\nSUB rd=$dst ra=$b rb=$c\n\n";
+
+/// The examples of "Costs" in docs/harnesses.md.
+#[test]
+fn a_larger_pattern_wins_only_if_it_is_cheaper() {
+    let [x, y, z] = [0, 1, 2].map(register);
+    let shifted = |value: &Tree| Tree::operation(SHL, [value.clone(), literal(2)]);
+    let add = |a: &Tree, b: &Tree| Tree::operation(ADD, [a.clone(), b.clone()]);
+
+    let rules = [ADDITION, SHIFT, SHIFT_AND_ADD].concat();
+    for (cost, names, cycles) in [
+        (3, &["shift", "add"][..], 2),
+        (2, &["shift_add"], 2),
+        (1, &["shift_add"], 1),
+    ] {
+        with(&[("XORI", cost)], &rules, |model, rules| {
+            let chosen = chosen(model, rules, add(&x, &shifted(&y)));
+            assert_eq!(chosen, found(names, cycles), "shift_add costs {cost}");
+        });
+    }
+
+    let rules = [ADDITION, SHIFT, SHIFT_AND_ADD, ADD_THREE].concat();
+    let sum = add(&x, &add(&y, &z));
+    let with_shift = add(&x, &add(&y, &shifted(&z)));
+    with(&[("SLLI", 2)], &rules, |model, rules| {
+        let sum = chosen(model, rules, sum.clone());
+        assert_eq!(sum, found(&["add_three"], 1));
+        let with_shift = chosen(model, rules, with_shift.clone());
+        assert_eq!(with_shift, found(&["shift_add", "add"], 2));
+    });
+    // The other way wins if the shift alone costs nothing.
+    with(&[("SLLI", 0)], &rules, |model, rules| {
+        let with_shift = chosen(model, rules, with_shift);
+        assert_eq!(with_shift, found(&["shift", "add_three"], 1));
+    });
+    with(&[("SUB", 3)], &rules, |model, rules| {
+        let sum = chosen(model, rules, sum);
+        assert_eq!(sum, found(&["add", "add"], 2));
+    });
+}
+
+const DOUBLE_TO_SHIFT: &str = "rewrite to_shift\n(add $a $a)\n(shl $a 1)\n\n";
+const SHIFT_TO_DOUBLE: &str = "rewrite to_add\n(shl $a 1)\n(add $a $a)\n\n";
+
+/// Two rewrites lead to each other. Each side takes whatever is cheaper, in both orders of
+/// the file.
+#[test]
+fn rewrites_in_a_circle_end() {
+    let double = Tree::operation(ADD, [register(0), register(0)]);
+    let shift = Tree::operation(SHL, [register(0), literal(1)]);
+    for order in [
+        [DOUBLE_TO_SHIFT, SHIFT_TO_DOUBLE, ADDITION, SHIFT],
+        [SHIFT_TO_DOUBLE, SHIFT, ADDITION, DOUBLE_TO_SHIFT],
+    ] {
+        for (add, shift_cost, name) in [(1, 2, "add"), (2, 1, "shift")] {
+            let costs = [("ADD", add), ("SLLI", shift_cost)];
+            with(&costs, &order.concat(), |model, rules| {
+                for tree in [&double, &shift] {
+                    let chosen = chosen(model, rules, tree.clone());
+                    assert_eq!(chosen, found(&[name], 1), "{tree:?}");
+                }
+            });
+        }
+        // Only the shift can be written.
+        let without_add: String = order.into_iter().filter(|rule| *rule != ADDITION).collect();
+        with(&[], &without_add, |model, rules| {
+            for tree in [&double, &shift] {
+                let chosen = chosen(model, rules, tree.clone());
+                assert_eq!(chosen, found(&["shift"], 1));
+            }
+        });
+    }
+}
+
+/// No other way is left, so there is none.
+#[test]
+fn rewrites_that_only_lead_to_each_other_write_nothing() {
+    with(
+        &[],
+        &[DOUBLE_TO_SHIFT, SHIFT_TO_DOUBLE].concat(),
+        |model, rules| {
+            let double = Tree::operation(ADD, [register(0), register(0)]);
+            assert_eq!(chosen(model, rules, double), None);
+        },
+    );
+}
+
+/// Each criterion decides although all later ones say the opposite.
+#[test]
+fn each_criterion_of_a_whole_expression_goes_before_the_next_one() {
+    let sub = |a: Tree, b: Tree| Tree::operation(SUB, [a, b]);
+    let tree = || Tree::operation(ADD, [register(0), sub(register(1), register(2))]);
+    let inner = "select inner\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
+    let covers =
+        |name: &str, code: &str| format!("select {name}\n(add $a (sub $b $c))\n{code}\n\n");
+    let plain = |code: &str| format!("select plain\n(add $a $b)\n{code}\n\n");
+    for (criterion, costs, plain, all, expected) in [
+        // 3 or 2 cycles, although one rule covers everything.
+        (
+            "cycles",
+            &[("XOR", 3)][..],
+            plain("ADD rd=$dst ra=$a rb=$b"),
+            covers("all", "XOR rd=$dst ra=$b rb=$c"),
+            &["inner", "plain"][..],
+        ),
+        // The same cycles. The large one needs an additional register, and has fewer bytes.
+        (
+            "registers",
+            &[("SUB", 2), ("MOV", 0)],
+            plain("ADD rd=$t ra=$a rb=$b\nMOV rd=$t2 ra=$t\nMOV rd=$dst ra=$t2"),
+            covers(
+                "all",
+                "XOR rd=$t ra=$b rb=$c\nXOR rd=$u ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$u",
+            ),
+            &["inner", "plain"],
+        ),
+        // The same cycles and no additional register: 12 or 8 bytes.
+        (
+            "bytes",
+            &[("XOR", 1), ("MOV", 0)],
+            plain("ADD rd=$dst ra=$a rb=$b"),
+            covers(
+                "all",
+                "XOR rd=$t ra=$b rb=$c\nXOR rd=$u ra=$t rb=$a\nMOV rd=$dst ra=$u",
+            ),
+            &["inner", "plain"],
+        ),
+        // Everything is the same, so the outermost rule that covers more wins.
+        (
+            "covered",
+            &[],
+            plain("ADD rd=$dst ra=$a rb=$b"),
+            covers("all", "XOR rd=$t ra=$b rb=$c\nXOR rd=$dst ra=$t rb=$a"),
+            &["all"],
+        ),
+    ] {
+        for text in [
+            format!("{plain}{all}{inner}"),
+            format!("{all}{inner}{plain}"),
+        ] {
+            with(costs, &text, |model, rules| {
+                let chosen = chosen(model, rules, tree());
+                let (names, _) = chosen.unwrap();
+                assert_eq!(names, expected, "{criterion}\n{text}");
+            });
+        }
+    }
+    // Then the one with more fixed values, and then the first one of the file. The rewrite
+    // is no worse than instructions, because it costs what its result costs.
+    let same = |name: &str| format!("select {name}\n(add $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n");
+    let twice = "rewrite twice\n(add $a $a)\n(sub $a $a)\n\n";
+    let double = Tree::operation(ADD, [register(0), register(0)]);
+    let sum = Tree::operation(ADD, [register(0), register(1)]);
+    for text in [
+        [&same("first"), &same("second"), twice, inner].concat(),
+        [twice, inner, &same("first"), &same("second")].concat(),
+    ] {
+        with(&[], &text, |model, rules| {
+            let double = chosen(model, rules, double.clone());
+            assert_eq!(double, found(&["inner"], 1));
+            let sum = chosen(model, rules, sum.clone());
+            assert_eq!(sum, found(&["first"], 1));
+        });
+    }
+}
+
+/// `a + (b << 2)` and `c + (b << 2)`, from docs/decisions.md.
+#[test]
+fn a_value_with_several_uses_costs_nothing() {
+    let rules = [ADDITION, SHIFT, SHIFT_AND_ADD].concat();
+    let shifted = Rc::new(Tree::operation(SHL, [register(1), literal(2)]));
+    let sum = Rc::new(Tree::Operation(
+        ADD,
+        vec![Rc::new(register(0)), shifted.clone()],
+    ));
+    for (cost, once, several) in [
+        // It costs as much as the addition alone, so the rule that covers more wins.
+        (1, found(&["shift_add"], 1), found(&["shift_add"], 1)),
+        (2, found(&["shift_add"], 2), found(&["add"], 1)),
+        (3, found(&["shift", "add"], 2), found(&["add"], 1)),
+    ] {
+        with(&[("XORI", cost)], &rules, |model, rules| {
+            assert_eq!(chosen_with(model, rules, &sum, &[]), once);
+            let shared = [shifted.clone()];
+            assert_eq!(chosen_with(model, rules, &sum, &shared), several);
+            // The value itself still has to be calculated once.
+            let itself = chosen_with(model, rules, &shifted, &shared);
+            assert_eq!(itself, found(&["shift"], 1));
+        });
+    }
+}
+
+/// A value that a rule names twice is calculated once.
+#[test]
+fn an_operand_with_two_uses_counts_once() {
+    let square = "rewrite triple\n(mul $a 3)\n(add $a (add $a $a))\n\n";
+    let value = Tree::operation(SHL, [register(0), literal(5)]);
+    let tree = Tree::operation(MUL, [value, literal(3)]);
+    with(&[], &[ADDITION, SHIFT, square].concat(), |model, rules| {
+        let chosen = chosen(model, rules, tree);
+        assert_eq!(chosen, found(&["shift", "add", "add"], 3));
+    });
+}
+
+/// Without a rule of its own, a `select` costs its values, the branch and a copy. It never
+/// wins against a rule, however much that costs.
+#[test]
+fn a_select_by_branch_is_the_last_resort() {
+    let parts = "select parts\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
+                 XOR rd=$u ra=$x rb=$y\nXOR rd=$dst ra=$t rb=$u\n\n";
+    let less = Operation::Compare(Comparison::LessUnsigned);
+    let condition = Tree::operation(less, [register(0), register(1)]);
+    let sum = Tree::operation(ADD, [register(2), register(3)]);
+    let tree = Tree::operation(Operation::Select, [condition, sum, register(2)]);
+    let costs = [("BLTU", 5), ("MOV", 7), ("XOR", 100)];
+    with(
+        &costs,
+        &[ADDITION, COPY, BRANCH].concat(),
+        |model, rules| {
+            assert_eq!(chosen(model, rules, tree.clone()), found(&["add", "-"], 13));
+        },
+    );
+    with(
+        &costs,
+        &[ADDITION, COPY, BRANCH, parts].concat(),
+        |model, rules| {
+            let chosen = chosen(model, rules, tree.clone());
+            assert_eq!(chosen, found(&["add", "parts"], 301));
+        },
+    );
+}
+
+const LESS: &str = "select less\n(ltu $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+const TO_SELECT: &str = "rewrite set\n(ltu $a $b)\n(select (ltu $a $b) 1 0)\n\n";
+const FROM_SELECT: &str = "rewrite unset\n(select (ltu $a $b) 1 0)\n(ltu $a $b)\n\n";
+
+fn less(a: &Rc<Tree>, b: &Rc<Tree>) -> Rc<Tree> {
+    node(Operation::Compare(Comparison::LessUnsigned), &[a, b])
+}
+
+fn choice(condition: &Rc<Tree>, a: &Rc<Tree>, b: &Rc<Tree>) -> Rc<Tree> {
+    node(Operation::Select, &[condition, a, b])
+}
+
+/// A comparison and a `select` lead to each other. The branch would be cheaper than the rule
+/// for the comparison. It does not count for either, wherever the search starts.
+#[test]
+fn a_circle_does_not_change_a_last_resort() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
+    let circle = [TO_SELECT, FROM_SELECT, CONSTANT, COPY, BRANCH, SUBTRACTION].concat();
+    // One operand can also be something that has no rule and nothing to do with the circle.
+    let other = choice(&less(&y, &x), &x, &y);
+    for (operand, others) in [(&y, 0), (&other, 2)] {
+        let comparison = || less(&x, operand);
+        let select = || choice(&comparison(), &one, &zero);
+        for (rules, cost) in [
+            ([&circle, LESS].concat(), 10),
+            ([LESS, &circle].concat(), 10),
+            // Two values, the branch and the copy.
+            (circle.clone(), 4),
+        ] {
+            with(&[("AND", 10)], &rules, |model, rules| {
+                let cost = cost + others;
+                let cycles = |tree: &Rc<Tree>| chosen_with(model, rules, tree, &[]).unwrap().1;
+                assert_eq!(cycles(&comparison()), cost);
+                assert_eq!(cycles(&select()), cost);
+                for (a, b) in [
+                    (comparison(), select()),
+                    (select(), comparison()),
+                    (select(), select()),
+                ] {
+                    assert_eq!(cycles(&node(SUB, &[&a, &b])), 2 * cost + 1, "{a:?} {b:?}");
+                }
+            });
+        }
+    }
+}
+
+/// The opposite `select` only leads back to this one, so a branch is left as its last resort.
+#[test]
+fn a_last_resort_that_leads_back_is_skipped() {
+    let turn = "rewrite turn\n(select (ltu $a $b) $x $y)\n(select (geu $a $b) $y $x)\n\n";
+    let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let tree = choice(&node(geu, &[&x, &y]), &x, &y);
+    let mut found = vec![];
+    for rule in [turn, ""] {
+        with(
+            &[],
+            &[rule, CONSTANT, COPY, BRANCH].concat(),
+            |model, rules| {
+                let compiler = Compiler::new(model, rules).unwrap();
+                found.push(costs(&compiler, &tree, &[]).cost.unwrap());
+            },
+        );
+    }
+    assert_eq!(found[0], found[1]);
+}
+
+/// What an operation costs does not depend on what is searched around it or before it, also if
+/// the rules lead in circles and some operations have no instructions.
+#[test]
+fn the_place_of_an_operation_changes_nothing() {
+    let pool = [
+        LESS,
+        TO_SELECT,
+        FROM_SELECT,
+        "select greater\n(geu $a $b)\nOR rd=$dst ra=$a rb=$b\n\n",
+        "select choose\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
+         XOR rd=$u ra=$x rb=$y\nXOR rd=$dst ra=$t rb=$u\n\n",
+        "rewrite turn\n(select (ltu $a $b) $x $y)\n(select (geu $a $b) $y $x)\n\n",
+        "rewrite turn_back\n(select (geu $a $b) $x $y)\n(select (ltu $a $b) $y $x)\n\n",
+        "rewrite negate\n(ltu $a $b)\n(xor (geu $a $b) 1)\n\n",
+        "rewrite negate_back\n(geu $a $b)\n(xor (ltu $a $b) 1)\n\n",
+        "rewrite small\n(ltu $a #c)\nif c < 4 && c > 0\n(select (ltu $a #c) 1 0)\n\n",
+        "rewrite both\n(select (ltu $a $b) $x 0)\n(mul (ltu $a $b) $x)\n\n",
+        "rewrite mul_back\n(mul (ltu $a $b) $x)\n(select (ltu $a $b) $x 0)\n\n",
+    ];
+    let always = [
+        "select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n",
+        CONSTANT,
+        COPY,
+        BRANCH,
+        SUBTRACTION,
+    ];
+    let mut circles = 0;
+    for seed in 0..60 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let costs = ["AND", "OR", "XOR", "MOV", "BLTU", "LUI", "SUB"]
+            .map(|name| (name, rng.random_range(0..9)));
+        let some = pool.iter().filter(|_| rng.random_bool(0.5));
+        let rules = some.chain(&always).copied().collect::<String>();
+        let text = &rules;
+        with(&costs, text, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let is_used = vec![true; rules.rules.len()];
+            let subtraction = u32::from(costs[6].1);
+            let cost = |tree: &Rc<Tree>| Some(self::costs(&compiler, tree, &[]).cost?.cycles);
+            let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+            let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
+            let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
+            let operations = |b: &Rc<Tree>| {
+                [
+                    less(&x, b),
+                    node(geu, &[&x, b]),
+                    choice(&less(&x, b), &one, &zero),
+                    choice(&node(geu, &[&x, b]), &x, &zero),
+                    node(MUL, &[&less(&x, b), &y]),
+                ]
+            };
+            let nested = less(&y, &zero);
+            for operand in [&y, &nested] {
+                let operations = operations(operand);
+                // Everything but the product has at least a last resort.
+                for operation in &operations[..4] {
+                    assert!(
+                        cost(operation).is_some(),
+                        "{costs:?}\n{operation:?}\n{text}"
+                    );
+                }
+                for a in &operations {
+                    for b in &operations {
+                        let sum = |(a, b)| a + b + subtraction;
+                        let both = cost(a).zip(cost(b)).map(sum);
+                        let about = format!("{costs:?}\n{a:?}\n{b:?}\n{text}");
+                        assert_eq!(cost(&node(SUB, &[a, b])), both, "{about}");
+                        circles += 1;
+                    }
+                }
+            }
+            // The same for unknown constants, one of which has another way.
+            for tree in operations(&Rc::new(Tree::unknown(0))) {
+                let cases = compiler
+                    .costs(&is_used, &tree, &[], None, everything(1))
+                    .unwrap();
+                for case in cases {
+                    for example in case.path.examples() {
+                        let known = known(&tree, example, &mut []);
+                        let alone = self::costs(&compiler, &known, &[]);
+                        assert_eq!(alone.cost, case.cost, "{costs:?}\n{known:?}");
+                    }
+                }
+            }
+        });
+    }
+    assert!(circles > 1000);
+}
+
+/// Each rewrite makes the constant smaller by one, and the last operation has instructions.
+const CHAIN: &str = "rewrite less\n(shl $a #c)\nif c > 1\n(shl $a #(c - 1))\n\n\
+                     select one\n(shl $a 1)\nADD rd=$dst ra=$a rb=$a\n\n";
+
+/// More than 20 rewrites inside each other do not count.
+#[test]
+fn long_chains_of_rewrites_end_at_the_limit() {
+    with(&[], CHAIN, |model, rules| {
+        for (distance, expected) in [(1, true), (21, true), (22, false), (31, false)] {
+            let tree = Tree::operation(SHL, [register(0), literal(distance)]);
+            let expected = expected.then(|| found(&["one"], 1)).flatten();
+            assert_eq!(chosen(model, rules, tree), expected, "{distance}");
+        }
+    });
+}
+
+const SUBTRACTION: &str = "select sub\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
+const PRODUCT: &str = "select mul\n(mul $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+
+/// The search remembers its results. Two operations that look alike need not cost the same.
+#[test]
+fn almost_equal_operations_are_not_mixed_up() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let rules = [ADDITION, SHIFT, SUBTRACTION, PRODUCT].concat();
+    // Only one of the two shifts has another use.
+    with(&[], &rules, |model, rules| {
+        let two = Rc::new(literal(2));
+        let shifts = [(); 2].map(|()| node(SHL, &[&x, &two]));
+        let [first, second] = [0, 1].map(|index| node(ADD, &[&y, &shifts[index]]));
+        for (a, b, names) in [
+            (&first, &second, ["add", "shift", "add", "mul"]),
+            (&second, &first, ["shift", "add", "add", "mul"]),
+        ] {
+            let chosen = chosen_with(model, rules, &node(MUL, &[a, b]), &shifts[..1]);
+            assert_eq!(chosen, found(&names, 4));
+        }
+    });
+    // Only an offset of 0 that is the second operand is left out, and only in an addition that
+    // the compiler has made.
+    let made = "rewrite first\n(xor $a $b)\n(sub (add $a 0) $b)\n\n\
+                rewrite second\n(or $a $b)\n(sub (add 0 $a) $b)\n\n";
+    with(&[], &[&rules, CONSTANT, made].concat(), |model, rules| {
+        let xor = node(Operation::Binary(Binary::Xor), &[&x, &y]);
+        let or = node(Operation::Binary(Binary::Or), &[&x, &y]);
+        let zero = Rc::new(literal(0));
+        let program = node(SUB, &[&node(ADD, &[&x, &zero]), &y]);
+        let with_zero = ["constant", "add", "sub"];
+        for (a, b, names) in [
+            (&xor, &or, [&["sub"][..], &with_zero].concat()),
+            (&or, &xor, [&with_zero, &["sub"][..]].concat()),
+            (&xor, &program, [&["sub"][..], &with_zero].concat()),
+            (&program, &xor, [&with_zero, &["sub"][..]].concat()),
+        ] {
+            let chosen = chosen_with(model, rules, &node(MUL, &[a, b]), &[]);
+            assert_eq!(chosen, found(&[&names[..], &["mul"]].concat(), 5));
+        }
+    });
+}
+
+/// A rewrite swaps two operands that look alike. Only one of them has another use, so this is
+/// another operation, and it costs less.
+#[test]
+fn operands_with_other_uses_can_change_places() {
+    let rules = "select shift_sub\n(sub $a (shl $b #c))\nXORI rd=$dst ra=$b imm=c\n\n\
+                 select negate\n(mul $a -1)\nXOR rd=$dst ra=$a rb=$a\n\n\
+                 rewrite swap\n(sub $a $b)\n(mul (sub $b $a) -1)\n\n";
+    let rules = [SUBTRACTION, SHIFT, rules].concat();
+    let shift = |a| Rc::new(Tree::operation(SHL, [register(a), literal(2)]));
+    let (first, second) = (shift(0), shift(1));
+    let tree = node(SUB, &[&first, &second]);
+    with(&[("SLLI", 5)], &rules, |model, rules| {
+        let alone = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(alone, found(&["shift", "shift_sub"], 6));
+        let shared = chosen_with(model, rules, &tree, &[second]);
+        assert_eq!(shared, found(&["shift_sub", "negate"], 2));
+    });
+}
+
+/// The same with one node that is there twice, and an equal one: a rule can name a value twice
+/// only if it is the same node.
+#[test]
+fn a_node_that_is_there_twice_is_not_two_equal_ones() {
+    let rules = "rewrite turn\n(sub (add $a $b) $c)\n(sub (add $b $c) $a)\n\n\
+                 select twice\n(sub (add $a $a) $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    let rules = [ADDITION, SUBTRACTION, SHIFT, rules].concat();
+    let shift = || Rc::new(Tree::operation(SHL, [register(0), literal(2)]));
+    let (one, other) = (shift(), shift());
+    // Only after two turns, the addition has the same node twice.
+    let tree = node(SUB, &[&node(ADD, &[&one, &other]), &one]);
+    with(&[("SUB", 9), ("SLLI", 0)], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(chosen, found(&["shift", "shift", "twice"], 1));
+    });
+}
+
+/// A constant can have other uses too, and an equal one can have none.
+#[test]
+fn equal_constants_are_not_mixed_up() {
+    let [shared, alone] = [(); 2].map(|()| Rc::new(literal(5)));
+    let sum = |a, b: &Rc<Tree>| node(ADD, &[&Rc::new(register(a)), b]);
+    let rules = [ADDITION, PRODUCT, CONSTANT].concat();
+    with(&[], &rules, |model, rules| {
+        for (a, b, names) in [
+            (&shared, &alone, ["add", "constant", "add", "mul"]),
+            (&alone, &shared, ["constant", "add", "add", "mul"]),
+        ] {
+            let tree = node(MUL, &[&sum(0, a), &sum(1, b)]);
+            let chosen = chosen_with(model, rules, &tree, std::slice::from_ref(&shared));
+            assert_eq!(chosen, found(&names, 4));
+        }
+    });
+}
+
+/// The rules are in the order in which the compiler inserts their instructions, also if an
+/// equal operation with swapped operands comes first.
+#[test]
+fn the_order_of_operands_stays() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let shift = node(SHL, &[&x, &Rc::new(literal(2))]);
+    let difference = node(SUB, &[&x, &y]);
+    let one = node(ADD, &[&shift, &difference]);
+    let other = node(ADD, &[&difference, &shift]);
+    let rules = [ADDITION, SHIFT, SUBTRACTION, PRODUCT].concat();
+    with(&[], &rules, |model, rules| {
+        let names = [["shift", "sub", "add"], ["sub", "shift", "add"]];
+        for (a, b, [first, second]) in [(&one, &other, names), (&other, &one, [names[1], names[0]])]
+        {
+            let chosen = chosen_with(model, rules, &node(MUL, &[a, b]), &[]);
+            let names = [&first[..], &second, &["mul"]].concat();
+            assert_eq!(chosen, found(&names, 7));
+        }
+    });
+}
+
+/// An addition of the program is calculated, also with an offset of 0. If something else uses
+/// it, it costs nothing.
+#[test]
+fn an_offset_of_zero_in_the_program_is_not_left_out() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let shift = node(SHL, &[&x, &Rc::new(literal(2))]);
+    let sum = node(ADD, &[&shift, &Rc::new(literal(0))]);
+    let tree = node(SUB, &[&sum, &y]);
+    let add_constant = "select add_constant\n(add $a #c)\nADDI rd=$dst ra=$a imm=c\n\n";
+    let rules = [add_constant, SHIFT, SUBTRACTION].concat();
+    with(&[], &rules, |model, rules| {
+        let chosen = |shared| chosen_with(model, rules, &tree, shared);
+        assert_eq!(chosen(&[]), found(&["shift", "add_constant", "sub"], 3));
+        assert_eq!(chosen(&[sum.clone()]), found(&["sub"], 1));
+    });
+}
+
+/// A value in a register costs nothing, also after a rewrite, unless the result must be in a
+/// certain register.
+#[test]
+fn a_value_in_a_register_costs_nothing() {
+    let nothing = "rewrite nothing\n(sub $a 0)\n$a\n\n";
+    let rules = [nothing, COPY, SHIFT, SUBTRACTION].concat();
+    let tree = Rc::new(Tree::operation(SUB, [register(0), literal(0)]));
+    let value = Rc::new(register(0));
+    with(&[], &rules, |model, rules| {
+        assert_eq!(chosen_with(model, rules, &tree, &[]), found(&[], 0));
+        assert_eq!(chosen_with(model, rules, &value, &[]), found(&[], 0));
+        // The rewrite can also lead to a part of the program that something else uses.
+        let shift = Rc::new(Tree::operation(SHL, [register(0), literal(2)]));
+        let tree = node(SUB, &[&shift, &Rc::new(literal(0))]);
+        assert_eq!(chosen_with(model, rules, &tree, &[]), found(&["shift"], 1));
+        assert_eq!(
+            chosen_with(model, rules, &tree, std::slice::from_ref(&shift)),
+            found(&[], 0)
+        );
+
+        let compiler = Compiler::new(model, rules).unwrap();
+        let certain = Some(compiler.representatives()[0]);
+        for (tree, shared) in [(&value, None), (&tree, Some(&shift))] {
+            let shared: Vec<_> = shared.into_iter().cloned().collect();
+            let is_used = vec![true; rules.rules.len()];
+            let cases = compiler.costs(&is_used, tree, &shared, certain, everything(0));
+            let [case] = &cases.unwrap()[..] else {
+                panic!("nothing differs");
+            };
+            assert_eq!(case.cost.unwrap().cycles, 1, "a copy");
+        }
+    });
+}
+
+/// The same operation can have a way that needs too many rewrites only inside of others.
+#[test]
+fn the_limit_for_rewrites_counts_those_around_an_operation() {
+    let around = "rewrite around\n(sub $a (add $b $c))\n(xor $a $b)\n\n\
+                  select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    let rules = [CHAIN, around, ADDITION, SUBTRACTION, PRODUCT].concat();
+    with(&[("SUB", 5)], &rules, |model, rules| {
+        let sum = Tree::operation(ADD, [register(1), register(2)]);
+        for (distance, inner, cycles) in [
+            (20, &["one", "xor"][..], 2),
+            (21, &["one", "add", "sub"], 7),
+        ] {
+            let long = Tree::operation(SHL, [register(0), literal(distance)]);
+            let inside = Tree::operation(SUB, [long.clone(), sum.clone()]);
+            assert_eq!(chosen(model, rules, inside.clone()), found(inner, cycles));
+            for (product, names) in [
+                (
+                    [inside.clone(), long.clone()],
+                    [inner, &["one", "mul"]].concat(),
+                ),
+                ([long, inside], [&["one"], inner, &["mul"]].concat()),
+            ] {
+                let chosen = chosen(model, rules, Tree::operation(MUL, product));
+                assert_eq!(chosen, found(&names, cycles + 2), "{distance}");
+            }
+        }
+    });
+}
+
+/// Every rewrite makes the expression larger, and could go on forever.
+#[test]
+fn growing_expressions_end() {
+    for growing in [
+        "(sub (add $a $b) 0)",
+        "(sub (shl $a 1) (shl $b 2))",
+        "(add (sub (sub $a $b) 1) (sub 2 (sub $a $b)))",
+    ] {
+        let grow = format!("rewrite grow\n(sub $a $b)\n{growing}\n\n");
+        let others = [ADDITION, SHIFT, CONSTANT].concat();
+        let tree = Tree::operation(SUB, [register(0), register(1)]);
+        for text in [
+            format!("{grow}{SUBTRACTION}{others}"),
+            format!("{SUBTRACTION}{others}{grow}"),
+        ] {
+            with(&[("SUB", 9)], &text, |model, rules| {
+                let chosen = chosen(model, rules, tree.clone());
+                assert_eq!(chosen, found(&["sub"], 9), "{growing}");
+            });
+        }
+        with(&[], &format!("{grow}{others}"), |model, rules| {
+            assert_eq!(chosen(model, rules, tree.clone()), None, "{growing}");
+        });
+    }
+}
+
+/// Two rewrites make the same operation larger in different ways, so there are far too many
+/// expressions, although no rewrite is more than 20 deep.
+#[test]
+fn a_search_with_too_many_steps_has_no_answer() {
+    let grow = "rewrite shift_both\n(sub $a $b)\n(sub (shl $a 1) (shl $b 2))\n\n\
+                rewrite add_one\n(sub $a $b)\n(sub (add $a 1) (add $b 1))\n\n";
+    let rules = [grow, SUBTRACTION, ADDITION, SHIFT, CONSTANT].concat();
+    with(&[("SUB", 9)], &rules, |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let tree = Rc::new(Tree::operation(SUB, [register(0), register(1)]));
+        let is_used = vec![true; rules.rules.len()];
+        let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
+        assert_no_answer(&compiler, answer, "took more than 1000000 steps");
+    });
+}
+
+/// The rewrite matches its own result, in both orders each time. So there would be twice as many
+/// expressions after each of the 20 rewrites.
+#[test]
+fn an_order_that_changes_nothing_takes_no_steps() {
+    let rules = "rewrite eq\n(eq $a $b)\n(eq (xor $a $b) 0)\n\n\
+                 select eq_zero\n(eq $a 0)\nAND rd=$dst ra=$a rb=$a\n\n\
+                 select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n\
+                 select sub\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
+    with(
+        &[],
+        &[rules, ADDITION, CONSTANT].concat(),
+        |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+            let [sum, difference] = [ADD, SUB].map(|operation| node(operation, &[&x, &y]));
+            // The first order wins, so the values are calculated in the order of the program.
+            for (a, b, first) in [
+                (&sum, &difference, ["add", "sub"]),
+                (&difference, &sum, ["sub", "add"]),
+            ] {
+                let tree = node(Operation::Compare(Comparison::Eq), &[a, b]);
+                let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
+                let used = costs(&compiler, &tree, &[]).used;
+                let used: Vec<_> = used.iter().map(|rule| names[rule.unwrap()]).collect();
+                assert_eq!(used, [first[0], first[1], "xor", "eq_zero"]);
+            }
+        },
+    );
+}
+
+/// The compiler leaves out `$a + 0`, but not `0 + $a`, so here the order decides.
+#[test]
+fn an_order_that_changes_an_offset_is_tried() {
+    let rules = "rewrite to_sum\n(xor $a $b)\n(and (add $a $b) 7)\n\n\
+                 select and\n(and $a #c)\nif c == 7\nAND rd=$dst ra=$a rb=$a\n\n";
+    with(&[], rules, |model, rules| {
+        let [x, zero] = [Rc::new(register(0)), Rc::new(literal(0))];
+        for operands in [[&x, &zero], [&zero, &x]] {
+            let tree = node(Operation::Binary(Binary::Xor), &operands);
+            let chosen = chosen(model, rules, (*tree).clone());
+            assert_eq!(chosen, found(&["and"], 1), "{tree:?}");
+        }
+    });
+}
+
+/// The value of `$a` is calculated once, and the one of `$b` and `$c` twice. So the order
+/// decides, although the results look the same.
+#[test]
+fn an_order_that_changes_what_is_calculated_twice_is_tried() {
+    let rules = "rewrite products\n(xor (sub $a $a) (sub $b $c))\n\
+                 (add (mul $a $a) (mul $b $c))\n\n\
+                 select mul\n(mul $a $b)\nAND rd=$dst ra=$a rb=$b\n\n\
+                 select or\n(or $a $b)\nOR rd=$dst ra=$a rb=$b\n\n\
+                 select and\n(and $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    with(&[("OR", 9)], &[rules, ADDITION].concat(), |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+        let [cheap, expensive] = [Binary::And, Binary::Or]
+            .map(|operation| node(Operation::Binary(operation), &[&x, &y]))
+            .map(|value| node(SUB, &[&value, &value]));
+        for operands in [[&cheap, &expensive], [&expensive, &cheap]] {
+            let tree = node(Operation::Binary(Binary::Xor), &operands);
+            let cost = costs(&compiler, &tree, &[]).cost.unwrap();
+            assert_eq!(cost.cycles, 9 + 2 + 3, "{tree:?}");
+        }
+    });
+}
+
+/// Real rules never reach the limit of steps for the expressions that they are for, and always
+/// have a way for them.
+#[test]
+fn hand_written_rules_have_costs_for_their_patterns() {
+    for isa in common::all() {
+        isa.with(|model| {
+            let name = &model.machine.name;
+            let text = fs::read_to_string(common::hand_written::rule_file(name)).unwrap();
+            let rules = RuleSet::parse(model, &text).unwrap();
+            let compiler = Compiler::new(model, &rules).unwrap();
+            let is_used = vec![true; rules.rules.len()];
+            let mut compared = 0;
+            for rule in &rules.rules {
+                let mut names = Names::default();
+                let Some(tree) = names.tree(&rule.pattern) else {
+                    continue;
+                };
+                let path = everything(names.constants.len());
+                let cases = compiler.costs(&is_used, &tree, &[], None, path);
+                let cases = cases.unwrap_or_else(|error| panic!("{name} {}: {error}", rule.name));
+                let has_way = |case: &Case| case.cost.is_some();
+                assert!(cases.iter().all(has_way), "{name} {}", rule.name);
+                compared += 1;
+            }
+            assert!(compared > 40, "{name}: {compared}");
+        });
+    }
+}
+
+/// The names of a pattern, by the number of their register or of their unknown constant.
+#[derive(Default)]
+struct Names {
+    registers: Vec<String>,
+    constants: Vec<String>,
+}
+
+impl Names {
+    /// An expression that the pattern matches. None for symbols, labels and certain registers.
+    fn tree(&mut self, pattern: &Node) -> Option<Rc<Tree>> {
+        let number = |names: &mut Vec<String>, name: &String| {
+            let known = names.iter().position(|known| known == name);
+            known.unwrap_or_else(|| {
+                names.push(name.clone());
+                names.len() - 1
+            })
+        };
+        Some(Rc::new(match pattern {
+            Node::Operation(operation, operands) => {
+                let operands = operands.iter().map(|operand| self.tree(operand));
+                Tree::Operation(*operation, operands.collect::<Option<_>>()?)
+            }
+            Node::Register(name) => register(number(&mut self.registers, name) as u32),
+            Node::Constant(name) => Tree::unknown(number(&mut self.constants, name)),
+            Node::Number(number) => literal(number.evaluate(&Constants::new()).unwrap()),
+            _ => return None,
+        }))
+    }
+}
+
+/// There is no answer, which is not the same as no way.
+fn assert_no_answer(compiler: &Compiler, answer: Result<Vec<Case>, String>, wanted: &str) {
+    let error = answer.unwrap_err();
+    assert!(error.contains(wanted), "{error}");
+    let failure = compiler.failure().unwrap();
+    assert_eq!((failure.error, failure.is_late), (error, false));
+}
+
+/// Four products with a quarter of the constant, so one operation can become millions.
+const QUARTER: &str = "rewrite quarter\n(mul $a #c)\nif c > 3 && (c & 3) == 0\n\
+                       (add (add (mul $a #(c >> 2)) (mul $a #(c >> 2)))\
+                        (add (mul $a #(c >> 2)) (mul $a #(c >> 2))))\n\n\
+                       select one\n(mul $a 1)\nXOR rd=$dst ra=$a rb=$a\n\n";
+
+/// The instructions for this are too many to list, and still easy to count.
+#[test]
+fn huge_results_need_little_memory() {
+    with(&[], &[ADDITION, QUARTER].concat(), |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        for (bits, cycles) in [(4, 31), (28, (1 << 29) - 1)] {
+            let tree = Rc::new(Tree::operation(MUL, [register(0), literal(1 << bits)]));
+            let case = costs(&compiler, &tree, &[]);
+            assert_eq!(case.cost.unwrap().cycles, cycles);
+            let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
+            let first = case.used.iter().take(4).map(|rule| names[rule.unwrap()]);
+            assert_eq!(first.collect::<Vec<_>>(), ["one", "one", "add", "one"]);
+        }
+    });
+}
+
+/// A cost that is too large is an error, and never a small number.
+#[test]
+fn a_cost_that_is_too_large_has_no_answer() {
+    with(
+        &[("XOR", 100)],
+        &[ADDITION, QUARTER].concat(),
+        |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let tree = Rc::new(Tree::operation(MUL, [register(0), literal(1 << 28)]));
+            let is_used = vec![true; rules.rules.len()];
+            let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
+            assert_no_answer(&compiler, answer, "cost too much to count");
+        },
+    );
+}
+
+const LARGE: &str = "
+select constant
+(value #c)
+LUI rd=$t imm=zext(c >> 16, 16)
+ORI rd=$dst ra=$t imm=c & 0xffff
+";
+
+/// Rules for [`the_least_cost_is_that_of_all_ways`], with many ways for each operation, also
+/// in circles and with conditions on constants.
+const MANY: &str = "
+select constant_small
+(value #c)
+if c >= -4 && c < 5
+LUI rd=$zero imm=0
+ADDI rd=$dst ra=$zero imm=c
+
+select add
+(add $a $b)
+ADD rd=$dst ra=$a rb=$b
+
+select add_constant
+(add $a #c)
+if c >= -8 && c < 8
+ADDI rd=$dst ra=$a imm=c
+
+rewrite constant_last
+(add $a #c)
+(sub $a #(-c))
+
+select sub
+(sub $a $b)
+SUB rd=$dst ra=$a rb=$b
+
+rewrite sub_constant
+(sub $a #c)
+(add $a #(-c))
+
+select add_sub
+(add $a (sub $b $c))
+XOR rd=$t ra=$a rb=$b
+SUB rd=$dst ra=$t rb=$c
+
+select shl
+(shl $a #c)
+SLLI rd=$dst ra=$a shamt=c
+
+rewrite double
+(add $a $a)
+(shl $a 1)
+
+rewrite nothing
+(sub $a 0)
+$a
+
+rewrite not_double
+(shl $a 1)
+(add $a $a)
+
+select shift_add
+(add $a (shl $b #c))
+if c < 4
+SLLI rd=$t ra=$b shamt=c
+OR rd=$dst ra=$t rb=$a
+
+rewrite triple
+(mul $a 3)
+(add (shl $a 1) $a)
+
+select mul
+(mul $a $b)
+AND rd=$dst ra=$a rb=$b
+";
+
+struct Random {
+    rng: StdRng,
+    /// How many unknown constants there are so far, and at most.
+    unknown: usize,
+    most_unknown: usize,
+}
+
+impl Random {
+    fn operand(&mut self, depth: usize) -> Tree {
+        match self.rng.random_range(0..10) {
+            0..3 if self.unknown == self.most_unknown => {
+                let numbers = [-70_000, -9, -8, -4, -1, 0, 0, 1, 1, 3, 4, 5, 7, 8, 65_536];
+                literal(numbers.into_iter().choose(&mut self.rng).unwrap())
+            }
+            0..3 => {
+                self.unknown += 1;
+                Tree::unknown(self.unknown - 1)
+            }
+            3..7 if depth > 0 => self.operation(depth - 1),
+            _ => register(self.rng.random_range(0..2)),
+        }
+    }
+
+    fn operation(&mut self, depth: usize) -> Tree {
+        let operations = [ADD, ADD, SUB, SHL, MUL];
+        let operation = operations.into_iter().choose(&mut self.rng).unwrap();
+        let first = self.operand(depth);
+        let second = match operation {
+            // Only shifts by constants have rules.
+            SHL => literal(self.rng.random_range(0..6)),
+            _ => self.operand(depth),
+        };
+        Tree::operation(operation, [first, second])
+    }
+
+    /// Some of the operations and constants inside.
+    fn shared(&mut self, tree: &Rc<Tree>, found: &mut Vec<Rc<Tree>>) {
+        let Tree::Operation(_, operands) = &**tree else {
+            return;
+        };
+        for operand in operands {
+            if !matches!(**operand, Tree::Value(_)) && self.rng.random_bool(0.3) {
+                found.push(operand.clone());
+            }
+            self.shared(operand, found);
+        }
+    }
+}
+
+/// The tree with these numbers instead of the unknown constants, and the same nodes of it.
+fn known(tree: &Rc<Tree>, constants: &Constants, shared: &mut [Rc<Tree>]) -> Rc<Tree> {
+    let new = match &**tree {
+        Tree::Operation(operation, operands) => {
+            let operands = operands.iter();
+            let operands = operands.map(|operand| known(operand, constants, shared));
+            Rc::new(Tree::Operation(*operation, operands.collect()))
+        }
+        Tree::Constant(number) => Rc::new(literal(number.evaluate(constants).unwrap())),
+        _ => tree.clone(),
+    };
+    for part in shared {
+        if Rc::ptr_eq(part, tree) {
+            *part = new.clone();
+        }
+    }
+    new
+}
+
+/// The least cost of all ways, one by one, is the cost that the search finds, for unknown
+/// constants and for known ones.
+#[test]
+fn the_least_cost_is_that_of_all_ways() {
+    let instructions = [
+        "LUI", "ORI", "ADD", "ADDI", "SUB", "XOR", "SLLI", "OR", "AND",
+    ];
+    let (mut compared, mut cases_in_all, mut partial) = (0, 0, 0);
+    for seed in 0..SEEDS {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let costs = instructions.map(|name| (name, rng.random_range(0..5)));
+        // Without the first rule, some expressions have a way only for some constants.
+        let large = if seed % 3 == 0 { "" } else { LARGE };
+        with(&costs, &[large, MANY].concat(), |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let is_used = vec![true; rules.rules.len()];
+            let every = EveryWay::new(model, rules);
+            for index in 0..TREES {
+                let mut random = Random {
+                    rng: StdRng::seed_from_u64(rng.random()),
+                    unknown: 0,
+                    // They need the solver, which takes nearly all of the time.
+                    most_unknown: if index % 8 == 0 { 2 } else { 0 },
+                };
+                let tree = Rc::new(random.operation(3));
+                let mut shared = vec![];
+                random.shared(&tree, &mut shared);
+                let path = everything(random.unknown);
+                let cases = compiler
+                    .costs(&is_used, &tree, &shared, None, path)
+                    .unwrap();
+                cases_in_all += cases.len();
+                let is_none = |case: &Case| case.cost.is_none();
+                partial += usize::from(cases.iter().any(is_none) && !cases.iter().all(is_none));
+                let mut seen = BTreeSet::new();
+                for case in cases {
+                    let mut examples: BTreeSet<_> = case.path.examples().cloned().collect();
+                    assert!(examples.is_disjoint(&seen), "some are in two cases");
+                    seen.append(&mut examples);
+                    for example in case.path.examples().take(EXAMPLES) {
+                        let mut shared = shared.clone();
+                        let tree = known(&tree, example, &mut shared);
+                        let all = every.costs(&tree, &shared, REWRITES);
+                        let about = || format!("{tree:?}\n{costs:?}\n{shared:?}");
+                        assert_eq!(case.cost, all.first().copied(), "{}", about());
+                        let alone = self::costs(&compiler, &tree, &shared);
+                        assert_eq!(alone.cost, case.cost, "{}", about());
+                        let sum = alone.cost.map(|_| sum(&compiler, &alone));
+                        assert_eq!(alone.cost, sum, "{}", about());
+                        compared += 1;
+                    }
+                }
+            }
+        });
+    }
+    println!("{compared} expressions, {cases_in_all} cases, {partial} with a way in some");
+    assert!(compared > 1000 && cases_in_all > 1000 && partial > 10);
+}
+
+const SEEDS: u64 = 12;
+const TREES: usize = 80;
+/// How many constants are tried for each case.
+const EXAMPLES: usize = 3;
+/// More rewrites inside each other never make these expressions cheaper.
+const REWRITES: usize = 6;
+
+/// What the rules that write an expression cost.
+fn sum(compiler: &Compiler, case: &Case) -> Cost {
+    let decoder = compiler.model.machine.isa.decode_index();
+    let rules: Vec<_> = compiler.rules().collect();
+    let used = case.used.iter().map(|rule| rules[rule.unwrap()]);
+    let costs = used.map(|rule| rule.priority(compiler.model, &decoder).unwrap().cost);
+    costs.fold(Cost::default(), |all, one| all.checked_add(one).unwrap())
+}

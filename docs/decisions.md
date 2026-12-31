@@ -690,7 +690,7 @@ Decided on 29 December 2026. Built in [#50](https://github.com/jso8910/verified-
 
 ### Choosing by the cost of whole expressions
 
-Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Not built. [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
+Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Built in part: the tool can [search for the cheapest way](instruction-costs.md#the-cheapest-way-to-write-an-expression), but only tests use it. The compiler and the work list still take the first rule that applies. [Costs](harnesses.md#costs) says why the compiler compares whole expressions. The order is then:
 
 1. fewest cycles for the whole expression
 2. fewest additional registers
@@ -707,8 +707,8 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 - **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
 - **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Built.
 - **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
-- **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
-- **When the search reaches the fixed number of steps** (Q367, 30 December 2026, passed on by vb-advisor). Not built.
+- **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. The search in the tool does this. The compiler does not yet, so such rules are still refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
+- **When the search reaches the fixed number of steps** (Q367, 30 December 2026, passed on by vb-advisor). The error in the tool is built. The half of the compiler is not, and the work list does not ask for costs yet.
   - **In the tool,** it is an error with a clear message, and the entry stays undecided in the work list. The limit is 1,000,000 steps at first. Each operation that the search looks at counts as one step, and so does each rule that fits there and is tried (Q385, 31 December 2026, passed on by vb-advisor).
   - **The finished compiler** uses the best way that it has found so far, and stops only if there is none. The code is still correct, but may be slower than the tool predicted. The number for the compiler comes when this part is built and measured.
   - **Our tests fail** when the compiler reaches the limit, so that somebody notices.
