@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, [Q369, Q370 and Q373](questions.md#the-tool-compile-q369-q370-and-q373) about `compile`, [Q371](questions.md#the-limit-of-combining-steps-q371) about the limit of combining steps, and [Q372](questions.md#the-faster-simulator-and-delay-slots-q372) about the faster simulator. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1177,6 +1177,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, the designer's own message: [the coordinator may settle small details](decisions.md#small-details-that-the-coordinator-may-settle), if five conditions hold.
 - 30 December 2026, passed on by vb-advisor ("all new Qs are good" to "Should I tell vb-build that you choose option a for Q358 through Q366, and for Q367 option a in the tool and b in the finished compiler?"): Q358 a to Q365 a, [the pass for `combine` rules](decisions.md#details-of-the-pass-for-combine-rules), Q366 a, [the new programs in the short tests](decisions.md#order-of-the-work-and-long-tests), Q367 a in the tool and b in the finished compiler, [the limit of steps](decisions.md#choosing-by-the-cost-of-whole-expressions). Claude had recommended a for both parts of Q367.
 - 30 December 2026, passed on by vb-advisor ("yes" to "should I tell vb-build that you approve only rerunning programs whose compiled file changed, and letting agents keep working during a measurement?"): [shorter measurements](decisions.md#harnesses-for-the-llm) in the optimization harness.
+- 31 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for all eight, Q368 through Q375, including both parts of Q371?"): Q368 a, [the breakdown of a run with a contradiction](decisions.md#stored-proofs). Q369 a, Q370 a and Q373 a, [details of `compile`](decisions.md#details-of-the-selection-harness). Q371 a for both parts, [the limit of combining steps](decisions.md#details-of-the-pass-for-combine-rules). Q372 a, [delay slots in the faster simulator](decisions.md#order-of-the-work-and-long-tests). Q374 a and Q375 a, [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
 
 ## 5. Merged pull requests
 
@@ -1276,6 +1277,7 @@ Committed directly to main:
 - 30 December 2026: [#97](https://github.com/jso8910/verified-backend/pull/97), `bbb705a`. A run takes the rules for larger patterns too. Known loss: they hide 78 shorter rules for stores on RV32IM and toymixed, until rules are chosen by their cost. Tested as #105.
 - 30 December 2026: [#110](https://github.com/jso8910/verified-backend/pull/110), `a821eda`, contains #76, #85, #87 and #92. Rules can be tried without building LLVM again, output about unseen ISAs goes only to marked files, and the work list is about twelve times as fast for a large rule set. Tested: the complete `cargo test` (one test had a mistake of its own, and passes since its correction), and `mc` for toyshort. For ARM and OpenRISC, `mc` passed on an earlier joined version with the same generated files. The other five ISAs follow.
 - 30 December 2026: [#115](https://github.com/jso8910/verified-backend/pull/115), `f7bac65`, contains #96, #99, #103 and #106. An agent can split a proof into steps with cases and unknown values. Four compiler errors with right rules are corrected. One type has all numbers of a rule. The tool reads, tests and proves `combine` rules, but no compiler applies them yet. Tested: all proofs again (638 proved, 1 unknown, 0 wrong), the complete `cargo test` (812 tests on the server, and one here that needs this computer's version of Z3), and `mc` for toyshort, ARM and OpenRISC. The other five ISAs follow.
+  - **Finished on 31 December 2026:** `mc` passed on the other five ISAs too, on the same code.
 
 ## 6. Problems
 

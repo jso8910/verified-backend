@@ -286,6 +286,7 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
   - **"Not supported" and later "yes" is no contradiction** (30 December 2026, Q319, passed on by vb-advisor). Only a "no" with an example that the prover found counts. The log gets a field for this, and an older log without it ends the run, to be safe. Not built.
   - **"Wrong" and later "proved" for the same rule also ends the run for good,** even if the run does not have the rule any more (30 December 2026, Q355, passed on by vb-advisor). The run compares every new answer with all earlier ones in its log about the same rule. Not built.
   - **The word `contradicted` stays in the files of a run,** also with another version of the prover (30 December 2026, Q356, passed on by vb-advisor). For other files, it still goes away as described below (Q246). The evaluation of a run refuses a log with a contradiction. Not built.
+    - `vb breakdown` still prints everything for such a run, because the numbers help to find the mistake. At the top, it says that the result of this run does not count, and it ends with an error code (Q368, 31 December 2026, passed on by vb-advisor). Not built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Not built. It is built together with Q308.
   - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Not built.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
@@ -711,6 +712,8 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
   - **The finished compiler** uses the best way that it has found so far, and stops only if there is none. The code is still correct, but may be slower than the tool predicted. The number for the compiler comes when this part is built and measured.
   - **Our tests fail** when the compiler reaches the limit, so that somebody notices.
 - **A `select` or a comparison without a rule of its own stays a last resort,** and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
+  - It only counts if rules cannot write the operation when nothing around it is being searched. So a circle of rewrites does not change the result, and neither does the place where the search starts (Q374, 31 December 2026, passed on by vb-advisor).
+- **A value that is in a register already costs 0** if any register will do. A copy only counts if the result must be in a certain register (Q375, 31 December 2026, passed on by vb-advisor).
 
 - **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
 - **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
@@ -861,6 +864,7 @@ Decided on 29 December 2026.
   - **In an unusual case,** such as a fault, an undefined case or a store to a device, the slow version runs this instruction. So all errors still come from it.
   - Code in memory that a program can write to is read again at every step.
   - isa-spec gets about 10 lines that make the prepared effects, undefined cases and costs readable. `crates/sim` has no copy of them.
+  - isa-spec gets about 10 more lines to read and set the jump that waits during a delay slot, so that the slow version can take over there too. The behavior of isa-spec does not change (Q372, 31 December 2026, passed on by vb-advisor).
 - **Up to four agents write code at once** (29 December 2026, before that three), and two review. The fourth takes the work list first, then the fixes to GCC's tests and TACLeBench. If the test queue gets clearly longer because of it, Claude goes back to three and says so.
 - **[Undefined values](#undefined-values) are merged before [the check of the stack pointer](#the-stack-pointer-inside-a-rule)** (chosen by Claude, as the designer asked). They change hardly anything in the prover, so the other order would repeat its tests once more. The branch of the stack pointer then merges main, and repeats the tests of the prover before its own merge.
 - **Before the runs whose results count in the end:** the part of [the cargo-mutants run](#one-full-run) with mistakes that could make a wrong rule count as proved. The first full run with an LLM does not wait for it (changed on 30 December 2026, passed on by vb-advisor). If it leads to an error in the prover, the error is corrected, all rules of the runs so far are proved again, and a run is repeated only as far as needed.
@@ -1054,7 +1058,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365). Not built.
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). Not built.
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
@@ -1064,6 +1068,8 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365). Not built.
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
 - **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364).
 - **Switching off one of LLVM's rules** is a line in the rule file, with its name and the reason. It holds only in the pass where our rules work too (Q365).
+- **The limit of steps** (Q371) is 7 for each operation that the function has when the pass starts. This is ten times the most that LLVM's rules alone needed in `tests/c`, on toyshort and OpenRISC. Users see no message, and our tests fail at the limit. It is measured again when our own rules apply, and the designer hears if the number is too low.
+- **Only the pass where our rules work has this limit** (Q371). The earlier pass has only LLVM's rules. If it stopped too soon, the compiler could refuse a correct program. An endless loop of LLVM's own rules there stays possible, as in LLVM itself.
 
 ### Costs before the proof
 
@@ -1280,14 +1286,15 @@ Decided on 29 December 2026. Not built.
 
 - **`compile`** (30 December 2026, Q266, passed on by vb-advisor). [Built](harnesses.md#compiling-a-program). It is needed before the first full run.
   - **An agent chooses a program from `tests/c` by its name.** It cannot give C code of its own. None of these programs is part of the benchmark: no program of Embench or TACLeBench is offered, also not later, unless the designer decides it.
-  - **At `-O2`,** and at `-Os` if the agent asks for it. A program is stopped after 20 million instructions.
+  - **At `-O2`,** and at `-Os` if the agent asks for it. A program is stopped after 20 million instructions. The agent hears this, and the log and the breakdown mark it, so that somebody looks at it after the run (Q369, 31 December 2026, passed on by vb-advisor). The mark is not built.
   - **An overview first:** the size, the number of executed instructions, the names of all used rules without their authors, and the names of the functions. With the argument `function`, the answer has the assembly of this function. It has at most 100,000 characters.
   - **If a rule needs a new build of LLVM,** it runs in the background. The answer says explicitly that the build has started and that the result will be ready later, or the agent is told when it is ready. If the build fails, the agent hears that too. With the argument `wait`, a call waits for the build, for at most two minutes (30 December 2026, Q267, passed on by vb-advisor).
   - **The code that compiles, links and runs a program** has a crate of its own, `programs`, which our tests use too.
   - **Details** (30 December 2026, Q314, passed on by vb-advisor):
     - If required entries have no rule yet, it compiles anyway, and shows the compiler's error with the function that needs the missing rule. If the generator refuses the whole set, the answer says why.
-    - LLVM is built for a run when it starts, after the search, so that an agent seldom waits for it. Such a build may take two hours, without the time that it waits for a place. This number is a guess. After a failure, it is only tried again with other rules. When the run has ended for good, the build is deleted, and the generated files and rules stay.
+    - LLVM is built for a run when it starts, after the search, so that an agent seldom waits for it. Such a build may take two hours, without the time that it waits for a place. This number is a guess. After a failure, it is only tried again with other rules, or once each time that somebody continues the run (Q370, 31 December 2026, passed on by vb-advisor). When the run has ended for good, the build is deleted, and the generated files and rules stay.
     - When `vb mcp selection` ends, its build of LLVM is deleted too, because no command continues such a run. The generated files and rules stay (chosen by Claude, 30 December 2026, [a small detail](#small-details-that-the-coordinator-may-settle)).
+    - If the run's compiler has a register class that the present rules do not need, the number of instructions may differ from the final compiler. Only the log says so, once for each such set of rules (Q373, 31 December 2026, passed on by vb-advisor). Not built.
     - The size and the number of executed instructions are those of the whole program. The lists of rules and functions cover only the program's own file, not our C library and the functions for division and floating-point numbers.
     - If the assembly has more than 100,000 characters, the answer shows the beginning, and says how many lines are missing.
     - **If a compiled program gives a wrong result, the run stops** and names the program, because all of its rules are proved, so the tool has a mistake. It can continue later. The right result is that of the same program on the computer that runs the tool. If the compiler only stops with an internal error, the agent hears that its rules are not the reason, the log marks it, and the run goes on.
