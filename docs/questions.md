@@ -6,22 +6,33 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Stored proofs about the stack pointer: Q498
+## Rules that an agent checked but did not submit: Q500
 
-**Q498: Is an old proof about the stack pointer forgotten too, if `vb prove` stops?** For some rules, the file with the proofs has two answers: that the rule is right, and whether its result may go into the stack pointer. If `vb prove` stops because a rule was proved in two different ways, it stores no new proofs, but it does store that an old proof is forgotten, if the repetition gave no proof ([decided](decisions.md#stored-proofs), Q474). This doesn't say what happens if the rule is proved again, but the solver has no answer in time about the stack pointer. I read the code: after a normal end, the file then says `sp-unknown`, and the compiler never puts the result there. After such a stop, the old `sp` would stay, and `vb generate` would still allow it. **Waits:** only the last word on this part of the branch `prover-answers`, before its merge. The work goes on, with b until you answer.
+Decided (Q416.1): an agent that replaces another one gets the texts of the rules that were proved with `check`, but not submitted. Two things are open. This blocks the merge of the branch `runner-answers`, since 31 December 2026. The practice run on OpenRISC does not need it, because the change is for the selection harness.
 
-- **(a, recommended)** Yes. Before it stops, it also stores `sp-unknown` for such a rule. This is the stricter way, and equal to a normal end. It costs one more condition and one test.
-- **(b)** No. Only a rule without any proof is changed. The old answer about the stack pointer was proved once, so it isn't wrong, but it can't be repeated in time.
+**1. How long may this list be?** The new agent gets it in its first message, together with the note of the agent before. The code has no limit for this note, only the instruction "at most 200 words". `work_list` shows at most 100,000 characters of earlier submissions (all from the code).
 
-## What counts for the limits of steps: Q499
+- **a (recommended):** a setting of its own, 10,000 characters. The newest rules come first, and the text says how many are missing. The number is a guess, not measured. Reports and questions of agents have the same limit.
+- **b:** the setting of `work_list`, 100,000 characters. That is no new number, but the first message can become very long, and every later call pays for it again.
+- **c:** no limit.
 
-**Q499: What exactly do the limits for the steps of a proof count?** [Decided](decisions.md#steps-of-a-proof-in-a-submission) are at most 64 steps for each rule, 8 KiB of text, and three times the solver's limit for all facts of a rule together (Q465). The agent that builds this found two points that this leaves open. I checked the first one in the documentation, which says that [the question about the stack pointer proves the facts once more](harnesses.md#intermediate-steps). A limit can only refuse a rule, so none of the options accepts anything wrong. **Waits:** the merge of the branch `prover-answers`, as for Q498. It is built with 1a and 2a until you answer.
+**2. What does a third agent for the same entries get?**
 
-1. **The time.** Some rules have two questions: whether the rule is right, and whether its result may go into the stack pointer. Each of them proves the facts.
-   - **(a, recommended)** Each question has three times the limit for its facts, so a rule with both can take twice as long as you decided. Then the answer to the second question doesn't depend on how long the first one took.
-   - **(b)** Both share three times the limit. This is what the decision says word by word. If the first question needs almost all of it, the second one stays without an answer, and the compiler never puts the result into the stack pointer.
-2. **Steps and text.**
-   - **(a, recommended)** Each fact, each use of a fact, also inside another one, each `unknown`, each `then` and each case counts as one step. The text counts as the tool writes and stores it, so comments and additional spaces don't count.
-   - **(b)** The same steps, but the text counts as the agent has sent it.
+- **a (recommended):** the rules of all agents before it. Otherwise, the rules of the first one are lost if the second one stops before it submits them.
+- **b:** only the rules of the agent directly before it.
 
-The next one is Q500.
+## How many proofs a harness makes at once: Q501
+
+Decided (Q440): a harness limits how many proofs it makes at once when it starts. This is a setting, and 16 without it. Two things are open. This blocks the merge of the same branch, since 31 December 2026.
+
+**1. Does the limit also hold at the end of a run?** There, the harness proves all rules again in the same way, with one proof for each processor (from the code, `Rules::prove_again`). So it needs as much memory as at the start: 1.1 GB for 16 at once, and 3.4 GB for 64 ([measured](harnesses.md#the-runner)).
+
+- **a (recommended):** yes, the same limit.
+- **b:** no, only at the start, as the decision says.
+
+**2. How does somebody set it?**
+
+- **a (recommended):** with an option `--proofs-at-once N` of `vb run search`, `vb run selection` and `vb run optimization`. 0 is refused.
+- **b:** only in the code for now. Then changing it needs a new build.
+
+The next one is Q502.
