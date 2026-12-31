@@ -8,12 +8,12 @@ use super::{
     *,
 };
 
-fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     call(run, agent, "accept", json!({ "submission": submission }))
 }
 
 /// Submits a change and works until it has a result.
-fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
+pub fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
     let answer = submit(run, agent, rules, replaces).unwrap();
     let number = answer["submission"].as_u64().unwrap();
     let shown = finish(run, agent, number);
@@ -44,13 +44,13 @@ fn accepted(folder: &Path) -> (Vec<String>, usize) {
 }
 
 /// What the stand-in makes if a program has both rules.
-fn together(test: &Test, rules: &str, runs: usize, others: usize) {
+pub fn together(test: &Test, rules: &str, runs: usize, others: usize) {
     let program = program(runs, others, 0);
     test.stand_in.write(&format!("with/{rules}"), program);
 }
 
 const DOUBLED: (usize, usize) = (RUNS - 1, OTHERS + 1);
-const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
+pub const FASTER: (usize, usize) = (RUNS - 5, OTHERS + 5);
 
 #[test]
 fn an_accepted_change_counts_for_the_next_ones() {

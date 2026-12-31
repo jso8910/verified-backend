@@ -179,6 +179,10 @@ pub struct Optimizes {
     pub isa: String,
     /// The finished run of the selection harness.
     pub run: String,
+    /// The stopped optimization of the same run whose accepted rules this one starts with.
+    /// **Then it does not count in comparisons.**
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub proof_seconds: f64,
     pub question_seconds: f64,
     pub prover: Versions,
@@ -186,7 +190,7 @@ pub struct Optimizes {
     /// continue with another one.
     pub versions: BTreeMap<String, String>,
     pub has_areas: bool,
-    /// The rules of the run. All of them have the number of this line, which no call has.
+    /// The rules of the run, or those of `from`. All of them have the number of this line, which no call has.
     pub rules: Vec<StartRule>,
     /// The programs that every submission is measured with, by group and name. All of them
     /// passed with these rules. `None` if this optimization measures nothing.
@@ -201,8 +205,13 @@ pub struct Optimizes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartRule {
     pub text: String,
-    /// The line in the log of the run where it was submitted or found.
+    /// The line in the log of the run where it was submitted or found, or in the log of
+    /// `optimization`.
     pub line: u64,
+    /// The optimization of the run in which an agent wrote it. `None` if it is a rule of the
+    /// run itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<String>,
 }
 
 /// What happens in an optimization. A submission is known by the line of its call, because

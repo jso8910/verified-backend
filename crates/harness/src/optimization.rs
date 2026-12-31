@@ -394,19 +394,21 @@ fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
     folder_of(&folder_of(runs, run)?, name)
 }
 
-/// The rules of a finished run of the selection harness, proved again. `finished` is the
-/// folder for the files of all runs, because a contradiction must be written there too.
-fn start_from<'m>(
-    model: &'m TargetModel<'m>,
-    selection: &Path,
-    run: &str,
-    finished: &Path,
-    settings: &Settings,
-    options: &Options,
-) -> Result<(Event, Rules<'m>), String> {
-    let isa = &model.machine.name;
-    // Nobody can continue the run in the meantime.
-    let (mut log, lines) = Log::open(selection)?;
+/// Whose rules an optimization starts with.
+struct Base<'a> {
+    /// The folder of all runs, and a finished run of the selection harness in it.
+    runs: &'a Path,
+    run: &'a str,
+    /// A stopped optimization of this run. Otherwise, the rules are those of the run itself.
+    from: Option<&'a str>,
+    /// The folder for the files of all runs, because a contradiction must be written there
+    /// too.
+    finished: &'a Path,
+}
+
+/// The log of a finished run, and its lines.
+fn read_run(isa: &str, folder: &Path, run: &str) -> Result<(Log, Vec<Line>), String> {
+    let (log, lines) = Log::open(folder)?;
     match lines.first().map(|line| &line.event) {
         Some(Event::Started { isa: other, .. }) if other != isa => {
             return Err(format!("the run {run} is for {other}, not {isa}"));
@@ -414,31 +416,110 @@ fn start_from<'m>(
         Some(Event::Started { .. }) => {}
         _ => return Err(format!("{run} is no run of the selection harness")),
     }
+    not_contradicted(&lines)?;
     let last = |is_it: fn(&Event) -> bool| lines.iter().rposition(|line| is_it(&line.event));
-    if let Some(Event::Contradicted(all)) =
-        last(|event| matches!(event, Event::Contradicted(_))).map(|at| &lines[at].event)
-    {
-        return Err(reason_of(all).unwrap_or_default());
-    }
     let ended = last(|event| matches!(event, Event::Finished));
     if ended.is_none() || ended < last(|event| matches!(event, Event::Changed(_))) {
         return Err(format!("the run {run} is not finished"));
     }
-    let rules = rules_after(model, &lines)?.into_iter();
+    Ok((log, lines))
+}
+
+/// The same for a stopped optimization of this run.
+fn read_stopped(
+    isa: &str,
+    folder: &Path,
+    (run, name): (&str, &str),
+) -> Result<(Log, Vec<Line>), String> {
+    // Otherwise, opening the log would make the folder.
+    if !folder.exists() {
+        return Err(format!("the run {run} has no optimization {name}"));
+    }
+    let (log, lines) = Log::open(folder)?;
+    started(lines.first().map(|line| &line.event), isa, (run, name))?;
+    not_contradicted(&lines)?;
+    let mut events = lines.iter().map(|line| &line.event);
+    // Whether this is allowed is open (Q453).
+    if events.any(|event| matches!(event, Event::Finished)) {
+        return Err(format!(
+            "the optimization {name} has ended normally, and only a stopped one can be a start"
+        ));
+    }
+    Ok((log, lines))
+}
+
+/// If two answers about a rule contradict each other, nobody may use the rules of this log.
+fn not_contradicted(lines: &[Line]) -> Result<(), String> {
+    let mut events = lines.iter().rev().map(|line| &line.event);
+    let reason = events.find_map(|event| match event {
+        Event::Contradicted(all) => Some(reason_of(all).unwrap_or_default()),
+        _ => None,
+    });
+    reason.map_or(Ok(()), Err)
+}
+
+/// The rules after these lines, each with the log and the line that it is from. `from` is the
+/// optimization with this log, if it is not a run.
+fn start_rules(
+    model: &TargetModel,
+    lines: &[Line],
+    from: Option<&str>,
+) -> Result<Vec<StartRule>, String> {
+    let earlier = match lines.first().map(|line| &line.event) {
+        Some(Event::Optimizes(first)) => &first.rules[..],
+        _ => &[],
+    };
+    let first = lines.first().map(|line| line.number);
+    let rules = rules_after(model, lines)?.into_iter().map(|rule| {
+        // The optimization started with it, so it is from another log.
+        if from.is_some() && Some(rule.changed) == first {
+            let mut earlier = earlier.iter();
+            let found = earlier.find(|earlier| earlier.text == rule.text);
+            let found = found.ok_or_else(|| format!("nothing says where {} is from", rule.name));
+            return found.cloned();
+        }
+        Ok(StartRule {
+            text: rule.text,
+            line: rule.call,
+            optimization: from.map(Into::into),
+        })
+    });
+    rules.collect()
+}
+
+/// The rules that an optimization starts with, proved again.
+fn start_from<'m>(
+    model: &'m TargetModel<'m>,
+    base: &Base,
+    settings: &Settings,
+    options: &Options,
+) -> Result<(Event, Rules<'m>), String> {
+    let isa = &model.machine.name;
+    let &Base {
+        runs, run, from, ..
+    } = base;
+    // Also if its rules are not the start: it must be right too. While its log is open, nobody
+    // can continue the run.
+    let mut of_run = read_run(isa, &folder_of(runs, run)?, run)?;
+    let mut stopped = match from {
+        Some(name) => Some(read_stopped(
+            isa,
+            &folder_in(runs, run, name)?,
+            (run, name),
+        )?),
+        None => None,
+    };
+    let (log, lines) = stopped.as_mut().unwrap_or(&mut of_run);
     let mut first = Optimizes {
         isa: isa.clone(),
         run: run.into(),
+        from: from.map(Into::into),
         proof_seconds: settings.proof_limit.as_secs_f64(),
         question_seconds: model.question_limit.as_secs_f64(),
         prover: ::search::Versions::current(),
         versions: options.versions.clone(),
         has_areas: options.has_areas,
-        rules: rules
-            .map(|rule| StartRule {
-                text: rule.text,
-                line: rule.call,
-            })
-            .collect(),
+        rules: start_rules(model, lines, from)?,
         programs: options.measuring.as_ref().map(Measuring::names),
         not_checked: match options.measuring {
             Some(_) => vec![],
@@ -453,10 +534,12 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    let answers = Answers::read(model, &lines);
+    let answers = Answers::read(model, lines);
     let (rules, questions) = Rules::restore(model, &[line], &answers, settings).map_err(|why| {
-        let proofs = proofs_in(&files_of(finished, isa, run), isa);
-        not_again(model, &mut log, Some(&proofs), why)
+        // An optimization has no such file yet.
+        let proofs = from.is_none();
+        let proofs = proofs.then(|| proofs_in(&files_of(base.finished, isa, run), isa));
+        not_again(model, log, proofs.as_deref(), why)
     })?;
     let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);
@@ -505,13 +588,12 @@ fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
     Ok(())
 }
 
-/// Why an optimization cannot continue from a log with this first line.
-fn may_continue(
-    first: Option<&Event>,
+/// The start of an optimization of this run, from the first line of its log.
+fn started<'e>(
+    first: Option<&'e Event>,
     isa: &str,
     (run, name): (&str, &str),
-    options: &Options,
-) -> Result<(), String> {
+) -> Result<&'e Optimizes, String> {
     let start = match first {
         Some(Event::Optimizes(start)) => start,
         Some(_) => return Err(format!("{name} is no optimization")),
@@ -523,6 +605,17 @@ fn may_continue(
     if start.run != run {
         return Err(format!("{name} belongs to the run {}", start.run));
     }
+    Ok(start)
+}
+
+/// Why an optimization cannot continue from a log with this first line.
+fn may_continue(
+    first: Option<&Event>,
+    isa: &str,
+    (run, name): (&str, &str),
+    options: &Options,
+) -> Result<(), String> {
+    let start = started(first, isa, (run, name))?;
     if start.has_areas != options.has_areas {
         return Err(format!(
             "{name} started {} areas, and this cannot change",
@@ -591,14 +684,52 @@ impl<'m> Optimization<'m> {
         settings: Settings,
         options: Options,
     ) -> Result<Self, String> {
-        let folder = folder_in(runs, run, name)?;
+        let base = Base {
+            runs,
+            run,
+            from: None,
+            finished,
+        };
+        Self::start_with(model, name, &base, settings, options)
+    }
+
+    /// The same, but it starts with the rules that the stopped optimization `from` of the same
+    /// run has accepted. The log says so, because this one does not count in comparisons. This
+    /// saves the work if `from` cannot continue, for example because of a corrected simulator.
+    pub fn start_after(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        (run, from, name): (&str, &str, &str),
+        finished: &Path,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        if from == name {
+            return Err(format!("{name} cannot start from itself"));
+        }
+        let base = Base {
+            runs,
+            run,
+            from: Some(from),
+            finished,
+        };
+        Self::start_with(model, name, &base, settings, options)
+    }
+
+    fn start_with(
+        model: &'m TargetModel<'m>,
+        name: &str,
+        base: &Base,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        let folder = folder_in(base.runs, base.run, name)?;
         // Opening a log makes the folder.
-        log_of(runs, run)?;
-        let selection = folder_of(runs, run)?;
+        log_of(base.runs, base.run)?;
         let mut measuring = None;
         let mut notes = vec![];
         let begin = || {
-            let (first, rules) = start_from(model, &selection, run, finished, &settings, &options)?;
+            let (first, rules) = start_from(model, base, &settings, &options)?;
             if let Some(chosen) = &options.measuring {
                 let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
                 measurer.start(trials, &rules, &mut notes)?;

@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 mod accepting;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/from.rs"]
+mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "optimization/measuring.rs"]
