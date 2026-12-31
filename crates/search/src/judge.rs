@@ -309,24 +309,27 @@ impl Judging {
 pub type Quality = (RuleCost, usize, usize);
 
 pub fn quality(model: &TargetModel, decoder: &DecodeIndex, rule: &Rule) -> Result<Quality, String> {
-    let priority = rule.priority(model, decoder);
-    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-    Ok(with_operands(priority, rule))
+    with_operands(rule.priority(model, decoder), model, rule)
 }
 
 /// Never behind [`quality`], see [`Rule::least_priority`].
-pub fn least_quality(model: &TargetModel, rule: &Rule) -> Quality {
-    with_operands(rule.least_priority(model), rule)
+pub fn least_quality(model: &TargetModel, rule: &Rule) -> Result<Quality, String> {
+    with_operands(rule.least_priority(model), model, rule)
 }
 
-fn with_operands(priority: RuleCost, rule: &Rule) -> Quality {
+fn with_operands(
+    priority: Result<RuleCost, String>,
+    model: &TargetModel,
+    rule: &Rule,
+) -> Result<Quality, String> {
+    let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
     let operands = || rule.steps().iter().flat_map(|step| &step.operands);
     let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
-    (
+    Ok((
         priority,
         operands().filter(is_fixed).count(),
         operands().count(),
-    )
+    ))
 }
 
 /// The constant and the value that it must have, if this is the rule's condition.

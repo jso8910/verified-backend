@@ -456,7 +456,7 @@ bool @ID@RegisterInfo::eliminateFrameIndex(MachineBasicBlock::iterator II,
   auto [Node, Result] =
       frameAccess(Selector, Access->Op, MI.getOperand(0).getReg(), Base, Offset,
                   MI.memoperands());
-  if (!Selector.selectAsTried(Node, Result))
+  if (!Selector.selectWithFew(Node, Result))
     internalError("no rule can access a stack object with the free registers",
                   MF.getName());
   MI.eraseFromParent();

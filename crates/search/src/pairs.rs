@@ -1151,12 +1151,12 @@ impl Pairs {
                 };
                 // The least cost of the forms was only a first look. For most pairs, this
                 // one is enough too. The exact quality takes much longer.
-                let least = (least_quality(model, &rule), place);
+                let least = (least_quality(model, &rule)?, place);
                 if best[bit].lock().expect(WHOLE).leaves_out(&least) {
                     continue;
                 }
                 let quality = quality(model, &decoder, &rule)?;
-                if quality.0.cycles > limits[*index] {
+                if quality.0.cost.cycles > limits[*index] {
                     continue;
                 }
                 if let Some(again) = again
@@ -1419,7 +1419,7 @@ impl Best {
     /// no more fit. For one pattern, the cost is the first thing that decides. Equal ones
     /// need the exact order.
     fn costs_more(&mut self, least: u32) -> bool {
-        self.is_behind(|((quality, ..), _)| least > quality.cycles)
+        self.is_behind(|((quality, ..), _)| least > quality.cost.cycles)
     }
 
     /// The same for a candidate that is not better than `least`.
@@ -1853,7 +1853,7 @@ mod tests {
                 // Otherwise a better one could be left out early.
                 let quality = quality(&model, &decoder, &rule).unwrap();
                 assert!(
-                    least_quality(&model, &rule) <= quality,
+                    least_quality(&model, &rule).unwrap() <= quality,
                     "{}",
                     rule.text(&model)
                 );

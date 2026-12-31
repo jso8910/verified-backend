@@ -124,6 +124,17 @@ impl Number {
         !self.constants().is_empty()
     }
 
+    /// How many operations it has.
+    pub(crate) fn operations(&self) -> usize {
+        match self {
+            Self::Literal(_) | Self::Constant(_) => 0,
+            Self::Negate(number) | Self::Not(number) | Self::Extend { number, .. } => {
+                1 + number.operations()
+            }
+            Self::Binary(_, a, b) => 1 + a.operations() + b.operations(),
+        }
+    }
+
     /// The names of its constants.
     pub(crate) fn constants(&self) -> BTreeSet<&str> {
         match self {

@@ -1692,13 +1692,14 @@ fn a_covered_entry_stays_decided() {
     }
     let rotate = "rewrite rotl_b\n  (rotl $a $b)\n  \
                   (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))";
-    // This is right and ends, but only after millions of steps.
-    let slowly = "rewrite rotl_c\n  (rotl $a #c)\n  if c > 31\n  (rotl $a #(c - 32))";
+    // This is right, but the operation only grows.
+    let slowly = "rewrite rotl_c\n  (rotl $a $b)\n  (rotl (xor $a 0) $b)";
     let state = || entry(&run, "`rotl`").entry.state;
     let first = add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 
-    let changed = submit(&run, "a", &[slowly]);
+    let rotate_id = id("rotl_b", &first);
+    let changed = replace(&run, "a", &[&rotate_id], &[slowly]);
     let [reason] = &changed.refused[..] else {
         panic!("{changed:?}");
     };
@@ -1709,9 +1710,11 @@ fn a_covered_entry_stays_decided() {
 
     // What counts is the state after the whole submission. This one leaves it open first.
     let remove = |id: RuleId| change(&run, "a", "remove_rule", json!({ "rule": id }));
-    assert!(!remove(id("rotl_b", &first)).is_done);
-    assert!(!replace(&run, "a", &[&id("rotl_b", &first)], &[rotate, slowly]).is_done);
-    assert_eq!(names(&run).len(), all.len() + 1);
+    assert!(!remove(rotate_id.clone()).is_done);
+    // The compiler does without the new one, so the old one is enough.
+    assert!(replace(&run, "a", &[&rotate_id], &[rotate, slowly]).is_done);
+    assert_eq!(state(), State::Covered);
+    assert_eq!(names(&run).len(), all.len() + 2);
     drop(run);
 
     // From open to undecided, and other rules can still come.
@@ -1721,19 +1724,13 @@ fn a_covered_entry_stays_decided() {
     let (last, others) = texts.split_last().unwrap();
     add(&run, "a", others);
     assert_eq!(state(), State::Open);
-    let both = add(&run, "a", &[rotate, slowly]);
+    let new = add(&run, "a", &[slowly]);
     assert_eq!(state(), State::Undecided);
-    let rotl = both.entries.iter().find(|entry| entry.name == "`rotl`");
+    let rotl = new.entries.iter().find(|entry| entry.name == "`rotl`");
     assert_eq!(rotl.unwrap().state, State::Undecided);
     add(&run, "a", &[last]);
     assert_eq!(state(), State::Undecided);
-    let changed = change(
-        &run,
-        "a",
-        "remove_rule",
-        json!({ "rule": id("rotl_c", &both) }),
-    );
-    assert!(changed.is_done, "{changed:?}");
+    add(&run, "a", &[rotate]);
     assert_eq!(state(), State::Covered);
 }
 
@@ -1756,7 +1753,10 @@ fn rewrites_that_lead_back_are_refused_at_once() {
     };
     let itself = rewrite("same", "(rotl $a #c)", "(rotl $a #c)");
     let text = "the rewrite `same` leads back to itself, for example the pattern of `same` for #c";
-    refused(submit(&run, "a", &[&itself]), &[text, "never finish"]);
+    refused(
+        submit(&run, "a", &[&itself]),
+        &[text, "no other rule helps"],
+    );
     assert_eq!(entry(&run, "`rotl`").entry.state, State::Open);
 
     // Each one alone ends, but not both.
@@ -2929,11 +2929,15 @@ fn a_refusal_names_all_problems() {
 /// An agent that leaves out what its submission needs gets further away from the solution.
 #[test]
 fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
-    let run = start(model("toymin"), &folder("partly_needed"));
-    run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
-    run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
-        .unwrap();
-    run.assign("c", &["a constant".into()]).unwrap();
+    let start = |name: &str| {
+        let run = start(model("toymin"), &folder(name));
+        run.assign("a", &["`xor`".into(), "`eq`".into()]).unwrap();
+        run.assign("b", &["`sub`".into(), "`or`".into(), "`and`".into()])
+            .unwrap();
+        run.assign("c", &["a constant".into()]).unwrap();
+        run
+    };
+    let run = start("partly_needed");
     let rewrite = "rewrite xor\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
     let or = WRONG.replace("XOR", "OR");
     let and = "select and\n  (and $a $b)\n  AND rd=$dst ra=$a rb=$b";
@@ -2962,10 +2966,19 @@ fn a_refusal_calls_a_rule_unneeded_only_if_that_is_certain() {
     assert_eq!(two[..2], [same("sub"), same("or")]);
     assert!(two.len() == 3 && has(&two, "`xor` would"), "{two:?}");
     assert!(!has(&two, "Leave it out"));
-    assert!(!has(
-        &refused(&[rewrite, SUB, &or, and]),
-        "none of your entries"
-    ));
+    // With all three, it is accepted, and none is unneeded. No rule writes a constant yet, but
+    // that is an entry of its own and says nothing about the rewrite.
+    let other = start("all_needed");
+    let old_xor = id("xor", &add(&other, "a", &[XOR]));
+    let all = replace(&other, "a", &[&old_xor], &[rewrite, SUB, &or, and]);
+    assert!(all.is_done && all.refused.is_empty(), "{all:?}");
+    assert!(all.warnings.is_empty(), "{all:?}");
+    let for_others = all.for_others.iter();
+    let for_others: Vec<_> = for_others.map(|o| (&*o.rule, o.filled.join(" "))).collect();
+    let expected = ["sub", "or", "and"].map(|name| (name, format!("`{name}`")));
+    assert_eq!(for_others, expected);
+    assert_eq!(state(&other, "`xor`"), State::Covered);
+    assert_eq!(state(&other, "a constant"), State::Open);
 
     // The submission is right without these, also without both together.
     let better = XOR.replace("select xor", "select better");
