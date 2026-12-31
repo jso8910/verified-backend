@@ -1,5 +1,5 @@
 //! The steps of an agent below the line of a rule.
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, fmt, time::Duration};
 
 use model::TargetModel;
 use prover::{Decision, Times};
@@ -12,6 +12,12 @@ mod tests;
 /// Whoever reads a file knows no names of registers yet, so only [`Self::proof`] checks that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Steps(pub(crate) String);
+
+impl fmt::Display for Steps {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 impl Steps {
     /// The steps of a proof that has worked, with the `facts` of [`prover::decide_in_steps`].

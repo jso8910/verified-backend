@@ -165,6 +165,17 @@ pub fn store_contradictions(
 }
 
 impl ProofFile {
+    /// The entries with steps whose rule is gone, for example because it has another name now.
+    /// The result of [`prove`] does not have them, so somebody must hear of it.
+    pub fn lost_steps<'f>(
+        &'f self,
+        set: &'f RuleSet,
+    ) -> impl Iterator<Item = (&'f Entry, &'f Steps)> {
+        let entries = self.entries.iter();
+        let entries = entries.filter(|entry| set.rules.iter().all(|rule| rule.name != entry.name));
+        entries.filter_map(|entry| Some((entry, entry.steps.as_ref()?)))
+    }
+
     /// Changes the answer about one rule. All others stay.
     fn replace(&mut self, entry: Entry) {
         let mut entries = self.entries.iter_mut();
@@ -197,6 +208,7 @@ impl ProofFile {
         let mut entries = self.entries.iter();
         let entry = entries.find(|entry| entry.name == rule.name);
         let entry = entry.ok_or("the file has no entry for the rule")?;
+        entry.check_steps()?;
         if entry.hash != rule_hash(model, rule, entry.steps.as_ref())? {
             return Err(match entry.steps {
                 None => "the rule has changed since its proof".into(),
@@ -336,7 +348,8 @@ pub struct Task<'t> {
 ///
 /// A rule that was proved in steps is proved again with the same ones. They stay in the file
 /// if there is no proof this time, so that the next run can try them again. A rule that has
-/// changed is tried with its old steps too, but no old answer counts for it.
+/// changed is tried with its old steps too, but no old answer counts for it. If a rule is gone,
+/// its steps are too, see [`ProofFile::lost_steps`].
 pub fn prove(
     model: &TargetModel,
     versions: Versions,

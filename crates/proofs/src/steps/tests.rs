@@ -2,7 +2,11 @@
 use std::{fs, path::Path};
 
 use prover::{Answer as Said, Method};
-use rules::{RuleSet, stack_pointer::StackPointer, test::About};
+use rules::{
+    RuleSet,
+    stack_pointer::{StackPointer, is_open},
+    test::About,
+};
 use toy_isas::{toymin, toymixed};
 
 use super::*;
@@ -532,6 +536,31 @@ fn a_contradiction_keeps_the_steps() {
         let missing = store_contradictions(&path, model, &all).unwrap();
         assert!(missing.is_empty(), "{missing:?}");
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        // The same rule under another name and without steps is marked too, from either.
+        let mut again = set.rules[0].clone();
+        again.name = "again".into();
+        let mut both = file.clone();
+        both.entries.push(Entry {
+            name: "again".into(),
+            hash: rule_hash(model, &again, None).unwrap(),
+            answer: Answer::Proved {
+                way: Way::Alone(Method::WholeNumbers),
+                stack_pointer: None,
+            },
+            steps: None,
+            ..file.entries[0].clone()
+        });
+        for rule in [&set.rules[0], &again] {
+            both.save(&path).unwrap();
+            store_contradictions(&path, model, &[(rule.clone(), About::Rule)]).unwrap();
+            let read = ProofFile::read(&fs::read_to_string(&path).unwrap()).unwrap();
+            let entries = read.entries.iter();
+            let answers: Vec<_> = entries.map(|e| (e.answer, e.contradicted)).collect();
+            let wrong = (Answer::Wrong, true);
+            assert_eq!(answers, [wrong, (file.entries[1].answer, false), wrong]);
+            assert_eq!(read.entries[0].steps, file.entries[0].steps);
+        }
     });
 }
 
@@ -586,5 +615,94 @@ fn a_wrong_rule_with_steps_is_wrong() {
         let (decision, facts) = decided.unwrap();
         assert!(matches!(decision.answer, Said::Wrong(_)), "{decision:?}");
         assert!(decision.tested.is_err() && facts.is_empty());
+    });
+}
+
+/// With steps that say nothing, a rule gets both answers that it gets alone. That includes one
+/// whose result must not be in the stack pointer.
+#[test]
+fn steps_that_say_nothing_change_no_answer() {
+    let (machine, abi) = (toymixed::machine(), toymixed::abi());
+    let model = &TargetModel::derive(&machine, &abi).unwrap();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/unproved-rules/toymixed.rules"
+    );
+    let mut set = RuleSet::parse(model, &fs::read_to_string(path).unwrap()).unwrap();
+    // The others have only one question.
+    set.rules.retain(|rule| is_open(model, rule).unwrap());
+    let mut not_sp = vec![];
+    for rule in &set.rules {
+        let name = &rule.name;
+        let same = "  fact same $x\n    (eq $x $x)\n    with bits\n  use same 1\n";
+        let ours = entry(model, rule, &format!("proof {name}\n{same}"), LIMIT);
+        assert_eq!(ours.steps, Some(Steps(same.into())));
+        let alone = prover::decide_each(model, rule, None, LIMIT);
+        let expected = match Answer::new(&alone, None).unwrap() {
+            Answer::Proved { stack_pointer, .. } => Answer::Proved {
+                way: Way::InSteps,
+                stack_pointer,
+            },
+            answer => answer,
+        };
+        assert_eq!(ours.answer, expected, "{name}");
+        if let Answer::Proved {
+            stack_pointer: Some(StackPointer::MustNot),
+            ..
+        } = ours.answer
+        {
+            let file = ProofFile {
+                versions: Versions::new(model, "toy-isas").unwrap(),
+                entries: vec![ours],
+            };
+            let text = file.to_string();
+            assert!(text.contains(" proved steps not-sp hand-written\n  fact same"));
+            assert_eq!(ProofFile::read(&text), Ok(file));
+            not_sp.push(&**name);
+        }
+    }
+    assert!(not_sp.contains(&"select_eq_zero"), "{not_sp:?}");
+}
+
+/// Nothing makes such a file, but nothing may believe it either.
+#[test]
+fn a_line_and_its_steps_must_fit_together() {
+    with(|model| {
+        let (set, file) = stored(model);
+        let mut missing = file.clone();
+        missing.entries[0].steps = None;
+        missing.entries[0].hash = rule_hash(model, &set.rules[0], None).unwrap();
+        let mut hidden = file.clone();
+        hidden.entries[0].answer = file.entries[1].answer;
+        for (file, expected) in [(missing, "are missing"), (hidden, "does not say so")] {
+            let error = allow(model, &set, &file).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/no.proofs");
+            let error = file.save(Path::new(path)).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+            assert!(!Path::new(path).exists());
+        }
+    });
+}
+
+#[test]
+fn the_steps_of_a_rule_that_is_gone_are_named() {
+    with(|model| {
+        let (set, file) = stored(model);
+        assert_eq!(file.lost_steps(&set).count(), 0);
+        let renamed = RULES.replace("rewrite remu", "rewrite other");
+        let renamed = RuleSet::parse(model, &renamed).unwrap();
+        let lost: Vec<_> = file.lost_steps(&renamed).collect();
+        let [(entry, steps)] = &lost[..] else {
+            panic!("only one rule has steps: {lost:?}");
+        };
+        assert_eq!((&*entry.name, &*steps.to_string()), ("remu", STORED));
+        let (new, ..) = repeat(model, &renamed, &file, false, really(model, LIMIT));
+        assert!(
+            new.unwrap()
+                .entries
+                .iter()
+                .all(|entry| entry.steps.is_none())
+        );
     });
 }

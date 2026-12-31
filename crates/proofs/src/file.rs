@@ -48,7 +48,7 @@ impl Entry {
 
     /// Whether a proof has steps exactly if the line says so. Without a proof, only the hash
     /// can say whether some are missing.
-    fn check_steps(&self) -> Result<(), String> {
+    pub(crate) fn check_steps(&self) -> Result<(), String> {
         let name = &self.name;
         match (self.answer, &self.steps) {
             (
@@ -364,8 +364,8 @@ impl Display for ProofFile {
                 Origin::Search(run) => writeln!(f, " search:{run}")?,
                 Origin::Llm(run) => writeln!(f, " llm:{run}")?,
             }
-            if let Some(Steps(lines)) = &entry.steps {
-                f.write_str(lines)?;
+            if let Some(steps) = &entry.steps {
+                write!(f, "{steps}")?;
             }
         }
         Ok(())
@@ -425,9 +425,14 @@ impl ProofFile {
     /// Replaces the file. If the program or the computer stops meanwhile, the whole old
     /// file or the whole new one is there.
     ///
-    /// It is an error if the rules come from more than one run. Then the old file stays.
+    /// It is an error if the rules come from more than one run, or if a line would not say
+    /// whether its proof has steps. Then the old file stays.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         self.check_one_run().map_err(io::Error::other)?;
+        let mut entries = self.entries.iter();
+        entries
+            .try_for_each(Entry::check_steps)
+            .map_err(io::Error::other)?;
         let mut name = path.file_name().unwrap_or_default().to_owned();
         name.push(format!(".{}.new", std::process::id()));
         let new = path.with_file_name(name);
