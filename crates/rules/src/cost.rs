@@ -1,7 +1,7 @@
-//! What the instructions of a rule cost.
-//!
-//! The numbers decide which of several correct rules the compiler takes, see
-//! `RuleSet::by_priority`.
+//! What a rule costs: the numbers that decide which of several correct rules the compiler
+//! takes, and their order.
+use std::cmp::Reverse;
+
 use isa_spec::{
     evaluator::{Fault, PreparedInstruction, ReadState},
     instruction_semantics::Expr,
@@ -19,6 +19,28 @@ use crate::{
     select::{operand_value, placeholder},
     test::{SEED, register},
 };
+
+/// The numbers of a rule. This is the only place that says how they are compared: field by
+/// field, and the least one is best. docs/instruction-selection.md explains the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RuleCost {
+    /// How many operations, constants and symbols of the program it replaces.
+    pub covered: Reverse<usize>,
+    /// How many of its operands and results are a certain number or register, or the same
+    /// register again.
+    pub fixed: Reverse<usize>,
+    /// The cost of a rewrite is that of its result, which is not known here. So the numbers
+    /// below say nothing about it.
+    pub is_rewrite: bool,
+    /// See [`Rule::cost`].
+    pub cycles: u32,
+    /// See [`Registers::additional`].
+    pub registers: usize,
+    /// See [`Rule::bytes`].
+    pub bytes: usize,
+    /// How many flags it changes. A flag is a register with one bit.
+    pub flags: usize,
+}
 
 /// The state before an instruction, as far as the rule alone decides it.
 struct Known<'a> {
