@@ -8,11 +8,10 @@ use std::{
 use cli::benchmark;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
+use programs::{ONLY_USED, c_files, entries, host_output, in_parallel, stem};
 
 use crate::{
-    run::{
-        Test, USUAL_STEPS, c_files, compile_file, entries, host_output, in_parallel, run_all, stem,
-    },
+    run::{Test, USUAL_STEPS, compile_file, run_all},
     tools::{Excuse, Tools},
 };
 
@@ -139,10 +138,15 @@ struct Program {
     files: Vec<PathBuf>,
     /// For Clang.
     options: Vec<String>,
+    linker: &'static [&'static str],
     /// Whether what it prints must be the same as on this machine. Otherwise its exit
     /// status says whether its results are right.
     prints_result: bool,
 }
+
+/// Some programs define functions of the C library themselves. The first definition
+/// wins, which is that of the program.
+const OWN_LIBRARY: &str = "--allow-multiple-definition";
 
 /// Where `scripts/fetch-programs.sh` puts a repository.
 fn repository(name: &str) -> PathBuf {
@@ -409,9 +413,7 @@ fn check(
             objects: objects.collect(),
             name,
             expected: (*expected).clone(),
-            // Some programs define functions of the C library themselves. The
-            // first definition wins, which is that of the program.
-            options: &["--allow-multiple-definition"],
+            options: program.linker,
             is_large: large_of(program).is_some_and(Large::needs_more),
             excuse: group.map(|group| group.excuse.clone()),
             note: String::new(),
@@ -492,7 +494,7 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
     let mut programs = vec![];
     for (folder, prefix) in [("", ""), ("ieee", "ieee-"), ("builtins", "builtins-")] {
         let folder = root.join(folder);
-        for file in c_files(&folder) {
+        for file in c_files(&folder).unwrap() {
             let mut options: Vec<_> = common.map(String::from).to_vec();
             options.extend(torture_options(&file));
             let name = stem(&file).to_owned();
@@ -508,6 +510,9 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
                 name: format!("{prefix}{name}"),
                 files,
                 options,
+                // With `ONLY_USED`, the linker would not notice what is missing in a
+                // function that nobody calls.
+                linker: &[OWN_LIBRARY],
                 prints_result: false,
             });
         }
@@ -536,10 +541,10 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
     let bench = repository("tacle-bench").join("bench");
     // Those in `parallel` are made of several tasks.
     let folders =
-        ["app", "kernel", "sequential", "test"].map(|folder| entries(&bench.join(folder)));
+        ["app", "kernel", "sequential", "test"].map(|folder| entries(&bench.join(folder)).unwrap());
     let programs = folders.concat().into_iter().map(|folder| {
         let name = folder.file_name().unwrap().to_str().unwrap();
-        let mut files = c_files(&folder);
+        let mut files = c_files(&folder).unwrap();
         let result = own.join(format!("{name}_result.c"));
         let mut options = vec![];
         let prints_result = result.exists();
@@ -552,6 +557,7 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
             name: name.to_owned(),
             files,
             options,
+            linker: &[OWN_LIBRARY, ONLY_USED],
             prints_result,
         }
     });
@@ -720,7 +726,7 @@ const APPLICATIONS: [Application; 10] = [
 pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/applications");
     let names = APPLICATIONS.map(|application| format!("{}_main", application.name));
-    let written = c_files(&own);
+    let written = c_files(&own).unwrap();
     let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
     assert_eq!(
         written, names,
@@ -740,6 +746,7 @@ pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
             name: name.to_owned(),
             files,
             options: headers.chain(options).collect(),
+            linker: &[OWN_LIBRARY, ONLY_USED],
             prints_result: true,
         }
     });

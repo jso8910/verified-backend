@@ -14,7 +14,7 @@ use rules::{
 };
 
 use crate::{
-    numbers::{Template, all_of, literals, named_numbers, templates},
+    numbers::{Template, all_of, literals, named_numbers, parts, templates},
     pattern::{CONSTANTS, Kind, LABEL, Pattern, REGISTERS, SYMBOL, Shape},
     trial::Trials,
 };
@@ -22,35 +22,90 @@ use crate::{
 /// One way to fill an operand.
 pub struct Choice {
     pub operand: Operand,
-    /// Which of the pattern's names it uses.
-    uses: Option<Name>,
+    /// Which of the pattern's names it uses, and which values of an earlier
+    /// instruction.
+    pub uses: Names,
     /// Whether it receives the result.
-    is_result: bool,
+    pub is_result: bool,
     /// Which constant the number comes from.
     pub template: Option<(usize, Template)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Name {
+/// A set of names, one bit for each.
+pub type Names = u16;
+
+/// The bits in [`Names`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Name {
     Register(usize),
     Constant(usize),
     Symbol,
+    /// Memory, for an instruction that loads.
+    Memory,
+    /// A value that the first instruction has left in a register for the second.
+    Between(usize),
+}
+
+impl Name {
+    pub const fn bit(self) -> Names {
+        1 << match self {
+            Self::Register(index) => index,
+            Self::Constant(index) => 4 + index,
+            Self::Symbol => 8,
+            Self::Memory => 9,
+            Self::Between(index) => 10 + index,
+        }
+    }
+}
+
+/// Names for the values between two instructions. If the first one writes more
+/// registers, nothing uses the others.
+pub const BETWEEN: [&str; 2] = ["t1", "t2"];
+
+/// Which instruction of a rule it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Position {
+    Only,
+    FirstOfTwo,
+    SecondOfTwo,
+}
+
+/// Everything that a pattern of this shape has, which the instructions must use.
+pub fn needed(shape: Shape) -> Names {
+    let registers = (0..shape.registers).map(Name::Register);
+    let constants = (0..shape.constants).map(Name::Constant);
+    let others = [
+        (shape.has_symbol, Name::Symbol),
+        (shape.kind == Kind::Load, Name::Memory),
+    ];
+    let others = others.into_iter().filter(|(has, _)| *has);
+    let all = registers
+        .chain(constants)
+        .chain(others.map(|(_, name)| name));
+    all.map(Name::bit).fold(0, |a, b| a | b)
+}
+
+/// Registers that an instruction reads without an operand for them, besides those
+/// that never change.
+pub fn implicit_reads(
+    model: &TargetModel,
+    form: usize,
+) -> impl Iterator<Item = ArchitecturalRegister> {
+    let implicit = model.instructions[form].implicit.iter();
+    let read = implicit.filter(|(register, access)| {
+        access.read && model.abi.registers.constant(*register).is_none()
+    });
+    read.map(|(register, _)| *register)
 }
 
 /// What an instruction can be compared with, or `None` if no pattern of one
 /// operation can be the same.
-fn kind(model: &TargetModel, form: usize) -> Result<Option<Kind>, String> {
+pub fn kind(model: &TargetModel, form: usize, position: Position) -> Result<Option<Kind>, String> {
     let facts = &model.instructions[form];
-    let is_variable = |r: ArchitecturalRegister| model.abi.registers.constant(r).is_none();
-    let mut implicit = facts.implicit.iter();
-    // A rule with one instruction does not know what is in them.
-    let is_unknown = implicit.any(|(register, access)| access.read && is_variable(*register));
-    let mut kinds = model.syntax.forms[form].operands.iter();
-    let is_skipped = kinds.any(|operand| {
-        // This is another encoding of a number, which the form without one has too.
-        matches!(operand.operand.kind, OperandKind::ExplicitRotation { .. })
-    });
-    if is_unknown || is_skipped || unusable(model, form)?.is_some() {
+    // Nobody knows what is in them, unless an earlier instruction wrote it.
+    let is_unknown =
+        position != Position::SecondOfTwo && implicit_reads(model, form).next().is_some();
+    if is_unknown || is_repeated(model, form) || unusable(model, form)?.is_some() {
         return Ok(None);
     }
     Ok(match (&facts.transfer, &facts.memory[..]) {
@@ -63,6 +118,12 @@ fn kind(model: &TargetModel, form: usize) -> Result<Option<Kind>, String> {
     })
 }
 
+/// Whether an operand is another encoding of a number, which the form without it has too.
+pub fn is_repeated(model: &TargetModel, form: usize) -> bool {
+    let mut operands = model.syntax.forms[form].operands.iter();
+    operands.any(|o| matches!(o.operand.kind, OperandKind::ExplicitRotation { .. }))
+}
+
 /// The operand with the target of a conditional jump.
 pub fn label(facts: &InstructionModel) -> Option<usize> {
     let transfer = facts.transfer.as_ref()?;
@@ -70,18 +131,24 @@ pub fn label(facts: &InstructionModel) -> Option<usize> {
 }
 
 /// The operand that points to a word near the code.
-fn pool(model: &TargetModel, form: usize) -> Option<usize> {
+pub fn pool(model: &TargetModel, form: usize) -> Option<usize> {
     let mut operands = 0..model.instructions[form].operands.len();
     operands.find(|operand| pool_address(model, form, *operand).is_some())
 }
 
 /// Every way to fill one operand for patterns of a shape.
-fn choices(model: &TargetModel, form: usize, index: usize, shape: Shape) -> Vec<Choice> {
+pub fn choices(
+    model: &TargetModel,
+    form: usize,
+    index: usize,
+    shape: Shape,
+    position: Position,
+) -> Vec<Choice> {
     let facts = &model.instructions[form].operands[index];
     let resolved = &model.syntax.forms[form].operands[index];
-    let plain = |operand, uses| Choice {
+    let plain = |operand, uses: Option<Name>| Choice {
         operand,
-        uses,
+        uses: uses.map_or(0, Name::bit),
         is_result: false,
         template: None,
     };
@@ -95,23 +162,32 @@ fn choices(model: &TargetModel, form: usize, index: usize, shape: Shape) -> Vec<
                 let place = Place::Virtual(REGISTERS[register].into());
                 (place, Some(Name::Register(register)))
             });
-            inputs = names.chain(known).map(Some).collect();
+            let between = BETWEEN.iter().enumerate().map(|(index, name)| {
+                let place = Place::Virtual((*name).into());
+                (place, Some(Name::Between(index)))
+            });
+            let between = between.filter(|_| position == Position::SecondOfTwo);
+            inputs = names.chain(between).chain(known).map(Some).collect();
         }
         let mut outputs = vec![None];
         if facts.access.write != Write::Never {
-            // What it writes besides the result is not used.
-            outputs = vec![Some(format!("unused{index}"))];
-            if matches!(shape.kind, Kind::Value | Kind::Load) {
-                outputs.push(Some(RESULT.into()));
+            outputs = match position {
+                Position::FirstOfTwo => between(model, form, index),
+                // What it writes besides the result is not used.
+                _ => vec![Some(Place::Virtual(format!("unused{index}")))],
+            };
+            let has_value = matches!(shape.kind, Kind::Value | Kind::Load);
+            if position != Position::FirstOfTwo && has_value {
+                outputs.push(Some(Place::Virtual(RESULT.into())));
             }
         }
         let all = inputs.iter().flat_map(|input| {
             outputs.iter().map(move |output| Choice {
-                is_result: output.as_deref() == Some(RESULT),
+                is_result: *output == Some(Place::Virtual(RESULT.into())),
                 ..plain(
                     Operand::Register {
                         input: input.as_ref().map(|(place, _)| place.clone()),
-                        output: output.clone().map(Place::Virtual),
+                        output: output.clone(),
                     },
                     input.as_ref().and_then(|(_, name)| *name),
                 )
@@ -173,7 +249,37 @@ fn choices(model: &TargetModel, form: usize, index: usize, shape: Shape) -> Vec<
             });
         }
     }
+    if position != Position::Only {
+        for (used, number) in parts(&CONSTANTS[..shape.constants], resolved) {
+            let used = used.into_iter().map(Name::Constant);
+            let operand = match is_named {
+                true => Operand::Named(number),
+                false => Operand::Number(number),
+            };
+            all.push(Choice {
+                uses: used.map(Name::bit).fold(0, |all, bit| all | bit),
+                ..plain(operand, None)
+            });
+        }
+    }
     all
+}
+
+/// Where the first of two instructions can leave what an operand gets. If it writes
+/// flags, only these may matter, so the rest can go to a register that never changes.
+fn between(model: &TargetModel, form: usize, index: usize) -> Vec<Option<Place>> {
+    let facts = &model.instructions[form];
+    let is_written = |index: &usize| facts.operands[*index].access.write != Write::Never;
+    let name = BETWEEN.get((0..index).filter(is_written).count());
+    let name = name.map_or(format!("unused{index}"), |name| (*name).into());
+    let mut places = vec![Some(Place::Virtual(name))];
+    if facts.implicit.iter().any(|(_, a)| a.write != Write::Never) {
+        let named = facts.operands[index].registers.iter();
+        let mut named = named.map(|(_, register)| *register);
+        let constant = named.find(|r| model.abi.registers.constant(*r).is_some());
+        places.extend(constant.map(|register| Some(Place::Fixed(register))));
+    }
+    places
 }
 
 /// Gives `keep` a rule for each pattern that one instruction of a form may do, with
@@ -190,16 +296,18 @@ pub fn rules(
 ) -> Result<usize, String> {
     let name = &model.syntax.forms[form].form.name;
     let explain = |error| format!("{name}: {error}");
-    if kind(model, form).map_err(explain)? != Some(shape.kind) {
+    if kind(model, form, Position::Only).map_err(explain)? != Some(shape.kind) {
         return Ok(0);
     }
     let operands = 0..model.syntax.forms[form].operands.len();
     let choices: Vec<_> = operands
-        .map(|index| choices(model, form, index, shape))
+        .map(|index| choices(model, form, index, shape, Position::Only))
         .collect();
     let mut count = 0;
     combine(&choices, &mut vec![], &mut |chosen| {
-        if !uses_all(shape, chosen) {
+        let used = chosen.iter().fold(0, |used, choice| used | choice.uses);
+        let wanted = needed(shape) & !Name::Memory.bit();
+        if used != wanted || !has_result(shape, chosen) {
             return Ok(());
         }
         let step = Step {
@@ -217,7 +325,7 @@ pub fn rules(
         // The assembler and linker fill in addresses, which only the tester does.
         let has_address = chosen
             .iter()
-            .any(|c| matches!(c.operand, Operand::Pool(_)) || c.uses == Some(Name::Symbol));
+            .any(|c| matches!(c.operand, Operand::Pool(_)) || c.uses == Name::Symbol.bit());
         let possible = match &mut trials {
             Some(trials) if !has_address => {
                 trials.possible(shape, chosen, &step, condition.as_ref(), patterns)
@@ -246,7 +354,7 @@ pub fn rules(
 }
 
 /// Calls `visit` with every combination of one choice for each operand, until it fails.
-fn combine<'c>(
+pub fn combine<'c>(
     choices: &'c [Vec<Choice>],
     chosen: &mut Vec<&'c Choice>,
     visit: &mut impl FnMut(&[&'c Choice]) -> Result<(), String>,
@@ -262,19 +370,14 @@ fn combine<'c>(
     Ok(())
 }
 
-/// Every operation depends on all of its operands, and has one result at most.
-fn uses_all(shape: Shape, chosen: &[&Choice]) -> bool {
+/// Whether exactly one operand gets the result, if the pattern has one.
+pub fn has_result(shape: Shape, chosen: &[&Choice]) -> bool {
     let results = chosen.iter().filter(|choice| choice.is_result).count();
-    let wanted = usize::from(matches!(shape.kind, Kind::Value | Kind::Load));
-    let uses = |name| chosen.iter().any(|choice| choice.uses == Some(name));
-    results == wanted
-        && (0..shape.registers).all(|register| uses(Name::Register(register)))
-        && (0..shape.constants).all(|constant| uses(Name::Constant(constant)))
-        && (!shape.has_symbol || uses(Name::Symbol))
+    results == usize::from(matches!(shape.kind, Kind::Value | Kind::Load))
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use isa_spec::instruction_semantics::{Effect, derived_value, read_register};
     use rules::{
         RuleSet,
@@ -286,6 +389,15 @@ mod tests {
 
     use super::*;
     use crate::pattern::{by_shape, patterns};
+
+    /// Such rules are left out on purpose.
+    pub fn shifts_only_by_0(model: &TargetModel, pattern: &Pattern, rule: &Rule) -> bool {
+        pattern.has_distance
+            && (1..32).all(|distance| {
+                let constants = Constants::from([(CONSTANTS[0].into(), distance)]);
+                !rule.applies(model, &constants).unwrap()
+            })
+    }
 
     /// The random tester must find an example against everything that the trials
     /// leave out. Otherwise the search would miss rules.
@@ -300,18 +412,7 @@ mod tests {
                 let mut keep = |index, rule: Rule| kept.push((index, rule));
                 rules(&model, form, shape, &same, Some(&mut trials), &mut keep).unwrap();
                 let mut check = |index: usize, rule: Rule| {
-                    // Rules that shift only by 0 are left out on purpose.
-                    let Node::Operation(_, operands) = &rule.pattern else {
-                        unreachable!("every pattern is an operation");
-                    };
-                    let is_useless = patterns[index].has_distance
-                        && match operands.last() {
-                            Some(Node::Constant(name)) => (1..32).all(|distance| {
-                                let constants = Constants::from([(name.clone(), distance)]);
-                                !rule.applies(&model, &constants).unwrap()
-                            }),
-                            _ => false,
-                        };
+                    let is_useless = shifts_only_by_0(&model, &patterns[index], &rule);
                     if kept.contains(&(index, rule.clone())) {
                         assert!(!is_useless, "{}", rule.text(&model));
                         return;

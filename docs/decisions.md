@@ -282,6 +282,7 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
 - **`wrong` is stored at once** if it contradicts the stored answer, and `vb prove` then goes on with the other rules (30 December 2026, Q238, passed on by vb-advisor). So the contradiction is not lost if the run stops before its end. This also holds if it then stops for the reason in Q213.
 - **Every `wrong` and every `not-sp` is stored at once,** also if it contradicts nothing (30 December 2026, Q265, passed on by vb-advisor). Otherwise it is lost if the program is killed, and nobody notices the contradiction if the rule is proved later. Not built.
 - **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
+- **If the prover contradicts itself about the stack pointer inside a run, the run ends for good,** and the designer hears about it (30 December 2026, Q308, passed on by vb-advisor). This can happen if a run continues and proves its rules again. The log says which version of the prover gave each answer. Not built. It comes before the first full run with an LLM.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover
@@ -313,7 +314,7 @@ Random inputs rarely meet narrow conditions, and are skipped where the result is
 
 - **A rule that passed only near its own numbers gets a notice** that says so, in `vb check-rules` and `vb prove`. It is no error. The LLM sees it too, with the explanation that it is no error and that the proof decides. In the tests of the prover, the solver then finds more inputs, as for rules with fewer than 100.
 - **Both tests share the time:** each gets half of it, and if one ends early, the other may use the rest. `vb prove` says if one of them was not finished.
-- **Normal inputs stop early for a narrow condition** (30 December 2026, Q256, passed on by vb-advisor). If the inputs near the numbers of the rule are finished, the normal ones stop after 5,000 skipped ones if fewer than 5 passed. That is the same ratio of 1,000 to 1. The rule then gets the notice that it was tested only near its numbers. Not built.
+- **Normal inputs stop early for a narrow condition** (30 December 2026, Q256, passed on by vb-advisor). If the inputs near the numbers of the rule are finished, the normal ones stop after 5,000 skipped ones if fewer than 5 passed. That is the same ratio of 1,000 to 1. The rule then gets the notice that it was tested only near its numbers. Built.
 
 ### A fact about division
 
@@ -481,6 +482,8 @@ Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5
 The tool does this by itself, so the search profits too. If somebody chose bits or whole numbers, it uses only that. The answer says which way worked, and how long each took. An example of a wrong rule from whole numbers is replayed with the evaluator, like every other one.
 
 An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
+
+**Checking that no case is missing gets at most half of the limit** (Q302, 30 December 2026, passed on by vb-advisor). An agent can split a proof into cases with these steps. This check and the rule share one limit, and what the check does not use goes to the rule. If it needs more than half, the rule is "unknown", even a correct one. With the whole limit, a wrong rule could be "unknown" instead of "wrong". A limit of its own would let a rule take longer than `--seconds` says.
 
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 **A second test has a higher limit** (30 December 2026, Q215, passed on by vb-advisor): `prints_an_answer_for_every_rule` gives 5 seconds instead of 1. This holds only for this one test.
@@ -857,6 +860,10 @@ It comes before the content, never beside or after it:
 - **In the tool** ([partly built](testing.md), [#47](https://github.com/jso8910/verified-backend/pull/47)): commands and tests print only "passed" or "not passed" for MicroBlaze. Details need an option of their own, which prints the warning first and explains it.
   - **Builds and end-to-end tests** write their files to a folder of their own, `target/unseen-isa` (Q183, 29 December 2026). At its top is a file with the warning. Every text file in it also starts with the warning, such as generated C++, and the logs of failed tests. Programs that cannot have one are only in this folder. The LLVM build gets such a folder too. Normal searches leave both out, and the terminal shows only "passed" or "not passed".
   - **The option for details** is `--show-unseen-details` (the same question).
+  - **Files that CMake, Ninja, `llc` and `clang` write need no warning** (Q306, 30 December 2026). The folder protects them, with the file at its top. All files that our own code writes keep the warning.
+  - **Tests of a compiler for a marked ISA** (30 December 2026, not built) use an invented ISA that is marked as unseen.
+    - Only these tests may read rules for a marked ISA: a few by hand, in a folder named `unseen-isa`. Everything else, such as `vb generate --rules`, still refuses them (Q304). Where the rules of the last run are kept is not decided.
+    - The invented ISA is a public toy ISA under another name. A Cargo feature adds it, which is off by default, so a normal `vb` does not contain it (Q305).
 - **Until that is built,** the instructions for agents say that searches must leave out `docs/unseen-isa`, with every tool that they use.
 - **Git treats these files as binary files** (Q195, 30 December 2026). The line `**/unseen-isa/** binary` is in `.gitattributes` of both repositories, so `git grep`, `git diff`, `git show` and `git log -p` do not print their content. The rule for searches stays, because names of files and matches are still visible. The author and the reviewer use `--text`.
 - **Messages to agents** have only the rules about MicroBlaze. The designer and the adviser chat write no details about it to the coordinator, because their messages can be copied to agents.
@@ -907,6 +914,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, 11:20 | The coordinator | A list of all rule files printed the names of three files from the same folder with the tests of the protection, against the rule for searches. It opened none of them. | No |
 | 30 December 2026, reported at 12:26 | The agent for narrow conditions | Two of its searches did not leave out the protected folders. It says that they showed nothing from there. | No |
 | 30 December 2026, reported at 16:18 | The coordinator, and once the agent for the benchmark list | The script that checks links in the documentation opened every Markdown file under `docs/`, also in the protected folder. The coordinator ran it before each push of documentation. It would have printed file names and links only for a broken link, and it printed "links ok" when the agent ran it. The agent noticed it in the source of the script, and the script leaves the folder out since then. | No |
+| 30 December 2026, reported at about 19:15 | The reviewer of the protection (#85 and #87) | The output of a test on the server says how many protected files it leaves out, so the reviewer saw this number. It saw no name and no contents. The test is being corrected, so that it does not print the number. | No |
 
 ## Stand-in rules †
 
@@ -1124,6 +1132,7 @@ Decided on 28 December 2026, and not built. [Harnesses](harnesses.md) has the de
   - Rules with the same description share one pseudo-instruction. A branch may then reach only as far as the shortest of the rules that share it (30 December 2026, Q230, passed on by vb-advisor).
   - The description has everything that LLVM knows about such an instruction today: also the registers that the rule reads, loads, stores, other effects, and whether it is a branch (30 December 2026, Q231, passed on by vb-advisor).
   - The file for a trial is a small library, compiled from the same generated table as the final compiler (30 December 2026, Q232, passed on by vb-advisor).
+  - If the rules need a register class that the trial compiler was not built with, `vb trial-rules` stops and says that LLVM must be built again, as for a new pseudo-instruction (30 December 2026, Q309, passed on by vb-advisor). An additional class could change which registers LLVM chooses, and so the measured cycles. Not built.
 - **Prompts** are text files in `prompts/`.
 - **Agents can report** problems with the specification, the rule format and the harness, and general complaints such as missing information or ideas for improvements. They keep working. At the end of each run, the orchestrator groups duplicates and summarizes the reports.
 - **Full runs with LLMs** are started by the agent that develops the tool, but only when the designer tells it to. It then analyses all output. Tests use a scripted client, and a few small runs with a cheap model.
@@ -1205,8 +1214,14 @@ Decided on 29 December 2026. Not built.
   - **At `-O2`,** and at `-Os` if the agent asks for it. A program is stopped after 20 million instructions.
   - **An overview first:** the size, the number of executed instructions, the names of all used rules without their authors, and the names of the functions. With the argument `function`, the answer has the assembly of this function. It has at most 100,000 characters.
   - **If a rule needs a new build of LLVM,** it runs in the background. The answer says explicitly that the build has started and that the result will be ready later, or the agent is told when it is ready. If the build fails, the agent hears that too. With the argument `wait`, a call waits for the build, for at most two minutes (30 December 2026, Q267, passed on by vb-advisor).
-  - **The code that compiles, links and runs a program** gets a crate of its own, which our tests use too.
-- **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Not built. It is needed before the next run with an LLM.
+  - **The code that compiles, links and runs a program** has a crate of its own, `programs`, which our tests use too.
+  - **Details** (30 December 2026, Q314, passed on by vb-advisor):
+    - If required entries have no rule yet, it compiles anyway, and shows the compiler's error with the function that needs the missing rule. If the generator refuses the whole set, the answer says why.
+    - LLVM is built for a run when it starts, after the search, so that an agent seldom waits for it. Such a build may take two hours, without the time that it waits for a place. This number is a guess. After a failure, it is only tried again with other rules. When the run has ended for good, the build is deleted, and the generated files and rules stay.
+    - The size and the number of executed instructions are those of the whole program. The lists of rules and functions cover only the program's own file, not our C library and the functions for division and floating-point numbers.
+    - If the assembly has more than 100,000 characters, the answer shows the beginning, and says how many lines are missing.
+    - **If a compiled program gives a wrong result, the run stops** and names the program, because all of its rules are proved, so the tool has a mistake. It can continue later. The right result is that of the same program on the computer that runs the tool. If the compiler only stops with an internal error, the agent hears that its rules are not the reason, the log marks it, and the run goes on.
+- **After [the practice run](harnesses.md#the-practice-run)** (30 December 2026, Q258, passed on by vb-advisor). Built, except that the runner does not use the search yet. So agents get no optional entries that it can solve, and the setting makes no difference. It is needed before the next run with an LLM.
   - The prompt says: "Write rules only for your own entries. `work_list` also shows those of other agents."
   - The prompt says: "Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission." This replaces "for one entry at a time".
   - The prompt says: "Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it."
@@ -1242,14 +1257,15 @@ Decided on 29 December 2026. Not built.
 
 Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built.
 
-- **A run takes every proved rule for one operation.** Larger patterns are only counted in the report. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. A crash or another error of the tool gets two more tries too (Q279, 30 December 2026). So a rare crash does not change the rules either, and one that always comes back does not block the run. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
+- **A run takes every rule that the search finds and proves, also for larger patterns** (changed on 30 December 2026, Q310, passed on by vb-advisor). Until then, larger patterns were only counted. The change is not built. The reason: with them, five of six ISAs have rules for all required entries, and an LLM is not paid for rules that are found already. **On ARM, the designer is asked again** before a run takes them: there are [2,106 of them](search.md#larger-patterns-and-sequences), and checking many rules together is slow. All of them are proved a second time. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. A crash or another error of the tool gets two more tries too (Q279, 30 December 2026). So a rare crash does not change the rules either, and one that always comes back does not block the run. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
 - **`vb run search ISA RUN`** is the run with only the search. It ends for good, and writes its rules and a report, which is also in `report.txt` beside the log. `--continue` goes on after a stop. `--seconds` is the limit of the solver for one rule, in the search and in the proofs, for now 60 without the option (Q274). A later run with agents searches again itself.
 - **An open optional entry gets an agent** if an instruction does the same only for certain numbers, if the solver did not decide about one in time, or if a found rule was left out. A larger pattern is not enough.
-- **One time limit for all proofs of one pattern,** as a setting. What it stops is listed as undecided. Claude proposes the number after measuring, and the designer decides it.
+- **All proofs of one pattern together get 10 minutes,** as a setting (30 December 2026, Q311, passed on by vb-advisor). What this stops is listed as undecided. In [the run with only the search](harnesses.md#the-run-with-only-the-search), it would have changed nothing. Not built.
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
-- **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269).
+- **The work list skips a question to the solver if an example already gives the answer** (30 December 2026, Q313, passed on by vb-advisor). This is about the warning that a rule is never used. If example constants of the rule fit no earlier rule, it is used, and the solver is not asked. The same answers come about 13 times faster on `toymixed`. A test still asks all questions for the hand-written rules of all eight ISAs, so that the comparison between the solver and our own code goes on there. Built, not merged.
+- **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269). Built.
 
 **A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
 
@@ -1315,7 +1331,7 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 
 ### Refused submissions in the reports
 
-Decided on 29 December 2026. The reports of the selection harness count:
+Decided on 29 December 2026. Built in [`vb breakdown`](harnesses.md#the-breakdown-of-a-run). The reports of the selection harness count:
 
 - the refused submissions by reason, for example a format error, a wrong rule, a missing copy or a time limit
 - the accepted rules for each million tokens
@@ -1324,7 +1340,9 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 
 ### The breakdown of a run
 
-Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+Decided on 30 December 2026, passed on by vb-advisor (Q294). [Built](harnesses.md#the-breakdown-of-a-run). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+
+**The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
 
 - **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
 - **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
@@ -1478,7 +1496,7 @@ Decided on 29 December 2026. The attacks for unproved rules, broken input and ac
 
 **A submission has at most 64 KiB and 50 rules, and a report 10,000 characters. An agent has at most 4 calls at once.** All are settings. The longest hand-written rule has 982 characters, and the largest group of entries 5,827 characters. The limits for reports and calls are not based on a measurement. One more limit exists, because deep expressions crashed the tool: a line of a rule has at most 500 words and symbols (approved on 29 December 2026). The hand-written ones have less than 50.
 
-**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). Not built. The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
+**One rule has at most 50 instructions and 100 characters in its name,** checked when a rule file is read (30 December 2026, Q249, passed on by vb-advisor). Built. The time limit of a proof does not cover the work before the solver: 800 instructions took 19 seconds. The numbers are a guess, far above the largest hand-written rule, with 10 instructions and 48 characters.
 
 Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), because the first attacks found gaps:
 
@@ -1505,7 +1523,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - `susan` gave another result on OpenRISC than on this computer. The cause is in the program and not in our compiler: it only knows the byte order if a macro is defined, which nothing does, and it converts numbers that do not fit their type.
 - **[Csmith](https://github.com/csmith-project/csmith)** generates random programs, as a unit of its own beside phase B (changed on 29 December 2026). It starts after the known crashes, the clear errors and the large structures are merged. The number of programs is proposed after measuring. The same ones run on every ISA. The results are compared with a compiler that this project did not write. Programs whose result may depend on the byte order or on undefined behavior are left out. A program that fails is made smaller and added to our own tests.
 - **Every program runs on all eight ISAs before it joins the benchmark.** Compiling is not enough. The time of each one is recorded. If a submission would take too long to measure, Claude proposes which programs to leave out.
-- **The hidden half** is chosen at random and written down before the first run. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
+- **The hidden half** is chosen at random and written down before the first run, with one exception below. Before that, programs that do nearly the same thing form groups, such as all AES programs, or an encoder and its decoder. A whole group is either visible or hidden, and each group counts once in the geometric mean. [The groups](testing.md#benchmark-programs) are decided. Also:
   - Each group is marked as mostly integer or mostly floating point, by measuring how much of its time is spent in the floating-point library functions.
   - The choice is random, but both halves have about the same number of each kind, and a similar mix of short and long programs. The random seed is recorded.
   - It is made once, for all ISAs and runs, after programs were left out that execute too few instructions or are too slow. Claude measures first, then proposes both limits.
@@ -1524,6 +1542,14 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
     - The designer opens the secret file for it. The command takes its permissions away again as soon as it has read it, also after an error, and logs each time that the file was opened.
   - **The groups stay as they are** (Q278, 30 December 2026, passed on by vb-advisor). A test fails if a program moves to another group, or if one is added, removed or renamed. Its hash covers only which program belongs to which group, so new measurements give no false alarm. If programs are added on purpose, the hash changes in the same commit. The reason: if a visible program moves to a hidden group before the last run, agents have already seen its numbers in all runs, and nobody can undo that.
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).
+  - **The first full run with an LLM may start before the draw** (30 December 2026, passed on by vb-advisor), if three conditions hold:
+    - Only the draw is missing. Everything else that must be ready before this run is ready.
+    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run.
+      - The names and groups of [the ten new programs](#more-programs-for-the-benchmark) are fixed then too. Porting and measuring them may go on during the run (Q307, 30 December 2026, passed on by vb-advisor).
+      - If one of them does not work on all eight ISAs, the designer decides about it, without knowing any result of the run on benchmark programs.
+    - Nobody measures the rules of this run on the benchmark programs before the draw.
+
+    The run and the draw still need a message of the designer each.
 - **The geometric mean** first combines the programs inside each group, then the groups. It is shown for all groups, and also separately for integer and floating-point groups, because the latter mostly run the same library functions.
 - **The programs in `tests/c`** do not count in the mean. They test correctness, and agents can still see their numbers.
 - **Is the benchmark representative?** The compiler gets optimized for it, so it matters a lot. Claude evaluates whether these programs are like the ones that the compiler will compile, before the first full run of the optimization harness, and proposes more if they are not. More programs can be added later too. Until this is done, the programs are good enough for development, but not for general claims. Every report says so, and the [README](../README.md) says it first. The first check is [done](#more-programs-for-the-benchmark).
@@ -1550,8 +1576,9 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is looked for, because it may be a gap on our side.
+- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
 - **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
+- **The linker leaves out functions that a program never calls** (`--gc-sections`), for all programs of the benchmark (30 December 2026, Q312, passed on by vb-advisor). So the size counts only code that can be used, as in usual embedded projects. Sizes measured before cannot be compared with those after it. Built. It comes before the lengths are measured for the last time.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 
 ## Deliberate mistakes in our own code

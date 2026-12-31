@@ -1,11 +1,12 @@
 //! Runs compiled functions and C programs in the simulator.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    slice,
     sync::{
-        Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -18,21 +19,21 @@ use isa_spec::{
     isa_specification::Undefined,
 };
 use model::TargetModel;
+use programs::{
+    FAR_CALLS, ONLY_USED, PROGRAMS, c_files, entries, host_output, in_parallel, options_of,
+    programs, run_limited, stem,
+};
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
 use crate::{
     codegen::return_mir,
     suites::{LEFT_OUT, excuse_of, read_lists},
     tools::{
-        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, run_limited,
-        set_machine_number, undefined_values,
+        ElfFile, Excuse, InstalledClang, Mistake, Tools, decode, has_code, set_machine_number,
+        undefined_values,
     },
     unread::wrong_marks,
 };
-
-pub const PROGRAMS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/c");
-/// A small C library for the programs that others wrote.
-const LIBC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/libc");
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
@@ -57,7 +58,7 @@ pub fn compile<'a>(
     let assembled = tools.path(&format!("{name}.s.o"));
     let output = ["-filetype=obj", "-o", assembled.to_str().unwrap()];
     tools.llvm_mc(&output, &assembly).succeeded();
-    let text = |object: &Path| ElfFile::read(object).text;
+    let text = |object: &Path| ElfFile::read(object).unwrap().text;
     assert!(
         text(&object) == text(&assembled),
         "{name}: the text differs"
@@ -73,49 +74,57 @@ pub fn link_functions<'a>(
     libraries: &[PathBuf],
 ) -> Program<'a> {
     let options = ["--entry=0", "--defsym=main=0"];
-    let program = link(tools, name, objects, libraries, &options);
+    let program = programs::link(tools, name, objects, libraries, &options);
+    let program = program.unwrap_or_else(|error| panic!("{error}"));
     load(&tools.simulator, &program)
 }
 
-/// Links a program with those of the `libraries` that it needs, and returns its
-/// path.
-fn link(
-    tools: &Tools,
-    name: &str,
-    objects: &[PathBuf],
-    libraries: &[PathBuf],
-    options: &[&str],
-) -> PathBuf {
-    let program = try_link(tools, name, objects, libraries, options);
-    program.unwrap_or_else(|error| panic!("{error}"))
-}
-
-/// Like `link`, but returns the linker's errors.
-fn try_link(
-    tools: &Tools,
-    name: &str,
-    objects: &[PathBuf],
-    libraries: &[PathBuf],
-    options: &[&str],
-) -> Result<PathBuf, String> {
-    let script = format!("{PROGRAMS}/link.ld");
-    let program = tools.path(&format!("{name}.elf"));
-    let mut arguments = vec!["-T", &script, "-o", program.to_str().unwrap()];
-    arguments.extend(["-z", "max-page-size=0x2000"]);
-    arguments.extend(options);
-    arguments.extend(objects.iter().map(|path| path.to_str().unwrap()));
-    arguments.push("--start-lib");
-    arguments.extend(libraries.iter().map(|path| path.to_str().unwrap()));
-    arguments.push("--end-lib");
-    let run = tools.try_run("ld.lld", &arguments, &[])?;
-    match run.success && run.errors.is_empty() {
-        true => Ok(program),
-        false => Err(run.errors),
-    }
-}
-
 fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
-    simulator.load(&fs::read(program).unwrap()).unwrap()
+    programs::load(simulator, program).unwrap()
+}
+
+/// The linker leaves out functions that nobody calls, if it is asked to, and nothing else.
+pub fn check_unused(tools: &Tools) {
+    let source = "\
+        #include \"runtime.h\"
+        /* Nobody calls the first one, and only the first one calls the second. */
+        void unused(void) { void only_from_unused(void); only_from_unused(); }
+        void only_from_unused(void) { vb_puts(\"unused\\n\"); }
+        void called(void) { vb_puts(\"called\\n\"); }
+        /* Only a table has their addresses. */
+        void first(void) { vb_puts(\"first\\n\"); }
+        void second(void) { vb_puts(\"second\\n\"); }
+        void (*const table[])(void) = {first, second};
+        int main(void) {
+            called();
+            for (unsigned i = 0; i < 2; i++) table[vb_u32(i)]();
+            return 0;
+        }";
+    let file = tools.write("unused.c", source);
+    // Without inlining, so that every function that is called stays one.
+    let options = ["-O1", "-fno-inline", &format!("-I{PROGRAMS}")];
+    let object = compile_file(tools, "", &file, &options).unwrap();
+    let library = library(tools);
+    let link = |name: &str, options: &[&str]| {
+        let program = programs::link(tools, name, slice::from_ref(&object), &library, options);
+        let program = program.unwrap();
+        let exit = load(&tools.simulator, &program).run(1_000_000).unwrap();
+        assert_eq!(exit.status, 0, "{name}");
+        assert_eq!(exit.output, b"called\nfirst\nsecond\n", "{name}");
+        ElfFile::read(&program).unwrap()
+    };
+    let all = link("unused-all", &[]);
+    let used = link("unused-only-used", &[ONLY_USED]);
+    let has = |elf: &ElfFile, name: &str| elf.symbols.iter().any(|symbol| symbol == name);
+    // The start, and what only the linker script defines.
+    let start = ["_start", "main", "vb_stack_top", "vb_output", "vb_exit"];
+    for name in ["called", "first", "second", "table"].iter().chain(&start) {
+        assert!(has(&all, name) && has(&used, name), "{name}");
+    }
+    for name in ["unused", "only_from_unused"] {
+        assert!(has(&all, name) && !has(&used, name), "{name}");
+    }
+    assert!(used.text.len() < all.text.len());
 }
 
 /// Calls a function and returns the contents of the result registers.
@@ -147,31 +156,6 @@ pub fn check_return(model: &TargetModel, tools: &Tools) -> u64 {
     steps_of(&program, "nothing")
 }
 
-/// Runs `work` for each item on a few threads, and returns the results in order.
-pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(vec![]);
-    thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let index = next.fetch_add(1, Ordering::Relaxed)
-                    && index < items.len()
-                {
-                    let result = work(&items[index]);
-                    results.lock().unwrap().push((index, result));
-                }
-            });
-        }
-    });
-    let mut results = results.into_inner().unwrap();
-    results.sort_by_key(|(index, _)| *index);
-    results.into_iter().map(|(_, result)| result).collect()
-}
-
-/// Makes Clang call through registers. `long_branch` has functions so large that
-/// some call instructions do not reach past them.
-const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
-
 /// Compiles C files, and returns the errors of those that fail.
 pub fn compile_c(
     tools: &Tools,
@@ -180,16 +164,11 @@ pub fn compile_c(
     options: &[&str],
 ) -> Vec<Result<PathBuf, String>> {
     in_parallel(files, |file| {
-        let model: &[&str] = match stem(file) {
-            "long_branch" => &FAR_CALLS,
-            _ => &[],
-        };
-        compile_file(tools, prefix, file, &[options, model].concat())
+        compile_file(tools, prefix, file, &[options, options_of(file)].concat())
     })
 }
 
-/// Compiles a C file with Clang. The files that programs include are those of the
-/// small C library. The machine code of our own compiler must have no undefined
+/// Compiles a C file with Clang. The machine code of our own compiler must have no undefined
 /// values, because rules rely on that, and mark exactly the registers that nobody
 /// reads. An installed Clang has none of our rules.
 pub fn compile_file(
@@ -198,9 +177,11 @@ pub fn compile_file(
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
-    let compile = |options: &[&str]| run_clang(tools, prefix, file, options);
+    let compile = |options: &[&str]| programs::compile_file(tools, prefix, file, options);
     if tools.installed_clang.is_some() {
-        return compile(options).map(|(object, _)| object);
+        let (object, _) = compile(options)?;
+        set_machine_number(&object, tools.abi.elf.machine);
+        return Ok(object);
     }
     let print = tools.print_stages();
     let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
@@ -227,42 +208,6 @@ pub fn compile_file(
     }
 }
 
-/// Compiles a C file, and returns the object file and the messages of Clang.
-fn run_clang(
-    tools: &Tools,
-    prefix: &str,
-    file: &Path,
-    options: &[&str],
-) -> Result<(PathBuf, String), String> {
-    let name = stem(file);
-    let object = tools.path(&format!("{prefix}{name}.o"));
-    let include = format!("-I{LIBC}/include");
-    // Clang ignores options such as -fno-builtin-abs if it finds -ffreestanding,
-    // even before -fhosted.
-    let environment = match options.contains(&"-fhosted") {
-        true => "-fhosted",
-        false => "-ffreestanding",
-    };
-    let arguments = [
-        "-std=gnu17",
-        environment,
-        "-ffunction-sections",
-        // Otherwise a crash leaves files in the system's temporary directory.
-        "-fno-crash-diagnostics",
-        "-c",
-        "-o",
-        object.to_str().unwrap(),
-    ];
-    let run = tools.try_clang(&[&arguments, options, &[&include]].concat(), file)?;
-    if !run.success {
-        return Err(run.errors);
-    }
-    if tools.installed_clang.is_some() {
-        set_machine_number(&object, tools.abi.elf.machine);
-    }
-    Ok((object, run.errors))
-}
-
 /// Where source code from others is: in the directory that `variable` names, or
 /// else in the one that the scripts use.
 fn source(variable: &str, usual: &str) -> PathBuf {
@@ -273,20 +218,63 @@ fn source(variable: &str, usual: &str) -> PathBuf {
     })
 }
 
-/// The functions that compiled code can call: those in `runtime.c`, the small C
-/// library, and LLVM's compiler-rt. `prefix` keeps the files of parallel tests apart, and `options`
-/// are for Clang.
-pub fn library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
-    let builtins = source("VB_ROOT", "llvm-verified-backend").join("compiler-rt/lib/builtins");
-    let list = fs::read_to_string(format!("{PROGRAMS}/builtins.txt")).unwrap();
-    let mut files: Vec<_> = list.lines().map(|name| builtins.join(name)).collect();
-    files.push(format!("{PROGRAMS}/runtime.c").into());
-    files.extend(c_files(Path::new(LIBC)));
-    let objects = compile_c(tools, prefix, &files, &[&["-O2"], options].concat());
-    objects
-        .into_iter()
-        .map(|object| object.unwrap_or_else(|error| panic!("{error}")))
-        .collect()
+/// The functions that compiled code can call, for the simulator.
+pub fn library(tools: &Tools) -> Vec<PathBuf> {
+    shared(tools, "library-", |prefix| {
+        compile_library(tools, prefix, &[])
+    })
+}
+
+/// Compiles the library with more options for Clang.
+fn compile_library(tools: &Tools, prefix: &str, options: &[&str]) -> Vec<PathBuf> {
+    let llvm = source("VB_ROOT", "llvm-verified-backend");
+    let options = [&["-O2"], options].concat();
+    let objects = programs::library(&llvm, |file| compile_file(tools, prefix, file, &options));
+    objects.unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// Returns the files that `make` writes. It runs only once for each `prefix` of their
+/// names and each directory of `tools`, and parallel tests wait for it. So nobody may
+/// change the files later, and a prefix must always stand for the same options.
+fn shared(
+    tools: &programs::Tools,
+    prefix: &str,
+    make: impl FnOnce(&str) -> Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    static MADE: Mutex<BTreeMap<PathBuf, Arc<OnceLock<Vec<PathBuf>>>>> =
+        Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap();
+    let files = made.entry(tools.path(prefix)).or_default().clone();
+    // Other files can be made at the same time.
+    drop(made);
+    files.get_or_init(|| make(prefix)).clone()
+}
+
+#[test]
+fn shared_files_are_made_once() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shared");
+    let tools = |name| {
+        let tools = programs::Tools::new(PathBuf::new(), String::new(), directory.join(name));
+        tools.unwrap()
+    };
+    let (first, second) = (tools("first"), tools("second"));
+    let made = AtomicUsize::new(0);
+    let make = |tools: &programs::Tools, prefix: &str| {
+        shared(tools, prefix, |prefix| {
+            made.fetch_add(1, Ordering::Relaxed);
+            // Long enough for the others to ask at the same time.
+            thread::sleep(Duration::from_millis(100));
+            vec![tools.path(prefix)]
+        })
+    };
+    let cases = [(&first, "a-"), (&first, "b-"), (&second, "a-")];
+    thread::scope(|scope| {
+        for (tools, prefix) in cases.repeat(4) {
+            let make = &make;
+            scope.spawn(move || assert_eq!(make(tools, prefix), [tools.path(prefix)]));
+        }
+    });
+    assert_eq!(made.load(Ordering::Relaxed), cases.len());
 }
 
 /// Runs programs of the target.
@@ -338,24 +326,22 @@ fn qemu(isa: &str) -> Option<Qemu> {
 }
 
 impl Machine {
-    fn library(&self, isa: &str, tools: &Tools, prefix: &str) -> Vec<PathBuf> {
+    fn library(&self, isa: &str, tools: &Tools) -> Vec<PathBuf> {
         let Self::Qemu(qemu) = self else {
-            return library(tools, prefix, &[]);
+            return library(tools);
         };
         let options = [("WRITE", qemu.write), ("EXIT", qemu.exit)]
             .map(|(name, number)| format!("-DVB_SYSCALL_{name}={number}"));
-        let prefix = format!("{prefix}qemu-");
-        let mut library = library(
-            tools,
-            &prefix,
-            &[&[&*options[0], &options[1]], &FAR_CALLS[..]].concat(),
-        );
-        let object = tools.path(&format!("{prefix}syscall.o"));
-        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
-        let source = format!("{PROGRAMS}/qemu/{isa}.s");
-        tools.llvm_mc(&output, Path::new(&source)).succeeded();
-        library.push(object);
-        library
+        let options = [&[&*options[0], &options[1]], &FAR_CALLS[..]].concat();
+        shared(tools, "library-qemu-", |prefix| {
+            let mut library = compile_library(tools, prefix, &options);
+            let object = tools.path(&format!("{prefix}syscall.o"));
+            let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+            let source = format!("{PROGRAMS}/qemu/{isa}.s");
+            tools.llvm_mc(&output, Path::new(&source)).succeeded();
+            library.push(object);
+            library
+        })
     }
 
     /// Only the simulator can act like interrupts.
@@ -468,20 +454,7 @@ impl Failure {
 impl Test {
     /// Checks how the program ended.
     fn check(&self, exit: &Exit) -> Result<(), String> {
-        if exit.status != 0 {
-            return Err(format!("exit status {}", exit.status));
-        }
-        let Some(expected) = &self.expected else {
-            return Ok(());
-        };
-        let expected = expected.as_ref()?;
-        if *expected == exit.output {
-            return Ok(());
-        }
-        let texts = [&exit.output, expected].map(|text| String::from_utf8_lossy(text));
-        let mut lines = texts[0].lines().zip(texts[1].lines());
-        let different = lines.find(|(a, b)| a != b);
-        Err(format!("wrong output: {different:?}"))
+        programs::check(exit, self.expected.as_ref())
     }
 
     /// What to report about a result, if anything.
@@ -615,7 +588,7 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             Machine::Simulator => tests.iter().collect(),
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
-        let library = machine.library(isa, tools, &format!("{kind}-"));
+        let library = machine.library(isa, tools);
         // The simulator's programs stay, so that others can run them again.
         let (place, prefix) = match &machine {
             Machine::Simulator => ("the simulator", kind.to_owned()),
@@ -625,13 +598,13 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let objects = test.objects.clone()?;
             // Two sets can have a program with the same name, and run at the same time.
             let name = format!("{prefix}-{}", test.name);
-            let program = try_link(tools, &name, &objects, &library, test.options)?;
+            let program = programs::link(tools, &name, &objects, &library, test.options)?;
             let run = |interrupts| {
                 let start = Instant::now();
                 let exit = machine.run(tools, &program, test.is_large, interrupts)?;
                 let seconds = start.elapsed().as_secs_f64();
                 test.check(&exit)?;
-                let elf = ElfFile::read(&program);
+                let elf = ElfFile::read(&program)?;
                 let ran = exit.executed.iter().flatten().filter_map(|address| {
                     let bytes = &elf.text[(address - elf.text_address) as usize..];
                     Some(decode(model, bytes)?.0.form)
@@ -796,57 +769,6 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
     }
 }
 
-/// The entries of a directory, sorted.
-pub fn entries(directory: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(directory);
-    let entries = entries.unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
-    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
-    paths.sort();
-    paths
-}
-
-pub fn c_files(directory: &Path) -> Vec<PathBuf> {
-    let mut files = entries(directory);
-    files.retain(|path| path.extension().is_some_and(|extension| extension == "c"));
-    files
-}
-
-pub fn stem(file: &Path) -> &str {
-    file.file_stem().unwrap().to_str().unwrap()
-}
-
-/// Compiles C files for this machine, runs the program and returns what it prints.
-pub fn host_output(
-    tools: &Tools,
-    name: &str,
-    files: &[PathBuf],
-    options: &[&str],
-) -> Result<Vec<u8>, String> {
-    let program = tools.path(&format!("host-{name}"));
-    let runtime = format!("{PROGRAMS}/runtime.c");
-    let mut arguments = vec!["-std=gnu17", "-DVB_HOST", "-O1", "-w"];
-    arguments.extend(options);
-    arguments.extend(files.iter().map(|file| file.to_str().unwrap()));
-    arguments.extend([&runtime, "-lm", "-o", program.to_str().unwrap()]);
-    let clang = run_limited(Path::new("clang"), arguments, 120)?;
-    if !clang.status.success() {
-        let errors = String::from_utf8_lossy(&clang.stderr);
-        return Err(format!("on this machine: {errors}"));
-    }
-    let run = run_limited(&program, [""; 0], 60)?;
-    match run.status.success() {
-        true => Ok(run.stdout),
-        false => Err(format!("on this machine: {}", run.status)),
-    }
-}
-
-/// The programs in `tests/c`.
-pub fn programs() -> Vec<PathBuf> {
-    let mut files = c_files(Path::new(PROGRAMS));
-    files.retain(|path| !path.ends_with("runtime.c"));
-    files
-}
-
 /// What programs print on this machine. `prefix` keeps the files of parallel tests
 /// apart.
 pub fn expected_output(
@@ -863,7 +785,7 @@ pub fn expected_output(
 /// Compiles the programs in `tests/c` for the target and for this machine, and
 /// compares what they print.
 pub fn check_programs(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
-    let mut files = programs();
+    let mut files = programs().unwrap();
     if tools.installed_clang.is_some() {
         files.retain(|path| !path.ends_with("vector_layout.c"));
         println!("skipped vector_layout, which checks how our own compiler aligns vectors");
@@ -911,7 +833,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
     let [support, sources] = ["support", "src"].map(|name| embench.join(name));
     let own = Path::new(PROGRAMS).with_file_name("embench");
     let include = format!("-I{}", support.display());
-    let mut programs = entries(&sources);
+    let mut programs = entries(&sources).unwrap();
     programs.retain(|path| path.is_dir());
     let names: Vec<_> = programs.iter().map(|path| stem(path)).collect();
     benchmark::check_programs("Embench", &names).unwrap();
@@ -939,7 +861,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
         let common = compile("", &common).unwrap();
         for program in &programs {
             let program_name = stem(program);
-            let objects = compile(&format!("{program_name}-"), &c_files(program));
+            let objects = compile(&format!("{program_name}-"), &c_files(program).unwrap());
             let name = format!("{program_name}{level}");
             let excuse = excuse_of(&left_out, program_name, level);
             tests.push(Test {
@@ -947,7 +869,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
                 name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
-                options: &[],
+                options: &[ONLY_USED],
                 is_large: false,
                 note: String::new(),
             });

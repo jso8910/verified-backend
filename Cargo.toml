@@ -18,6 +18,7 @@ model = { path = "crates/model" }
 nix = { version = "0.30", default-features = false, features = ["signal"] }
 object = { version = "0.41", default-features = false, features = ["read_core", "elf"] }
 proofs = { path = "crates/proofs" }
+programs = { path = "crates/programs" }
 prover = { path = "crates/prover" }
 rand = "0.10.2"
 rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-streamable-http-server"] }

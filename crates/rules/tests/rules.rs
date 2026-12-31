@@ -306,6 +306,48 @@ fn deep_expressions_are_refused() {
     }
 }
 
+/// The work for a rule grows with both, before its proof has a time limit.
+#[test]
+fn a_rule_has_few_instructions_and_a_short_name() {
+    let rule = |name: usize, steps: usize| {
+        let step = "\n MOV rd=$dst rs=$a";
+        format!(
+            "select {}\n (copy $a){}",
+            "n".repeat(name),
+            step.repeat(steps)
+        )
+    };
+    let read = |text: &str| toyshort().with(|model| RuleSet::parse(model, text).err());
+    let read = |text: &str| read(text).map(String::from);
+    let check = |name, steps| read(&rule(name, steps));
+    let has = |error: Option<String>, part: &str| {
+        let error = error.expect("it is refused");
+        assert!(error.contains(part), "{error}");
+    };
+    // The largest ones are refused only because `$dst` is written again.
+    has(check(100, 50), "$dst");
+    // A condition, comments and empty lines are no instructions.
+    let with_others = rule(100, 50).replacen("\n MOV", "\n if 1\n\n ; first\n MOV", 1);
+    has(read(&with_others), "$dst");
+    has(
+        check(1, 51),
+        "line 1: n: the rule has 51 instructions, and at most 50 are allowed. Find a shorter",
+    );
+    assert_eq!(check(100, 1), None);
+    has(
+        check(101, 1),
+        "line 1: the name of the rule has 101 characters, and at most 100 are allowed. Choose",
+    );
+    // The second rule has the mistake.
+    let second = format!("{}\n\n{}", rule(1, 1), rule(2, 51));
+    has(read(&second), "line 5: nn: the rule has 51");
+    let second = format!("{}\n\n{}", rule(1, 1), rule(101, 1));
+    has(
+        read(&second),
+        "line 5: the name of the rule has 101 characters",
+    );
+}
+
 /// Also in a comment, because a person who reads the file must see what is proved.
 #[test]
 fn hidden_characters_are_refused() {
@@ -1915,6 +1957,8 @@ fn few_inputs_are_no_pass() {
         inputs.passed > 0 && inputs.skipped() > 1000 * inputs.passed,
         "{inputs}"
     );
+    // The few near its numbers were not enough, so the others did not stop early.
+    assert!(inputs.skipped() > 2 * 1000 * RUNS, "{inputs}");
     assert_eq!(rare.proved, Ok(Answer::Proved));
     let rarer = rule("c - 1000 == 777", "ADDI");
     let Err(Failure::NeverApplied(inputs)) = rarer.tested else {

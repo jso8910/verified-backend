@@ -5,7 +5,7 @@
 //! log, see [`crate::log::Proof`].
 use std::collections::BTreeMap;
 
-use rules::work_list::{Entry, Section, State, Warning};
+use rules::work_list::{Entry, Section, State};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -96,7 +96,8 @@ pub fn descriptions() -> Vec<Description> {
             "work_list",
             "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
              that entry instead, with its current rules and all earlier submissions for it, also \
-             those of other agents, with their answers.",
+             those of other agents, with their answers. If `all_yours_are_covered` is true, \
+             rules cover all of your entries.",
         ),
         tool::<FindInstructionsArguments>(
             "find_instructions",
@@ -120,7 +121,8 @@ pub fn descriptions() -> Vec<Description> {
             "submit_rule",
             "Checks and proves rules, and then adds all of them, or none. If `is_done` is false, \
              nothing changed, and `refused` and the `problem` of each rule say why. Otherwise, \
-             `entries` has every entry whose state changed. Refuses rules that are for none of your entries, unless one of your \
+             `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
+             rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
              rules needs them, and every change after which a covered entry would no longer be \
              covered. There is no need to call `check` with the same rules before. A proof can \
              take minutes.",
@@ -344,12 +346,22 @@ pub enum Answer {
 pub struct Overview {
     /// The entries of this agent.
     pub yours: Vec<String>,
+    /// Whether this agent has nothing more to cover.
+    pub all_yours_are_covered: bool,
     /// How many entries are covered, and how many there are.
     pub covered: usize,
     pub all: usize,
     /// All entries that are not covered.
     pub missing: Vec<Entry>,
-    pub warnings: Vec<Warning>,
+    pub warnings: Vec<RuleWarning>,
+}
+
+/// Something about a rule of the run that is no error.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RuleWarning {
+    /// As `remove_rule` and `replaces` need it.
+    pub rule: RuleId,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -378,6 +390,8 @@ pub struct InstructionDetails {
 #[derive(Clone, Debug, Serialize)]
 pub struct EntryDetails {
     pub entry: Entry,
+    /// About all entries of this agent, not only this one.
+    pub all_yours_are_covered: bool,
     /// The current rules for it.
     pub rules: Vec<CurrentRule>,
     /// The newest submissions for it, of all agents. One that is very long is left out.
@@ -448,10 +462,12 @@ pub struct Changed {
     pub number: Option<u64>,
     /// The entries whose state changed.
     pub entries: Vec<EntryChange>,
+    /// Whether this agent has nothing more to cover, also if nothing changed.
+    pub all_yours_are_covered: bool,
     /// The new rules that are only for entries of other agents. They were needed.
     pub for_others: Vec<ForOthers>,
     /// New warnings about rules, such as one that is never used.
-    pub warnings: Vec<Warning>,
+    pub warnings: Vec<RuleWarning>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

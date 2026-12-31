@@ -299,7 +299,7 @@ fn ir(functions: &[Function]) -> String {
 pub fn check(model: &TargetModel, tools: &Tools) {
     let order = model.machine.data_endianness;
     let functions = [vectors(), integers(order), operations()].concat();
-    let library = run::library(tools, "copies-", &[]);
+    let library = run::library(tools);
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
         let name = format!("copies{level}.ll");
