@@ -183,7 +183,7 @@ If a rule was proved again with more time, only the last attempt is there.
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and if a proof has no answer in time, it does not name [the facts that fit the rule](decisions.md#facts-and-the-proof-helper).
 - `vb mcp selection` does not [search](#the-search-runs-first). So the field `search` of each entry in `work_list` always says `not_searched` there, or `null` for the section `frame`. A run with `--without-search` says the same.
 - `check` cannot compare instructions with instructions. That comes later, and the answer says so.
-- The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
+- The [proof helper](decisions.md#facts-and-the-proof-helper), [which is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer, except for the earlier submissions in `work_list` and for `check` with `run`.
 
 #### The question about the stack pointer
@@ -392,7 +392,7 @@ Submitting and accepting are separate (decided on 28 December 2026):
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
-It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission can also [switch off a combining rule of LLVM](decisions.md#combining-).
+It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission could also [switch off a combining rule of LLVM](decisions.md#combining-), which is [only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
@@ -719,7 +719,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 - **Rules can fit the benchmark too well.** Some programs stay hidden from the LLMs, and are used only for the final result.
 - **Executed instructions are not time.** The simulator counts them exactly, so there is no noise. The benchmark should use the same costs of instructions as above.
 - **Endless loops between a rule of the LLM and one of LLVM's.** LLVM's rules do not follow our costs. The same limit as in [Costs](#costs) stops combining, which is safe, and [our tests fail](decisions.md#combining-) (decided on 28 December 2026).
-- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026).
+- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026), but [this is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 ### Both harnesses
 
