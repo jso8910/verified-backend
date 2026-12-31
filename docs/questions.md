@@ -43,6 +43,65 @@ Today they copy single bytes (`tests/c/runtime.c`). They take 10% or more of the
 
 **What waits:** the draw, because the lengths change.
 
+## Before `combine` rules are built
+
+[Q280](decisions.md#harnesses-for-the-llm) lets the work on `combine` rules start beside phase B. A `combine` rule replaces operations by cheaper ones before selection, such as `x * 5` by `(x << 2) + x`. A planner prepared the first part, the rule format and the prover, and read the code for these four questions. **This part waits for Q298,** and its last steps for Q299 to Q301.
+
+### Q298. How is a `combine` rule written, and what happens to it until the compiler can apply it?
+
+[The notation](decisions.md#combining-) is still marked as Claude's proposal.
+
+- **a) (recommended)** As proposed: a third kind in the same rule file, written like a `rewrite`, with its proof in the same file of proofs. No two rules of a file have the same name.
+
+  ```
+  combine mul5
+    (mul $a 5)
+    (add (shl $a 2) $a)
+  ```
+
+  Until the compiler has the pass that applies them, `vb check-rules` and `vb prove` accept such rules, and `vb generate` and the selection harness refuse them with an error that names the rule. So nobody can think that a rule already has an effect.
+- b) A file of its own for `combine` rules. Then a change of an agent that contains both kinds needs two files.
+
+**What waits:** the whole part.
+
+### Q299. Which operations may a `combine` rule have?
+
+| Part | Recommended | Why |
+|---|---|---|
+| Calculations, comparisons, `select` | Both sides | The purpose of these rules |
+| Load or store | In the pattern only as the outermost operation. The replacement has the same single access. | A proof knows one state of the memory. If a load is deeper inside, a store of the program can stand between the two. |
+| Branch | Outermost on both sides | For example `a - b != 0` to `a != b` |
+| `sp` and other fixed registers | Refused | Addresses on the stack get their `sp` only during selection, after this pass |
+| Symbols, such as `@s` | Refused | A rule cannot calculate with one, so there is little to gain |
+| `copy`, and `value` in the pattern | Refused | LLVM has no operation for `copy`, and `value` would match every constant |
+
+- **a) (recommended)** The table. Each refusal is a clear error, and can be allowed later.
+- b) Only calculations, comparisons and `select`. Simpler, but no better addresses, stored values or branches.
+- c) Everything that a `rewrite` may have. Then some rules are proved and never used, and loads inside patterns need a check in the compiler that nothing changes the memory in between.
+
+**What waits:** the check of the rules.
+
+### Q300. What does a proof assume about an undefined operand?
+
+This decides whether a proved rule can give a wrong program. Decided is that `combine` rules get [the same guarantees as `rewrite`](decisions.md#one-value-one-calculation): a value that is used twice is calculated once, and the values of a pattern with a `select` are calculated first. For a `rewrite`, the compiler puts the value into a register. That does not work here, because rules of LLVM still run on the result. For LLVM, two uses of an undefined value may differ then.
+
+An example is `select(c, a, b)` to `b ^ ((a ^ b) & -c)`. Both sides are equal for all numbers. But if `a` is undefined and not chosen, the left side is `b`, and the right side is undefined for LLVM. Whether a rule of LLVM really makes a wrong program of this is not checked.
+
+- **a) (recommended)** The proof stays that of a `rewrite`: each operand is one number. The pass in the compiler makes this true with LLVM's operation `G_FREEZE`, on each value that is not constant and that the replacement uses twice, or once if the pattern has a `select`. This is trusted and tested, as for `rewrite`. The additional copies are measured with the pass.
+- b) The proof treats each operand as possibly undefined. Then rules like the example are refused, which is a loss for ISAs without a conditional move. And a value that is used twice still needs the `freeze`.
+- c) Both. The safest, with the loss of b).
+
+**What waits:** what the documents may say about a proof of such a rule, and the pass in the compiler.
+
+### Q301. Do `combine` rules get whole numbers by themselves?
+
+If a proof with bits has no answer in time, a `rewrite` is [tried again with whole numbers](prover.md#bits-first-then-whole-numbers), and a `select` is not. In a first trial with 5 seconds, `(a << c) + (a << d)` to `a * (2^c + 2^d)`, for all `c` and `d`, had no answer.
+
+- **a) (recommended)** Yes, as for `rewrite`. A rule can then take twice the limit.
+- b) No, only if an agent asks for them.
+
+**What waits:** a small step of this part.
+
 ## Before the first full run of the optimization harness
 
 ### Q297. How much do the floating-point groups count?
@@ -148,4 +207,4 @@ Decided: models for this harness get a plan of their own before step 6, one mode
 
 **What waits:** nothing before the first run. The message board can be built after stage 2.
 
-The next one is Q298.
+The next one is Q302.

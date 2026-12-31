@@ -143,6 +143,8 @@ New ones go in [questions](questions.md), with options, a recommendation and wha
 
 **The draw of the hidden half waits for Q295 and Q296,** about new programs in the benchmark and our memory functions. Q297 has time.
 
+**`combine` rules in the rule format and the prover wait for Q298,** and their last steps for Q299 to Q301.
+
 Q286 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers. [Four parts of it](decisions.md#harnesses-for-the-llm) may already start.
 
 ## 3. Instructions
