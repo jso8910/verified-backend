@@ -877,8 +877,8 @@ Decided on 29 December 2026.
 - **The scripts for the evaluation of a run (B8) may come after the first full run with an LLM** (the same), because the log keeps everything.
 - **More agents until 3 January 2027, 18:00** (the same), because Claude's usage counts half until then. This holds only while there is independent work, and while at least 8 GB of memory are available on the designer's computer.
   - Until 31 December, 9:00: at most 5 write code, and 3 review. The limit of 70% of the week does not hold.
-  - From then on: at most 4 write and 3 review, up to about 90% of the week.
-  - What holds afterwards is open, and Claude asks before that time.
+  - From then on: at most 4 write and 3 review, up to about 95% of the week (31 December 2026, the designer's own message; before that 90%).
+  - After 3 January, 18:00, there is only small finishing work until the reset on 7 January, 9:00. Then the designer continues the work with Claude (31 December 2026, the same).
 
 ## The ISA that nobody used
 
@@ -970,6 +970,8 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 22:05 | The agent for combine rules | Listed the files of git with a filter, and forgot to leave out the protected folders. It saw the paths of three files below a folder with tests, opened none, and told the coordinator at once. | No |
 | 30 December 2026, 22:21 | The coordinator | Searched the code for a git command, and left out the protected folders, but not the file `crates/cli/tests/unseen.rs`. It saw one line of this file, with this git command and no detail of the ISA. Its searches leave out this file too from now on. | No |
 | 30 December 2026, reported at 23:19 | The agent for the tool `compile` (#101) | A search printed lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that the lines had no details of the ISA. | No |
+| 30 December 2026, 20:12 and 22:15 to 22:19, reported on 31 December at about 0:55 | The same agent | Corrects the row above, which said too little. For a joined version, it also opened parts of `crates/cli/tests/unseen.rs` on purpose, and edited the file: a general helper moved from the test into shared code. A second small edit is not remembered. Whether these parts said anything about the ISA is **not known**: the agent is not sure any more. This was before the coordinator told all agents to leave this file alone. | It knows of no change because of it, but cannot confirm that. The general protection of builds changed in the same step, which was its task. |
+| 31 December 2026, reported at 0:51 | The reviewer of the cost search (#112) | Tried one `git diff` that named `docs` without leaving out the protected folder. The command was refused before it ran, so it saw nothing. | No |
 
 ## Stand-in rules †
 

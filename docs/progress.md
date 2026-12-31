@@ -9,7 +9,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 *31 December 2026*
 
 - **Phase:** B. Phase A is finished since 30 December 2026, 14:09 ([summary](#phase-a-steps-1-to-3)).
-- **At most five agents write code, and three review,** with up to four [extra ones](#extra-agents-until-31-december-900), until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00 ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
+- **At most five agents write code, and three review,** with up to four [extra ones](#extra-agents-until-31-december-900), until Thursday, 31 December, 9:00, and then four and three until 3 January, 18:00, and only small finishing work until 7 January ([details](#the-end-of-phase-a-and-more-agents)). At most two [helpers for the coordinator](#helpers-for-the-coordinator) come on top.
 - **[The plan for phase B](#plan-for-phase-b)** is approved. B2, B4, B5, the first half of B1, the first piece of B9 and `run` of B12 are merged.
 - **[A server for long tests](#3-instructions)** has passed its trial (30 December 2026): `mc` for toymin gives the same results there as here, and `vb generate` writes the same files for all eight ISAs. The first real jobs passed there on the same day, for the corrected prover: the complete `cargo test` (282 tests in 12 minutes) and `mc` for OpenRISC, with QEMU. Measurements of time stay on the designer's computer.
 - **The first small test with a real LLM is done** (30 December 2026, 4:28): [both tests with Haiku passed](harnesses.md#the-first-runs-with-a-real-llm), for 2.3 cents together. The harness (B2, B4, B5) is merged, [#46](https://github.com/jso8910/verified-backend/pull/46). Most questions from the tests [are decided](decisions.md#the-runner), and not built yet.
@@ -144,7 +144,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
+Open: [Q382 and Q383](questions.md#two-smaller-questions-q382-and-q383), and [Q384](questions.md#the-warning-about-rules-that-are-never-used-q384). Nothing waits for them yet. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then runs once. The designer has [ordered it for the night of 31 December](#orders-for-the-night-of-31-december), and also stage 4.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1193,6 +1193,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, passed on by vb-advisor ("sounds good." to "Should I tell vb-build that you choose option a for Q376, and option b with the name "DeviceLibraries" for Q377?"): Q376 a and Q377 b, [the new benchmark programs](decisions.md#more-programs-for-the-benchmark). Claude had recommended a for Q377.
 - 31 December 2026, all with the recommended answers, passed on by vb-advisor ("all good" to "Should I tell vb-build that you choose option a for Q378 through Q381, so that building the measurement part can start right away?"): Q378 to Q381, [measuring a change](decisions.md#harnesses-for-the-llm) in the optimization harness, which may start beside phase B.
 - 31 December 2026, 0:38, the designer's own message: [orders for the night](#orders-for-the-night-of-31-december). [The draw of the hidden half](decisions.md#test-programs), [stage 4](next-steps.md#stages), and reading the changes of `isa-spec` for the faster simulator.
+- 31 December 2026, passed on by vb-advisor ("95% is good. perhaps at the end you can output a prompt for codex to do some work, and then I can resume Claude on the 7th"): [how the new week is used](decisions.md#order-of-the-work-and-long-tests). About 95% until 3 January, 18:00, is confirmed by the designer's own message at about 1:21: "Yes, use up to about 95% of the new week by 3 January at 18:00." The path of vb-advisor for 95%: 37% on 1 January at 9:00, 66% on 2 January at 9:00, 88% on 3 January at 9:00, 95% at 18:00. More than 3 points above it: nothing new starts. By about 15:00 on 3 January, everything is merged, or pushed with a short handover.
 
 ## 5. Merged pull requests
 
