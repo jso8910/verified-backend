@@ -1269,6 +1269,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 13:26, passed on by vb-advisor ("sure" to "Should I tell vb-build that you choose option a for Q530?"): Q530 a, [which rules a new `select` rule is compared with](decisions.md#runs-of-the-optimization-harness)
 - 31 December 2026, recorded at 13:32, passed on by vb-advisor ("yes" to "Should I tell vb-build that these eight new texts are OK as written?"): the last eight texts after the practice run. They tell agents and the orchestrator what Q523, Q524, Q528 and Q529 decided.
 - 31 December 2026, recorded at 13:38, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for Q531, and that the sentence can change to 'They passed'?"): Q531 a, [answers hold for one area](decisions.md#areas-of-the-optimization-harness), and one corrected sentence in the description of `work_list`
+- 31 December 2026, recorded at 13:49, passed on by vb-advisor ("yes." to "Should I tell vb-build that both new texts and the extra sentence are OK as written?"): two new texts about the choice by cost in `prompts/shared/rule-format.md`, "Ranges" and "Warnings", and one more sentence after the first: "So a rule for a larger pattern is mostly useful only if it saves cycles, registers or bytes compared with separate rules." They go in with the merge of `costs-3`, not before.
 
 ## 5. Merged pull requests
 
