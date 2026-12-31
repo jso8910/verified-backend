@@ -1734,6 +1734,14 @@ Decided on 29 December 2026. This is the only exception to the rule in [AGENTS.m
 - **Open questions** go to [questions](questions.md) as before, and are pushed at once. Each says what waits for the answer, and from when. That chat watches the file and asks the designer. It gets no progress reports.
 - **If work will soon need an answer that is not there yet,** the coordinator sends that chat one short message: the number of the question, what needs it, and when. If possible, this is about 15 minutes ahead, before the part starts. All questions that are needed soon go into one message, and each is asked for only once. The answer contains all approved answers that wait at that time. (Passed on by that chat, 29 December 2026.)
 
+### Small details that the coordinator may settle
+
+Decided on 30 December 2026, the designer's own message. An exception to the first rule in [AGENTS.md](../AGENTS.md#one-exception-small-details), which has the five conditions. All of them must hold, and in doubt the coordinator asks.
+
+- Subagents still ask the coordinator.
+- Each detail stands beside the decisions that it belongs to, marked as "chosen by Claude" with its date.
+- Once a day, the designer gets a list of them with one line for each, and can change any of them.
+
 ## Open
 
 Open questions are in [questions](questions.md), which has nothing else.
