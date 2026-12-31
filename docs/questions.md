@@ -6,78 +6,54 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Small changes after the three runs: Q347 to Q349
+## The breakdown of a run with a contradiction: Q368
 
-**Waits:** nothing yet. Needed before [stage 4](next-steps.md#stages), the runs on the four real ISAs. The facts are from the logs of [the three small runs](harnesses.md#the-three-small-runs), and the code was checked.
+**Waits:** nothing. [#107](https://github.com/jso8910/verified-backend/pull/107) leaves the breakdown as it is until then.
 
-**Q347: May the prompt say that a rule writes each name only once?** Four of six refusals had this reason. The new line, below the one about `$dst` in `prompts/selection/agent.md`:
+**Q368: Does `vb breakdown` still print something for a run that ended because the prover contradicted itself?** [Q356](decisions.md#stored-proofs) says that the evaluation of a run refuses such a log. The scripts that compare results of runs do not exist yet, and will refuse it. But `vb breakdown` exists. Today it prints everything, and says that the run stopped for good because of a mistake in the tool (read in the code).
+- **(a, recommended)** It still prints everything, with "The result of this run does not count" at the top, and ends with an error code. The numbers help to find the mistake, and show what the run cost.
+- **(b)** It prints only an error with the line of the contradiction in the log.
 
-> - Each name is written only once, also `$dst`. Use a new name for each value in between, even if you do not need the old one any more.
+## The tool `compile`: Q369 and Q370
 
-- **(a, recommended)** Yes.
-- **(b)** No. The refusal explains it, and costs one more try.
+**Waits:** nothing yet. The merge of [#101](https://github.com/jso8910/verified-backend/pull/101) goes on with today's behaviour. Needed before the first full run with an LLM. The reviewer found both cases. What is decided is in [the details of the selection harness](decisions.md#details-of-the-selection-harness) (Q266, Q314).
 
-**Q348: What happens to the wrong warning "it is never used"?** The check looks only at the pattern itself (`why_hidden` in `crates/rules/src/compiler.rs`). So it calls `(load8u $a)` unused, although it is needed when an offset does not fit.
-- **(a, recommended)** The tool warns only if the work list stays as good without the rule. This is the check that `remove_rule` already does. It takes some time for each rule with a warning, which must be measured first.
-- **(b)** Only the text changes: "it may never be used", and the prompt says that a refused removal is fine.
-- **(c)** Nothing changes. The refusal protects the rules.
+**Q369: A compiled program reaches the limit of 20 million instructions. What happens?** Then its output is not compared, so nobody knows whether the program is only slow, or never ends because of a mistake in the tool (read in the code). Today, the agent hears that the program was stopped, but the log does not mark it. Not checked: whether a program of `tests/c` can need that many with correct rules.
+- **(a, recommended)** The answer stays, and the log and the breakdown mark it, so that somebody looks at it after the run.
+- **(b)** The run stops, as for a wrong result.
+- **(c)** Nothing changes.
 
-**Q349: What about Claude Code's limit in dollars?** Six of nine Haiku agents wrote that 0.50 dollars is tight. Each of the nine cost at most 1.7 cents, and nobody gave up an entry because of it.
-- **(a, recommended)** Nothing changes now. It did no visible harm, and the prompt already explains it. Look at it again after stage 4.
-- **(b)** The limit that Claude Code gets is higher, such as 5 dollars, and only the count of tokens in our tool ends the run. Then the safety net is weaker.
+**Q370: A build of LLVM failed, and somebody continues the run later with the same rules. Does the tool try this build again?** Q314 says that after a failure, it is only tried again with other rules. Today, the tool forgets the failure when the program ends, and tries again.
+- **(a, recommended)** Yes, once each time that somebody continues the run. The reason may be gone, such as a full disk. This is an exception to Q314. If the build fails again, it costs at most two hours of the computer's time, and the agents go on in the meantime.
+- **(b)** No. The tool remembers the failure on the disk. Then only another rule set starts a new build.
 
-## Areas: Q350 to Q352
+## The limit of combining steps: Q371
 
-**Waits:** the merge of the areas (#104), since 30 December, 22:55. No run uses them yet. The first two cases were seen in tests of the reviewer, the third follows from a list of decisions that such a test printed. The rules so far are in [decisions](decisions.md#areas-of-the-optimization-harness) (Q288, Q330, Q341, Q342).
+**Waits:** the last part of the piece that applies `combine` rules, from about 31 December, 5:00. It is decided that [the finished compiler has a limit, stops combining there, and the program stays correct](decisions.md#combining-).
 
-**Q350: The orchestrator allows an idea of agent B for `sub`. May B then also replace or remove a `sub` rule of agent A without another question?** Q341 says that the orchestrator decides about this. But the orchestrator also decides only once for each idea and outermost operation, so one answer now covers both.
-- **(a, recommended)** No. An answer covers only the rules that the idea adds, and rules of its own author. Changing somebody else's rule that fits no list is a question of its own, once for each idea and old rule.
-- **(b)** Yes, as it is built. Fewer questions, but the orchestrator may not know that it also gives away A's rule.
+An agent measured both compiler passes that combine operations, with all 43 programs of `tests/c` at `-O1`, `-O2` and `-Os` on toyshort and OpenRISC. It counted only LLVM's rules, because ours do not apply yet. Not measured: the benchmark programs, GCC's tests and other ISAs.
 
-**Q351: The orchestrator refused an idea for `sub`. May the author still change or remove their own `sub` rule under this idea?** This can happen since Q344: a refused rule is accepted because another rule needs it, and then belongs to its author.
-- **(a, recommended)** Yes, the author comes first: for removing the rule, and for a new version with the same outermost operation.
-- **(b)** No, as it is built. Then the author can't clean up under this idea.
+| | Most steps in one function | Most steps for each operation of the function |
+|---|---|---|
+| The pass where our rules will work | 1,742 | 0.70 |
+| The earlier pass | 1,104 | 0.36 |
 
-**Q352: May an author's rule that the orchestrator never saw bring a needed rule of another area with it?** Q330.2 allows it for rules that the orchestrator allowed. Here, the author's rule was accepted only because another one needed it (Q330.1). Later its author replaces it, and the new version needs one more rule.
-- **(a, recommended)** Yes, as it is built. The server checks each time that the rule is really needed.
-- **(b)** No. Only rules that fit the list or that the orchestrator allowed may bring others.
+**Q371, part 1: How many steps may the pass make in one function?**
+- **(a, recommended)** 7 steps for each operation that the function has at the start, ten times the most that was needed. Users see no message, and our tests fail at the limit. When our own rules apply, it is measured again, and you hear if the number is too low.
+- **(b)** About 17,500 steps for every function. This is simpler, but in a function of 10 operations, two rules that undo each other stop only after 17,500 steps instead of 70.
+- **(c)** Like (a), but users see a warning.
 
-## The stochastic search: Q353
+**Part 2: Which of the two passes gets the limit?** The earlier pass has only LLVM's own rules.
+- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
+- **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
 
-**Waits:** nothing. The trial that you approved is finished.
+## The faster simulator and delay slots: Q372
 
-**Q353: Do we build any of it?** The program finds correct sequences: all 50 best ones were proved. In 30 to 60 seconds for each entry, mostly with one seed, it solved 14 of 43 open entries of toymin, 8 of 24 of Lanai, 9 of 34 of RV32IM and 3 of 28 of OpenRISC. But it misses short ones, such as `load16s` on toymin with three instructions, and some results are poor, such as 44 cycles for `maxs` on RV32IM. It made 17 of 40 known rules cheaper, but 13 of these come from test rules that are wasteful on purpose. These runs are too short to say what more time would find.
-- **(a, recommended)** Not now, and never in the normal search. The branch stays. In phase C, one longer run with several seeds shows whether it is useful for making known rules cheaper. Then you decide again.
-- **(b)** Build it for making known rules cheaper, without the longer run.
-- **(c)** Drop it.
+**Waits:** the end of part B of [the faster simulator](decisions.md#order-of-the-work-and-long-tests), from about 31 December, 2:00.
 
-## Names of options for the search: Q354
+**Q372: How does the slow version take over between a branch and its delay slot?** On some ISAs, the instruction after a branch still runs before the jump. If the fast version runs the branch, and the next instruction is an unusual case, the slow version must run it (Q182). But then the slow version in isa-spec does not know that a jump is waiting, because its field for that is private (read in the code). Q182 allows about 10 lines in isa-spec that make "effects, undefined cases and costs" readable, and this is something else.
+- **(a, recommended)** isa-spec gets about 10 more lines to read and set the waiting jump. Its behaviour does not change, and all errors and rules for delay slots still come from the slow version.
+- **(b)** Our simulator repeats these rules in about 25 lines. isa-spec stays as it is, but this is nearly a copy, and two errors no longer come from the slow version.
+- **(c)** The slow version runs the branch again from a copy of the registers. isa-spec stays as it is and nothing is copied, but this takes about 40 lines that are harder to understand.
 
-**Waits:** the merge of the limits of the search (Q311, Q321), from about 31 December, 1:00.
-
-**Q354: Are these names right?** You have decided what the options do, but not their names. Both belong to `vb run search` and `vb run selection`:
-- `--pattern-seconds N` is the solver's time for all proofs of one pattern together (Q311). The default is 600.
-- `--larger-rules take`, `leave-out` or a number says what happens with very many rules for larger patterns (Q321). With a number, the run stops and waits if there are more. The default is 200.
-
-The commands `vb find-operations` and `vb work-list` get no option for this, and always use 600 seconds.
-- **(a, recommended)** Yes, keep all of this.
-- **(b)** Other names, or also an option for the other two commands.
-
-## Contradictions of the prover in a run: Q355 to Q357
-
-**Waits:** the last part of [#107](https://github.com/jso8910/verified-backend/pull/107), from about 31 December, 1:00. Needed before the first full run with an LLM. None of these cases has ever happened in a real run. The reviewer found them. The decisions so far are Q246, Q308 and Q317 in [stored proofs](decisions.md#stored-proofs).
-
-**Q355: In a run, the prover calls a rule wrong. Later, somebody submits the same rule again, and it is proved. Does the run end for good?** This can happen after a run continues with another version of the prover. Q308 decides it only for answers about the stack pointer. Today, nothing compares the two answers (read in the code, not tested).
-- **(a, recommended)** Yes. The run compares every new answer with all earlier ones in its log about the same rule. One of the two answers must be a mistake of the prover.
-- **(b)** No. Only rules that the run still has are compared, when it continues.
-
-**Q356: A run ended because a newer version of the prover contradicted an older one. Somebody then runs `vb prove` with the newer version on the files of this run. Does the file keep the word `contradicted`?** With Q246, it goes away when the prover changes. So `vb generate` then accepts the rules of a run that ended for good (tested).
-- **(a, recommended)** The word stays in files of a run, also with another version. The evaluation of a run also refuses a log with a contradiction.
-- **(b)** The word goes away as now, and only the evaluation refuses such a log.
-
-**Q357: The contradiction is about a rule that is in the run's file under another name, or not at all. What happens?** Today the file stays as it is, and nobody is told (tested).
-- **(a, recommended)** The message says that the file does not have this rule. If the same rule is there under another name, it is marked too.
-- **(b)** Only the message says it.
-- **(c)** Like (a), and the files of all other runs are searched for the same rule too.
-
-The next one is Q358.
+The next one is Q373.
