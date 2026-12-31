@@ -1,6 +1,6 @@
 //! What a rule costs: the numbers that decide which of several correct rules the compiler
 //! takes, and their order.
-use std::cmp::Reverse;
+use std::{cmp::Reverse, ops::Add};
 
 use isa_spec::{
     evaluator::{Fault, PreparedInstruction, ReadState},
@@ -20,8 +20,35 @@ use crate::{
     test::{SEED, register},
 };
 
-/// The numbers of a rule. This is the only place that says how they are compared: field by
-/// field, and the least one is best. docs/instruction-selection.md explains the order.
+/// What instructions cost. This is the only place that says how these numbers are added and
+/// compared: field by field, and the least one is best.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Cost {
+    /// See [`Rule::cost`].
+    pub cycles: u32,
+    /// See [`Registers::additional`].
+    pub registers: usize,
+    /// See [`Rule::bytes_with_words`].
+    pub bytes: usize,
+    /// How many flags change. A flag is a register with one bit.
+    pub flags: usize,
+}
+
+impl Add for Cost {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            cycles: self.cycles + other.cycles,
+            registers: self.registers + other.registers,
+            bytes: self.bytes + other.bytes,
+            flags: self.flags + other.flags,
+        }
+    }
+}
+
+/// The numbers of a rule, compared like [`Cost`]. docs/instruction-selection.md explains
+/// the order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RuleCost {
     /// How many operations, constants and symbols of the program it replaces.
@@ -29,17 +56,33 @@ pub struct RuleCost {
     /// How many of its operands and results are a certain number or register, or the same
     /// register again.
     pub fixed: Reverse<usize>,
-    /// The cost of a rewrite is that of its result, which is not known here. So the numbers
-    /// below say nothing about it.
+    /// The cost of a rewrite is that of its result, which is not known here. So `cost` is 0
+    /// and says nothing about it.
     pub is_rewrite: bool,
-    /// See [`Rule::cost`].
-    pub cycles: u32,
-    /// See [`Registers::additional`].
-    pub registers: usize,
-    /// See [`Rule::bytes_with_words`].
-    pub bytes: usize,
-    /// How many flags it changes. A flag is a register with one bit.
-    pub flags: usize,
+    pub cost: Cost,
+}
+
+/// One way to write a whole expression, compared like [`Cost`]. If the compiler chooses by
+/// this order one day, it replaces that of [`RuleCost`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WayCost {
+    /// Of all instructions together.
+    pub cost: Cost,
+    /// Of the outermost rule, as in [`RuleCost`].
+    pub covered: Reverse<usize>,
+    pub fixed: Reverse<usize>,
+}
+
+impl RuleCost {
+    /// The way that starts with this rule, if everything else that it needs costs this much:
+    /// its operands, or the result of a rewrite.
+    pub fn with(&self, others: Cost) -> WayCost {
+        WayCost {
+            cost: self.cost + others,
+            covered: self.covered,
+            fixed: self.fixed,
+        }
+    }
 }
 
 /// The state before an instruction, as far as the rule alone decides it.

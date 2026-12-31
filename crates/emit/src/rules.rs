@@ -9,7 +9,7 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
-    cost::RuleCost,
+    cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     pseudo::Pseudo,
@@ -568,10 +568,13 @@ fn emit_cost(cost: &RuleCost) -> String {
         covered: Reverse(covered),
         fixed: Reverse(fixed),
         is_rewrite: _,
-        cycles,
-        registers,
-        bytes,
-        flags,
+        cost:
+            Cost {
+                cycles,
+                registers,
+                bytes,
+                flags,
+            },
     } = cost;
     format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}}}")
 }

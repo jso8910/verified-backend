@@ -9,8 +9,11 @@ use isa_spec::{
 use model::TargetModel;
 
 use crate::{
-    Action, Node, Operand, Rule, RuleSet, Step, cost::RuleCost, number::Constants,
-    operation::Operation, registers::Registers,
+    Action, Node, Operand, Rule, RuleSet, Step,
+    cost::{Cost, RuleCost},
+    number::Constants,
+    operation::Operation,
+    registers::Registers,
 };
 
 /// The value of an operand that is a number, or `None` if it does not fit or if a
@@ -147,10 +150,12 @@ impl Rule {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
             is_rewrite: matches!(self.action, Action::Rewrite(_)),
-            cycles: self.cost_with(model, decoder)?,
-            registers: Registers::new(model, self)?.additional(model, self)?,
-            bytes: self.bytes_with_words(model),
-            flags: flags.count(),
+            cost: Cost {
+                cycles: self.cost_with(model, decoder)?,
+                registers: Registers::new(model, self)?.additional(model, self)?,
+                bytes: self.bytes_with_words(model),
+                flags: flags.count(),
+            },
         })
     }
 
