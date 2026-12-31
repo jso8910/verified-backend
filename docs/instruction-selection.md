@@ -159,7 +159,7 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 **It can miss a step that would save something** after a limit of the search. Comparing the ways of the further searches would be possible later.
 
-**The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison.
+**The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison. In [the random mixes](testing.md#random-mixes-of-rules), the first steps in each function are random and ignore the price.
 
 What differs from selection:
 
