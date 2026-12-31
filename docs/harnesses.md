@@ -374,11 +374,11 @@ It can accept only one submission, so what it accepts is always exactly what was
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
-**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
+**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. [More agents can start during a round](decisions.md#details-of-the-optimization-harness). They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Facts are the exception: [they are proved again](decisions.md#facts-and-the-proof-helper). Only proofs may be kept for other runs.
 
-**The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
+**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
 #### Notes
 
@@ -475,6 +475,8 @@ Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the l
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 
 #### Tools of the optimization harness
+
+[Decisions](decisions.md#details-of-the-optimization-harness) has the details: what the orchestrator may do, when a change is accepted, and the numbers of the practice run.
 
 Those of the selection harness, with these differences:
 
