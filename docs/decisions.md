@@ -1309,6 +1309,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
   - leaves a required entry of the work list without a rule, or makes any test program fail.
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
+  - **In answers to agents, a program whose four numbers did not change has only its name,** under its group (Q528, option a, 31 December 2026, passed on by vb-advisor). This holds for `overview` and for `work_list` with a submission. Programs that changed or failed keep their numbers, and the log and the reports for people stay complete. Not built.
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
 - **Shorter measurements** (30 December 2026, passed on by vb-advisor). The first and the third point are [built](harnesses.md#measuring-a-change), the second is not. No program is left out, and all rules about accepting a change stay.
   - **Only programs whose compiled file changed run again.** For the others, the old results still apply, because their files are exactly the same.
@@ -1920,6 +1921,7 @@ Two limits against long and many questions to the orchestrator (Q421 and Q425, 3
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 was a proposal without a measurement, and stays after [the practice run](harnesses.md#the-practice-run-of-phase-c) (Q523). A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
   - **Rules of one idea with the same outermost operation are one question** (Q523, option a, 31 December 2026, passed on by vb-advisor). They count once for the limit, and the orchestrator sees them together, because it decides about them together anyway. What needs an answer, and who gives it, does not change. Not built.
+    - **A rule that joins an open question gives no new message** (Q529, option a, 31 December 2026, passed on by vb-advisor). `overview` shows the question with all its rules, and the answer holds for all of them, also for one that the orchestrator has not seen. Not built.
   - **A question that alone is longer than that is refused,** and the answer says so. The agent can split its submission (chosen by Claude, 31 December 2026).
   - At the limit of open questions, a question is refused with the sentence of Q468 if no orchestrator works any more (chosen by Claude, 31 December 2026).
 
