@@ -243,6 +243,31 @@ fn named_entries_that_the_search_covers_go_to_nobody() {
     assert!(test.agents().is_empty());
 }
 
+/// The search can take long, so whoever starts the run hears about a wrong name before it.
+#[test]
+fn an_unknown_entry_is_refused_before_the_search() {
+    let mut test = with_search("search_unknown_name", &some());
+    test.entries = ["`or`", "--without-search"].map(str::to_owned).into();
+    let error = test.start().unwrap_err();
+    assert!(error.contains("no entry named --without-search"), "{error}");
+    assert_eq!(test.log(), "");
+}
+
+/// The limit of the solver in the search is the one of the proofs, `--seconds`.
+#[test]
+fn the_search_has_the_limit_of_the_proofs() {
+    let mut found = some();
+    // Otherwise, the saved result is for another limit.
+    found.limit_seconds += 1;
+    let mut test = with_search("search_limit", &found);
+    test.harness.proof_limit = Duration::from_secs(found.limit_seconds);
+    test.start().unwrap();
+    let limits = searches(&test)
+        .into_iter()
+        .map(|search| search.limit_seconds);
+    assert_eq!(limits.collect::<Vec<_>>(), [found.limit_seconds]);
+}
+
 /// Whatever line is the last one in the log before the first round.
 #[test]
 fn a_run_that_stops_before_its_agents_gives_out_the_same() {
