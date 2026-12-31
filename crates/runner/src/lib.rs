@@ -108,6 +108,13 @@ pub struct Commit {
     pub is_changed: bool,
 }
 
+impl std::fmt::Display for Commit {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let files = if self.is_changed { "with" } else { "without" };
+        write!(f, "{}, {files} changed files", self.hash)
+    }
+}
+
 /// The settings that the designer has not decided yet, so they have no value here.
 #[derive(Clone, Debug)]
 pub struct Open {

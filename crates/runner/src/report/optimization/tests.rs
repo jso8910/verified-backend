@@ -272,7 +272,7 @@ fn what_the_log_does_not_have_is_no_zero() {
             "- a, sums (round 1): not in the log. it is done",
             "- boss, orchestrator (round 1): 120 weighted tokens. Its end is not in the log.",
             "Work whose end is not in the log (1):\n- orchestrator (round 1)",
-            "Commit of the tool: abc.",
+            "Commit of the tool: abc, with changed files.",
         ],
     );
 }
@@ -306,7 +306,7 @@ fn agents() -> Vec<Value> {
             "version": "1", "model": "m", "cache": "5m", "variables": [],
             "settings": {
                 "budget": 1000.0, "previous_budget": null,
-                "options": { "weights": weights, "commit": "abc" },
+                "options": { "weights": weights, "commit": { "hash": "abc", "is_changed": true } },
             },
         } }),
         json!({ "round": { "round": 0, "groups": [] } }),

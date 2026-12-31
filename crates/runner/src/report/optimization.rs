@@ -20,7 +20,7 @@ use harness::{
 use serde_json::Value;
 
 use super::{kinds, list};
-use crate::{breakdown::is_contradicted, messages, progress::Progress, tokens::Weights};
+use crate::{Commit, breakdown::is_contradicted, messages, progress::Progress, tokens::Weights};
 
 const NOT_IN_LOG: &str = "not in the log";
 
@@ -40,7 +40,7 @@ pub struct OptimizationReport<'a> {
     at: u64,
     /// With their lines.
     wrong_results: Vec<(u64, String)>,
-    commit: Option<&'a str>,
+    commit: Option<Commit>,
     /// Of the last start.
     weights: Option<Weights>,
     progress: Progress,
@@ -462,7 +462,8 @@ impl<'a> OptimizationReport<'a> {
             } => {
                 let weights = settings.options.get("weights").cloned();
                 self.weights = weights.and_then(|weights| serde_json::from_value(weights).ok());
-                self.commit = settings.options.get("commit").and_then(Value::as_str);
+                let commit = settings.options.get("commit").cloned();
+                self.commit = commit.and_then(|commit| serde_json::from_value(commit).ok());
             }
             RunnerEvent::Agent {
                 agent,
@@ -628,7 +629,10 @@ impl<'a> OptimizationReport<'a> {
             f,
             "Time from the first to the last line, with all stops: {}. Commit of the tool: {}.",
             minutes(self.milliseconds),
-            self.commit.unwrap_or(NOT_IN_LOG)
+            match &self.commit {
+                Some(commit) => commit.to_string(),
+                None => NOT_IN_LOG.into(),
+            }
         )?;
         if !self.start.not_checked.is_empty() {
             list(f, "Not checked before the start:", &self.start.not_checked)?;
