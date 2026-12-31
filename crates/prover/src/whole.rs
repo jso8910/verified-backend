@@ -21,6 +21,7 @@ use isa_spec::{
     instruction_semantics::Expr,
     semantic_matching::BitWord,
 };
+use model::sequence::Optional;
 use z3::{
     AstKind, Config, Params, SatResult, Solver,
     ast::{Ast, Bool, Int},
@@ -43,6 +44,22 @@ pub enum Refusal {
 /// Answers the same question as [`Claim::check`], with whole numbers.
 pub fn check(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
     check_translated(claim, claim, limit)
+}
+
+/// An operation of an optional assumption that the translation does not know.
+pub fn unknown_operation(optional: &Optional) -> Option<String> {
+    with_z3_config(&Config::new(), || {
+        let mut numbers = Numbers::default();
+        let mut definitions = optional.definitions.iter();
+        let refusal = definitions
+            .try_for_each(|definition| numbers.define(definition))
+            .and_then(|()| numbers.condition(&optional.assumption).map(|_| ()));
+        match refusal {
+            Err(Refusal::Operation(operation)) => Some(operation),
+            // The question itself has every other error.
+            _ => None,
+        }
+    })
 }
 
 /// The solver gets `translated`, and the evaluator checks its example with `claim`. They are

@@ -89,6 +89,7 @@ impl<'a> EveryWay<'a> {
                         let result = replace(result, &names);
                         sums(&first, &self.costs(&result, shared, rewrites - 1))
                     }
+                    Action::Combine(_) => unreachable!("no test has such a rule"),
                 });
             }
         }

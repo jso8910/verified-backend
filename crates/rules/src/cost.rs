@@ -15,6 +15,7 @@ use rand::{SeedableRng, rngs::StdRng};
 use crate::{
     Operand, PoolValue, Rule, Step,
     number::Constants,
+    refuse_combines,
     registers::{Assignment, Registers},
     select::{operand_value, placeholder},
     test::{SEED, register},
@@ -202,7 +203,8 @@ fn least(cycles: &Expr) -> u32 {
 
 impl Rule {
     /// The cycles of its instructions on the default processor, without delay slots.
-    /// A rewrite has no instructions, so it is 0.
+    /// A rewrite has no instructions, so it is 0. A `combine` has none either, but nothing
+    /// may compare it with other rules yet, so it is an error.
     ///
     /// If an instruction has a condition, its higher cost counts. If its cost
     /// depends on a value in a register, the real value counts if the rule itself
@@ -214,6 +216,7 @@ impl Rule {
 
     /// The same for many rules, which share the index. Making it takes long.
     pub fn cost_with(&self, model: &TargetModel, decoder: &DecodeIndex) -> Result<u32, String> {
+        refuse_combines([self])?;
         let mut rng = StdRng::seed_from_u64(SEED);
         let registers = Registers::new(model, self)?.assign(&mut rng)?;
         let mut known = Known {

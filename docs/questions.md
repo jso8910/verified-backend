@@ -6,39 +6,16 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Which entries get an agent after the search: Q316
+## Two smaller questions: Q382 and Q383
 
-**Waits:** [the three small runs](next-steps.md#stages). The agent builds everything else meanwhile, and what is decided or as today where an answer is missing.
+**Q382: What if a `vb prove` works on the files of a run while the run replaces them?** **Waits:** nothing tonight. It is needed before the runs whose results count in the end. Reviewing [#107](https://github.com/jso8910/verified-backend/pull/107) showed the gap, and a test confirms it: the run finds that two answers about a rule contradict each other, and marks the file with the proofs. Then `vb prove` saves its older proofs, and the mark is gone. The log of the run keeps the contradiction. This only happens if somebody proves the files of a run that is not finished.
+- **(a)** The run takes the lock of the file too. While a `vb prove` works, the run writes nothing and shows an error, and can try again.
+- **(b, recommended)** `vb prove` checks before each save that the rule file is still the one that it has locked. Otherwise it saves nothing and fails. So a run never fails because of somebody's `vb prove`. A very short time between the check and the save stays open.
+- **(c)** It stays, and the documentation names it as a known gap.
 
-It is [decided](decisions.md#the-search-inside-a-run) that an open optional entry gets an agent if an instruction does the same only for certain numbers, if the solver did not decide in time, or if a found rule was left out. "Optional" means that LLVM uses other operations if there is no rule. Claude checked the numbers in Q316.1 in the reports of [the run with only the search](harnesses.md#the-run-with-only-the-search).
+**Q383: Does somebody check what an agent could have seen in the test file for unseen ISAs?** **Waits:** nothing. This question needs the designer's own message to the coordinator. The writer of `compile` opened parts of `crates/cli/tests/unseen.rs` and edited it, and does not remember whether they said anything about the unseen test ISA itself (newest row in [the log of exceptions](decisions.md#log-of-exceptions)). The file is outside the protected folders. The writer knows of no change to the tool because of it.
+- **(a, recommended)** The designer looks at the file and tells the coordinator only whether it has details of the ISA, but not which ones.
+- **(b)** An agent that does nothing else reads the file and answers only yes or no.
+- **(c)** Nobody checks, and the log says "not known".
 
-**Q316.1: Which entries do the small runs work on after the search?** By the decided rule, 26 of the 41 open optional entries on toymin get an agent, and 17 of 28 on OpenRISC. Most are of little use: an example is the minimum of `x` and the largest number, which is `x`. Entries such as `bswap`, `abs` and counting zeros get none, because nothing with one or two instructions fits. But exactly there, an LLM could find something longer. With [the larger patterns](decisions.md#the-search-inside-a-run), only 6 required entries are open on toymin, and none on the five other ISAs.
-
-- **(a, recommended)** The open required entries, and the optional ones for which nothing fits (15 on toymin, 11 on OpenRISC). They are named with `--entries`, which exists already. The decided rule is looked at again after these runs. Nobody knows yet whether a longer rule for them is better than what LLVM does without one.
-- **(b)** Only the open required entries, with `--only-required`. This is the cheapest, and the recommendation of the agent that builds this. On toymin, a run would then have only 6 entries.
-- **(c)** The decided rule, with mostly trivial entries.
-
-**Q316.2: Does "an instruction does the same only for certain numbers" also hold for a sequence of two?** This matters for 1 open entry on toyshort and 3 on toyflags (counted by the agent, not checked).
-- **(a, recommended)** Yes. The answer to agents makes no difference between them either.
-- **(b)** No.
-
-**Q316.3: Does an optional entry get an agent if the search did not finish with it?** This happened to none of the open optional entries in the six runs (counted by the agent, not checked).
-- **(a, recommended)** Yes if the time was over, because that never means "nothing fits". No if only some candidates could not be compared.
-- **(b)** Never.
-- **(c)** Yes in both cases.
-
-**Q316.4: Which optional entries get an agent in a run without the search?**
-- **(a, recommended)** As today, only those for which the compiler would fail. Nobody knows which of the others can be solved.
-- **(b)** All open ones. This costs more.
-
-## Additional register classes in the trial compiler: Q315
-
-**Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
-
-**Q315: What does `vb trial-rules` do if the trial compiler has a register class that the present rules do not need?** This is the opposite of [Q309](decisions.md#harnesses-for-the-llm). It happens when a rule is removed after LLVM was built: Lanai has 7 classes with all hand-written rules, and 6 without the comparisons. The final compiler would then have only the 6. The programs stay correct, but LLVM could choose other registers in a trial, so its measured cycles could differ a little from those of the final compiler. Nobody has seen yet that this really changes a program. The final measurements use the final compiler, so they are not affected. Source: the author of #76, who tried it with Lanai. Claude has not repeated it.
-
-- **(a)** It accepts this, and only the documentation says so.
-- **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
-- **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
-
-The next one is Q317.
+The next one is Q384.

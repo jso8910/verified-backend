@@ -324,9 +324,10 @@ private:
   bool emit(const Rule &R, const Match &M, MutableArrayRef<Register> Slots);
   void emitStep(const RuleStep &Step, ArrayRef<Register> Slots, const Match &M);
   bool keepsOthers(const Rule &R) const;
-  /// Unread has the fixed registers to mark as dead.
+  /// Memory has the accesses that the instruction can make, and perhaps others of
+  /// the wrong kind. Unread has the fixed registers to mark as dead.
   void insert(const MCInstrDesc &Desc, SmallVectorImpl<MachineOperand> &Operands,
-              const Match &M, ArrayRef<MCPhysReg> Unread);
+              ArrayRef<MachineMemOperand *> Memory, ArrayRef<MCPhysReg> Unread);
   /// Returns no register if none is left.
   Register newRegister();
   /// Chooses a new register for a slot that the rule can use there with those of

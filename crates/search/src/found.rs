@@ -11,7 +11,7 @@ use std::{
 use model::TargetModel;
 use prover::solver_version;
 use rules::{
-    Action, Node, Rule, RuleSet,
+    Action, Node, Rule, RuleSet, refuse_combines,
     work_list::{Search, SearchState, WorkList},
 };
 use serde::{Deserialize, Serialize};
@@ -204,7 +204,7 @@ pub fn find_larger(
     let is_read = |form: usize| {
         let mut steps = used.iter().flat_map(|action| match action {
             Action::Select(steps) => &steps[..],
-            Action::Rewrite(_) => &[],
+            Action::Rewrite(_) | Action::Combine(_) => &[],
         });
         steps.any(|step| step.form == form)
     };
@@ -411,14 +411,32 @@ impl Found {
         Ok(Some(found))
     }
 
-    /// Every proved rule.
+    /// Every proved rule, which is what a run takes. Those for larger patterns come last.
+    /// The compiler prefers them anyway, see [`Rule::priority`].
     pub fn rules(&self) -> impl Iterator<Item = &str> {
         self.rules_for_operations().chain(proved(&self.larger))
     }
 
-    /// The proved rules for one operation, which a run takes.
+    /// The proved rules for one operation.
     pub fn rules_for_operations(&self) -> impl Iterator<Item = &str> {
         proved(&self.compared)
+    }
+
+    /// The instructions that could not be read as a pattern, a line for each reason.
+    pub fn unread_by_reason(&self) -> Vec<String> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for Unread {
+            instruction,
+            reason,
+        } in &self.unread
+        {
+            all.entry(reason).or_default().push(&**instruction);
+        }
+        let lines = all.into_iter().map(|(reason, instructions)| {
+            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
+            format!("Not read as a pattern, because {reason}: {all}")
+        });
+        lines.collect()
     }
 
     /// What was not compared with the operations of the catalogue, a line for each reason.
@@ -512,7 +530,10 @@ impl Found {
         let instructions = |rules: &mut dyn Iterator<Item = &str>| {
             let mut names: Vec<String> = vec![];
             for text in rules {
-                for rule in RuleSet::parse(model, text)?.rules {
+                let set = RuleSet::parse(model, text)?;
+                // The search makes none, and one has no instructions to name.
+                refuse_combines(&set.rules)?;
+                for rule in set.rules {
                     let steps = rule.steps().iter();
                     let steps = steps.map(|step| &*model.syntax.forms[step.form].form.name);
                     let name = steps.collect::<Vec<_>>().join(" + ");
@@ -612,17 +633,8 @@ impl fmt::Display for Found {
         for pattern in larger {
             writeln!(f, ";   {pattern}")?;
         }
-        let mut unread: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for Unread {
-            instruction,
-            reason,
-        } in &self.unread
-        {
-            unread.entry(reason).or_default().push(&**instruction);
-        }
-        for (reason, instructions) in unread {
-            let (reason, all) = (reason.replace('\n', " "), instructions.join(", "));
-            writeln!(f, "; Not read as a pattern, because {reason}: {all}")?;
+        for line in self.unread_by_reason() {
+            writeln!(f, "; {line}")?;
         }
         for rule in self.rules() {
             write!(f, "\n{rule}")?;

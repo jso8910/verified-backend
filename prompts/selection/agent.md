@@ -8,6 +8,20 @@ A prover checks each rule for all inputs. Only proved rules are added, and nobod
 
 The first message names the ISA (the instruction set of the CPU), some facts about it, and your entries. An entry is something that programs need rules for. Its `comment` says what it needs, and its `problem` says why it is not covered yet. Other agents work on the other entries at the same time. Write rules only for your own entries. `work_list` also shows those of other agents.
 
+The field `search` of an entry says what is known about single instructions and pairs of instructions for its operation. Many of them were tried, but no longer sequences. Its `state` is one of these:
+
+- `nothing_fits`: nothing that was tried does the same for all values. A longer sequence or a `rewrite` is more likely to work.
+- `found`: the list `instructions` has those that do the same.
+- `undecided`: some may do the same, but the prover gave no answer, or not all could be compared.
+- `not_searched`: nothing is known.
+
+It also has lists of instructions. `A + B` means first `A`, then `B`:
+
+- `only_with_numbers`: they do the same, but only if an operand is a certain number. Rules for them may exist already.
+- `undecided` and `undecided_with_numbers`: the prover gave no answer about them. They can still be right.
+
+If `search` is `null`, it says nothing about this entry.
+
 1. Start with your required entries. Without them, some programs do not compile. The others are optional: with a good rule for one, programs get faster.
 2. Find the instructions with `find_instructions`. Read their exact meaning, also if you know this ISA. The names, operands and details here can differ from what you remember, and only the meaning shown counts.
 3. Submit rules with `submit_rule`. Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet. If you are not sure what instructions do, or why a rule is wrong, `check` with `run` shows each step for values that you choose. That is fast, but it proves nothing.
@@ -60,6 +74,7 @@ select add_constant
 - The first line after it is the pattern: the operation that the rule carries out.
 - `if CONDITION` may follow on the next line. The rule applies only if the condition is not 0. It can use the constants of the pattern, but no registers.
 - `$dst` is the register for the result. `(add sp #c) -> sp` puts the result in a fixed register instead, here the stack pointer.
+- Each name is written only once, also `$dst`. Use a new name for each value in between, even if you do not need the old one any more.
 - `;` starts a comment.
 - A line has at most 500 words and symbols.
 - A rule has at most 50 instructions and 100 characters in its name.

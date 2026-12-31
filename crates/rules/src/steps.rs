@@ -1,10 +1,10 @@
 //! Proofs in steps, as an agent writes them: `proof RULE`, and below it helper facts and
-//! their uses. `docs/prover.md` describes the form.
+//! their uses, unknown values and cases. `docs/prover.md` describes the form.
 //!
 //! This only reads them, and nothing here is proved. A mistake here can make a proof fail,
 //! but no rule is proved by what a step says: the prover shows every fact, and makes the
 //! claim from the rule itself.
-use std::ops::RangeInclusive;
+use std::{ops::RangeInclusive, slice};
 
 use model::TargetModel;
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,41 @@ impl Method {
 pub struct Proof {
     pub rule: String,
     pub facts: Vec<Fact>,
-    /// What the proof of the rule itself uses.
-    pub uses: Vec<Use>,
+    /// For the proof of the rule itself, in every case.
+    pub steps: Vec<Step>,
+    /// Empty if there is only one.
+    pub cases: Vec<Case>,
+}
+
+/// Something that helps to prove the rule itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Use(Use),
+    /// `$name` stands for this value in the steps after it. The solver only knows about it
+    /// what the uses say.
+    Unknown {
+        name: String,
+        value: Node,
+    },
+}
+
+impl Step {
+    /// Every expression in it.
+    pub fn values(&self) -> &[Node] {
+        match self {
+            Self::Use(used) => &used.values,
+            Self::Unknown { value, .. } => slice::from_ref(value),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Case {
+    /// It is this case where the value is not 0. `None` stands for everything that no other
+    /// case has.
+    pub condition: Option<Node>,
+    /// Only for this case.
+    pub steps: Vec<Step>,
 }
 
 /// A statement about all values of its variables, which have 32 bits.
@@ -65,7 +98,7 @@ pub struct Use {
 }
 
 /// These are decided, but not built.
-const LATER: [&str; 3] = ["unknown", "case", "then"];
+const LATER: [&str; 1] = ["then"];
 
 /// A number without constants of the rule must be one of these, with or without a sign.
 const NUMBERS: RangeInclusive<i64> = i32::MIN as i64..=u32::MAX as i64;
@@ -157,25 +190,108 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
     let mut proof = Proof {
         rule: rule.into(),
         facts: vec![],
-        uses: vec![],
+        steps: vec![],
+        cases: vec![],
     };
     for Block { line, below } in blocks {
-        if first_word(&line.1) == Some("fact") {
-            let fact = fact(model, &proof.facts, line, below)?;
-            proof.facts.push(fact);
-            continue;
+        let number = line.0;
+        match first_word(&line.1) {
+            Some(word) if word != "case" && !proof.cases.is_empty() => {
+                return Err(format!(
+                    "line {number}: `{word}` is for one case, below its `case`, or for all of \
+                     them, above the first"
+                ));
+            }
+            Some("fact") => {
+                let fact = fact(model, &proof.facts, line, below)?;
+                proof.facts.push(fact);
+            }
+            Some("case") => {
+                let case = case(model, rule, &proof, line, below)?;
+                if let Some(Case {
+                    condition: None, ..
+                }) = proof.cases.last()
+                {
+                    return Err(format!("line {number}: no case can be after `case else`"));
+                }
+                proof.cases.push(case);
+            }
+            _ => {
+                let above: Vec<_> = proof.steps.iter().flat_map(Step::values).collect();
+                let step = read(model, rule, line, |parser| {
+                    step(parser, &proof.facts, &above, rule)
+                })?;
+                if let Some((below, _)) = below.first() {
+                    return Err(format!("line {below}: nothing can be below this step"));
+                }
+                proof.steps.push(step);
+            }
         }
-        let used = read(model, rule, line, |parser| match word(parser)?.as_str() {
-            "use" => used(parser, &proof.facts, rule),
-            word @ ("if" | "with") => Err(format!("`{word}` belongs to a fact, below it")),
-            word => Err(unknown_word(word)),
-        })?;
-        if let Some((below, _)) = below.first() {
-            return Err(format!("line {below}: nothing can be below `use`"));
-        }
-        proof.uses.push(used);
     }
-    Ok(proof)
+    match (&proof.cases[..], blocks.last()) {
+        ([_], Some(last)) => Err(format!(
+            "line {}: one case alone is none. `case else` stands for all others",
+            last.line.0
+        )),
+        _ => Ok(proof),
+    }
+}
+
+/// A case, with its own steps below it.
+fn case(
+    model: &TargetModel,
+    rule: &str,
+    proof: &Proof,
+    header: &Line,
+    below: &[&Line],
+) -> Result<Case, String> {
+    let condition = read(model, rule, header, |parser| {
+        word(parser)?;
+        if parser.tokens == [Token::Name("else".into())] {
+            parser.next();
+            return Ok(None);
+        }
+        expression(parser).map(Some)
+    })?;
+    let mut steps: Vec<Step> = vec![];
+    for line in below {
+        let above = proof.steps.iter().chain(&steps).flat_map(Step::values);
+        let above: Vec<_> = above.chain(&condition).collect();
+        let step = read(model, rule, line, |parser| {
+            step(parser, &proof.facts, &above, rule)
+        })?;
+        steps.push(step);
+    }
+    Ok(Case { condition, steps })
+}
+
+/// A step for the rule itself. `above` has all expressions before it that it belongs to.
+fn step(parser: &mut Parser, facts: &[Fact], above: &[&Node], rule: &str) -> Result<Step, String> {
+    match &*word(parser)? {
+        "use" => used(parser, facts, rule).map(Step::Use),
+        "unknown" => {
+            let Some(Token::Marked('$', name)) = parser.next().cloned() else {
+                return Err("expected a name such as `$q` after `unknown`".into());
+            };
+            let value = expression(parser)?;
+            // Otherwise, it would have two meanings.
+            if above.iter().chain([&&value]).any(|node| names(node, &name)) {
+                return Err(format!("`${name}` is used before it means something"));
+            }
+            Ok(Step::Unknown { name, value })
+        }
+        word @ ("if" | "with") => Err(format!("`{word}` belongs to a fact, below it")),
+        "fact" => Err("a fact is for all cases, so it must be above the first one".into()),
+        "case" => Err("a case inside a case is not built yet".into()),
+        word => Err(unknown_word(word)),
+    }
+}
+
+/// Whether an expression has this value in it.
+fn names(node: &Node, name: &str) -> bool {
+    let mut is_there = false;
+    node.visit(&mut |part| is_there |= matches!(part, Node::Register(known) if known == name));
+    is_there
 }
 
 /// A fact, with the lines below it. It can only use `earlier` ones, so no fact ever uses
@@ -236,6 +352,9 @@ fn fact(
                     return Err(format!("`{word}` comes before the statement of the fact"));
                 }
                 (None, Some(_)) => return Err("a fact has only one statement".into()),
+                (Some(word @ ("unknown" | "case")), _) => {
+                    return Err(format!("`{word}` is no step of a fact"));
+                }
                 (Some(word), _) => return Err(unknown_word(word)),
             }
             Ok(())
@@ -357,12 +476,40 @@ impl Proof {
                 self.rule, rule.name
             ));
         }
-        let values = self.uses.iter().flat_map(|used| &used.values);
-        for value in values {
-            check_step_value(model, rule, value)?;
+        let mut names = vec![];
+        check_steps(model, rule, &self.steps, &mut names)?;
+        for case in &self.cases {
+            // What only means something in one case is nothing in the others.
+            let mut names = names.clone();
+            if let Some(condition) = &case.condition {
+                check_step_value(model, rule, &names, condition)?;
+            }
+            check_steps(model, rule, &case.steps, &mut names)?;
         }
         Ok(())
     }
+}
+
+/// `names` has the unknown values before these steps, and gets theirs.
+fn check_steps(
+    model: &TargetModel,
+    rule: &Rule,
+    steps: &[Step],
+    names: &mut Vec<String>,
+) -> Result<(), String> {
+    for step in steps {
+        for value in step.values() {
+            check_step_value(model, rule, names, value)?;
+        }
+        if let Step::Unknown { name, .. } = step {
+            // A name has one meaning, also between two unknown values.
+            if check_step_value(model, rule, names, &Node::Register(name.clone())).is_ok() {
+                return Err(format!("`${name}` has a value already"));
+            }
+            names.push(name.clone());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -403,8 +550,11 @@ mod tests {
             let statement = "(eq $x (add (mul (divu $x $y) $y) (remu $x $y)))";
             assert_eq!(division.statement.text(model), statement);
             assert_eq!(division.method, Some(Method::WholeNumbers));
-            assert_eq!(remu.uses[0].fact, "division");
-            assert_eq!(texts(&remu.uses[0].values), ["$a", "#(c + 1)"]);
+            let [Step::Use(used)] = &remu.steps[..] else {
+                panic!("{:?}", remu.steps);
+            };
+            assert_eq!(used.fact, "division");
+            assert_eq!(texts(&used.values), ["$a", "#(c + 1)"]);
             let [one, two] = &other.facts[..] else {
                 panic!("{:?}", other.facts);
             };
@@ -412,7 +562,57 @@ mod tests {
             assert_eq!(texts(&two.uses[0].values), ["4294967295"]);
             assert_eq!(texts(&two.conditions), ["1", "#(1 << 4)"]);
             assert_eq!(two.method, Some(Method::Bits));
-            assert!(other.uses.is_empty());
+            assert!(other.steps.is_empty() && other.cases.is_empty());
+        });
+    }
+
+    #[test]
+    fn unknown_values_and_cases_are_read() {
+        let text = "proof r
+  fact f $x
+    1
+  unknown $q (divu $a $b)
+  use f $q
+  case (lts $q 0)
+    unknown $r (sub $a $q)
+    use f $r
+  case $b
+  case else
+    unknown $r $b
+";
+        on_toymin(|model| {
+            let [proof] = <[Proof; 1]>::try_from(proofs(model, text).unwrap()).unwrap();
+            let shown = |step: &Step| {
+                let values = step.values().iter().map(|value| value.text(model));
+                let name = match step {
+                    Step::Use(used) => used.fact.clone(),
+                    Step::Unknown { name, .. } => format!("${name}"),
+                };
+                format!("{name} {}", Vec::from_iter(values).join(" "))
+            };
+            let all = |steps: &[Step]| Vec::from_iter(steps.iter().map(shown));
+            assert_eq!(all(&proof.steps), ["$q (divu $a $b)", "f $q"]);
+            let cases = proof.cases.iter().map(|case| {
+                let condition = case.condition.as_ref().map(|node| node.text(model));
+                (condition, all(&case.steps))
+            });
+            let expected = [
+                (Some("(lts $q 0)"), vec!["$r (sub $a $q)", "f $r"]),
+                (Some("$b"), vec![]),
+                (None, vec!["$r $b"]),
+            ];
+            let expected = expected.map(|(condition, steps)| (condition.map(String::from), steps));
+            let cases: Vec<_> = cases.collect();
+            for ((condition, steps), (wanted, wanted_steps)) in cases.iter().zip(&expected) {
+                assert_eq!(
+                    (condition, &steps[..]),
+                    (
+                        wanted,
+                        &Vec::from_iter(wanted_steps.iter().map(|step| step.to_string()))[..]
+                    )
+                );
+            }
+            assert_eq!(cases.len(), expected.len());
         });
     }
 
@@ -451,10 +651,91 @@ mod tests {
             (used, "with bits", "line 4: r: `with` belongs to a fact"),
             ("proof r\n  1", "", "line 2: r: expected a word"),
             // Other steps.
-            (used, "unknown $q 1", "line 4: r: steps with `unknown` are"),
-            (used, "case 1", "line 4: r: steps with `case` are not built"),
             (used, "then 1", "line 4: r: steps with `then` are not built"),
-            (fact, "unknown $q 1", "line 3: f: steps with `unknown` are"),
+            (
+                used,
+                "case 1\n    then 1",
+                "line 5: r: steps with `then` are",
+            ),
+            (fact, "unknown $q 1", "line 3: f: `unknown` is no step of a"),
+            (fact, "case 1", "line 3: f: `case` is no step of a fact"),
+            // Unknown values. Each must mean something before it is used, also inside itself.
+            (used, "unknown 1", "line 4: r: expected a name such as"),
+            (used, "unknown q 1", "line 4: r: expected a name such as"),
+            (used, "unknown #q 1", "line 4: r: expected a name such as"),
+            (used, "unknown $q", "line 4: r: "),
+            (used, "unknown $q 1 2", "line 4: r: "),
+            (
+                used,
+                "unknown $q (load32 $a)",
+                "line 4: r: steps cannot name",
+            ),
+            (used, "unknown $q 1\n    use f 1", "line 5: nothing can be"),
+            (
+                used,
+                "unknown $q (add $q 1)",
+                "line 4: r: `$q` is used before",
+            ),
+            (
+                used,
+                "use f (add $a $q)\n  unknown $q 1",
+                "line 5: r: `$q` is used before",
+            ),
+            (
+                used,
+                "unknown $p $q\n  unknown $q 1",
+                "line 5: r: `$q` is used before",
+            ),
+            (
+                used,
+                "case $q\n    unknown $q 1\n  case else",
+                "line 5: r: `$q` is used before",
+            ),
+            (
+                used,
+                "use f $q\n  case 1\n    unknown $q 1\n  case else",
+                "line 6: r: `$q` is used before",
+            ),
+            // Cases.
+            (used, "case", "line 4: r: "),
+            (used, "case 1 2", "line 4: r: "),
+            (used, "case else 1", "line 4: r: "),
+            (used, "case (load32 $a)", "line 4: r: steps cannot name"),
+            (used, "case 1", "line 4: one case alone"),
+            (used, "case else", "line 4: one case alone"),
+            (used, "case else\n  case 1", "line 5: no case can be after"),
+            (
+                used,
+                "case else\n  case else",
+                "line 5: no case can be after",
+            ),
+            (
+                used,
+                "case 1\n  use f 1\n  case else",
+                "line 5: `use` is for one",
+            ),
+            (used, "case 1\n  fact g\n    1", "line 5: `fact` is for one"),
+            (used, "case 1\n    fact g", "line 5: r: a fact is for all"),
+            (
+                used,
+                "case 1\n    case 2",
+                "line 5: r: a case inside a case",
+            ),
+            (
+                used,
+                "case 1\n    if 2",
+                "line 5: r: `if` belongs to a fact",
+            ),
+            (
+                used,
+                "case 1\n    use g 1",
+                "line 5: r: there is no fact `g`",
+            ),
+            (
+                used,
+                "case 1\n    use f 1\n     use f 1",
+                "line 6: its indentation",
+            ),
             (used, "hope 1", "line 4: r: `hope` is no step"),
             // No circles.
             (
@@ -518,6 +799,43 @@ mod tests {
                 ("@s", "the pattern has no symbol `s`"),
             ] {
                 assert_eq!(check(&used(value)), Err(expected.into()), "{value}");
+            }
+            for (steps, expected) in [
+                ("unknown $q (add $a $t)\n  use f $q\n  use f $dst", Ok(())),
+                ("unknown $q $a\n  unknown $p $q\n  use f $p", Ok(())),
+                ("unknown $q $p", Err("the rule has no value `$p`")),
+                // Every name has one meaning.
+                ("unknown $a 1", Err("`$a` has a value already")),
+                ("unknown $t 1", Err("`$t` has a value already")),
+                (
+                    "unknown $q 1\n  unknown $q 2",
+                    Err("`$q` has a value already"),
+                ),
+                (
+                    "unknown $q 1\n  case 1\n    unknown $q 2\n  case else",
+                    Err("`$q` has a value already"),
+                ),
+                // What means something in one case is nothing in another one, or in all.
+                (
+                    "case 1\n    unknown $q 1\n    use f $q\n  case $a\n    unknown $q 2",
+                    Ok(()),
+                ),
+                (
+                    "case 1\n    unknown $q 1\n  case else\n    use f $q",
+                    Err("the rule has no value `$q`"),
+                ),
+                (
+                    "case 1\n    unknown $q 1\n  case $q",
+                    Err("the rule has no value `$q`"),
+                ),
+                ("case $x\n  case else", Err("the rule has no value `$x`")),
+                (
+                    "case #d\n  case else",
+                    Err("the pattern has no constant `d`"),
+                ),
+            ] {
+                let text = format!("proof r\n  fact f $x\n    1\n  {steps}");
+                assert_eq!(check(&text), expected.map_err(String::from), "{steps}");
             }
             let other = used("$a").replace("proof r", "proof q");
             let error = "the steps are for q, and not for r";

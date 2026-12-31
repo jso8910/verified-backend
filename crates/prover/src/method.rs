@@ -4,14 +4,14 @@
 //! the same time again, for the questions that bits left open. For a `select` rule,
 //! that happens only if somebody chooses whole numbers.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fmt,
     time::{Duration, Instant},
 };
 
 use isa_spec::claim::{Answer, Claim};
 
-use model::sequence::NoVerdict;
+use model::sequence::{NoVerdict, Optional};
 use rules::steps::Method;
 
 use crate::{
@@ -69,7 +69,17 @@ pub struct Budget {
     times: RefCell<Times>,
     /// An operation that whole numbers do not know.
     refused: RefCell<Option<String>>,
+    /// An operation that kept whole numbers from getting a use.
+    left_out: RefCell<Option<String>>,
     second: Second,
+    /// Time of each method that is kept for later questions.
+    kept: Cell<Duration>,
+    /// When bits have no time any more. `None` if that is too late to be a time.
+    end_of_bits: Cell<Option<Instant>>,
+    /// Since then, all time counts for whole numbers: they had a question, and bits have no
+    /// time any more. Preparing their next question takes time too, and there can be hundreds,
+    /// one for each case.
+    whole_since: Cell<Option<Instant>>,
 }
 
 impl Budget {
@@ -79,7 +89,11 @@ impl Budget {
             method,
             times: RefCell::default(),
             refused: RefCell::default(),
+            left_out: RefCell::default(),
             second: whole::check,
+            kept: Cell::default(),
+            end_of_bits: Cell::default(),
+            whole_since: Cell::default(),
         }
     }
 
@@ -101,11 +115,23 @@ impl Budget {
         self.refused.borrow().is_some()
     }
 
+    /// What whole numbers did not get of the facts that an agent uses.
+    pub fn left_out(&self) -> Option<String> {
+        let operation = self.left_out.borrow();
+        let operation = operation.as_ref()?;
+        Some(format!(
+            "Whole numbers left out the use of a fact, because they do not know `{operation}`"
+        ))
+    }
+
     /// The reason why there is no answer, with an operation that kept whole numbers
     /// from helping.
     pub fn explain(&self, open: Open) -> Open {
         let reason = match &*self.refused.borrow() {
-            None => open.reason,
+            None => match self.left_out() {
+                Some(left_out) => format!("{}. {left_out}", open.reason),
+                None => open.reason,
+            },
             Some(operation) if self.method == Some(Method::WholeNumbers) => {
                 format!("whole numbers do not know `{operation}`")
             }
@@ -116,17 +142,36 @@ impl Budget {
         Open { reason, ..open }
     }
 
+    /// Keeps half of the limit of each method for the questions after `work`.
+    pub fn half<R>(&self, work: impl FnOnce() -> R) -> R {
+        self.kept.set(self.limit / 2);
+        let result = work();
+        self.kept.set(Duration::ZERO);
+        result
+    }
+
+    /// The time for the next question to a method that was used for this long.
+    fn left(&self, used: Duration) -> Duration {
+        self.limit.saturating_sub(self.kept.get() + used)
+    }
+
     /// Runs `work`, which gets the time that is left for bits, and may call
     /// [`Self::whole_numbers`]. That does not count for bits.
     pub fn bits<R>(&self, work: impl FnOnce(Duration) -> R) -> R {
-        if self.method == Some(Method::WholeNumbers) {
-            // Without time, bits leave every question open.
-            return work(Duration::ZERO);
-        }
         let used = self.times.borrow().bits.unwrap_or_default();
         let whole_before = self.times.borrow().whole_numbers.unwrap_or_default();
         let start = Instant::now();
-        let result = work(self.limit.saturating_sub(used));
+        // Without time, bits leave every question open.
+        let left = match self.method {
+            Some(Method::WholeNumbers) => Duration::ZERO,
+            _ => self.left(used),
+        };
+        self.end_of_bits.set(start.checked_add(left));
+        self.whole_since.set(None);
+        let result = work(left);
+        if self.method == Some(Method::WholeNumbers) {
+            return result;
+        }
         let mut times = self.times.borrow_mut();
         let whole = times.whole_numbers.unwrap_or_default() - whole_before;
         times.bits = Some(used + start.elapsed().saturating_sub(whole));
@@ -134,14 +179,41 @@ impl Budget {
     }
 
     /// The answer to a question that bits left open. `None` if this method is not
-    /// allowed, or does not know an operation of the question.
-    pub fn whole_numbers(&self, claim: &Claim) -> Result<Option<Answer>, NoVerdict> {
+    /// allowed, or does not know an operation of the question. An optional assumption with
+    /// such an operation is left out.
+    pub fn whole_numbers(
+        &self,
+        claim: &Claim,
+        optional: &[Optional],
+    ) -> Result<Option<Answer>, NoVerdict> {
         if self.method == Some(Method::Bits) {
             return Ok(None);
         }
-        let used = self.times.borrow().whole_numbers.unwrap_or_default();
+        let mut definitions = claim.definitions.to_vec();
+        let mut assumptions = claim.assumptions.to_vec();
+        for optional in optional {
+            match whole::unknown_operation(optional) {
+                Some(operation) => {
+                    self.left_out.borrow_mut().get_or_insert(operation);
+                }
+                None => {
+                    definitions.extend(optional.definitions.iter().cloned());
+                    assumptions.push(optional.assumption.clone());
+                }
+            }
+        }
+        let claim = &Claim {
+            definitions: &definitions,
+            assumptions: &assumptions,
+            ..*claim
+        };
         let start = Instant::now();
-        let answer = match (self.second)(claim, self.limit.saturating_sub(used)) {
+        let since = self.whole_since.get();
+        let prepared = since.map_or(Duration::ZERO, |since| {
+            start.saturating_duration_since(since)
+        });
+        let used = self.times.borrow().whole_numbers.unwrap_or_default() + prepared;
+        let answer = match (self.second)(claim, self.left(used)) {
             Ok(answer) => answer,
             Err(Refusal::Operation(operation)) => {
                 self.refused.borrow_mut().get_or_insert(operation);
@@ -151,12 +223,17 @@ impl Budget {
             Err(Refusal::Error(error)) => return Err(NoVerdict::Error(error.to_string())),
         };
         self.times.borrow_mut().whole_numbers = Some(used + start.elapsed());
+        let end_of_bits = self.end_of_bits.get();
+        self.whole_since
+            .set(end_of_bits.map(|end| end.max(Instant::now())));
         Ok(Some(answer))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use isa_spec::{
         claim::{Reason, Unknown},
         instruction_semantics::{
@@ -181,7 +258,7 @@ mod tests {
         budget.bits(|left| {
             let answer = match claim.check(left).unwrap() {
                 Answer::Unknown(reason) => {
-                    let answer = budget.whole_numbers(&claim).unwrap();
+                    let answer = budget.whole_numbers(&claim, &[]).unwrap();
                     answer.unwrap_or(Answer::Unknown(reason))
                 }
                 answer => answer,
@@ -226,6 +303,80 @@ mod tests {
         let open = budget.explain("late".into());
         assert_eq!(open.reason, "late. Whole numbers do not know `And`");
         assert_eq!(open.for_agents, "late");
+    }
+
+    /// The time that is left for whole numbers, which never have an answer here.
+    fn left_for_whole_numbers(budget: &Budget) -> Duration {
+        let claim = Claim {
+            definitions: &[],
+            assumptions: &[],
+            conclusion: &constant(1, 1),
+            data_endianness: Endianness::Little,
+        };
+        match budget.whole_numbers(&claim, &[]) {
+            Ok(Some(Answer::Unknown(Unknown::Conclusion(Reason::TimeLimit(left))))) => left,
+            answer => panic!("{answer:?}"),
+        }
+    }
+
+    fn without_answers(method: Option<Method>, limit: Duration) -> Budget {
+        Budget {
+            second: |_, left| {
+                let reason = Reason::TimeLimit(left);
+                Ok(Answer::Unknown(Unknown::Conclusion(reason)))
+            },
+            ..Budget::new(method, limit)
+        }
+    }
+
+    /// So the questions after `half` have at least the other half.
+    #[test]
+    fn half_of_the_time_is_kept() {
+        let minute = Duration::from_secs(60);
+        let budget = without_answers(None, minute);
+        let left = || budget.bits(|bits| [bits, left_for_whole_numbers(&budget)]);
+        for left in budget.half(left) {
+            assert!(left <= minute / 2 && left > minute / 3, "{left:?}");
+        }
+        for left in left() {
+            assert!(left > minute / 2, "{left:?}");
+        }
+    }
+
+    /// With hundreds of cases, this can take longer than the questions themselves.
+    #[test]
+    fn preparing_questions_for_whole_numbers_takes_their_time() {
+        let short = Duration::from_millis(200);
+        for method in [None, Some(Method::WholeNumbers)] {
+            let budget = without_answers(method, short);
+            let start = Instant::now();
+            budget.bits(|bits| {
+                thread::sleep(bits);
+                // Nothing has asked whole numbers yet, so they have all their time.
+                assert_eq!(left_for_whole_numbers(&budget), short);
+                let since = Instant::now();
+                while !left_for_whole_numbers(&budget).is_zero() {
+                    assert!(since.elapsed() < 10 * short, "the time never ends");
+                    thread::sleep(short / 20);
+                }
+                assert!(since.elapsed() >= short);
+            });
+            // Nothing counts twice.
+            let times = budget.times();
+            let [bits, whole] = [times.bits, times.whole_numbers].map(Option::unwrap_or_default);
+            assert!(
+                whole >= short && bits + whole <= start.elapsed(),
+                "{times:?}"
+            );
+        }
+        // As long as bits have time, it is theirs.
+        let budget = without_answers(None, Duration::from_secs(60));
+        budget.bits(|_| {
+            let first = left_for_whole_numbers(&budget);
+            thread::sleep(short);
+            let second = left_for_whole_numbers(&budget);
+            assert!(first - second < short / 2, "{first:?}, {second:?}");
+        });
     }
 
     #[test]

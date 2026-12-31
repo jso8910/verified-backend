@@ -1,0 +1,69 @@
+; Each of these is proved.
+combine mul5
+  (mul $a 5)
+  (add (shl $a 2) $a)
+
+combine const
+  (mul $a #c)
+  if c > 0 && c < 32 && (1 << c) != 0
+  (mul $a #(c + 0))
+
+combine mask_select
+  (select (ltu $c $d) $a $b)
+  (xor $b (and (xor $a $b) (sub 0 (ltu $c $d))))
+
+combine undef_pattern
+  (shl $a $b)
+  (shl $a (and $b 31))
+
+combine store
+  (store8 $a (and $b 255))
+  (store8 $a $b)
+
+combine load
+  (load8s $a)
+  (sext8 (load8u $a))
+
+combine branch
+  (branch (ne (sub $a $b) 0) @l)
+  (branch (ne $a $b) @l)
+
+combine zero
+  (sub $a $a)
+  0
+
+combine mask
+  (shru (shl $a #c) #d)
+  if c >= 0 && c < 32 && c == d
+  (and $a #((1 << (32 - c)) - 1))
+
+combine select_or_zero
+  (select (eq $c $d) $a 0)
+  (and $a (sub 0 (eq $c $d)))
+
+combine store_word
+  (store32 (add (add $a #c) #d) $b)
+  (store32 (add $a #(c + d)) $b)
+
+; The sum of the constants can need more than 32 bits.
+combine sum_of_constants
+  (add (add $a #c) #d)
+  (add $a #(c + d))
+
+combine less_or_equal
+  (lts $a #c)
+  if c != -0x80000000
+  (les $a #(c - 1))
+
+combine number_in_value
+  (sub $a $a)
+  (value 0)
+
+combine only_an_operand
+  (or $a $a)
+  $a
+
+; The pattern has a result for every value of $a, because the undefined one is not chosen.
+combine leading_zeros
+  (select (eq $a 0) 32 (ctlznz $a))
+  (ctlz $a)

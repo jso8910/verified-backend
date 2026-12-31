@@ -556,6 +556,7 @@ impl Selector<'_> {
                     let outcome = match &prepared.rule.action {
                         Action::Rewrite(_) => self.follow(index, root, result, &found, start)?,
                         Action::Select(_) => self.emit(index, &found, slots.clone(), start)?,
+                        Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
                     };
                     let failed = outcome.failed.into_iter();
                     next.extend(failed.map(|state| (state.path, best.clone())));

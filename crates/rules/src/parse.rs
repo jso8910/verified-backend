@@ -67,20 +67,20 @@ pub fn steps(model: &TargetModel, text: &str) -> Result<Vec<Step>, String> {
 /// Rules with the line where each starts.
 pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, String> {
     let lines = lines(text)?;
-    let is_header = |line: &[Token]| matches!(line, [Token::Name(kind), Token::Name(_)] if kind == "select" || kind == "rewrite");
+    let is_header = |line: &[Token]| matches!(line, [Token::Name(kind), Token::Name(_)] if Kind::named(kind).is_some());
     let mut rules = vec![];
     let mut rest = &lines[..];
     while let Some(((number, header), after)) = rest.split_first() {
         let [Token::Name(kind), Token::Name(name)] = &header[..] else {
             return Err(format!(
-                "line {number}: expected `select NAME` or `rewrite NAME`"
+                "line {number}: expected `select NAME`, `rewrite NAME` or `combine NAME`"
             ));
         };
-        if !is_header(header) {
+        let Some(kind) = Kind::named(kind) else {
             return Err(format!(
-                "line {number}: `{kind}` is not `select` or `rewrite`"
+                "line {number}: `{kind}` is not `select`, `rewrite` or `combine`"
             ));
-        }
+        };
         if name.len() > MAX_NAME {
             return Err(format!(
                 "line {number}: the name of the rule has {} characters, and at most {MAX_NAME} are \
@@ -91,10 +91,30 @@ pub fn rules(model: &TargetModel, text: &str) -> Result<Vec<(usize, Rule)>, Stri
         let end = after.iter().position(|(_, line)| is_header(line));
         let (body, others) = after.split_at(end.unwrap_or(after.len()));
         rest = others;
-        let rule = rule(model, kind == "select", name, *number, body)?;
+        let rule = rule(model, kind, name, *number, body)?;
         rules.push((*number, rule));
     }
     Ok(rules)
+}
+
+/// What a header says about the lines after the condition.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Instructions.
+    Select,
+    /// One replacement, for one of these.
+    Operations(fn(Node) -> Action),
+}
+
+impl Kind {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "select" => Some(Self::Select),
+            "rewrite" => Some(Self::Operations(Action::Rewrite)),
+            "combine" => Some(Self::Operations(Action::Combine)),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a person could see something else than what is read here. For example, an
@@ -174,7 +194,7 @@ pub fn read<T>(
 
 fn rule(
     model: &TargetModel,
-    is_select: bool,
+    kind: Kind,
     name: &str,
     header: usize,
     body: &[Line],
@@ -196,22 +216,25 @@ fn rule(
         body = rest;
     }
     let lines = body.iter();
-    let action = if is_select {
-        if lines.len() > MAX_INSTRUCTIONS {
-            return Err(format!(
-                "line {header}: {name}: the rule has {} instructions, and at most \
-                 {MAX_INSTRUCTIONS} are allowed. Find a shorter sequence, or use `rewrite` with \
-                 operations that have rules of their own",
-                lines.len()
-            ));
+    let action = match kind {
+        Kind::Select => {
+            if lines.len() > MAX_INSTRUCTIONS {
+                return Err(format!(
+                    "line {header}: {name}: the rule has {} instructions, and at most \
+                     {MAX_INSTRUCTIONS} are allowed. Find a shorter sequence, or use `rewrite` \
+                     with operations that have rules of their own",
+                    lines.len()
+                ));
+            }
+            let steps = lines.map(|line| read(model, name, line, |parser| parser.step()));
+            Action::Select(steps.collect::<Result<_, _>>()?)
         }
-        let steps = lines.map(|line| read(model, name, line, |parser| parser.step()));
-        Action::Select(steps.collect::<Result<_, _>>()?)
-    } else {
-        let nodes = lines.map(|line| read(model, name, line, |parser| parser.node(false)));
-        let [node] = <[Node; 1]>::try_from(nodes.collect::<Result<Vec<_>, _>>()?)
-            .map_err(|_| format!("line {header}: {name}: expected one replacement"))?;
-        Action::Rewrite(node)
+        Kind::Operations(action) => {
+            let nodes = lines.map(|line| read(model, name, line, |parser| parser.node(false)));
+            let [node] = <[Node; 1]>::try_from(nodes.collect::<Result<Vec<_>, _>>()?)
+                .map_err(|_| format!("line {header}: {name}: expected one replacement"))?;
+            action(node)
+        }
     };
     if action == Action::Select(vec![]) {
         return Err(missing("instructions"));

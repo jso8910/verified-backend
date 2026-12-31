@@ -13,6 +13,7 @@ use crate::{
     cost::{Cost, RuleCost},
     number::Constants,
     operation::Operation,
+    refuse_combines,
     registers::Registers,
 };
 
@@ -146,10 +147,14 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
+        let is_rewrite = match self.action {
+            Action::Select(_) => false,
+            Action::Rewrite(_) | Action::Combine(_) => true,
+        };
         Ok(RuleCost {
             covered: Reverse(covered),
             fixed: Reverse(fixed),
-            is_rewrite: matches!(self.action, Action::Rewrite(_)),
+            is_rewrite,
             cost: Cost {
                 cycles: self.cost_with(model, decoder)?,
                 registers: Registers::new(model, self)?.additional(model, self)?,
@@ -198,7 +203,8 @@ impl Rule {
 }
 
 impl RuleSet {
-    /// The rules in the order in which the compiler tries them.
+    /// The rules in the order in which the compiler tries them. An error for `combine`
+    /// rules, which it cannot apply yet. So every analysis of the compiler refuses them.
     pub fn by_priority(&self, model: &TargetModel) -> Result<Vec<&Rule>, String> {
         let rules = self.with_costs(model)?.into_iter();
         Ok(rules.map(|(_, rule)| rule).collect())
@@ -206,6 +212,7 @@ impl RuleSet {
 
     /// The same, with the numbers of each rule.
     pub fn with_costs(&self, model: &TargetModel) -> Result<Vec<(RuleCost, &Rule)>, String> {
+        refuse_combines(&self.rules)?;
         let decoder = model.machine.isa.decode_index();
         let rules = self.rules.iter().map(|rule| {
             let cost = rule.priority(model, &decoder);

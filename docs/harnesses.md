@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence`, `compile` and the search that runs first are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` and `compile` are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -27,21 +27,25 @@ None of the tools below has to be trusted, except the prover. A search with a mi
 
 Decided on 28 December 2026. Before an LLM starts, the tool searches for selection rules itself, with a short time limit for each entry. It tries all instructions, then short sequences, and proves the ones that do the same as the operation. For larger patterns, it goes the other way: it reads the meaning of each instruction as a pattern. The LLM gets the results, and whatever the search could not solve.
 
-**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. `vb run selection --continue` refuses a run of `vb run search`: the runner writes `began` before everything else, and continues only a run that has it. **Not built:** the runner does not search yet, so agents still start without the rules of the search, and `work_list` says `not_searched` to them. If a run continues with another version of the tool or of Z3 after the search has changed the rules, nothing searches again for the entries that are still open, although this is [decided](decisions.md#the-search-inside-a-run).
+**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. `vb run selection --continue` refuses a run of `vb run search`: the runner writes `began` before everything else, and continues only a run that has it.
+
+**Built: agents get what the search leaves.** `vb run selection` searches before any agent and the server start, with `--seconds` as the limit for the solver and one rule. Rules that another run found are not used. [The runner](#the-runner) then gives out the open entries. Each entry in the first message and in the answers of `work_list` says in its field `search` which instructions do the same, which do it only for certain numbers, and which were not decided. It says no time and no limit. If nothing is left open, the run ends without an agent. `--without-search` starts a run without all this, to see what the search is worth.
+
+**Not built:** if a run continues with another version of the tool or of Z3 after the search has changed the rules, nothing searches again for the entries that are still open, although this is [decided](decisions.md#the-search-inside-a-run). The run keeps the rules that it has, and `work_list` says `not_searched`. If this happens before the first agent starts, optional entries get no agent.
 
 `Run::search` in `crates/harness/src/run/search.rs` does the work:
 
 1. It [searches](search.md), and writes the whole result to `search.json` beside the log. If a file is there already, it counts only with the same ISA, versions and time limit. A damaged one does not count either, and neither does one without all fields, such as from before there were sequences. Then the run searches again.
 2. It writes `searched` to the log, with a hash of `search.json`. If the file has changed when the run continues, or the log is so old that it has no hash, it writes a new line. After `changed`, nothing uses a changed file any more: the report says so, and `work_list` says `not_searched`. The line is the number of all rules that come from the search, like the line of the call for the rules of an agent. So the log shows where each rule comes from.
 3. It proves each rule again, several at once, like a rule of an agent. **Nothing in the saved file counts as proved.** If a rule is wrong now, or two answers contradict each other, the run ends for good, as when a run continues.
-4. It checks all proved rules together like `vb generate`. If they are refused, it looks for the shortest beginning of the list that is refused, leaves out the last rule of it, and tries again. Rules for copies are tried first, because others can need them. The compiler gets the rules in the order of the search.
+4. It checks all proved rules together like `vb generate`. If they are refused, it looks for the shortest beginning of the list that is refused, leaves out the last rule of it, and tries again. Rules for copies are tried first, because others can need them. The run keeps the rules in the order of the search, with those for larger patterns at the end. Their place makes no difference: the compiler [prefers the pattern that replaces more operations](instruction-selection.md#applying-rules), and the order of the file is only its last criterion. **Known loss:** on RV32IM and toymixed, storing the lowest 8 or 16 bits of a number where these are 0, such as `store8` of 256, needs one instruction with the zero register. The larger rule for a store with an offset comes first, and needs one more for the number. [Choosing by the cost](decisions.md#choosing-by-the-cost-of-whole-expressions) replaces this order later.
 5. It writes `search_checked` with the rules that are left out, the reasons, and the state of each entry with all others ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). Then it writes `changed` with these others.
 
 If a proof takes longer than the limit, it gets a second and third try with twice and four times the limit, as when a run continues ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). The search has proved the rule already, so the computer is probably busy, and two equal runs should not end with different rules. If that is not enough either, the rule is left out and named, and the run goes on. A crash or another error of the tool gets the same tries (Q279, 30 December 2026). An instruction that the prover does not support is left out after one. The question [about the stack pointer](#the-question-about-the-stack-pointer) gets the same tries. Without an answer in time after them, the rule is taken, and the compiler never puts its result in the stack pointer. The report says for how many rules this happened. The limit of 50 rules for a submission does not hold here. The search must come before every other change of the rules. No lock is held while it searches and proves.
 
 After a stop, the next start does only what is missing: before `searched`, it reads the file if it is complete, and searches otherwise. Before `changed`, it proves the rules of the file again. After it, only the proofs for continuing are repeated.
 
-The report has the versions, limits and times, how many rules were found, taken and left out, the covered entries by group, what the search says about each open one, and every rule that was left out or not decided. It says that only single instructions and sequences of two were tried, and names [what was not compared](search.md#sequences-of-two), such as patterns for which the time was over. [Larger patterns](search.md#larger-patterns) are still only counted. That the run takes their rules too is [decided](decisions.md#the-search-inside-a-run) and not built. So `searched` in the log has only the numbers for patterns with one operation.
+The report has the versions, limits and times, how many rules were found, taken and left out, the covered entries by group, what the search says about each open one, and every rule that was left out or not decided. It says that only single instructions and sequences of two were tried, and names [what was not compared](search.md#sequences-of-two), such as patterns for which the time was over. The run also takes the rules for [larger patterns](search.md#larger-patterns) ([decided](decisions.md#the-search-inside-a-run), Q310, 30 December 2026). The report lists their patterns, and each instruction that could not be read as a pattern, with the reason. `searched` in the log has the numbers for one operation and, in `larger`, those for larger patterns. An older log has no `larger`, because a run did not take them then. The report says so. Nothing in the tool stops a run on ARM yet, where there are [far more of these rules](search.md#larger-patterns-and-sequences), so don't start one before [the limit](decisions.md#the-search-inside-a-run) (Q321) is built.
 
 Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with a solver and without an LLM. So the search is also the baseline that shows what the LLM adds.
 
@@ -88,13 +92,14 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
-| `ending` | All rules are proved again, and are written next. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
+| `writing` | All rules are proved again, and these files are written next: the texts of the rules, their proofs and perhaps `INCOMPLETE.txt`. Only files that such a line names are ever replaced. |
+| `ending` | The same, and the run ends. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
-- Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
+- Continuing a run proves all its rules again, several at once. It does not use the proofs beside the rules in `rules/`. A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
 **A submission** goes through these steps. A step that fails refuses all of it, and the later ones do not happen:
@@ -135,7 +140,19 @@ A rule is named by its name and a number, which is the line of the call that add
 - It refuses only what cannot run: wrong operands, one register that needs two values, also if a new value has the name of another input, two operands that must differ, and a jump before the end. It also refuses instructions with effects that the ISA specification leaves out, because the answer would leave them out too.
 - Different names are in different registers in each instruction, and a name keeps its value between them. So it does not show what happens if the compiler puts two names in one register.
 
-**The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
+**The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them. [The file with the proofs](#the-file-with-the-proofs) is there too.
+
+##### The file with the proofs
+
+`ISA.proofs` beside the rules is [a file with stored proofs](prover.md#stored-proofs), as `vb prove` writes it. So `vb generate` accepts the folder of a finished run without an option. If required entries are missing, it names them and stops.
+
+- **Nothing is proved only for this file.** The answers come from the proofs that let the rules in. A rule without an answer about the stack pointer gets `sp-unknown`.
+- **The origin of a rule comes from the log.** The number of a rule is the line that brought it in: `searched` makes it `search:RUN`, and a call of an agent makes it `llm:RUN`. So the origin is still right after a stop, and if an agent submits a rule of the search again. `vb prove` keeps the origins. Only a rule that somebody changed becomes `hand-written`.
+- **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are.
+- **`vb generate` does not read the log.** It refuses a changed rule, a rule without a proof, `hand-written`, and names of two runs. It cannot notice if `search` and `llm` of the same run are swapped, or if the file is from another run with the same rules. The evaluation of a run [must compare the origins with the log](decisions.md#a-run-uses-only-its-own-rules), which is not built.
+- **If somebody else changes the folder,** for example with a newer `vb prove`, the run does not replace it and says so. The same happens if a run is continued that had finished before this file existed.
+- **Two answers about the stack pointer can contradict each other without anybody noticing.** If the prover says "no", and "yes" after `--continue`, the file has only the new answer. [The run will end for good then](decisions.md#stored-proofs), which is not built.
+- **A contradiction after the files were written does not change them.** The run ends for good, but its earlier files still say that the rule is proved, so `vb generate` accepts them. [The line of the rule will be replaced at once](decisions.md#stored-proofs) (Q317), which is not built. Until then, check that the log has no `contradicted` before you use the files.
 
 ##### Times and methods are only in the log
 
@@ -152,7 +169,7 @@ If a rule was proved again with more time, only the last attempt is there.
 **What is missing,** besides the other two tools:
 
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
-- A run with agents does not [search](#the-search-runs-first) yet. So the field `search` of each entry in `work_list` always says `not_searched`, or `null` for the section `frame`.
+- `vb mcp selection` does not [search](#the-search-runs-first). So the field `search` of each entry in `work_list` always says `not_searched` there, or `null` for the section `frame`. A run with `--without-search` says the same.
 - `check` cannot compare instructions with instructions. That comes later, and the answer says so.
 - The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer, except for the earlier submissions in `work_list` and for `check` with `run`.
@@ -165,7 +182,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
 - **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
-- **The end of a run** repeats only the proofs. The rules of a run are not yet written into [a file with stored proofs](prover.md#stored-proofs), which `vb generate` needs.
+- **The end of a run** repeats only the proofs. [The file with the proofs](#the-file-with-the-proofs) gets the answer about the stack pointer from the last start of the run, or from the submission if a rule is newer.
 
 #### The server
 
@@ -209,17 +226,32 @@ Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reas
 
 **It needs Linux and util-linux.** `setpriv` from util-linux starts each agent, so that Linux ends the agent if the runner is killed. Before a run, the runner checks that `setpriv` knows `--pdeathsig`, and otherwise stops with an error.
 
-`vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. Without `--entries`, agents work on all entries for which the compiler would fail: the required ones that are open, and optional ones that are [broken](work-list.md#entries). The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
+`vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. It [searches](#the-search-runs-first) first, unless `--without-search` is given. Then agents work on what is left:
+
+- All entries for which the compiler would fail: the required ones that are open, and optional ones that are [broken](work-list.md#entries).
+- Open optional entries for which the search found one or two instructions only for certain numbers, did not decide about a candidate, had no time left, or found a rule that was left out. If only some candidates could not be compared, the entry gets no agent ([decided](decisions.md#the-search-inside-a-run)). `Run::optional_for_agents` has this choice. The log keeps it with the first round, so the second round and `--continue` have the same entries. A run without the search gives out none of these.
+- With `--entries`, exactly the named ones that are not covered, whatever the search says about them. The report names those that the search covered.
+
+[The three small runs](decisions.md#the-search-inside-a-run) name the open required entries, and the optional ones for which nothing fits, also not for certain numbers. The report of `vb run search` has these. This takes them from it, for `bash`. The tool must have the same version in both runs, because the names and what is open can change with it:
+
+```sh
+mapfile -t entries < <(sed -nE \
+  's/^- (.*) \((required, [^)]*\).*|optional, open\)\. Nothing that was tried fits)$/\1/p' \
+  "$VB_RUNS/SEARCH/report.txt")
+vb run selection ISA RUN ... --entries "${entries[@]}"
+```
+
+The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
 
 When the budget is used up, the runner prints a report. It also proves the rules again and writes them to `rules/ISA/RUN`, with `INCOMPLETE.txt` if something is missing. Work can resume from that point, and later files replace these. Only the designer may add `--raise-budget-to N` to `--continue`. Give the last recorded budget as `--budget` and a strictly larger one as `N`. The log and the report name both budgets. A budget stop without a raise returns the same report.
 
 **The files are replaced as a whole.** The new ones are first written to a folder beside the old one, and then the folders change places. A runner that is killed in between leaves all old files, all new files, or no folder `RUN`. In the last case, the old files are in `.RUN.old`, and `--continue` writes the new ones. The runner only replaces files that the log of the run names. If somebody changed them, it stops with an error.
 
-**`--only-required` is the setting for only required entries.** It is `only_required` in the log, and the report says it. Without it, agents also get the optional entries that the search can solve ([decided](decisions.md#details-of-the-selection-harness)). **It makes no difference yet,** because the runner does not use [the search](search.md). An optional entry that is broken is given out with this setting too, because `vb generate` refuses such rules. It cannot be used together with `--entries`.
+**`--only-required` is the setting for only required entries.** It is `only_required` in the log, and the report says it. Without it, agents also get some optional entries because of the search, as above. With `--without-search`, it makes no difference. An optional entry that is broken is given out with this setting too, because `vb generate` refuses such rules. It cannot be used together with `--entries`.
 
-**`--continue` needs the same version, model, cache time, effort level and `--only-required`.** It also refuses a run whose log does not name the effort level, such as those of the first small tests. For the same reason, it refuses a run that the runner did not begin, such as one of `vb mcp selection` or `vb run search`.
+**`--continue` needs the same version, model, cache time, effort level, `--only-required` and `--without-search`.** The log has the last one as `search`. A run from before this setting had no search, so it only continues with `--without-search`. `--continue` also refuses a run whose log does not name the effort level, such as those of the first small tests. For the same reason, it refuses a run that the runner did not begin, such as one of `vb mcp selection` or `vb run search`.
 
-**Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running.
+**Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running, and for the end of the search if no agent has started. Then no agent starts.
 
 - **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
 - **Loads and stores of stack frames wait** until all groups with the general ones have ended, with or without success, because general rules often cover them too. They are never in one group with the general ones. A free agent takes another group in the meantime, or waits.
@@ -251,7 +283,7 @@ Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#wh
 - **Every number comes from the log.** What the log does not have is named, for example the tokens for one entry, because an agent gets several. Only the entries themselves, their kinds, and which of them a rule is for come from the tool that prints it. If the program was killed right after a change, nobody knows what the change did. Then the state of the open entries is "not known".
 - **A rule needed the proof helper** if the proof that let it into the run had steps of the helper, or a repeated one did. Proofs of `check` and of refused rules do not count, also if a rule there had the same name.
 - **Waiting for a rate limit** also counts if the run stopped during the wait, but without the time until it continued.
-- **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
+- **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. A run without the search says so there. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
 - **A rule for `ltu` also counts for `gtu`,** the same comparison with swapped operands, because the compiler uses it for both.
 - **A damaged log gives an error** with the number of the line. Only an incomplete last line is left out, as when a run continues, and the breakdown says so.
 - **`--hand-written FILE`** also shows the lengths of the rules in this file. This is no comparison of their quality: the log has no costs and no results of programs.
@@ -277,7 +309,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and no compiler applies them.
 
 #### Structure of the optimization harness
 
@@ -367,7 +399,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves rules to another agent by changing them. All agents can read the lists of all areas. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
@@ -427,7 +459,7 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
 
-**The form** (30 December 2026, Q223, passed on by vb-advisor). The prover [proves and uses helper facts](prover.md#helper-facts-of-an-agent). `unknown`, `case` and `then` are not built, and no tool takes steps yet.
+**The form** (30 December 2026, Q223, passed on by vb-advisor). The prover [proves and uses helper facts](prover.md#helper-facts-of-an-agent), and knows [`unknown` and `case`](prover.md#unknown-values-and-cases). `then` is not built, and no tool takes steps yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -450,7 +482,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **A stored proof** of such a rule has a third word, `steps`, and each step below it has its own.
 - **Whole numbers** also learn "exclusive or" for one bit, and NOT for any width. [Built](prover.md#whole-numbers).
 
-- **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. [This translation is built](prover.md#whole-numbers), the steps are not. If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
+- **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. [This translation is built](prover.md#whole-numbers). If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
 - **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
 - **The answer names the step that failed, and why.**
 - **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
@@ -549,7 +581,7 @@ These hold for both harnesses. The program that starts the agents, the runner, d
 - **Tokens that cannot be counted stop the run for everybody,** because they would look like 0, and the budget would never stop anything. The error names the message. This is so for an answer or its beginning without `input_tokens`, a `message_delta` without `output_tokens`, an answer with tokens and without an ID, a successful `result` without `modelUsage`, and every field whose name has `token`, that the runner does not know, and that is not 0.
 - The tokens are weighted (decided on 28 December 2026). With each call, the model reads the whole conversation again from a cache, at a tenth of the price of new input or less, depending on the model. Output costs several times as much as input. A plain sum would mostly count cache reads. The weights are settings, [with a value for each model](next-steps.md#costs-of-the-models), and the log has all five weights.
 
-**A run never buys anything** ([decided](decisions.md#the-runner)). Before a start or continuation, the runner calls `claude -p "/usage"` with the agents’ environment. The answer must come within 60 seconds, and Ctrl-C ends the wait. It needs the subscription line, and exactly one line each for `Current session:` and `Current week (all models):`. More lines of the form `Current week (NAME): N% used` may follow, such as the one for Fable since 30 December 2026. After the heading "What's contributing to your usage?", only the form of a line counts, and a tip can have any text ([decided](decisions.md#the-runner)). All forms are in `crates/runner/src/usage.rs`, from version 2.1.358. Text about extra usage or credits, unfamiliar text, a late answer, and command errors stop the run before any agent starts. The words "credit", "overage" and "extra usage" are refused in every line. The error names the line that is the reason, shows the answer, and asks the designer to check the account and turn extra usage off.
+**A run never buys anything** ([decided](decisions.md#the-runner)). Before a start or continuation, and again after [the search](#the-search-runs-first), the runner calls `claude -p "/usage"` with the agents’ environment. The answer must come within 60 seconds, and Ctrl-C ends the wait. It needs the subscription line, and exactly one line each for `Current session:` and `Current week (all models):`. More lines of the form `Current week (NAME): N% used` may follow, such as the one for Fable since 30 December 2026. After the heading "What's contributing to your usage?", only the form of a line counts, and a tip can have any text ([decided](decisions.md#the-runner)). All forms are in `crates/runner/src/usage.rs`, from version 2.1.358. Text about extra usage or credits, unfamiliar text, a late answer, and command errors stop the run before any agent starts. The words "credit", "overage" and "extra usage" are refused in every line. The error names the line that is the reason, shows the answer, and asks the designer to check the account and turn extra usage off.
 
 During work, the runner stops if a `rate_limit_event`, whatever its `status`, says that paid usage is on or in use, or that the account needs credits (`errorCode: credits_required`). The error shows the field.
 
@@ -592,9 +624,11 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
-  `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched and a rule for a larger pattern: the report must name the first, and the run must not take the second.
+  `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
+  `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
+  `crates/runner/tests/swarm/search.rs` tests runs that search first, with a saved result. Agents must get exactly what is left, also if the log was cut after any line before the first round, and with each setting. A wrong rule, Ctrl-C and a paid subscription must stop the run before any agent starts.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.
 - **With a real LLM**, few and small, as Rust tests marked `#[ignore]`. They use a cheap model, `toymin`, one or two entries, and a small fixed budget. They check the harness and not how good the LLM is: that the agent has only our tools and can use them, that only proved rules are added, that the budget stops it, and that a stopped run continues.
   Two are written, in `crates/runner/tests/swarm.rs`, and [both passed](#the-first-runs-with-a-real-llm): `a_small_run_with_haiku` and `haiku_continues_after_it_was_stopped`. The designer must allow each run. They refuse to start without `VB_REAL_LLM=yes`, so that `cargo test -- --ignored` cannot start them by accident. Set `VB_EFFORT` to the level the designer chose. `VB_CLAUDE` must be the full path of the program with the right version, such as `~/.local/share/claude/versions/VERSION`, because an update changes the link `claude`. Each process has a second limit of 10 cents. Their logs are beside those of other runs, in `$VB_RUNS/small-test-1` and `small-test-2`, and nothing deletes them. Starting one again continues its run, or only prints the report if it has ended. The logs of the first runs below do not name an effort level, so they cannot be continued.
@@ -654,7 +688,7 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 
 ### The run with only the search
 
-On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Other work ran on the computer, so the times are too long.
+On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Lanai ran later, with main at 0bc896d4, because its search did not end with the older tool. Other work ran on the computer, so the times are too long.
 
 | ISA | Rules | Required entries | Optional entries | Without an answer | Time | Of it, second proofs and choice |
 |---|---|---|---|---|---|---|
@@ -664,16 +698,118 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 | toyflags | 402 | 50 | 0 | 0 | 137 s | 44 s |
 | RV32IM | 599 | 50 | 17 | 0 | 295 s | 83 s |
 | OpenRISC | 381 | 50 | 23 | 8 | 593 s | 33 s |
+| Lanai | 710 | 46 | 24 | 0 | 987 s | 619 s |
 
-- **Every rule was proved twice, and none was wrong.** All six runs ended normally, and each log is complete.
+- **Every rule was proved twice, and none was wrong.** All seven runs ended normally, and each log is complete.
 - **What stays open:** mostly storing and loading near the stack pointer and the frame pointer. On toyshort, also copies and additions with the stack pointer, and the return address. On toymin, also loading signed bytes and half-words, for which no one or two instructions fit. Nothing with three instructions was tried.
-- **Rules for these entries were found, but not taken.** [Larger patterns](search.md#larger-patterns) are only counted. With them, five ISAs would have all 54 required entries, and toymin 48. So later runs [take them](decisions.md#the-search-inside-a-run) (not built).
+- **Rules for these entries were found, but not taken.** In these runs, [larger patterns](search.md#larger-patterns) were only counted. With them, five ISAs would have all 54 required entries, Lanai 50, and toymin 48. So a run [takes them now](decisions.md#the-search-inside-a-run) (Q310).
+- **On Lanai, four more stay open:** `shl`, `shru` and `shrs` by any register, and `sext8`. The shifts need a mask first, because Lanai's distances above 31 are not defined, so two instructions are not enough. `sext8` would need only two, a shift left by 24 and one right. But Lanai shifts right with a negative distance, and the search did not try -24. It [will](decisions.md#the-search-inside-a-run).
 - **Without an answer:** on OpenRISC, multiplying by certain constants with `MULI` and one addition or similar. On toymin, one rule for addresses, which the tool cannot prove for its relocations.
-- **Two rules were left out,** both on toymixed. They need a copy of a register that no rule makes. The answer is right, but finding these two took most of the 502 seconds.
+- **13 rules were left out,** 2 on toymixed and 11 on Lanai. They need a copy of a register that no rule makes. The answer is right, but finding the two on toymixed took most of the 502 seconds.
 - **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
-- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried. They were not compared.
+- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried, and about 30 million on Lanai. They were not compared. On Lanai, 154 instructions could not be read as a larger pattern, because they can read a flag without a known value (73), jump, but not to a label (71), or have other reasons.
 
 What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
+
+### The three small runs
+
+On 30 December 2026, from 22:06 to 22:28, as the designer ordered (Q323), with [these settings](next-steps.md#stages). The coordinator read what every agent thought, called and submitted. Run 1 used the tool at eca8f2e3, and runs 2 and 3 at bbb705ae.
+
+**Every entry that was given to an agent is covered by proved rules, each at the first attempt.** No required entry is left open in any of the three runs. No submitted rule was wrong, and each proof had an answer in time.
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Model, ISA | Haiku 5.5, OpenRISC | Haiku 5.5, `toymin` | Opus 5.6, `toymin` |
+| Search first | no | yes, 470 rules | yes, the same 470 |
+| Entries that were open at the start, and are covered now | 54 of 54 | 21 of 21 | 21 of 21 |
+| Agents | 5 | 4 | 4 |
+| Submissions, of them accepted | 8, 7 | 9, 6 | 14, 12 |
+| Rules by agents at the end | 44 | 19 | 37 |
+| Weighted tokens, of 5,000,000 | 280,082 | 286,398 | 346,214 |
+| Cost at API prices | 2.8 cents | 2.9 cents | 138 cents |
+| Time from the first to the last line of the log | 30 s | 251 s | 612 s |
+
+The times say little about the models: other work ran on the computer, and in runs 2 and 3 the search is included.
+
+**Run 1: Haiku manages OpenRISC alone.** Five agents were enough for nine groups of entries. General rules for loads and stores covered three groups with stack frames, and optional comparisons, the ninth group, no longer needed an agent once the branches had rules. This is the first run with an LLM on a real ISA.
+
+**Runs 2 and 3: both models fill all gaps of the search.** Of the 21 entries, 6 are required: loading signed bytes and half-words, and loads and stores of them far from the stack pointer or the frame pointer. The other 15 are optional. So Opus covers no entry that Haiku does not, for about 48 times the price. By [the rule for stage 4](next-steps.md#stages) (Q325), its model is Haiku.
+
+**Opus's rules are shorter where many instructions are needed.** Instructions of the shortest rule for the general case, with rewrites counted in full:
+
+| Entry | Haiku | Opus |
+|---|---|---|
+| `ctls` | 35 | 21 |
+| `ctlz` | 32 | 21 |
+| `bitreverse` | 31 | 27 |
+| `cttz` | about 24 | 18 |
+| `ctpop` | 21 | 19 |
+| `bswap` | 9 | 9 |
+| `select` on `eq` | 6 | 6 |
+| `select` on `ltu`, and on `lts` | 5 | 5 |
+
+Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 instructions, and Haiku wrote none. This matters more for [the optimization harness](#optimization-harness) than here.
+
+**What the logs show:**
+
+- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt did not say that this is not allowed. Since 30 December 2026, after these runs, it does. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
+- **A warning is wrong.** In run 1, it said that eight plain rules such as `(load8u $a)` are never used, because the rules with an offset always come first. The agent tried to remove them, and the tool refused, rightly: they are needed if an offset does not fit in the instruction. The check behind the warning looks only at the pattern itself, and not at an address that is an addition with a large constant.
+- **Six of the nine Haiku agents still wrote about a "tight" budget of 0.50 dollars,** although the prompt says that this limit is only a safety net. No Opus agent did, with its limit of 20 dollars.
+- **Haiku asked `find_instructions` for operations by the names of entries,** such as `load8s`. Instructions are described with other names. The answer lists those, so this cost one short call each time.
+- **Nobody reported a problem or missed a helper,** and nobody gave up an entry.
+
+**What this does not show:**
+
+- Each combination ran once. So it shows no difference between the models for certain.
+- Nothing was compiled with these rules. They say nothing about the speed or size of programs.
+- 26 optional entries of `toymin` stay open, such as `mul` and `divu`. No agent got them, [as decided](decisions.md#the-search-inside-a-run), and LLVM's own replacement is used. In run 1, all 51 optional ones stay open for the same reason, although the search finds instructions for 23 of them on OpenRISC.
+- The search tries only one and two instructions.
+
+### Four runs on `toymin` compared
+
+On 30 December 2026, the designer also ordered two runs with Sonnet 5.6, with medium and with low effort, and a comparison of all four runs on `toymin`. They ran from 22:37 to 22:45, once each. The tool (bbb705ae), the 21 entries, the budget and the 470 rules of the search are the same in all four. Only what belongs to the model differs: its price, the weight of tokens from the cache, and for Haiku a limit for long conversations.
+
+**All four cover all 21 entries. Opus's rules are clearly shorter for counting bits, and cost 48 times as much as Haiku's.**
+
+| | Haiku 5.5, medium | Sonnet 5.6, low | Sonnet 5.6, medium | Opus 5.6, medium |
+|---|---|---|---|---|
+| Entries covered | 21 of 21 | 21 of 21 | 21 of 21 | 21 of 21 |
+| Cost at API prices | **2.9 cents** | 33.9 cents | 41.4 cents | 138.5 cents |
+| Weighted tokens | 286,398 | 169,325 | 206,744 | 346,214 |
+| Submissions, of them refused | 9, 3 | 11, 0 | 11, 1 | 14, 2 |
+| Rules by agents | 19 | 26 | 31 | 37 |
+| Time of the whole run | 251 s | 232 s | 301 s | 613 s |
+| Time while agents worked, with their proofs | 139 s | 97 s | 91 s | 376 s |
+| Time of all answers of the model, added | 134 s | 81 s | 97 s | 348 s |
+
+**Lengths and cycles.** On `toymin`, [every instruction costs one cycle](instruction-costs.md#toy-isas) (`toymin` has no processor), so both numbers are always the same. They come from the compiler's own choice of rules, with rewrites counted in full:
+
+| Entry | Haiku, medium | Sonnet, low | Sonnet, medium | Opus, medium |
+|---|---|---|---|---|
+| `load8s`, `load16s` | 3 | 3 | 3 | 3 |
+| the same, far from the stack or frame pointer (four entries) | 6 | 6 | 5 | 5 |
+| `abs`, `cmps`, `cmpu` | 3 | 3 | 3 | 3 |
+| `avgceilu` | 4 | 4 | 4 | 4 |
+| `ctlz` | 32 | 32 | 32 | **21** |
+| `ctlznz` | 32 | 32 | 32 | **19** |
+| `cttz` | 24 | 24 | 24 | **18** |
+| `cttznz` | 24 | 24 | 24 | **16** |
+| `ctls` | 35 | 36 | 35 | **21** |
+| `ctpop` | 21 | 21 | 21 | **19** |
+| `bswap` | 9 | 9 | 9 | 9 |
+| `bitreverse` | 31 | 30 | 30 | **27** |
+| `select` on `eq` | 6 | 6 | 6 | 6 |
+| `select` on `ltu`, on `lts` | 5 | 5 | 5 | 5 |
+| **All 21 entries, added** | 267 | 267 | 262 | **205** |
+| `select` with a constant or zero, 18 cases added | 120 | 113 | 89 | 88 |
+
+- **Opus used another method for counting zeros:** it halves the range step by step, and looks up the last bits in a small table inside a constant. The other three fill the number with ones and count them, with the well-known masks. Between Haiku and Opus, this makes 52 of the 62 instructions.
+- **More effort helped Sonnet only with special cases:** rules for constants in `select`, and far loads. For the general cases, both efforts gave the same lengths, except for one instruction in `ctls`. One run each can't show whether this holds in general.
+- **Sonnet made the fewest mistakes.** Its only refusal was a rewrite that used `ctpop` before that had a rule. No Sonnet agent wrote a name twice, which was the reason for all four refusals of Haiku in runs 1 and 2.
+- **Sonnet used the fewest tokens, but not the least money,** because a token of Haiku costs a twentieth.
+- Neither Sonnet run had a wrong rule, a proof without an answer, or a report of a problem.
+
+**What this does not show:** the limits of the three small runs hold here too. The added numbers count each entry once, but programs use some of them much more often than others, and no program was compiled. The 18 cases are `eq`, `ne`, `ltu`, `lts`, `gtu` and `gts`, each compared with 0, compared with 5, or with 0 as the second value; which ones to count was the coordinator's choice. The times also depend on other work on the computer, mostly those with proofs. The program that counted is not in the repository.
 
 ## Experiment: areas or a message board
 

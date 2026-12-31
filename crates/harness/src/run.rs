@@ -10,6 +10,7 @@ use std::{
 
 use emit::Files;
 use model::TargetModel;
+use proofs::{Origin, ProofFile, Versions};
 use prover::STACK_POINTER_LIMIT;
 use rules::{
     Rule, RuleSet,
@@ -24,6 +25,7 @@ use serde_json::Value;
 
 mod search;
 mod search_report;
+pub use search::SearchSummary;
 use search::{Progress, Usable};
 
 use crate::{
@@ -33,8 +35,8 @@ use crate::{
         StackPointer, milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
-        prove, set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
+        only_selection, preview, prove, set_of,
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
@@ -161,6 +163,8 @@ struct History {
     agents: BTreeMap<String, BTreeSet<String>>,
     /// By the line of the call.
     submissions: BTreeMap<u64, Submission>,
+    /// The lines of all searches.
+    searched: BTreeSet<u64>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     end: Option<End>,
@@ -203,7 +207,7 @@ impl<'m> Run<'m> {
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
-    /// again, until proofs are stored.
+    /// again: a run uses no stored proofs.
     pub fn resume(
         model: &'m TargetModel<'m>,
         folder: &Path,
@@ -320,7 +324,7 @@ impl<'m> Run<'m> {
 
     /// The text of all rules, as a rule file.
     pub fn rules(&self) -> Result<String, String> {
-        Ok(self.state()?.text())
+        Ok(self.state()?.rules.text())
     }
 
     pub fn work_list(&self) -> Result<Arc<WorkList>, String> {
@@ -555,6 +559,7 @@ impl<'m> Run<'m> {
             };
             (Reason::Format, error + hint)
         })?;
+        only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
         let most = self.settings.submission_rules;
         match rules.len() > most {
             true => {
@@ -600,26 +605,36 @@ impl<'m> Run<'m> {
     }
 
     /// Ends the run: proves all rules again, and writes them to `ISA/RUN` inside of
-    /// `folder`. Returns why the compiler would fail, which the folder says too.
+    /// `folder`, with a file that has their proofs. `versions` says what the proofs depend
+    /// on. Returns why the compiler would fail, which the folder says too.
     ///
     /// If a rule is not proved again, nothing is written, and this can be repeated.
-    pub fn finish(&self, folder: &Path) -> Result<Vec<String>, String> {
-        self.write(folder, true)
+    pub fn finish(&self, folder: &Path, versions: &Versions) -> Result<Vec<String>, String> {
+        self.write(folder, versions, true)
     }
 
     /// The same for a run that stops before its work is done. It does not end, and the
     /// next call of this or of [`Self::finish`] replaces the files.
-    pub fn write_unfinished(&self, folder: &Path) -> Result<Vec<String>, String> {
-        self.write(folder, false)
+    pub fn write_unfinished(
+        &self,
+        folder: &Path,
+        versions: &Versions,
+    ) -> Result<Vec<String>, String> {
+        self.write(folder, versions, false)
     }
 
-    fn write(&self, folder: &Path, is_last: bool) -> Result<Vec<String>, String> {
+    fn write(
+        &self,
+        folder: &Path,
+        versions: &Versions,
+        is_last: bool,
+    ) -> Result<Vec<String>, String> {
         let isa = &self.model.machine.name;
         let rules = self.state()?.rules.clone();
         let proved = rules.prove_again(self.settings.proof_limit);
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
-        let (text, questions) = match proved {
+        let (rules, questions) = match proved {
             Ok(proved) => proved,
             Err(why) => {
                 if let NotAgain::Wrong(why) = &why {
@@ -632,27 +647,44 @@ impl<'m> Run<'m> {
             return Err("the rules changed while the run was ending".into());
         }
         let missing = missing(&state.list);
-        // The file with the proofs (unit 7 of phase A) belongs here, too.
-        let mut files = Files::from([(format!("{isa}.rules"), text)]);
+        let proofs = ProofFile {
+            versions: versions.clone(),
+            entries: rules.entries(|number| state.history.origin(number, &self.name))?,
+        };
+        let rules_file = format!("{isa}.rules");
+        let mut files = Files::from([
+            (rules_file.clone(), rules.text()),
+            (format!("{isa}.proofs"), proofs.to_string()),
+        ]);
         if !missing.is_empty() {
             let title = "These rules are INCOMPLETE. Programs that need one of these entries of \
                          the work list do not compile:";
             let text = format!("{title}\n\n{}\n", missing.join("\n"));
             files.insert("INCOMPLETE.txt".into(), text);
         }
+        let is_finished = matches!(state.history.end, Some(End::Finished));
+        // Nothing changes any more, also if another version of the tool has proved the rules
+        // now, or if the solver had an answer about the stack pointer this time.
+        if is_finished
+            && let Some(last) = state.history.written.last()
+            && last.get(&rules_file) == files.get(&rules_file)
+        {
+            files.clone_from(last);
+        }
         // Stopping again without anything new leaves the log as it is.
         let has_new_files = state.history.written.last() != Some(&files);
-        let is_finished = matches!(state.history.end, Some(End::Finished));
         if !is_finished && (is_last || has_new_files) {
             state.record(self.model, Event::ProvedAgain(questions))?;
+        }
+        // Also at the end: if the program is killed there, the next proofs can be others, and
+        // must replace these.
+        if !is_finished && has_new_files {
+            let files = files.clone();
+            state.record(self.model, Event::Writing { files })?;
         }
         let is_new = is_last && state.history.end.is_none();
         if is_new {
             state.record(self.model, Event::Ending)?;
-        }
-        if !is_last && has_new_files {
-            let files = files.clone();
-            state.record(self.model, Event::Writing { files })?;
         }
         let folder = folder.join(isa).join(&self.name);
         if let Err(error) = write_whole(&folder, &files, &state.history.written) {
@@ -1486,14 +1518,24 @@ impl State<'_> {
             format!("the work list has no entry named {name}. {hint}")
         })
     }
-
-    fn text(&self) -> String {
-        let texts: Vec<_> = self.rules.views().map(|view| view.text).collect();
-        texts.join("\n\n") + "\n"
-    }
 }
 
 impl History {
+    /// Who added a rule to the run with this name. The number of the rule is the line of the
+    /// call, or of the search.
+    fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
+        if self.submissions.contains_key(&number) {
+            return Ok(Origin::Llm(run.into()));
+        }
+        match self.searched.contains(&number) {
+            true => Ok(Origin::Search(run.into())),
+            false => Err(format!(
+                "line {} of the log neither submits rules nor has a search",
+                number + 1
+            )),
+        }
+    }
+
     /// Remembers what follows from a line of the log. The breakdown of a run also follows
     /// submissions and entries that were given up, in `Reading::add` of the runner. Both must
     /// understand them in the same way.
@@ -1532,6 +1574,7 @@ impl History {
                 }
                 _ => {}
             },
+            Event::Searched(_) => _ = self.searched.insert(number),
             Event::Writing { files } => self.written.push(files.clone()),
             Event::Ending => self.end = Some(End::Ending),
             // The rules could not be written then, and the run went on.
@@ -1622,7 +1665,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        common::{LIMIT, folder, model},
+        common::{LIMIT, folder, model, versions},
         times::time_in,
     };
 
@@ -1747,7 +1790,9 @@ mod tests {
                 .unwrap();
             submit(&run, "add", "ADD").unwrap();
             let end_in = rules.clone();
-            at(&run, step, move |run| _ = run.finish(&end_in).unwrap());
+            at(&run, step, move |run| {
+                _ = run.finish(&end_in, &versions(run.model())).unwrap()
+            });
             let Ok(Answer::Change(late)) = submit(&run, "sub", "SUB") else {
                 panic!("a refusal is no error");
             };
@@ -1760,7 +1805,7 @@ mod tests {
             assert_eq!(reasons(&folder), [vec![], vec![Reason::Ended]]);
             let run = Run::resume(model, &folder, RUN, Settings::new(LIMIT)).unwrap();
             assert_eq!(names(&run), ["add"]);
-            run.finish(&rules).unwrap();
+            run.finish(&rules, &versions(run.model())).unwrap();
             let file = rules.join("toymin").join(RUN).join("toymin.rules");
             assert_eq!(fs::read_to_string(file).unwrap(), text);
         }
@@ -1806,7 +1851,10 @@ mod tests {
             assert_eq!((late.is_done, late.refused), (false, vec![error.clone()]));
             // Nobody gets anything else from this run.
             assert_eq!(submit(&run, "sub", "SUB").unwrap_err(), error);
-            assert_eq!(run.finish(&rules).unwrap_err(), error);
+            assert_eq!(
+                run.finish(&rules, &versions(run.model())).unwrap_err(),
+                error
+            );
             assert_eq!(run.rules().unwrap_err(), error);
             assert_eq!(run.record_runner(RunnerEvent::Unpaused).unwrap_err(), error);
             assert!(!rules.exists());
@@ -1853,10 +1901,10 @@ mod tests {
             let late = submit(run, "sub", "SUB");
             assert!(matches!(late, Ok(Answer::Change(changed)) if changed.is_done));
         });
-        let error = run.finish(&rules).unwrap_err();
+        let error = run.finish(&rules, &versions(run.model())).unwrap_err();
         assert!(error.contains("the rules changed"), "{error}");
         assert!(!rules.exists());
-        run.finish(&rules).unwrap();
+        run.finish(&rules, &versions(run.model())).unwrap();
         let file = rules.join("toymin").join(RUN).join("toymin.rules");
         let written = fs::read_to_string(file).unwrap();
         assert_eq!(written, run.rules().unwrap());
