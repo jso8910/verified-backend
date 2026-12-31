@@ -20,6 +20,7 @@
 #include "llvm/MC/MCContext.h"
 #include "llvm/PassRegistry.h"
 #include <algorithm>
+#include <utility>
 
 using namespace llvm;
 using namespace llvm::@ID@;
@@ -37,6 +38,12 @@ struct Word {
   MCSymbol *Label;
   /// The last position where it can be, and then where it is.
   int64_t Position;
+};
+
+/// Words that come inside a block, right after an instruction.
+struct Cut {
+  MachineInstr *Before;
+  SmallVector<Word, 16> Words;
 };
 
 /// How far after and before an instruction its word can be.
@@ -96,9 +103,9 @@ private:
   void use(MachineInstr &MI);
   bool canWait(int64_t Bytes) const;
   int64_t entrySizeOf(const MachineBasicBlock &MBB) const;
-  void place(MachineBasicBlock &After);
-  MachineBasicBlock &interrupt(MachineBasicBlock &MBB,
-                               MachineBasicBlock::iterator Next);
+  SmallVector<Word, 16> place();
+  void interrupt(MachineBasicBlock &MBB, MachineBasicBlock::iterator Next);
+  MachineBasicBlock &split(MachineBasicBlock &MBB);
 
   const TargetInstrInfo *TII;
   /// The most that BranchRelaxation can add to a branch.
@@ -111,7 +118,10 @@ private:
   DenseMap<const MachineBasicBlock *, int64_t> ToGap;
   int64_t Position;
   SmallVector<Word, 16> Waiting;
+  /// With growing positions.
   SmallVector<Word, 32> Placed;
+  /// Where the current block is divided when the pass has reached its end.
+  SmallVector<Cut, 0> Cuts;
 };
 
 } // namespace
@@ -186,9 +196,12 @@ void @ID@WordPlacement::use(MachineInstr &MI) {
   auto IsSame = [&](const Word &W) {
     return W.Value.isIdenticalTo(*Operand);
   };
-  auto Near = find_if(Placed, [&](const Word &W) {
-    return Position - W.Position <= Reach.Backward && IsSame(W);
+  // The positions in Placed only grow. In a long function, most words are already
+  // out of reach, so going through all of them for each load would be slow.
+  auto InReach = partition_point(Placed, [&](const Word &W) {
+    return Position - W.Position > Reach.Backward;
   });
+  auto Near = std::find_if(InReach, Placed.end(), IsSame);
   MCSymbol *Label;
   if (Near != Placed.end()) {
     Label = Near->Label;
@@ -206,39 +219,65 @@ void @ID@WordPlacement::use(MachineInstr &MI) {
   setWord(*Operand, Label);
 }
 
-/// Puts all waiting words in a new block.
-void @ID@WordPlacement::place(MachineBasicBlock &After) {
-  MachineFunction &MF = *After.getParent();
-  MachineBasicBlock *Block = MF.CreateMachineBasicBlock();
-  MF.insert(std::next(After.getIterator()), Block);
-  Block->setAlignment(Align(WordSize));
+/// Gives all waiting words the next positions, and returns them.
+SmallVector<Word, 16> @ID@WordPlacement::place() {
   Position += WordSize - 1;
   for (Word &W : Waiting) {
-    addWord(*Block, W.Label, W.Value);
     W.Position = Position;
     Position += WordSize;
   }
   Placed.append(Waiting);
-  Waiting.clear();
+  return std::exchange(Waiting, {});
 }
 
-/// Places the waiting words before Next, with a jump around them. Returns the
-/// block that Next is in then.
-MachineBasicBlock &
-@ID@WordPlacement::interrupt(MachineBasicBlock &MBB,
-                             MachineBasicBlock::iterator Next) {
-  MachineBasicBlock *Before = &MBB, *Rest = &MBB;
-  if (Next == MBB.begin()) {
-    Before = &*std::prev(MBB.getIterator());
-  } else {
-    Rest = MBB.splitAt(*std::prev(Next));
-    ToGap[Rest] = 0;
-  }
-  if (Before->canFallThrough())
-    TII->insertUnconditionalBranch(*Before, Rest, DebugLoc());
+/// Puts words in a new block.
+static void insertWords(MachineBasicBlock &After, ArrayRef<Word> Words) {
+  MachineFunction &MF = *After.getParent();
+  MachineBasicBlock *Block = MF.CreateMachineBasicBlock();
+  MF.insert(std::next(After.getIterator()), Block);
+  Block->setAlignment(Align(WordSize));
+  for (const Word &W : Words)
+    addWord(*Block, W.Label, W.Value);
+}
+
+/// Puts words between two blocks, with a jump around them if it is necessary.
+static void insertWordsBetween(MachineBasicBlock &Before,
+                               MachineBasicBlock &Rest, ArrayRef<Word> Words) {
+  // Not canFallThrough(), which is also true if a conditional branch goes to Rest
+  // and a jump follows it. A second jump would hide the first from
+  // BranchRelaxation, which only looks at the last one.
+  if (Before.getLogicalFallThrough())
+    Before.getParent()->getSubtarget().getInstrInfo()->insertUnconditionalBranch(
+        Before, &Rest, DebugLoc());
+  insertWords(Before, Words);
+}
+
+/// Places the waiting words before Next. Inside a block, split() inserts them.
+void @ID@WordPlacement::interrupt(MachineBasicBlock &MBB,
+                                  MachineBasicBlock::iterator Next) {
   Position += JumpSize;
-  place(*Before);
-  return *Rest;
+  if (Next == MBB.begin())
+    insertWordsBetween(*std::prev(MBB.getIterator()), MBB, place());
+  else
+    Cuts.push_back({&*std::prev(Next), place()});
+}
+
+/// Divides the block at its cuts, and returns its last part.
+///
+/// Each division moves all instructions after it to a new block, and goes through
+/// them to find the live registers. From the last cut to the first, this is only
+/// the part up to the next cut, whose live registers are known. In the other order,
+/// it would be the whole rest of the block each time. Both give the same blocks.
+MachineBasicBlock &@ID@WordPlacement::split(MachineBasicBlock &MBB) {
+  MachineBasicBlock *Last = &MBB;
+  for (const Cut &C : reverse(Cuts)) {
+    MachineBasicBlock *Rest = MBB.splitAt(*C.Before);
+    if (Last == &MBB)
+      Last = Rest;
+    insertWordsBetween(MBB, *Rest, C.Words);
+  }
+  Cuts.clear();
+  return *Last;
 }
 
 bool @ID@WordPlacement::runOnMachineFunction(MachineFunction &MF) {
@@ -267,22 +306,22 @@ bool @ID@WordPlacement::runOnMachineFunction(MachineFunction &MF) {
       for (const MachineInstr &MI : make_range(I, std::next(Last)))
         Size += sizeOf(MI);
       // This instruction may need a word too.
-      if (!Waiting.empty() && !canWait(Size + WordSize)) {
-        MBB = &interrupt(*MBB, I);
-        Block = MBB->getIterator();
-      }
+      if (!Waiting.empty() && !canWait(Size + WordSize))
+        interrupt(*MBB, I);
       for (MachineInstr &MI : make_range(I, std::next(Last))) {
         use(MI);
         Position += sizeOf(MI);
       }
       I = std::next(Last);
     }
+    MBB = &split(*MBB);
+    Block = MBB->getIterator();
     auto Following = std::next(Block);
     if (Waiting.empty())
       continue;
     bool IsLast = Following == MF.end();
     if (IsLast || (!MBB->canFallThrough() && !canWait(ToGap[&*Following]))) {
-      place(*MBB);
+      insertWords(*MBB, place());
       ++Block;
     }
   }

@@ -1,8 +1,10 @@
 //! What the runner has done until now. Everything here follows from its events in the log
 //! of the run, so a run continues in the same way as it would have gone on.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use harness::log::{Count, RunnerEvent, Tokens};
+
+use crate::{SecondAttempts, tokens::Weights};
 
 /// A round, and a group in it.
 pub type Place = (usize, usize);
@@ -13,6 +15,8 @@ pub struct Progress {
     pub budget: Option<f64>,
     pub budget_raises: Vec<(f64, f64)>,
     pub budget_stopped: bool,
+    /// The entries that somebody chose for the run, instead of those that are errors.
+    pub named: BTreeSet<String>,
     /// The entries of each group of each round.
     pub rounds: Vec<Vec<Vec<String>>>,
     groups: BTreeMap<Place, Group>,
@@ -35,6 +39,8 @@ pub struct Began {
     pub cache: String,
     /// Old logs do not have it.
     pub effort: Option<String>,
+    /// See [`crate::Settings::only_required`]. Before it existed, nothing was left out.
+    pub only_required: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -92,8 +98,13 @@ impl Progress {
                 ..
             } => {
                 let mut effort = None;
+                let mut only_required = false;
                 if let Some(settings) = settings {
                     effort = settings.options["effort"].as_str().map(str::to_owned);
+                    only_required = settings.options["only_required"] == true;
+                    let named = settings.options["entries"].as_array();
+                    let named = named.into_iter().flatten().filter_map(|name| name.as_str());
+                    self.named.extend(named.map(str::to_owned));
                     self.budget = Some(settings.budget);
                     if let Some(previous) = settings.previous_budget {
                         self.budget_raises.push((previous, settings.budget));
@@ -105,6 +116,7 @@ impl Progress {
                     model,
                     cache,
                     effort,
+                    only_required,
                 });
             }
             RunnerEvent::Round { groups, .. } => self.rounds.push(groups),
@@ -241,6 +253,20 @@ impl Progress {
         let agents = self.agents.values();
         let agents = agents.filter(|agent| is_counted(agent.place));
         agents.map(|agent| agent.count.total).sum()
+    }
+
+    /// What the agents of the second round did. `is_covered` is for the name of an entry.
+    pub fn second_attempts(
+        &self,
+        weights: &Weights,
+        is_covered: impl Fn(&str) -> bool,
+    ) -> SecondAttempts {
+        let entries: Vec<_> = self.rounds.get(1).into_iter().flatten().flatten().collect();
+        SecondAttempts {
+            entries: entries.len(),
+            solved: entries.iter().filter(|name| is_covered(name)).count(),
+            spent: weights.of(self.tokens(|(round, _)| round == 1)),
+        }
     }
 
     /// The same tokens if everything had been in a cache for 1 hour.

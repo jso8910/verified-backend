@@ -36,6 +36,7 @@ toy-isas.workspace = true
 [dev-dependencies]
 isa-testing.workspace = true
 object.workspace = true
+programs.workspace = true
 rand.workspace = true
 sha2.workspace = true
 sim.workspace = true
