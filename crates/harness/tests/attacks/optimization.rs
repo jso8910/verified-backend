@@ -1071,6 +1071,7 @@ fn a_yes_to_replacing_allows_no_rule_for_something_else() {
     while let Some(question) = run.questions().unwrap().first() {
         run.decide(question.question, true, "").unwrap();
     }
+    work(&run);
     // It fits the list of the agent, so only the old rule is a question.
     let own = "select xor_constant\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     assert_eq!(

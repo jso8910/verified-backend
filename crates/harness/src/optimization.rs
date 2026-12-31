@@ -2715,7 +2715,7 @@ impl<'m> Work<'m> {
                     Part::Old => Subject::OldRule {
                         rule,
                         wants_to: match submission
-                            .judged(|submission| submission.edits[*edit].removes())
+                            .judged(|submission| submission.edits[*edit].removes(*part))
                         {
                             true => OldRuleChange::Remove,
                             false => OldRuleChange::Replace,

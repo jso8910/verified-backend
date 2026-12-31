@@ -113,13 +113,13 @@ impl<'a> Edit<'a> {
         }
     }
 
-    /// Whether nothing is left of what the old rule was for. So a new rule with another
-    /// outermost operation does not count as a new version of it (Q509).
-    pub fn removes(self) -> bool {
-        match self {
-            Self::Add(_) => false,
-            Self::Replace { old, new } => outermost(old) != outermost(new),
-            Self::Remove(_) => true,
+    /// Whether this part is an old rule, and nothing is left of what it was for. So a new rule
+    /// with another outermost operation does not count as a new version of it (Q509).
+    pub fn removes(self, part: Part) -> bool {
+        match (self, part) {
+            (Self::Add(_), _) | (_, Part::New) => false,
+            (Self::Replace { old, new }, Part::Old) => outermost(old) != outermost(new),
+            (Self::Remove(_), Part::Old) => true,
         }
     }
 }
@@ -242,9 +242,9 @@ fn if_needed(refused: &Option<Refused>) -> Allowed {
 
 impl Answers {
     /// `None` if the orchestrator must be asked.
-    fn about(&self, note: &str, edit: Edit) -> Option<bool> {
+    fn about(&self, note: &str, (edit, part): (Edit, Part)) -> Option<bool> {
         match self.allowed.get(note) {
-            Some(may_remove) if *may_remove || !edit.removes() => Some(true),
+            Some(may_remove) if *may_remove || !edit.removes(part) => Some(true),
             _ => self.is_denied.then_some(false),
         }
     }
@@ -369,7 +369,7 @@ impl Areas {
         }
         let decided = self.state.decided.get(submission.idea);
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
-        let decided = decided.and_then(|answers| answers.about(submission.note, edit));
+        let decided = decided.and_then(|answers| answers.about(submission.note, (edit, part)));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -495,13 +495,13 @@ impl Areas {
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
         let answers = decided.entry(question).or_default();
-        if answers.about(note, edit).is_some() {
+        if answers.about(note, (edit, part)).is_some() {
             return false;
         }
         match is_allowed {
             true => {
                 // The new one allows at least as much, or there would have been no question.
-                answers.allowed.insert(note.into(), edit.removes());
+                answers.allowed.insert(note.into(), edit.removes(part));
                 self.state.counts.allowed += 1;
             }
             false => {
