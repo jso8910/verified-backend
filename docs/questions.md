@@ -49,7 +49,7 @@ An agent measured both compiler passes that combine operations, with all 43 prog
 - **(c)** Like (a), but users see a warning.
 
 **Part 2: Which of the two passes gets the limit?** The earlier pass has only LLVM's own rules.
-- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort).
+- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort). Any number can be too low if a function has enough such structures: one with six of them was refused with up to 5 steps (the review tried it on OpenRISC and toyshort). But then nothing stops an endless loop of LLVM's own rules in the earlier pass, as today.
 - **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
 
 ## The cost of whole expressions: Q374 and Q375
