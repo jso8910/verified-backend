@@ -49,9 +49,10 @@ fn run_until_killed<A: AsRef<OsStr>>(
     let output = command.output().map_err(|error| error.to_string())?;
     // `timeout` ends with 124 if the time is over. If it has to kill the program, it kills
     // itself too, and then its status is the same as for a program that something else
-    // killed. Only the time tells them apart.
+    // killed. Only the time tells them apart. A program that something else kills after its
+    // time is over has used up its time too.
     let was_killed = output.status.signal() == Some(9) || output.status.code() == Some(137);
-    let is_late = start.elapsed() >= Duration::from_secs((seconds + more).into());
+    let is_late = start.elapsed() >= Duration::from_secs(seconds.into());
     match output.status.code() == Some(124) || was_killed && is_late {
         true => Err(format!("more than {seconds} seconds: {command:?}")),
         false => Ok(output),
@@ -80,6 +81,10 @@ fn a_program_that_ignores_the_end_of_its_time_is_killed() {
     let script = "trap '' TERM; while :; do sleep 1; done";
     let error = run_until_killed(Path::new("sh"), ["-c", script], 1, 1).unwrap_err();
     assert!(error.starts_with("more than 1 seconds") && error.contains("trap"));
+    // The same if something else kills it after its time is over.
+    let script = "trap '' TERM; sleep 2; kill -9 $$";
+    let error = run_until_killed(Path::new("sh"), ["-c", script], 1, 5).unwrap_err();
+    assert!(error.starts_with("more than 1 seconds"));
     // This one says itself that something was killed, long before its time is over.
     let early = run_until_killed(Path::new("sh"), ["-c", "exit 137"], 10, 1).unwrap();
     assert_eq!(early.status.code(), Some(137));

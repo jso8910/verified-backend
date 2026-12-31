@@ -151,7 +151,8 @@ A rule is named by its name and a number, which is the line of the call that add
 - **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are.
 - **`vb generate` does not read the log.** It refuses a changed rule, a rule without a proof, `hand-written`, and names of two runs. It cannot notice if `search` and `llm` of the same run are swapped, or if the file is from another run with the same rules. The evaluation of a run [must compare the origins with the log](decisions.md#a-run-uses-only-its-own-rules), which is not built.
 - **If somebody else changes the folder,** for example with a newer `vb prove`, the run does not replace it and says so. The same happens if a run is continued that had finished before this file existed.
-- **Two answers about the stack pointer can contradict each other without anybody noticing.** If the prover says "no", and "yes" after `--continue`, the file has only the new answer. [Q308](questions.md#contradictions-after-a-run-continues-q308) asks what should happen.
+- **Two answers about the stack pointer can contradict each other without anybody noticing.** If the prover says "no", and "yes" after `--continue`, the file has only the new answer. [The run will end for good then](decisions.md#stored-proofs), which is not built.
+- **A contradiction after the files were written does not change them.** The run ends for good, but its earlier files still say that the rule is proved, so `vb generate` accepts them. [The line of the rule will be replaced at once](decisions.md#stored-proofs) (Q317), which is not built. Until then, check that the log has no `contradicted` before you use the files.
 
 ##### Times and methods are only in the log
 
@@ -181,7 +182,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
 - **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
-- **The end of a run** repeats only the proofs. [The file with the proofs](#the-file-with-the-proofs) gets the answer about the stack pointer from the last start of the run.
+- **The end of a run** repeats only the proofs. [The file with the proofs](#the-file-with-the-proofs) gets the answer about the stack pointer from the last start of the run, or from the submission if a rule is newer.
 
 #### The server
 
