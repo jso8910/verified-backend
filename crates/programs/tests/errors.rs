@@ -3,11 +3,11 @@
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
 };
 
-use programs::{ElfFile, Tools, c_files, compile_file, library, link, programs, stem};
+use programs::{ElfFile, Output, Tools, c_files, compile_file, library, link, programs, stem};
 
 fn tools(bin: &str) -> Tools {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("errors");
@@ -48,7 +48,7 @@ fn processor_time_is_limited() {
 fn missing_programs_and_files_are_errors() {
     let tools = tools("/nonexistent");
     let program = &programs().unwrap()[0];
-    assert!(compile_file(&tools, "", program, &[]).is_err());
+    assert!(compile_file(&tools, "", program, Output::Object, &[]).is_err());
     assert!(link(&tools, "missing", &[], &[], &[]).is_err());
     let missing = Path::new("/nonexistent");
     assert!(c_files(missing).unwrap_err().starts_with("/nonexistent: "));
@@ -61,6 +61,32 @@ fn missing_programs_and_files_are_errors() {
     let name = PathBuf::from(OsStr::from_bytes(b"/nonexistent/\xff"));
     let tools = Tools::new(PathBuf::new(), String::new(), name);
     assert!(tools.err().unwrap().contains("not UTF-8"));
+}
+
+/// The shell stands in for Clang, and writes its options to the file that it should make.
+#[test]
+fn objects_and_assembly_have_their_own_files() {
+    let tools = tools("/nonexistent");
+    let script = "#!/bin/sh\nall=$*\nwhile [ \"$1\" != -o ]; do shift; done\necho $all >\"$2\"\n";
+    let clang = tools.write("stand-in", script).unwrap();
+    fs::set_permissions(&clang, fs::Permissions::from_mode(0o700)).unwrap();
+    let tools = tools.with_clang(&clang, "none", "outputs").unwrap();
+    let program = &programs().unwrap()[0];
+    for (output, extension, option) in [(Output::Object, "o", "-c"), (Output::Assembly, "s", "-S")]
+    {
+        let (file, _) = compile_file(&tools, "p-", program, output, &["-O2"]).unwrap();
+        assert_eq!(
+            file,
+            tools.path(&format!("p-{}.{extension}", stem(program)))
+        );
+        let options = fs::read_to_string(file).unwrap();
+        let options: Vec<_> = options.split_whitespace().collect();
+        assert!(options.contains(&option) && options.contains(&"-O2"));
+        assert_eq!(
+            options.iter().filter(|o| ["-c", "-S"].contains(o)).count(),
+            1
+        );
+    }
 }
 
 #[test]

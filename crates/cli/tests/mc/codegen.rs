@@ -434,7 +434,7 @@ pub fn format_mir(model: &TargetModel, form_idx: usize, operands: &[String]) -> 
 }
 
 /// Valid MIR operand values for `form_idx`, verified against `form.encode`.
-fn default_operands(model: &TargetModel, form_idx: usize) -> Option<Vec<String>> {
+pub fn default_operands(model: &TargetModel, form_idx: usize) -> Option<Vec<String>> {
     default_operands_with(model, form_idx, None)
 }
 

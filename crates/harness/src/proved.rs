@@ -14,10 +14,11 @@
 //!
 //! Whether a change is allowed or useful is decided elsewhere.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -25,7 +26,7 @@ use model::TargetModel;
 use proofs::{Entry, Origin, rule_hash};
 use prover::{Answer, Decision, Open, Times};
 use rules::{
-    Rule, RuleSet,
+    Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
     test::{About, Failure, Inputs},
     work_list::WorkList,
@@ -34,7 +35,10 @@ use search::try_in_parallel;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    log::{Contradiction, Event, Line, Log, MovesSp, Proof, Questions, Solver, StackPointer},
+    answers::{Answers, New},
+    log::{
+        Contradiction, Event, Line, Log, MovesSp, Proof, Questions, Solver, StackPointer, Verdict,
+    },
     review::{no_list, waiting},
     run::Settings,
 };
@@ -66,6 +70,7 @@ impl<'m> Marked<'m> {
         ask: impl FnOnce(&Rule) -> Result<Option<(Answer, Times)>, String>,
     ) -> Result<Self, NotProved> {
         let rules = RuleSet::parse(model, text).map_err(NotProved::Error)?.rules;
+        only_selection(&rules).map_err(NotProved::Error)?;
         let count = rules.len();
         let [mut rule] = <[Rule; 1]>::try_from(rules)
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
@@ -107,12 +112,14 @@ impl<'m> Marked<'m> {
         let (answer, times) = self.stack_pointer.as_ref()?;
         Some(StackPointer {
             rule: self.rule.name.clone(),
+            text: Some(self.text.clone()),
             // Every answer is listed, so that a lack of time cannot count as a proved "no".
             answer: match answer.for_stack_pointer() {
                 Known::May => MovesSp::Yes,
                 Known::MustNot => MovesSp::No,
                 Known::Unknown => MovesSp::TimedOut,
             },
+            is_unsupported: matches!(answer, Answer::Unsupported(_)),
             solver: Solver::new(times, answer),
         })
     }
@@ -141,6 +148,15 @@ impl<'m> Marked<'m> {
                 }
             )),
         }
+    }
+}
+
+/// Two rules are the same one if this is equal, whatever their names and marks are.
+pub fn nameless(rule: &Rule) -> Rule {
+    Rule {
+        name: String::new(),
+        moves_sp: None,
+        ..rule.clone()
     }
 }
 
@@ -209,21 +225,20 @@ impl fmt::Display for NotProved {
 pub enum NotAgain {
     /// Trying again later can help.
     Unproved(String),
-    /// The prover or the log has a serious mistake. Nobody may try again.
-    Wrong(Contradiction),
+    /// The prover or the log has a serious mistake. Nobody may try again. With one for each
+    /// rule where this is known, and at least one.
+    Wrong(Vec<Contradiction>),
 }
 
 /// What the designer hears if random inputs and the solver contradict each other about
 /// the rule with this text.
-pub fn contradiction(name: &str, rule: &str, both: &str) -> Contradiction {
-    Contradiction {
-        reason: format!(
-            "SERIOUS MISTAKE: two answers about the rule `{name}` contradict each other. The run \
-             stops, and must not continue. Do not try again, and tell the designer. The answers: \
-             {both}"
-        ),
-        rule: rule.into(),
-    }
+pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contradiction {
+    let reason = format!(
+        "SERIOUS MISTAKE: two answers about the rule `{name}` contradict each other. The run \
+         stops, and must not continue. Do not try again, and tell the designer. The answers: \
+         {both}"
+    );
+    Contradiction::new(about, rule, reason)
 }
 
 /// Asks with this limit. Only if `is_late` is true for the answer, it asks again, with
@@ -289,7 +304,8 @@ pub fn mark_found<'m>(
     })
 }
 
-/// Whether nobody may try again.
+/// Whether nobody may try again. After such an error, no other rule has to be asked: nobody
+/// can use any rule of the run then.
 fn is_wrong(why: &NotAgain) -> bool {
     matches!(why, NotAgain::Wrong(_))
 }
@@ -297,30 +313,45 @@ fn is_wrong(why: &NotAgain) -> bool {
 /// Proves a rule of the run again.
 fn prove_again<'m>(
     limit: Duration,
-    name: &str,
-    text: &str,
-    prove: impl Fn(Duration) -> (Result<ProvedRule<'m>, NotProved>, Proof),
-) -> Result<(ProvedRule<'m>, Proof), NotAgain> {
-    let (result, proof) = prove_longer(limit, prove);
-    let rule = result.map_err(|why| unproved(name, text, why))?;
-    Ok((rule, proof))
+    marked: &Marked<'m>,
+) -> Result<(ProvedRule<'m>, Proof), NotProved> {
+    let (result, proof) = prove_longer(limit, |limit| prove(marked, limit));
+    Ok((result?, proof))
 }
 
 /// What it means if a rule that was proved before is not proved now.
 pub fn unproved(name: &str, text: &str, why: NotProved) -> NotAgain {
     match why {
-        NotProved::Wrong(example) => NotAgain::Wrong(Contradiction {
-            reason: format!(
+        NotProved::Wrong(example) => {
+            let reason = format!(
                 "SERIOUS MISTAKE: the rule `{name}` was proved before, and now there is an \
                  example for which it is wrong. The prover is wrong, or somebody changed the \
                  files of the run. Do not try again, and tell the designer. The example: {example}"
-            ),
-            rule: text.into(),
-        }),
-        NotProved::Contradicted(both) => NotAgain::Wrong(contradiction(name, text, &both)),
+            );
+            NotAgain::Wrong(vec![Contradiction::new(About::Rule, text, reason)])
+        }
+        NotProved::Contradicted(both) => {
+            NotAgain::Wrong(vec![contradiction(About::Rule, name, text, &both)])
+        }
         why => NotAgain::Unproved(format!(
             "the rule `{name}` was proved before, but not again: {why}"
         )),
+    }
+}
+
+/// The same for a rule in the log. If it is wrong now, the reason says in which line it is
+/// proved. If the prover has contradicted itself in one answer, both sides are new, and no line
+/// has one of them.
+fn unproved_again(answers: &Answers, rule: &Rule, text: &str, why: NotProved) -> NotAgain {
+    let result = Err::<(), _>(why.clone());
+    let new = New::rule(rule, text, &result);
+    let proof = new.and_then(|new| answers.line_against(&new));
+    match (unproved(&rule.name, text, why), proof) {
+        (NotAgain::Wrong(all), Some(proof)) => {
+            let all = all.into_iter().map(|why| why.against(proof.clone()));
+            NotAgain::Wrong(all.collect())
+        }
+        (why, _) => why,
     }
 }
 
@@ -390,11 +421,6 @@ fn prove_with<'m>(
         }
         Err(error) => (Err(error), String::new(), None, Solver::default()),
     };
-    let proof = Proof {
-        solver,
-        only_near,
-        ..Proof::since(start, &rule, tested)
-    };
     // Every other answer is listed, so that a new one cannot count as a proof.
     let result = match answer {
         Ok((Answer::Proved, decision)) => Ok(ProvedRule(marked.clone(), decision)),
@@ -402,6 +428,12 @@ fn prove_with<'m>(
         Ok((Answer::Unknown(open), _)) => Err(NotProved::Unknown(open.for_agents)),
         Ok((Answer::Unsupported(reason), _)) => Err(NotProved::Unsupported(reason)),
         Err(error) => Err(not_proved(error)),
+    };
+    let proof = Proof {
+        answer: Verdict::of(&result),
+        solver,
+        only_near,
+        ..Proof::since(start, &rule, &marked.text, tested)
     };
     (result, proof)
 }
@@ -426,12 +458,26 @@ impl Change {
     }
 }
 
-/// The name and text of each rule after the changes in a log, with the line of the call that
-/// added it. Nothing is proved here.
-pub fn rules_after(
-    model: &TargetModel,
-    lines: &[Line],
-) -> Result<Vec<(String, String, u64)>, String> {
+/// Refuses `combine` rules: a run of the selection harness has none, neither a submitted one
+/// nor one from its log.
+pub fn only_selection<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(), String> {
+    let refused = refuse_combines(rules);
+    refused.map_err(|error| format!("{error}. This run takes only `select` and `rewrite`"))
+}
+
+/// A rule as only the log has it, so it does not count as proved.
+#[derive(Clone, Debug)]
+pub struct Logged {
+    pub name: String,
+    pub text: String,
+    /// The line of the call that added it.
+    pub call: u64,
+    /// The line of the change itself.
+    pub changed: u64,
+}
+
+/// The rules after the changes in a log. Nothing is proved here.
+pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
     let mut texts = vec![];
     for line in lines {
         let Event::Changed(change) = &line.event else {
@@ -443,9 +489,14 @@ pub fn rules_after(
             let parts = RuleSet::split(model, text);
             let parts = parts.map_err(|why| explain(why.into()))?;
             let parts = parts.into_iter();
-            added.extend(parts.map(|(text, rule)| (rule.name, text, change.call)));
+            added.extend(parts.map(|(text, rule)| Logged {
+                name: rule.name,
+                text,
+                call: change.call,
+                changed: line.number,
+            }));
         }
-        texts = exchange(texts, |(name, ..)| name, &change.removed, added).map_err(explain)?;
+        texts = exchange(texts, |rule| &rule.name, &change.removed, added).map_err(explain)?;
     }
     Ok(texts)
 }
@@ -493,13 +544,14 @@ impl<'m> Rules<'m> {
 
     /// The rules after the changes in a log. For each one that is left, both questions
     /// are asked again, several at the same time, and the log gets the answers in the order
-    /// of the rules.
+    /// of the rules. An error if one contradicts an answer in the log, which `answers` has.
     pub fn restore(
         model: &'m TargetModel<'m>,
         lines: &[Line],
+        answers: &Answers,
         settings: &Settings,
     ) -> Result<(Self, Questions), NotAgain> {
-        Self::restore_with(model, lines, settings, |text, limit| {
+        Self::restore_with(model, lines, answers, settings, |text, limit| {
             Marked::new(model, text, limit)
         })
     }
@@ -507,6 +559,7 @@ impl<'m> Rules<'m> {
     fn restore_with(
         model: &'m TargetModel<'m>,
         lines: &[Line],
+        answers: &Answers,
         settings: &Settings,
         mark: impl Fn(&str, Duration) -> Result<Marked<'m>, NotProved> + Sync,
     ) -> Result<(Self, Questions), NotAgain> {
@@ -514,20 +567,64 @@ impl<'m> Rules<'m> {
         let changes = lines.iter().map(|line| &line.event);
         let version = changes.filter(|event| matches!(event, Event::Changed(_)));
         let version = version.count() as u64;
-        let ask = |(name, text, _): &(String, String, u64)| {
+        // By the index of the rule. They are no error yet, because another one can be worse:
+        // the rule itself can be wrong. And each such rule must be known at the end, because
+        // the others stay as they are in the files of the run.
+        let contradictions = Mutex::new(BTreeMap::<_, Vec<_>>::new());
+        let ask = |(index, rule): &(usize, &Logged)| {
+            let Logged { name, text, .. } = rule;
+            let found = |both| {
+                let all = contradictions.lock();
+                let mut all = all.unwrap_or_else(PoisonError::into_inner);
+                all.entry(*index).or_default().push(both);
+            };
             let marked = mark_longer(settings.stack_pointer_limit, |limit| mark(text, limit));
+            let (marked, contradiction) = match marked {
+                Err(NotProved::Contradicted(both)) => {
+                    let both = contradiction(About::StackPointer, name, text, &both);
+                    // Only to ask about the rule itself. It never gets into the run.
+                    (Marked::with(model, text, |_| Ok(None)), Some(both))
+                }
+                Ok(marked) => {
+                    let new = New::stack_pointer(&marked);
+                    let both = new.and_then(|new| answers.against(&new));
+                    (Ok(marked), both)
+                }
+                error => (error, None),
+            };
+            if let Some(both) = contradiction {
+                found(both);
+            }
             let marked = marked.map_err(|why| unproved(name, text, why))?;
-            prove_again(settings.proof_limit, name, text, |limit| {
-                prove(&marked, limit)
-            })
+            let proved = prove_again(settings.proof_limit, &marked);
+            let new = New::rule(marked.rule(), text, &proved);
+            if proved.is_ok()
+                && let Some(both) = new.as_ref().and_then(|new| answers.against(new))
+            {
+                found(both);
+            }
+            proved.map_err(|why| unproved_again(answers, marked.rule(), text, why))
         };
-        let proved = try_in_parallel(&texts, ask, is_wrong)?;
+        let indexed: Vec<_> = texts.iter().enumerate().collect();
+        let proved = try_in_parallel(&indexed, ask, is_wrong);
+        let contradictions = contradictions.into_inner();
+        let contradictions = contradictions.unwrap_or_else(PoisonError::into_inner);
+        let contradictions: Vec<_> = contradictions.into_values().flatten().collect();
+        let proved = match proved {
+            Err(NotAgain::Wrong(wrong)) => {
+                let all = wrong.into_iter().chain(contradictions);
+                return Err(NotAgain::Wrong(all.collect()));
+            }
+            // Also if another rule has no proof in time.
+            _ if !contradictions.is_empty() => return Err(NotAgain::Wrong(contradictions)),
+            proved => proved?,
+        };
         let mut rules = Self::new(model);
         let mut questions = Questions::default();
-        for ((.., number), (rule, proof)) in texts.into_iter().zip(proved) {
+        for (Logged { call: number, .. }, (rule, proof)) in texts.iter().zip(proved) {
             questions.stack_pointer.extend(rule.marked().question());
             questions.proofs.push(proof);
-            let added = rules.replace(number, &[], vec![rule]);
+            let added = rules.replace(*number, &[], vec![rule]);
             added.map_err(NotAgain::Unproved)?;
         }
         if let Some(reason) = no_answer_again(&rules.marked()) {
@@ -542,8 +639,8 @@ impl<'m> Rules<'m> {
     pub fn prove_again(&self, limit: Duration) -> Result<(Self, Questions), NotAgain> {
         let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
-            let prove = |limit| prove(marked, limit);
-            prove_again(limit, &marked.rule.name, &marked.text, prove)
+            let proved = prove_again(limit, marked);
+            proved.map_err(|why| unproved(&marked.rule.name, &marked.text, why))
         };
         let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
         let mut again = self.clone();
@@ -816,6 +913,126 @@ mod tests {
         }
     }
 
+    /// Q308 and Q319.
+    #[test]
+    fn only_sure_answers_contradict_each_other() {
+        let of = |answer: &str, more: &str| -> StackPointer {
+            let text = format!(r#"{{"rule":"r","answer":"{answer}"{more},"solver":{{}}}}"#);
+            serde_json::from_str(&text).unwrap()
+        };
+        let unsupported = r#","is_unsupported":true"#;
+        // An old log only has "no".
+        let [yes, no, late] = ["yes", "no", "timed_out"].map(|answer| of(answer, ""));
+        let unsupported = of("no", unsupported);
+        assert!(yes.contradicts(&no) && no.contradicts(&yes));
+        for other in [&yes, &no, &late, &unsupported] {
+            assert!(!other.contradicts(other));
+            for unsure in [&late, &unsupported] {
+                assert!(!other.contradicts(unsure) && !unsure.contradicts(other));
+            }
+        }
+    }
+
+    /// Two calls can ask about the same rule at the same time, under other names, before the
+    /// log has any of the answers.
+    #[test]
+    fn answers_about_the_same_rule_are_compared_before_they_are_in_the_log() {
+        let model = model("toymin");
+        let mark = |text: &str, answer: Answer| {
+            let answer = Some((answer, Times::default()));
+            Marked::with(model, text, |_| Ok(answer)).ok().unwrap()
+        };
+        let wrong = || Answer::Wrong("text".into());
+        let renamed = ADD.replace("select add", "select other");
+        let mut answers = Answers::default();
+        for marked in [
+            mark(ADD, Answer::Proved),
+            mark(&renamed, Answer::Proved),
+            mark(&renamed, Answer::Unsupported("text".into())),
+            mark(ADD, Answer::Unknown("text".into())),
+            mark(SUB, wrong()),
+        ] {
+            assert_eq!(answers.add_new(&New::stack_pointer(&marked).unwrap()), None);
+        }
+        let other = mark(&renamed, wrong());
+        let other = New::stack_pointer(&other).unwrap();
+        let why = answers.against(&other).unwrap();
+        assert_eq!((&why.rule, &why.earlier), (&renamed, &None));
+        assert!(why.reason.contains("`yes` before, and now `no: "));
+        assert!(why.reason.contains("the rule `other`"), "{}", why.reason);
+        // As soon as the log has the first one, the line is known.
+        let questions = Questions {
+            stack_pointer: vec![mark(ADD, Answer::Proved).question().unwrap()],
+            ..Questions::default()
+        };
+        answers.add(model, 7, &Event::ProvedAgain(questions));
+        assert_eq!(answers.add_new(&other).unwrap().earlier.unwrap().line, 7);
+    }
+
+    /// The line is the last proof of exactly this rule, whatever its name is. If the prover
+    /// contradicts itself in one answer, none of the two sides is in the log.
+    #[test]
+    fn only_an_answer_of_the_log_is_the_earlier_one() {
+        let model = model("toymin");
+        let renamed = ADD.replace("select add", "select other");
+        let mut answers = Answers::default();
+        let proofs = [
+            (ADD, Some(Verdict::Proved)),
+            (&renamed, Some(Verdict::Proved)),
+            (ADD, None),
+            (SUB, Some(Verdict::Proved)),
+        ];
+        for (number, (text, answer)) in (0..).zip(proofs) {
+            let proof = Proof {
+                rule: "add".into(),
+                text: Some(text.into()),
+                answer,
+                ..Proof::default()
+            };
+            let questions = Questions {
+                proofs: vec![proof],
+                ..Questions::default()
+            };
+            answers.add(model, number, &Event::ProvedAgain(questions));
+        }
+        let earlier = |text: &str, why| {
+            let rule = marked(model, text).rule;
+            let NotAgain::Wrong(all) = unproved_again(&answers, &rule, text, why) else {
+                panic!("it is wrong");
+            };
+            let [why] = &all[..] else { panic!("{all:?}") };
+            let line = why.earlier.as_ref().map(|earlier| earlier.line);
+            assert_eq!(why.reason.contains("The earlier answer is"), line.is_some());
+            line
+        };
+        let wrong = || NotProved::Wrong("text".into());
+        assert_eq!(earlier(ADD, wrong()), Some(1));
+        assert_eq!(earlier(SUB, wrong()), Some(3));
+        let other = SUB.replace("(sub $a $b)", "(sub $b $a)");
+        assert_eq!(earlier(&other, wrong()), None);
+        assert_eq!(earlier(ADD, NotProved::Contradicted("both".into())), None);
+    }
+
+    /// An old log does not say whether a rule that the search left out was proved.
+    #[test]
+    fn a_left_out_rule_of_an_old_log_has_no_answer() {
+        let model = model("toymin");
+        let line = serde_json::json!({ "number": 0, "milliseconds": 0, "event": {
+            "search_checked": {
+                "left_out": [{ "rule": ADD, "reason": "text" }],
+                "proofs": [{ "rule": "add", "milliseconds": 0, "tested": "" }],
+                "proof_seconds": 1.0,
+                "milliseconds": 0,
+            },
+        } });
+        let answers = Answers::read(model, &[serde_json::from_value(line).unwrap()]);
+        let rule = marked(model, ADD).rule;
+        for result in [Ok(()), Err(NotProved::Wrong("text".into()))] {
+            let new = New::rule(&rule, ADD, &result).unwrap();
+            assert_eq!(answers.against(&new), None);
+        }
+    }
+
     /// Only `Unknown` is a lack of time, and a rule without an answer never counts as one
     /// that may move the stack pointer.
     #[test]
@@ -859,11 +1076,14 @@ mod tests {
             ),
         ] {
             let is_late = logged == Some(MovesSp::TimedOut);
+            let is_unsupported = matches!(answer, Some(Answer::Unsupported(_)));
             let marked = mark(Ok(answer)).ok().unwrap();
             // The log has more than the agent gets.
             let expected = logged.map(|answer| StackPointer {
                 rule: "twice".into(),
+                text: Some(TWICE.into()),
                 answer,
+                is_unsupported,
                 solver: Solver {
                     method: Some(Method::Bits),
                     bits_milliseconds: Some(7),
@@ -922,22 +1142,28 @@ mod tests {
             if let Event::Changed(change) = &mut line.event {
                 change.added[1] = sub.into();
             }
-            let rules = Rules::restore_with(model, &[line], &settings, |text, limit| {
-                if text == ADD {
-                    return Marked::new(model, text, limit);
-                }
-                limits.lock().unwrap().push(limit.as_secs());
-                if let Some(why) = why {
-                    return Err(why("text".into()));
-                }
-                Marked::with(model, text, |_| {
-                    let answer = match limit.as_secs() >= enough {
-                        true => Answer::Proved,
-                        false => Answer::Unknown("late".into()),
-                    };
-                    Ok(Some((answer, Times::default())))
-                })
-            });
+            let rules = Rules::restore_with(
+                model,
+                &[line],
+                &Answers::default(),
+                &settings,
+                |text, limit| {
+                    if text == ADD {
+                        return Marked::new(model, text, limit);
+                    }
+                    limits.lock().unwrap().push(limit.as_secs());
+                    if let Some(why) = why {
+                        return Err(why("text".into()));
+                    }
+                    Marked::with(model, text, |_| {
+                        let answer = match limit.as_secs() >= enough {
+                            true => Answer::Proved,
+                            false => Answer::Unknown("late".into()),
+                        };
+                        Ok(Some((answer, Times::default())))
+                    })
+                },
+            );
             (rules, limits.into_inner().unwrap())
         };
         let try_until = |enough, why| try_with(SUB, enough, why);
@@ -982,7 +1208,11 @@ mod tests {
             "{error}"
         );
         let (rules, limits) = try_until(5, Some(NotProved::Contradicted));
-        assert!(matches!(rules, Err(NotAgain::Wrong(why)) if why.rule == SUB));
+        let Err(NotAgain::Wrong(why)) = rules else {
+            panic!("the run must end");
+        };
+        assert_eq!(why.len(), 1);
+        assert_eq!((&*why[0].rule, why[0].about()), (SUB, About::StackPointer));
         assert_eq!(limits, [1]);
         let (rules, limits) = try_until(5, Some(NotProved::Error));
         assert!(matches!(rules, Err(NotAgain::Unproved(_))) && limits == [1]);
@@ -1045,7 +1275,8 @@ mod tests {
         drop(log);
         let (_, lines) = Log::open(&folder).unwrap();
         assert_eq!(lines.len(), 2);
-        let (restored, _) = Rules::restore(model, &lines, &settings(LIMIT)).unwrap();
+        let (restored, _) =
+            Rules::restore(model, &lines, &Answers::default(), &settings(LIMIT)).unwrap();
         assert_eq!(
             (texts(&restored), restored.version()),
             (vec![SUB.to_owned()], 2)
@@ -1075,8 +1306,9 @@ mod tests {
                 added: added.iter().map(|text| (*text).into()).collect(),
             }),
         };
-        let restore =
-            |added: &[&str], limit| Rules::restore(model, &[line(added)], &settings(limit)).err();
+        let restore = |added: &[&str], limit| {
+            Rules::restore(model, &[line(added)], &Answers::default(), &settings(limit)).err()
+        };
         assert_eq!(restore(&[ADD, SUB], LIMIT), None);
         for (added, limit, message) in [
             (&[ADD][..], Duration::ZERO, "`add` was proved before"),
@@ -1090,6 +1322,9 @@ mod tests {
         }
         let Some(NotAgain::Wrong(error)) = restore(&[ADD, WRONG], LIMIT) else {
             panic!("a wrong rule is a serious mistake");
+        };
+        let [error] = &error[..] else {
+            panic!("only one of them is wrong: {error:?}");
         };
         assert_eq!(error.rule, WRONG);
         assert!(
@@ -1129,17 +1364,23 @@ mod tests {
                     added: texts.clone(),
                 }),
             };
-            Rules::restore_with(model, &[line], &settings(LIMIT), |text, _| {
-                let index = texts.iter().position(|other| other == text).unwrap();
-                thread::sleep(Duration::from_millis(50 * (8 - index as u64)));
-                match unknown.contains(&index) {
-                    true => Err(NotProved::Error("text".into())),
-                    // Without this answer, there is no question about this rule.
-                    false => Marked::with(model, text, |_| {
-                        Ok(Some((Answer::Proved, Times::default())))
-                    }),
-                }
-            })
+            Rules::restore_with(
+                model,
+                &[line],
+                &Answers::default(),
+                &settings(LIMIT),
+                |text, _| {
+                    let index = texts.iter().position(|other| other == text).unwrap();
+                    thread::sleep(Duration::from_millis(50 * (8 - index as u64)));
+                    match unknown.contains(&index) {
+                        true => Err(NotProved::Error("text".into())),
+                        // Without this answer, there is no question about this rule.
+                        false => Marked::with(model, text, |_| {
+                            Ok(Some((Answer::Proved, Times::default())))
+                        }),
+                    }
+                },
+            )
         };
         let names: Vec<_> = (0..8).map(|index| format!("add{index}")).collect();
         let of = |questions: Questions| -> Vec<_> {
@@ -1185,11 +1426,17 @@ mod tests {
             }),
         };
         // Random inputs show that it is wrong, so it needs no time of the solver.
-        let restored = Rules::restore(model, &[line], &settings(Duration::ZERO));
+        let restored = Rules::restore(
+            model,
+            &[line],
+            &Answers::default(),
+            &settings(Duration::ZERO),
+        );
         let Err(NotAgain::Wrong(why)) = restored else {
             panic!("a wrong rule is a serious mistake");
         };
-        assert_eq!(why.rule, WRONG);
+        let is_named = |why: &[Contradiction]| matches!(why, [why] if why.rule == WRONG);
+        assert!(is_named(&why), "{why:?}");
 
         // The same at the end of a run. Only a test can get a wrong rule into one.
         let mut rules = Rules::new(model);
@@ -1199,7 +1446,7 @@ mod tests {
         });
         rules.replace(0, &[], added.collect()).unwrap();
         let why = rules.prove_again(Duration::ZERO).err().unwrap();
-        assert!(matches!(why, NotAgain::Wrong(why) if why.rule == WRONG));
+        assert!(matches!(why, NotAgain::Wrong(why) if is_named(&why)));
     }
 
     /// A rule whose question about the stack pointer has no answer.
@@ -1259,14 +1506,15 @@ mod tests {
         let second = Duration::from_secs(1);
         let try_until = |enough: u64, why: fn(String) -> NotProved| {
             let limits = RefCell::new(vec![]);
-            let rule = prove_again(second, "add", ADD, |limit| {
+            let (rule, _) = prove_longer(second, |limit| {
                 limits.borrow_mut().push(limit.as_secs());
                 match limit.as_secs() >= enough {
                     true => prove(&marked(model, ADD), LIMIT),
                     false => (Err(why("text".into())), Proof::default()),
                 }
             });
-            (rule.err(), limits.into_inner())
+            let error = rule.err().map(|why| unproved("add", ADD, why));
+            (error, limits.into_inner())
         };
         assert_eq!(try_until(1, NotProved::Unknown), (None, vec![1]));
         assert_eq!(try_until(3, NotProved::Unknown), (None, vec![1, 2, 4]));
@@ -1274,7 +1522,7 @@ mod tests {
         assert!(matches!(error, Some(NotAgain::Unproved(_))) && limits == [1, 2, 4]);
         for why in [NotProved::Wrong, NotProved::Contradicted] {
             let (error, limits) = try_until(2, why);
-            assert!(matches!(error, Some(NotAgain::Wrong(why)) if why.rule == ADD));
+            assert!(matches!(error, Some(NotAgain::Wrong(why)) if why[0].rule == ADD));
             assert_eq!(limits, [1]);
         }
         for why in [NotProved::Error, NotProved::Unsupported] {

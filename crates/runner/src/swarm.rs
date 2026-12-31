@@ -521,11 +521,18 @@ impl<'a, 'm> Swarm<'a, 'm> {
     }
 
     /// Fails if everybody has to stop.
-    fn check(&self) -> Result<(), Stop> {
+    pub fn check(&self) -> Result<(), Stop> {
         let mut state = self.state();
         self.check_budget(&mut state)?;
         if state.stop.is_none() && self.interrupts.count() > 0 {
             state.stop = Some(Stop::Interrupted);
+            self.changed.notify_all();
+        }
+        // The log still takes the last tokens, so nothing else stops the agents.
+        if state.stop.is_none()
+            && let Some(reason) = self.run.wrong_program()
+        {
+            state.stop = Some(Stop::Run(reason));
             self.changed.notify_all();
         }
         state.stop.clone().map_or(Ok(()), Err)

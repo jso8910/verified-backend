@@ -4,7 +4,7 @@
 #   scripts/e2e.sh ISA model            compare the printed model with the expected one
 #   scripts/e2e.sh ISA model --update   replace the expected model, after reading the diff
 #   scripts/e2e.sh ISA mc               generate LLVM targets, build them and test their machine code
-#   scripts/e2e.sh ISA mc-all           the same, with all of GCC's tests and TACLeBench, in the background
+#   scripts/e2e.sh ISA mc-all           the same, with all of GCC's tests, TACLeBench and the device libraries, in the background
 #   scripts/e2e.sh ISA required         the same with only the rules that the work list requires
 #
 # mc and required build the targets of all public ISAs at once, so testing the next

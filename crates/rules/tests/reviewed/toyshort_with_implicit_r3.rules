@@ -1,0 +1,7 @@
+; wrong
+select copy_to_r3_also_elsewhere
+  (copy $a) -> r3
+  SETLR rs=$a
+  MOVLR rd=$x
+  ADDI rd=$x -> $y imm=1
+  SETLR rs=$y

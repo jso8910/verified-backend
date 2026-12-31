@@ -8,7 +8,7 @@ use std::{
 use cli::benchmark;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
-use programs::{c_files, entries, host_output, in_parallel, stem};
+use programs::{ONLY_USED, c_files, entries, host_output, in_parallel, stem};
 
 use crate::{
     run::{Test, USUAL_STEPS, compile_file, run_all},
@@ -138,10 +138,15 @@ struct Program {
     files: Vec<PathBuf>,
     /// For Clang.
     options: Vec<String>,
+    linker: &'static [&'static str],
     /// Whether what it prints must be the same as on this machine. Otherwise its exit
     /// status says whether its results are right.
     prints_result: bool,
 }
+
+/// Some programs define functions of the C library themselves. The first definition
+/// wins, which is that of the program.
+const OWN_LIBRARY: &str = "--allow-multiple-definition";
 
 /// Where `scripts/fetch-programs.sh` puts a repository.
 fn repository(name: &str) -> PathBuf {
@@ -408,9 +413,7 @@ fn check(
             objects: objects.collect(),
             name,
             expected: (*expected).clone(),
-            // Some programs define functions of the C library themselves. The
-            // first definition wins, which is that of the program.
-            options: &["--allow-multiple-definition"],
+            options: program.linker,
             is_large: large_of(program).is_some_and(Large::needs_more),
             excuse: group.map(|group| group.excuse.clone()),
             note: String::new(),
@@ -507,6 +510,9 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
                 name: format!("{prefix}{name}"),
                 files,
                 options,
+                // With `ONLY_USED`, the linker would not notice what is missing in a
+                // function that nobody calls.
+                linker: &[OWN_LIBRARY],
                 prints_result: false,
             });
         }
@@ -551,6 +557,7 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
             name: name.to_owned(),
             files,
             options,
+            linker: &[OWN_LIBRARY, ONLY_USED],
             prints_result,
         }
     });
@@ -573,4 +580,177 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
         include_str!("../../../../tests/tacle-bench/large.txt"),
         &programs,
     );
+}
+
+/// Where the C files of a library by others are, and the options that it needs.
+struct DeviceLibrary {
+    /// Our file in `tests/device-libraries` is `NAME_main.c`.
+    name: &'static str,
+    /// The folder of `scripts/fetch-programs.sh`, and in it those with headers.
+    repository: &'static str,
+    headers: &'static [&'static str],
+    /// From the folder of the repository.
+    files: &'static [&'static str],
+    options: &'static [&'static str],
+}
+
+const DEVICE_LIBRARIES: [DeviceLibrary; 10] = [
+    DeviceLibrary {
+        name: "cmsis-dsp",
+        repository: "cmsis-dsp",
+        headers: &["Include", "PrivateInclude"],
+        files: &[
+            "Source/ControllerFunctions/arm_pid_init_q31.c",
+            "Source/ControllerFunctions/arm_pid_reset_q31.c",
+            "Source/FilteringFunctions/arm_biquad_cascade_df1_init_q31.c",
+            "Source/FilteringFunctions/arm_biquad_cascade_df1_q31.c",
+            "Source/FilteringFunctions/arm_fir_init_q15.c",
+            "Source/FilteringFunctions/arm_fir_q15.c",
+        ],
+        // Its way to compile for processors that are not from ARM.
+        options: &["-D__GNUC_PYTHON__"],
+    },
+    DeviceLibrary {
+        name: "cmsis-nn",
+        repository: "cmsis-nn",
+        headers: &["Include"],
+        files: &[
+            "Source/ConvolutionFunctions/arm_convolve_get_buffer_sizes_s8.c",
+            "Source/ConvolutionFunctions/arm_convolve_s8.c",
+            "Source/ConvolutionFunctions/arm_nn_mat_mult_kernel_row_offset_s8_s16.c",
+            "Source/ConvolutionFunctions/arm_nn_mat_mult_kernel_s8_s16.c",
+            "Source/FullyConnectedFunctions/arm_fully_connected_s8.c",
+            "Source/NNSupportFunctions/arm_nn_vec_mat_mult_t_s8.c",
+            "Source/NNSupportFunctions/arm_q7_to_q15_with_offset.c",
+            "Source/PoolingFunctions/arm_max_pool_s8.c",
+            "Source/SoftmaxFunctions/arm_nn_softmax_common_s8.c",
+            "Source/SoftmaxFunctions/arm_softmax_s8.c",
+        ],
+        // The usual way to round is wrong on big-endian machines: it writes into one
+        // half of a union.
+        options: &["-DCMSIS_NN_USE_SINGLE_ROUNDING"],
+    },
+    DeviceLibrary {
+        name: "heatshrink",
+        repository: "heatshrink",
+        headers: &[""],
+        files: &["heatshrink_decoder.c", "heatshrink_encoder.c"],
+        options: &["-DHEATSHRINK_DYNAMIC_ALLOC=0"],
+    },
+    DeviceLibrary {
+        name: "jsmn",
+        repository: "jsmn",
+        headers: &[""],
+        files: &[],
+        options: &[],
+    },
+    DeviceLibrary {
+        name: "libcanard",
+        repository: "libcanard",
+        headers: &["libcanard", "lib/cavl2"],
+        files: &["libcanard/canard.c"],
+        options: &["-Dstatic_assert=_Static_assert", "-DCANARD_IFACE_COUNT=1"],
+    },
+    DeviceLibrary {
+        name: "littlefs",
+        repository: "littlefs",
+        headers: &[""],
+        files: &["lfs.c", "lfs_util.c"],
+        options: &[
+            "-DLFS_NO_MALLOC",
+            "-DLFS_NO_DEBUG",
+            "-DLFS_NO_WARN",
+            "-DLFS_NO_ERROR",
+        ],
+    },
+    DeviceLibrary {
+        name: "lwip",
+        repository: "lwip",
+        headers: &["src/include"],
+        files: &[
+            "src/core/def.c",
+            "src/core/inet_chksum.c",
+            "src/core/init.c",
+            "src/core/ip.c",
+            "src/core/mem.c",
+            "src/core/memp.c",
+            "src/core/netif.c",
+            "src/core/pbuf.c",
+            "src/core/tcp.c",
+            "src/core/tcp_in.c",
+            "src/core/tcp_out.c",
+            "src/core/timeouts.c",
+            "src/core/udp.c",
+            "src/core/ipv4/icmp.c",
+            "src/core/ipv4/ip4.c",
+            "src/core/ipv4/ip4_addr.c",
+            "src/core/ipv4/ip4_frag.c",
+        ],
+        options: &[],
+    },
+    DeviceLibrary {
+        name: "micro-ecc",
+        repository: "micro-ecc",
+        headers: &[""],
+        files: &["uECC.c"],
+        // No inline assembly, words of 32 bits, and only the curve P-192.
+        options: &[
+            "-DuECC_PLATFORM=0",
+            "-DuECC_WORD_SIZE=4",
+            "-DuECC_SUPPORTS_secp160r1=0",
+            "-DuECC_SUPPORTS_secp256r1=0",
+            "-DuECC_SUPPORTS_secp224r1=0",
+            "-DuECC_SUPPORTS_secp256k1=0",
+            "-DuECC_SUPPORT_COMPRESSED_POINT=0",
+        ],
+    },
+    DeviceLibrary {
+        name: "monocypher",
+        repository: "monocypher",
+        headers: &["src"],
+        files: &["src/monocypher.c"],
+        options: &[],
+    },
+    DeviceLibrary {
+        name: "printf",
+        repository: "printf",
+        headers: &[""],
+        files: &["printf.c"],
+        options: &["-DPRINTF_DISABLE_SUPPORT_FLOAT"],
+    },
+];
+
+/// Runs libraries that real devices use, each with a small program of our own in
+/// `tests/device-libraries`. What it prints is compared with this machine. Those with
+/// cryptography also compare their results with official test vectors.
+pub fn check_device_libraries(isa: &str, model: &TargetModel, tools: &Tools) {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/device-libraries");
+    let names = DEVICE_LIBRARIES.map(|library| format!("{}_main", library.name));
+    let written = c_files(&own).unwrap();
+    let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
+    assert_eq!(
+        written, names,
+        "a program in tests/device-libraries has no entry"
+    );
+    let names = DEVICE_LIBRARIES.map(|library| library.name);
+    benchmark::check_programs("DeviceLibraries", &names).unwrap();
+    let programs = DEVICE_LIBRARIES.map(|library| {
+        let name = library.name;
+        let root = repository("device-libraries").join(library.repository);
+        let mut files = vec![own.join(format!("{name}_main.c"))];
+        files.extend(library.files.iter().map(|file| root.join(file)));
+        let headers = library.headers.iter().map(|path| root.join(path));
+        // Our configuration files, if the library needs any.
+        let headers = headers.chain([own.join(name)]);
+        let headers = headers.map(|path| format!("-I{}", path.display()));
+        let options = library.options.iter().map(|option| option.to_string());
+        Program {
+            name: name.to_owned(),
+            files,
+            options: headers.chain(options).collect(),
+            linker: &[OWN_LIBRARY, ONLY_USED],
+            prints_result: true,
+        }
+    });
+    check(isa, model, tools, "DeviceLibraries", &[], "", &programs);
 }

@@ -31,7 +31,7 @@ use crate::{
     operation::{Binary, Operation},
     paths::{Condition, Failure, Path, Solver, everything, name, unknowns},
     pseudo::Pseudo,
-    registers::{Overlap, Registers},
+    registers::{Overlap, Registers, is_early_clobber},
     stack_pointer::StackPointer,
 };
 
@@ -898,7 +898,10 @@ impl<'a> Compiler<'a> {
     /// turns around a branch that another rule selected. This leaves out its
     /// conditions on registers, so it is only good enough for a warning.
     fn can_reverse(&self, index: usize) -> Result<bool, String> {
-        let is_select = |rule: &Prepared| matches!(rule.rule.action, Action::Select(_));
+        let is_select = |rule: &Prepared| match rule.rule.action {
+            Action::Select(_) => true,
+            Action::Rewrite(_) | Action::Combine(_) => false,
+        };
         let (tree, Some(path)) = self.own_program(index)? else {
             return Ok(false);
         };
@@ -1074,10 +1077,6 @@ fn step_inserted(
     slots: &[Option<Register>],
 ) -> Inserted {
     let register = |place| prepared.register_of(place, slots).expect("it is filled");
-    let is_only_read = |operand: &usize| {
-        let operand = &step.operands[*operand];
-        matches!(operand, Operand::Register { output: None, .. })
-    };
     let (mut reads, mut writes) = (vec![], vec![]);
     for (index, operand) in step.operands.iter().enumerate() {
         let Operand::Register { input, output } = operand else {
@@ -1087,12 +1086,9 @@ fn step_inserted(
             reads.push(register(output.as_ref().unwrap_or(input)));
         }
         if let Some(output) = output {
-            // `description.rs` tells LLVM the same.
-            let mut pairs = model.syntax.forms[step.form].distinct.iter();
-            let is_early = pairs.any(|pair| pair.contains(&index) && pair.iter().any(is_only_read));
             writes.push(Written {
                 register: register(output),
-                is_early,
+                is_early: is_early_clobber(model, step, index),
             });
         }
     }
@@ -1445,9 +1441,13 @@ impl Selector<'_> {
                 continue;
             }
             for found in prepared.matches(root)? {
-                let is_rewrite = matches!(prepared.rule.action, Action::Rewrite(_));
                 let slots = self.known_slots(prepared, &found, result);
-                if !is_rewrite && !self.is_usable(prepared, &slots, &free) {
+                let is_usable = match prepared.rule.action {
+                    Action::Select(_) => self.is_usable(prepared, &slots, &free),
+                    Action::Rewrite(_) => true,
+                    Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
+                };
+                if !is_usable {
                     continue;
                 }
                 let [yes, no] = compiler.split_by_rule(path, index, &found)?;
@@ -1471,6 +1471,7 @@ impl Selector<'_> {
                             self.rewrite(next, node, &found, state)?
                         }
                         Action::Select(_) => self.emit(index, &found, slots, state)?,
+                        Action::Combine(_) => unreachable!("`Compiler::new` refuses them"),
                     });
                 }
                 match no {

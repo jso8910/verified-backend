@@ -113,10 +113,12 @@ pub fn endless(
     number_of: impl Fn(&str) -> Option<u64>,
 ) -> Result<Vec<(Reason, String)>, (Reason, String)> {
     // Without a new one, no cycle is the fault of this change.
-    if !new
-        .iter()
-        .any(|rule| matches!(rule.action, Action::Rewrite(_)))
-    {
+    let is_rewrite = |rule: &Rule| match rule.action {
+        Action::Rewrite(_) => true,
+        // A run refuses `combine` rules before this.
+        Action::Select(_) | Action::Combine(_) => false,
+    };
+    if !new.iter().any(is_rewrite) {
         return Ok(vec![]);
     }
     let is_new = |name: &String| new.iter().any(|rule| rule.name == *name);

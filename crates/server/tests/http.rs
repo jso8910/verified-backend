@@ -17,10 +17,14 @@ use server::{Server, prompt, serve, serve_tools};
 
 mod attacks;
 mod common;
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 #[path = "../../harness/tests/common/mod.rs"]
 #[allow(dead_code, reason = "the tests of `harness` need more of it")]
 mod runs;
 use common::{Client, next_message, request, result};
+use compiler::{PROGRAM, StandIn, rv32im};
 use runs::{LIMIT, folder, model, path, versions};
 
 const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b\n";
@@ -39,6 +43,33 @@ fn with_run<T>(name: &str, action: impl FnOnce(&Run, &Path) -> T) -> T {
 fn client(server: &Server, agent: &str) -> Client {
     server.register(agent).unwrap();
     Client::new(&server.configuration(agent))
+}
+
+/// Without LLVM. It answers with JSON like the other tools, and a build is no error.
+#[test]
+fn an_agent_compiles_a_program() {
+    let folder = folder("compile");
+    let stand_in = StandIn::new(rv32im(), &folder.join("stand-in"));
+    let run = Run::start(rv32im(), &folder, "run", Settings::new(LIMIT)).unwrap();
+    let run = run.with_compiler(stand_in.compiler.clone());
+    serve(&run, |server| {
+        let a = client(server, "a");
+        let compile = |arguments| a.call("compile", arguments);
+        stand_in.write("hold", "");
+        let building = compile(json!({ "program": PROGRAM })).unwrap();
+        assert_eq!(building["is_ready"], false);
+        stand_in.remove("hold");
+        let compiled = compile(json!({ "program": PROGRAM, "wait": true })).unwrap();
+        assert_eq!(compiled["functions"], json!(["main", "helper"]));
+        let small = json!({ "program": PROGRAM, "level": "-Os", "function": "helper" });
+        assert_eq!(
+            compile(small).unwrap()["assembly"],
+            "helper: # @helper\n\t-Os"
+        );
+        assert!(compile(json!({ "program": "nothing" })).is_err());
+        assert!(compile(json!({ "program": PROGRAM, "path": "/" })).is_err());
+    })
+    .unwrap();
 }
 
 /// The events of this kind in the log.

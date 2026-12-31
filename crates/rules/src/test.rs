@@ -511,7 +511,9 @@ fn numbers_of(rule: &Rule) -> Vec<u32> {
     };
     rule.pattern.visit(&mut add_node);
     match &rule.action {
-        Action::Rewrite(replacement) => replacement.visit(&mut add_node),
+        Action::Rewrite(replacement) | Action::Combine(replacement) => {
+            replacement.visit(&mut add_node)
+        }
         Action::Select(steps) => {
             for operand in steps.iter().flat_map(|step| &step.operands) {
                 if let Operand::Number(number)
@@ -762,7 +764,7 @@ impl Run<'_> {
         }
         let mut problems = vec![];
         let actual = match &rule.action {
-            Action::Rewrite(node) => {
+            Action::Rewrite(node) | Action::Combine(node) => {
                 let actual = self.evaluate(node, Side::Replacement)?;
                 if !actual.has_behavior || pattern.has_result && !actual.has_result {
                     return Err(self.mistake("it has no defined result", &pattern.outcome, &[]));

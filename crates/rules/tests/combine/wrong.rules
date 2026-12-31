@@ -1,0 +1,84 @@
+; Each of these passes the check, and is wrong for some inputs. For `rare`, it is one number of
+; 2^32, which only the solver finds.
+combine value
+  (mul $a 5)
+  (add (shl $a 3) $a)
+
+combine condition_edge
+  (and $a #c)
+  if c > 0 && c <= 32
+  (and $a #(c | (c >> 5)))
+
+combine shift_limit
+  (shl (shl $a #c) #d)
+  if c >= 0 && c < 32 && d >= 0 && d < 32
+  (shl $a #(c + d))
+
+combine sum_of_shifts
+  (shru (shru $a $b) $c)
+  (shru $a (add $b $c))
+
+combine undefined_result
+  (or $a (and $b 0))
+  (or $a (and (shl $b 32) 0))
+
+combine unchosen
+  (select (eq $a 0) 32 (ctlznz $a))
+  (ctlznz $a)
+
+combine division
+  (select (eq $b 0) 0 (shru $a $b))
+  (select (eq $b 0) 0 (divu $a $b))
+
+combine division_order
+  (mul (divu $a $b) $b)
+  (divu (mul $a $b) $b)
+
+combine signed_compare
+  (lts (sub $a $b) 0)
+  (lts $a $b)
+
+combine swapped
+  (sub $a (sub $b $c))
+  (sub (sub $a $b) $c)
+
+combine store_width
+  (store8 $a (and $b 255))
+  (store16 $a $b)
+
+combine load_sign
+  (load8s $a)
+  (load8u $a)
+
+combine address
+  (load32 (add $a #c))
+  (load32 (or $a #c))
+
+combine branch
+  (branch (lts (sub $a $b) 0) @l)
+  (branch (lts $a $b) @l)
+
+combine rare
+  (mul (add $a 1) 5)
+  (select (eq (mul $a 3) 0x369d0368) 0 (add (mul $a 5) 5))
+
+; The lowest number minus 1 is the highest one in 32 bits.
+combine less_or_equal
+  (lts $a #c)
+  (les $a #(c - 1))
+
+combine shift_of_undefined
+  (select (ltu $b 32) (shl $a $b) 0)
+  (shl $a $b)
+
+combine store_address
+  (store32 (add $a #c) $b)
+  (store32 (add $a #(c + 4)) $b)
+
+combine load_of_other_size
+  (load8u $a)
+  (and (load16u $a) 255)
+
+combine opposite_branch
+  (branch (lts $a $b) @l)
+  (branch (les $b $a) @l)

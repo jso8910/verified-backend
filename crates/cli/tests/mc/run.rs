@@ -4,6 +4,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    slice,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -19,8 +20,8 @@ use isa_spec::{
 };
 use model::TargetModel;
 use programs::{
-    FAR_CALLS, PROGRAMS, c_files, entries, host_output, in_parallel, options_of, programs,
-    run_limited, stem,
+    FAR_CALLS, ONLY_USED, Output, PROGRAMS, c_files, entries, host_output, in_parallel, options_of,
+    programs, run_limited, stem,
 };
 use sim::{Caller, Exit, Options, Program, Reason, Simulator};
 
@@ -82,6 +83,50 @@ fn load<'a>(simulator: &Simulator<'a>, program: &Path) -> Program<'a> {
     programs::load(simulator, program).unwrap()
 }
 
+/// The linker leaves out functions that nobody calls, if it is asked to, and nothing else.
+pub fn check_unused(tools: &Tools) {
+    let source = "\
+        #include \"runtime.h\"
+        /* Nobody calls the first one, and only the first one calls the second. */
+        void unused(void) { void only_from_unused(void); only_from_unused(); }
+        void only_from_unused(void) { vb_puts(\"unused\\n\"); }
+        void called(void) { vb_puts(\"called\\n\"); }
+        /* Only a table has their addresses. */
+        void first(void) { vb_puts(\"first\\n\"); }
+        void second(void) { vb_puts(\"second\\n\"); }
+        void (*const table[])(void) = {first, second};
+        int main(void) {
+            called();
+            for (unsigned i = 0; i < 2; i++) table[vb_u32(i)]();
+            return 0;
+        }";
+    let file = tools.write("unused.c", source);
+    // Without inlining, so that every function that is called stays one.
+    let options = ["-O1", "-fno-inline", &format!("-I{PROGRAMS}")];
+    let object = compile_file(tools, "", &file, &options).unwrap();
+    let library = library(tools);
+    let link = |name: &str, options: &[&str]| {
+        let program = programs::link(tools, name, slice::from_ref(&object), &library, options);
+        let program = program.unwrap();
+        let exit = load(&tools.simulator, &program).run(1_000_000).unwrap();
+        assert_eq!(exit.status, 0, "{name}");
+        assert_eq!(exit.output, b"called\nfirst\nsecond\n", "{name}");
+        ElfFile::read(&program).unwrap()
+    };
+    let all = link("unused-all", &[]);
+    let used = link("unused-only-used", &[ONLY_USED]);
+    let has = |elf: &ElfFile, name: &str| elf.symbols.iter().any(|symbol| symbol == name);
+    // The start, and what only the linker script defines.
+    let start = ["_start", "main", "vb_stack_top", "vb_output", "vb_exit"];
+    for name in ["called", "first", "second", "table"].iter().chain(&start) {
+        assert!(has(&all, name) && has(&used, name), "{name}");
+    }
+    for name in ["unused", "only_from_unused"] {
+        assert!(has(&all, name) && !has(&used, name), "{name}");
+    }
+    assert!(used.text.len() < all.text.len());
+}
+
 /// Calls a function and returns the contents of the result registers.
 pub fn call(program: &Program, caller: &mut Caller, function: &str, arguments: &[u32]) -> Vec<u32> {
     let address = program.symbol(function).expect("is in the program");
@@ -132,7 +177,8 @@ pub fn compile_file(
     file: &Path,
     options: &[&str],
 ) -> Result<PathBuf, String> {
-    let compile = |options: &[&str]| programs::compile_file(tools, prefix, file, options);
+    let compile =
+        |options: &[&str]| programs::compile_file(tools, prefix, file, Output::Object, options);
     if tools.installed_clang.is_some() {
         let (object, _) = compile(options)?;
         set_machine_number(&object, tools.abi.elf.machine);
@@ -166,11 +212,7 @@ pub fn compile_file(
 /// Where source code from others is: in the directory that `variable` names, or
 /// else in the one that the scripts use.
 fn source(variable: &str, usual: &str) -> PathBuf {
-    let named = std::env::var_os(variable).map(PathBuf::from);
-    named.unwrap_or_else(|| {
-        let home = std::env::home_dir().expect("there is a home directory");
-        home.join("Research/compiler").join(usual)
-    })
+    programs::outside(variable, usual).unwrap_or_else(|error| panic!("{error}"))
 }
 
 /// The functions that compiled code can call, for the simulator.
@@ -853,7 +895,7 @@ pub fn check_embench(isa: &str, model: &TargetModel, tools: &Tools) -> Forms {
                 name,
                 objects: objects.map(|objects| [objects, common.clone()].concat()),
                 expected: Some(Ok(vec![])),
-                options: &[],
+                options: &[ONLY_USED],
                 is_large: false,
                 note: String::new(),
             });
