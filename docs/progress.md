@@ -141,6 +141,8 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
+**The draw of the hidden half waits for Q295 and Q296,** about new programs in the benchmark and our memory functions. Q297 has time.
+
 Q286 to Q293 are open, all about [phase C](next-steps.md#6-optimization-harness). No work of phase B waits for them. The plan for phase C follows after the answers. [Four parts of it](decisions.md#harnesses-for-the-llm) may already start.
 
 ## 3. Instructions

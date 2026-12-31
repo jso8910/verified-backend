@@ -6,7 +6,57 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-All of these are about phase C, [the optimization harness](next-steps.md#6-optimization-harness). They are from 30 December 2026. No work of phase B waits for them.
+## Before the hidden half is drawn
+
+From a check of 30 December 2026: is the benchmark representative? **Partly.** The 61 programs in 36 groups are good for small loops, such as ciphers, checksums, sound and sorting. They do not look like whole embedded applications, with callbacks, protocols, text and files. **The draw waits for Q295 and Q296,** because the pairs depend on the programs and their lengths. The first full run waits for the draw.
+
+The numbers come from RV32IM at `-O2`, measured with the ELF files of the last measurement. The check compiled the proposed programs for RV32IM and read their licenses. **It ran none of them.** The coordinator has not repeated the measurements.
+
+### Q295. Which programs join the benchmark?
+
+The largest gaps: only one of 61 programs calls functions through pointers. The paper about [BenchIoT](https://nebelwelt.net/files/19DSN.pdf) says that this is missing in benchmarks for microcontrollers. There is no network, no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic.
+
+Ten programs, each a group of its own, in five pairs. The number of repetitions gives both programs of a pair about the same length, so that one becomes visible and one hidden. That is a new detail of [the method](decisions.md#test-programs), and belongs to this question.
+
+| Pair | Programs | Closes |
+|---|---|---|
+| 1 | [littlefs](https://github.com/littlefs-project/littlefs), a file system in memory, and [lwIP](https://github.com/lwip-tcpip/lwip), TCP and UDP to itself | callbacks, files, network |
+| 2 | [jsmn](https://github.com/zserge/jsmn), reads JSON, and [printf](https://github.com/mpaland/printf), formats text | text |
+| 3 | [heatshrink](https://github.com/atomicobject/heatshrink), compression, and [libcanard](https://github.com/OpenCyphal/libcanard), messages on a CAN bus | 16-bit values, protocols |
+| 4 | [micro-ecc 1.1](https://github.com/kmackay/micro-ecc), signatures, and [Monocypher](https://github.com/LoupVaillant/Monocypher), a modern cipher | cryptography |
+| 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
+
+Licenses: BSD, MIT, ISC and Apache 2.0.
+
+- **a) (recommended)** All ten. Then there are 46 groups, and floating point falls from 22% to 17% of them.
+- b) Only the pairs 1, 2 and 4, for the largest gaps.
+- c) None. Then every report says that the benchmark has only small loops, and that its numbers say nothing about whole applications.
+
+**What waits:** the draw. With a) or b), each program first needs a test on all eight ISAs and a measured length.
+
+### Q296. Should our `memcpy`, `memset` and `memmove` copy words?
+
+Today they copy single bytes (`tests/c/runtime.c`). They take 10% or more of the time in about 14 programs, and 57% in `tarfind`. So a rule that only makes this byte loop faster could look very good, although a program with a real library has no such loop. [picolibc](https://github.com/picolibc/picolibc/blob/main/libc/string/memcpy.c), a library for embedded systems, copies four words at a time, unless it is compiled for size.
+
+- **a) (recommended)** Yes, in C, when both addresses are aligned. All lengths are measured again, together with those of the new programs.
+- b) No. Nothing must be measured again.
+
+**What waits:** the draw, because the lengths change.
+
+## Before the first full run of the optimization harness
+
+### Q297. How much do the floating-point groups count?
+
+Eight of the 36 groups use floating point, and they mostly run the same few library functions. Today each group counts once, and the means of integer and floating-point groups are also shown separately.
+
+- **a) (recommended)** It stays like this. The integer mean is named first in every report.
+- b) The eight count together as two groups. The number two would be a guess without a source.
+
+**What waits:** nothing now.
+
+---
+
+All of the following are about phase C, [the optimization harness](next-steps.md#6-optimization-harness). They are from 30 December 2026. No work of phase B waits for them.
 
 ## Before the optimization harness is built
 
@@ -98,4 +148,4 @@ Decided: models for this harness get a plan of their own before step 6, one mode
 
 **What waits:** nothing before the first run. The message board can be built after stage 2.
 
-The next one is Q295.
+The next one is Q298.
