@@ -511,7 +511,7 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
    - **(a, recommended)** 3,000 seconds. The search then takes about 75 minutes, which is calculated and not measured. It should find the 27 rules.
    - **(b)** 600 seconds. Then all four runs have the same limit.
 
-## Tools of the orchestrator: Q459 to Q463
+## Tools of the orchestrator: Q459 to Q463, Q467 and Q468
 
 **Waits:** merging the orchestrator's tools (C8, third part), which comes after Q405. They are being built with (a) of each, each in one place. The agent that builds them asked on 31 December. The coordinator checked the decisions and drafts named here. What the code does is from the agent's report.
 
@@ -541,6 +541,18 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** No, also not in a later round. The tool then asks for another name.
 - **(b)** Yes, in different rounds.
 
+**Q467: Which ideas of agents that have stopped does an agent of the next round get?** [Decided](decisions.md#runs-of-the-optimization-harness) is that what is left can go to the agent of the area in the next round, with its note, and that the report lists the rest. But the areas of a new round have new names and lists, so the tool must find this agent from the rules. A run with one round never needs this.
+
+- **(a, recommended)** Every submission that has a result of the programs, or that still waited for the orchestrator, but none with a wrong result, and none if another version of the same idea (with the same note) was accepted. The new agent whose list covers all of its rules gets it at its start. If nobody's list does, it is only in the overview and the report.
+- **(b)** The same, but only the newest version of each idea. This needs fewer tokens, but an older version may be the better one, and the tool does not say so.
+- **(c)** Only submissions that `accept` would take now. Ideas that need one more improvement are then lost.
+
+**Q468: What becomes of agents' questions if the orchestrator works no more?** Decided is that the working agents [finish, and the final report follows](decisions.md#details-of-the-optimization-harness) (Q389). As the tool is now, their questions stay open. Each `work_list` with `wait` then waits two minutes for an answer that cannot come.
+
+- **(a, recommended)** They stay open, and the report lists them. The agent gets one fixed sentence at once: "nobody can answer this question any more, so go on with other ideas". It says nothing about others.
+- **(b)** The tool answers each one with "outside of your area". This is simple, but not true, and it counts as a decision of the orchestrator.
+- **(c)** It stays as it is.
+
 ## Names of programs in results: Q464
 
 **Waits:** nothing yet. It matters before the first optimization run (C9).
@@ -551,4 +563,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(b)** Every program of the benchmark gets its suite. This is the same everywhere, but makes each answer longer.
 - **(c)** It stays as it is, and agents see the same name twice.
 
-The next one is Q467.
+The next one is Q469.
