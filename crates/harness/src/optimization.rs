@@ -27,6 +27,7 @@ use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
     compiler::{self, Failed, Trials, WAIT},
+    in_steps::AllSteps,
     log::{
         Asked, BrokenFunction, ComparedRules, DecidedAbout, Event, Limit, Line, Log, Measurement,
         Notes, OptimizationEvent as Happened, Optimizes, ProgramFailure, ProgramProblem, Progress,
@@ -39,8 +40,8 @@ use crate::{
     },
     review::{endless, missing, objections, review},
     shared::{
-        AllSteps, COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting,
-        folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
+        COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of,
+        log_of, no_longer_than, not_again, proofs_in, reason_of,
     },
     texts::{answer as text, fill},
     tools::{

@@ -15,7 +15,7 @@ use model::TargetModel;
 use proofs::{Origin, ProofFile, Versions, store_contradictions};
 use prover::{STACK_POINTER_LIMIT, StepSettings};
 use rules::{
-    Rule, RuleSet, steps,
+    Rule, RuleSet,
     test::{
         About, Failure,
         given::{self, Values},
@@ -28,6 +28,7 @@ use serde_json::Value;
 use crate::{
     answers::{Answers, New},
     compiler::{Compiler, Failed, Trials, run_of},
+    in_steps::{AllSteps, blocks, in_block},
     instructions::Catalog,
     log::{
         CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, OptimizationEvent, Proof,
@@ -143,9 +144,6 @@ impl Settings {
         }
     }
 }
-
-/// The steps for the rules of one submission, by the name of the rule.
-pub type AllSteps = BTreeMap<String, InSteps>;
 
 /// What all harnesses share of a run: its log, its rules, their proofs and the calls of its
 /// agents. `H` has the rest.
@@ -747,15 +745,11 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         rules: &[(String, Rule)],
         notes: &mut Notes,
     ) -> Result<AllSteps, (Reason, String)> {
-        let refuse = |error| (Reason::Format, format!("`proofs`: {error}"));
+        let refuse = |error| format!("`proofs`: {error}");
+        let wrong = |error| (Reason::Format, refuse(error));
         let mut all = AllSteps::new();
-        for proof in steps::proofs(self.model, text).map_err(refuse)? {
-            let name = proof.rule.clone();
-            let explain = |error| refuse(format!("the block `proof {name}`: {error}"));
-            let rule = rules.iter().find(|(_, rule)| rule.name == name);
-            let (_, rule) = rule
-                .ok_or_else(|| explain("there is no rule with this name in `rules`".to_owned()))?;
-            proof.check(self.model, rule).map_err(explain)?;
+        for proof in blocks(self.model, text, rules).map_err(wrong)? {
+            let proof = proof.map_err(wrong)?;
             let bytes = proof.text(self.model).len();
             for (limit, what, count, most) in [
                 (
@@ -774,14 +768,12 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 if count > most {
                     notes.limit = Some(limit);
                     let error = format!("it has {count} {what}, and at most {most} are allowed");
-                    return Err((Reason::Limit, explain(error).1));
+                    return Err((Reason::Limit, refuse(in_block(&proof.rule, error))));
                 }
             }
-            let steps = InSteps {
-                proof,
-                settings: self.settings.in_steps(),
-            };
-            all.insert(name, steps);
+            let name = proof.rule.clone();
+            let settings = self.settings.in_steps();
+            all.insert(name, InSteps { proof, settings });
         }
         Ok(all)
     }
