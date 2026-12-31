@@ -544,7 +544,8 @@ fn the_report_says_what_was_not_tried() {
     assert!(!report.contains("Not compared:"), "{report}");
 }
 
-/// Only what the decision names: a found rule was left out, certain numbers, and no answer.
+/// Only what the decision names: a found rule was left out, certain numbers, no answer, and
+/// a search without time.
 #[test]
 fn some_optional_entries_are_for_agents() {
     let model = model("toymin");
@@ -561,15 +562,15 @@ fn some_optional_entries_are_for_agents() {
     for pattern in ["(or $a $b)", "(rotl $a $b)", "(rotr $a #c)"] {
         undecided(pattern);
     }
-    // Neither is a reason of its own.
     result.not_searched = vec!["(abs $a)".into()];
+    // This is no reason.
     result.not_compared = vec!["(bswap $a)".into()];
     save(&folder, &result);
     let run = start(model, &folder);
     assert_eq!(run.optional_for_agents().unwrap(), BTreeSet::new());
     assert_eq!(run.search_summary().unwrap(), None);
     run.search(LIMIT).unwrap();
-    let expected = ["`mul`", "`rotl`", "`rotr`"].map(str::to_owned);
+    let expected = ["`abs`", "`mul`", "`rotl`", "`rotr`"].map(str::to_owned);
     assert_eq!(run.optional_for_agents().unwrap(), expected.clone().into());
     let summary = run.search_summary().unwrap().unwrap();
     assert_eq!(
@@ -596,6 +597,27 @@ fn some_optional_entries_are_for_agents() {
     drop(run);
     let run = resume(model, &folder);
     assert_eq!(run.optional_for_agents().unwrap(), expected.into());
+}
+
+/// The same as for one instruction.
+#[test]
+fn a_sequence_for_certain_numbers_is_a_reason_for_an_agent() {
+    let model = model("toymin");
+    let folder = folder("search-optional-sequence");
+    let three_times = "select mul_slli_add\n  (mul $a #c)\n  if c == 3\n  \
+                       SLLI rd=$t ra=$a shamt=1\n  ADD rd=$dst ra=$t rb=$a\n";
+    save(&folder, &found(model, three_times));
+    let run = start(model, &folder);
+    run.search(LIMIT).unwrap();
+    let expected = BTreeSet::from(["`mul`".to_owned()]);
+    assert_eq!(run.optional_for_agents().unwrap(), expected);
+    run.assign("a", &["`mul`".into()]).unwrap();
+    let answer = run.call_json("a", "work_list", &json!({})).unwrap();
+    assert!(
+        json!(answer)
+            .to_string()
+            .contains(r#""only_with_numbers":["SLLI + ADD"]"#)
+    );
 }
 
 /// Without time, every rule is left out. Only one of them is for an optional entry.

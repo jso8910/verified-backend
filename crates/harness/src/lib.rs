@@ -17,6 +17,10 @@ mod proved;
 mod review;
 mod run;
 #[cfg(test)]
+#[path = "../tests/common/saved.rs"]
+#[allow(dead_code)]
+mod saved;
+#[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
 pub mod tools;

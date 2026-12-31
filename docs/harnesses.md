@@ -228,8 +228,17 @@ Built in `crates/runner`. [The decisions](decisions.md#the-runner) have the reas
 `vb run selection ISA RUN` starts a run. Add `--continue` to continue one. **This calls a real LLM.** The command needs the model, effort, budget, and Claude Code program and version. It also needs the limits listed in its help. It [searches](#the-search-runs-first) first, unless `--without-search` is given. Then agents work on what is left:
 
 - All entries for which the compiler would fail: the required ones that are open, and optional ones that are [broken](work-list.md#entries).
-- Open optional entries for which the search found an instruction only for certain numbers, did not decide about a candidate, or found a rule that was left out ([decided](decisions.md#the-search-inside-a-run)). `Run::optional_for_agents` has this choice. The log keeps it with the first round, so the second round and `--continue` have the same entries. A run without the search gives out none of these.
+- Open optional entries for which the search found one or two instructions only for certain numbers, did not decide about a candidate, had no time left, or found a rule that was left out. If only some candidates could not be compared, the entry gets no agent ([decided](decisions.md#the-search-inside-a-run)). `Run::optional_for_agents` has this choice. The log keeps it with the first round, so the second round and `--continue` have the same entries. A run without the search gives out none of these.
 - With `--entries`, exactly the named ones that are not covered, whatever the search says about them. The report names those that the search covered.
+
+[The three small runs](decisions.md#the-search-inside-a-run) name the open required entries, and the optional ones for which nothing fits, also not for certain numbers. The report of `vb run search` has these. This takes them from it, for `bash`. The tool must have the same version in both runs, because the names and what is open can change with it:
+
+```sh
+mapfile -t entries < <(sed -nE \
+  's/^- (.*) \((required, [^)]*\).*|optional, open\)\. Nothing that was tried fits)$/\1/p' \
+  "$VB_RUNS/SEARCH/report.txt")
+vb run selection ISA RUN ... --entries "${entries[@]}"
+```
 
 The log goes to `$VB_RUNS/RUN`. When the work ends, the harness proves the rules again and writes them to `rules/ISA/RUN` under the current folder. Run the command from the main folder of the repository.
 

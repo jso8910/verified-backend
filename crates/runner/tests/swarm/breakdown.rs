@@ -434,29 +434,13 @@ fn numbered(lines: &[&str]) -> String {
     lines.collect()
 }
 
-/// Saves these rules as the result of the search, so that no test has to search.
-fn save_search(test: &Test, rules: &[&str]) {
-    let toymin = model("toymin");
-    let patterns = search::pattern::patterns().into_iter();
-    let compared = patterns.map(|pattern| search::Compared {
-        pattern: pattern.node.text(toymin),
-        proved: vec![],
-        undecided: vec![],
+/// Rules for these operations as the result of the search, so that no test has to search.
+fn searched(operations: &[&str]) -> search::Found {
+    let rules = operations.iter().map(|operation| {
+        let instruction = operation.to_uppercase();
+        format!("select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
     });
-    let mut compared: Vec<_> = compared.collect();
-    compared[0].proved = rules
-        .iter()
-        .map(|operation| {
-            let instruction = operation.to_uppercase();
-            format!(
-                "select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n"
-            )
-        })
-        .collect();
-    let found = search::Found::complete(toymin, LIMIT, compared);
-    let folder = test.folder.join(RUN);
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("search.json"), found.save()).unwrap();
+    saved::found(model("toymin"), &rules.collect::<String>())
 }
 
 /// The log as it was before it had the states after the search.
@@ -478,9 +462,13 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
     let stop = print(&[begun("session"), refused(401)]);
     test.step(FIRST, 0, &stop);
     test.start().unwrap_err();
-    // The runner does not search yet, so the test does it before the agent changes a rule.
+    // The run is without the search. So the test does it, before the agent changes a rule.
     // The second rule with the same name is left out.
-    save_search(&test, &["sub", "and", "xor", "xor"]);
+    let mut found = searched(&["sub", "and", "xor"]);
+    let mut compared = found.compared.iter_mut();
+    let xor = compared.find(|c| c.pattern == "(xor $a $b)").unwrap();
+    xor.proved.push(xor.proved[0].clone());
+    saved::save(&test.folder, &found);
     let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
     run.unwrap().search(LIMIT).unwrap();
     let text = of(&test.log()).unwrap();
@@ -549,7 +537,7 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
 #[test]
 fn a_run_with_only_the_search_has_the_states_of_its_entries() {
     let test = Test::new("breakdown_only_search", 1);
-    save_search(&test, &["add", "sub"]);
+    saved::save(&test.folder, &searched(&["add", "sub"]));
     let toymin = model("toymin");
     let run = harness::Run::start(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
     run.finish_search(LIMIT, &test.folder.join("rules"), &versions(run.model()))

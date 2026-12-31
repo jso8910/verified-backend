@@ -204,13 +204,25 @@ fn an_old_run_continues_only_without_the_search() {
 #[test]
 fn named_entries_that_the_search_covers_go_to_nobody() {
     let mut test = with_search("search_named", &some());
-    // Covered, required, and optional. The search knows nothing for the last one.
+    // Covered, required, and optional. Nothing that the search tried fits the last one, so
+    // only its name brings it to an agent.
     test.entries = ["`add`", "`or`", "`bswap`"].map(str::to_owned).into();
     let outcome = test.start().unwrap();
     for number in 0..2 {
         let expected = (set(&["`or`", "`bswap`"]), BTreeSet::new());
         assert_eq!(round(&test, number), expected);
     }
+    let first = test.pick(|event| match event {
+        RunnerEvent::Agent { first_message, .. } => Some(first_message),
+        _ => None,
+    });
+    let of_bswap = first.iter().filter(|m| m.contains("\"`bswap`\""));
+    assert_eq!(of_bswap.clone().count(), 2);
+    assert!(of_bswap.clone().all(|m| m.contains(&state("nothing_fits"))));
+    // The run has the rules of the search.
+    let file = fs::read_to_string(test.folder.join("rules/toymin/run/toymin.rules")).unwrap();
+    assert_eq!(rules(&test).len(), 5);
+    assert_eq!(file.matches("select ").count(), 5);
     assert_eq!(outcome.named_but_covered, ["`add`"]);
     assert_eq!(outcome.given_out, 2);
     let report = outcome.to_string();
