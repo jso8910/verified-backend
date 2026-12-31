@@ -27,5 +27,6 @@ isa-arm.workspace = true
 isa-lanai.workspace = true
 isa-or1k.workspace = true
 isa-riscv.workspace = true
+proofs.workspace = true
 prover.workspace = true
 toy-isas.workspace = true

@@ -6,6 +6,7 @@ use std::{
 };
 
 use model::{QUESTION_LIMIT, TargetModel};
+use proofs::Versions;
 
 /// Enough for every rule in these tests.
 pub const LIMIT: Duration = Duration::from_secs(60);
@@ -24,6 +25,11 @@ pub fn model_within(name: &str, limit: Duration) -> &'static TargetModel<'static
     let mut model = TargetModel::derive(machine, abi).unwrap();
     model.question_limit = limit;
     Box::leak(Box::new(model))
+}
+
+/// What the proofs for a toy ISA depend on.
+pub fn versions(model: &TargetModel) -> Versions {
+    Versions::new(model, "toy-isas").unwrap()
 }
 
 /// Where a test of this crate has its files.

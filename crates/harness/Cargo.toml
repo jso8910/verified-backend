@@ -13,6 +13,7 @@ workspace = true
 emit.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+proofs.workspace = true
 prover.workspace = true
 rules.workspace = true
 schemars.workspace = true
