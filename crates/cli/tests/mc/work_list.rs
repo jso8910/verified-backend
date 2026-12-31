@@ -396,8 +396,10 @@ impl Trees {
             .keys()
             .map(|name| (name.clone(), Tree::Value(Register::Virtual(0))));
         let registers = registers.collect();
+        // Every operation and constant that the step makes.
+        let mut made = vec![];
         let mut before = instance(&rule.pattern, &old, &constants);
-        let mut after = instance(replacement, &new, &constants);
+        let mut after = built(replacement, &new, &constants, &mut made);
         let has_value = matches!(&rule.pattern, Node::Operation(root, _) if root.has_value());
         for _ in 0..if has_value {
             self.rng.random_range(0..4)
@@ -433,14 +435,15 @@ impl Trees {
             0
         };
         let register = || Tree::Value(Register::Virtual(0));
+        let is_condition = [&before, &after]
+            .iter()
+            .all(|tree| matches!(tree, Tree::Operation(Operation::Compare(_), _)));
         [before, after] = [before, after].map(|tree| match end {
             1 => {
-                let condition = match tree {
-                    Tree::Operation(Operation::Compare(_), _) => tree,
-                    _ => Tree::operation(
-                        Operation::Compare(Comparison::LessSigned),
-                        [tree, register()],
-                    ),
+                let less = Operation::Compare(Comparison::LessSigned);
+                let condition = match is_condition {
+                    true => tree,
+                    false => Tree::operation(less, [tree, register()]),
                 };
                 Tree::operation(Operation::Branch, [condition, Tree::Label])
             }
@@ -454,7 +457,31 @@ impl Trees {
             unreachable!("a pattern is an operation");
         };
         let pattern = instance(&rule.pattern, &registers, &constants);
-        if count(&before, *root) > count(&pattern, *root) {
+        if count(&before, |part| is(part, *root)) > count(&pattern, |part| is(part, *root)) {
+            return None;
+        }
+        // `join_offsets` also fits a sum inside its own pattern. That step saves something if
+        // LLVM can calculate the sum.
+        let is_known = |tree: &Tree| {
+            matches!(tree, Tree::Operation(operation, operands) if operation == root
+                && operands.iter().all(|operand| matches!(**operand, Tree::Constant(_))))
+        };
+        if count(&before, is_known) > usize::from(is_known(&pattern)) {
+            return None;
+        }
+        // LLVM uses an equal operation or constant again, so it is shared after the step.
+        // `check_real_costs` has such programs. Rules have small constants twice, but each
+        // instruction contains these.
+        let programs = || apart.iter().chain([&after]);
+        let is_reused = |new: &Tree| {
+            let uses = programs().map(|tree| count(tree, |part| part == new));
+            let own = match new {
+                Tree::Constant(_) => made.iter().filter(|other| *other == new).count(),
+                _ => 1,
+            };
+            uses.sum::<usize>() > own
+        };
+        if made.iter().any(is_reused) {
             return None;
         }
         Some(Step {
@@ -465,13 +492,17 @@ impl Trees {
     }
 }
 
-/// How often a tree has an operation.
-fn count(tree: &Tree, wanted: Operation) -> usize {
-    let Tree::Operation(operation, operands) = tree else {
-        return 0;
+/// How many parts of a tree are like this, with the tree itself.
+fn count(tree: &Tree, is_wanted: impl Fn(&Tree) -> bool + Copy) -> usize {
+    let inside: usize = match tree {
+        Tree::Operation(_, operands) => operands.iter().map(|o| count(o, is_wanted)).sum(),
+        _ => 0,
     };
-    let inside: usize = operands.iter().map(|operand| count(operand, wanted)).sum();
-    usize::from(*operation == wanted) + inside
+    usize::from(is_wanted(tree)) + inside
+}
+
+fn is(tree: &Tree, wanted: Operation) -> bool {
+    matches!(tree, Tree::Operation(operation, _) if *operation == wanted)
 }
 
 /// One side of a rule with these values and numbers.
@@ -495,6 +526,58 @@ fn instance(node: &Node, values: &HashMap<String, Tree>, constants: &Constants) 
         Node::Label(_) => Tree::Label,
         Node::Fixed(_) | Node::Symbol(_) => unreachable!("no `combine` rule has this"),
     }
+}
+
+/// The same as LLVM builds it for a step: it calculates with constants at once. Adds each
+/// operation and constant to `made`.
+fn built(
+    node: &Node,
+    values: &HashMap<String, Tree>,
+    constants: &Constants,
+    made: &mut Vec<Tree>,
+) -> Tree {
+    let Node::Operation(operation, operands) = node else {
+        let tree = instance(node, values, constants);
+        if matches!(node, Node::Constant(_) | Node::Number(_)) {
+            made.push(tree.clone());
+        }
+        return tree;
+    };
+    let mut operands: Vec<_> = operands
+        .iter()
+        .map(|operand| built(operand, values, constants, made))
+        .collect();
+    if *operation == Operation::Value {
+        return operands.swap_remove(0);
+    }
+    let number = |number: u32| {
+        let number = i64::from(number as i32);
+        Tree::constant(Number::Literal(number)).unwrap()
+    };
+    let known: Vec<_> = operands
+        .iter()
+        .filter_map(|operand| match operand {
+            Tree::Constant(Number::Literal(number)) => Some(*number as u32),
+            _ => None,
+        })
+        .collect();
+    if known.len() == operands.len()
+        && !matches!(operation, Operation::Select)
+        && let Ok(Some(result)) = operation.calculate(&known)
+    {
+        made.push(number(result));
+        return number(result);
+    }
+    // The selector compares any other condition with 0.
+    if matches!(operation, Operation::Branch | Operation::Select)
+        && !matches!(&operands[0], Tree::Operation(Operation::Compare(_), _))
+    {
+        let condition = operands[0].clone();
+        operands[0] = Tree::operation(Operation::Compare(Comparison::Ne), [condition, number(0)]);
+    }
+    let tree = Tree::operation(*operation, operands);
+    made.push(tree.clone());
+    tree
 }
 
 /// The compiler and the work list must agree on what a step of a `combine` rule saves in the
@@ -543,6 +626,7 @@ pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
             format!("-{triple}postlegalizercombiner-disable-rule=*"),
             format!("-{triple}-test-combines={}", rule.name),
             format!("-{triple}-test-compare-combines"),
+            format!("-{triple}-test-costs"),
         ];
         let file = format!("steps-{}.mir", rule.name);
         let before = steps.iter().map(|step| &step.before);

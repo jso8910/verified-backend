@@ -610,7 +610,9 @@ pub fn check_functions(
         ir += &text;
         tests.push((name, text, inputs, results));
     }
-    let name = format!("select-{steps}-{kind}{}.ll", arguments.concat());
+    // The name of a file has at most 255 bytes, also with an ending for the program.
+    let arguments_in_name: String = arguments.concat().chars().take(150).collect();
+    let name = format!("select-{steps}-{kind}{arguments_in_name}.ll");
     let program = run::compile(tools, &name, &ir, arguments, library);
     let mut caller = program.caller();
     for (name, text, inputs, results) in &tests {

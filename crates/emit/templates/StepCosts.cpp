@@ -273,7 +273,7 @@ private:
 std::optional<OperationKey> keyOf(const MachineInstr &MI,
                                   const MachineRegisterInfo &MRI,
                                   const GISelCSEInfo &CSE) {
-  if (!CSE.shouldCSE(MI.getOpcode()) || MI.getFlags() || MI.getNumDefs() != 1 ||
+  if (!CSE.shouldCSE(MI.getOpcode()) || MI.getFlags() || MI.getNumExplicitDefs() != 1 ||
       !MRI.getRegClassOrRegBank(MI.getOperand(0).getReg()).isNull())
     return std::nullopt;
   OperationKey Key;
@@ -293,7 +293,7 @@ std::optional<OperationKey> keyOf(const MachineInstr &MI,
 
 /// The only register that MI writes, or none.
 Register resultOf(const MachineInstr &MI) {
-  if (MI.getNumDefs() != 1)
+  if (MI.getNumExplicitDefs() != 1)
     return Register();
   Register Reg = MI.getOperand(0).getReg();
   return Reg.isVirtual() ? Reg : Register();
