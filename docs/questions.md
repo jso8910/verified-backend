@@ -6,22 +6,32 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Stored proofs about the stack pointer: Q498
+## Attacks between agents: `attack-answers`
 
-**Q498: Is an old proof about the stack pointer forgotten too, if `vb prove` stops?** For some rules, the file with the proofs has two answers: that the rule is right, and whether its result may go into the stack pointer. If `vb prove` stops because a rule was proved in two different ways, it stores no new proofs, but it does store that an old proof is forgotten, if the repetition gave no proof ([decided](decisions.md#stored-proofs), Q474). This doesn't say what happens if the rule is proved again, but the solver has no answer in time about the stack pointer. I read the code: after a normal end, the file then says `sp-unknown`, and the compiler never puts the result there. After such a stop, the old `sp` would stay, and `vb generate` would still allow it. **Waits:** only the last word on this part of the branch `prover-answers`, before its merge. The work goes on, with b until you answer.
+### Q516: does a no to removing a rule also forbid to replace it?
 
-- **(a, recommended)** Yes. Before it stops, it also stores `sp-unknown` for such a rule. This is the stricter way, and equal to a normal end. It costs one more condition and one test.
-- **(b)** No. Only a rule without any proof is changed. The old answer about the stack pointer was proved once, so it isn't wrong, but it can't be repeated in time.
+It blocks the merge of `attack-answers` ([#137](https://github.com/jso8910/verified-backend/pull/137)), and so the practice run, since 31 December 2026, 11:18. It follows from Q510 (the last answer counts) and Q434 (a yes to replacing does not allow removing).
 
-## What counts for the limits of steps: Q499
+Example: an agent may replace an old rule of somebody else by a better one. Later, it asks with the same idea to remove this rule, and the orchestrator says no. As the branch is now, the agent then may not replace the rule either until the end of the round (read in `Areas::decide`, `crates/harness/src/areas.rs`).
 
-**Q499: What exactly do the limits for the steps of a proof count?** [Decided](decisions.md#steps-of-a-proof-in-a-submission) are at most 64 steps for each rule, 8 KiB of text, and three times the solver's limit for all facts of a rule together (Q465). The agent that builds this found two points that this leaves open. I checked the first one in the documentation, which says that [the question about the stack pointer proves the facts once more](harnesses.md#intermediate-steps). A limit can only refuse a rule, so none of the options accepts anything wrong. **Waits:** the merge of the branch `prover-answers`, as for Q498. It is built with 1a and 2a until you answer.
+- **a: a no to removing forbids both.** This is built. It is simpler, and at most a good improvement is lost.
+- **b (recommended by Claude): a no to removing forbids only removing.** An earlier yes to replacing stays, and without one, the orchestrator is asked. A no to replacing still forbids both.
 
-1. **The time.** Some rules have two questions: whether the rule is right, and whether its result may go into the stack pointer. Each of them proves the facts.
-   - **(a, recommended)** Each question has three times the limit for its facts, so a rule with both can take twice as long as you decided. Then the answer to the second question doesn't depend on how long the first one took.
-   - **(b)** Both share three times the limit. This is what the decision says word by word. If the first question needs almost all of it, the second one stays without an answer, and the compiler never puts the result into the stack pointer.
-2. **Steps and text.**
-   - **(a, recommended)** Each fact, each use of a fact, also inside another one, each `unknown`, each `then` and each case counts as one step. The text counts as the tool writes and stores it, so comments and additional spaces don't count.
-   - **(b)** The same steps, but the text counts as the agent has sent it.
+## Choosing by cost: `costs-3`
 
-The next one is Q500.
+### Q517: what does the compiler do if a limit stops it inside a larger expression?
+
+It blocks the merge of `costs-3` and [#112](https://github.com/jso8910/verified-backend/pull/112), since 31 December 2026, 11:20. The practice run does not wait for it.
+
+The strict review found programs that the finished compiler refuses with an error, although `vb work-list` says that all of their operations are covered. No wrong code comes out. Both cases ran on `toymin` with rewrites that the reviewer wrote for this, and Claude repeated them:
+
+1. **The limit of 20 rewrites inside each other.** If `abs`, `min` and `max` exist only as a chain of seven rewrites, `min(max(min(max(abs(a), b), c), d), e)` is refused, and one operation fewer compiles. The rewrites of an operand count on top of those around it, but the work list looks at each operation alone. The compiler on main has no such limit (read, not run).
+2. **The limit of 1,000,000 steps.** With two rewrites that only change a constant, again and again, `sext8(a ^ 1000) + sext8(b)` is refused. After the limit, the compiler follows no more rewrites ([Q410.3](decisions.md#choosing-by-the-cost-of-whole-expressions)), and `sext8(b)` has no other way.
+
+Decided is only that the compiler stops with an error if it found no way at all (Q367).
+
+- **a (recommended by the reviewer and Claude): it searches once more for the outermost operation alone,** with its operands in registers, as the work list does. LLVM then selects the operands one by one. So "covered" is true again. The code can be slower at this place, and the second search needs time too. It is like the second search for few registers (Q410.4). Not built or tried.
+- **b: rewrites are counted from 0 for each operand.** This solves only the first case.
+- **c: leave it,** and say in the documents that a covered operation can fail inside a larger expression.
+
+The next one is Q518.

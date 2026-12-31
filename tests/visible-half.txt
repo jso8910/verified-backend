@@ -1,0 +1,25 @@
+# The visible half of the benchmark: one group of tests/benchmark.txt in each line, sorted.
+# The example `visible-half` wrote this file. Nobody changes it. docs/testing.md explains it.
+ADPCM sound
+Cryptographic hashes
+Degrees and radians
+GSM sound
+Parts of the same JPEG library
+Sorting
+The same mathematics library
+aha-mont64
+ammunition
+anagram
+cmsis-dsp
+depthconv
+dijkstra
+jsmn
+libcanard
+lift
+littlefs
+micro-ecc
+mpeg2
+ndes
+qrduino
+st
+xgboost

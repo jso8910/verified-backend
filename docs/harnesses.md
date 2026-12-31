@@ -183,7 +183,7 @@ If a rule was proved again with more time, only the last attempt is there.
 - `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and if a proof has no answer in time, it does not name [the facts that fit the rule](decisions.md#facts-and-the-proof-helper).
 - `vb mcp selection` does not [search](#the-search-runs-first). So the field `search` of each entry in `work_list` always says `not_searched` there, or `null` for the section `frame`. A run with `--without-search` says the same.
 - `check` cannot compare instructions with instructions. That comes later, and the answer says so.
-- The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
+- The [proof helper](decisions.md#facts-and-the-proof-helper), [which is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer, except for the earlier submissions in `work_list` and for `check` with `run`.
 
 #### The question about the stack pointer
@@ -391,7 +391,7 @@ Submitting and accepting are separate (decided on 28 December 2026):
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
-It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission can also [switch off a combining rule of LLVM](decisions.md#combining-).
+It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission could also [switch off a combining rule of LLVM](decisions.md#combining-), which is [only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
@@ -486,7 +486,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.
-- **An answer of the orchestrator** about a new rule holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). This is also so if the author changes the rule before the answer comes.
+- **An answer of the orchestrator** about a new rule holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). A no to removing forbids only that: an earlier yes to replacing stays, and without one, replacing is a question again. A no to replacing forbids both (Q516). This is also so if the author changes the rule before the answer comes.
 - **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each.
 - **A rule whose idea the orchestrator refused** is still allowed if a rule in scope needs it (Q344). `needed` in the counts includes these rules, and `needed_but_denied` counts them alone.
 - **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
@@ -725,7 +725,7 @@ Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `c
 - **Rules can fit the benchmark too well.** Some programs stay hidden from the LLMs, and are used only for the final result.
 - **Executed instructions are not time.** The simulator counts them exactly, so there is no noise. The benchmark should use the same costs of instructions as above.
 - **Endless loops between a rule of the LLM and one of LLVM's.** LLVM's rules do not follow our costs. The same limit as in [Costs](#costs) stops combining, which is safe, and [our tests fail](decisions.md#combining-) (decided on 28 December 2026).
-- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026).
+- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026), but [this is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 ### Both harnesses
 
@@ -1225,6 +1225,48 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 - Each run happened once, and the times depend on other work on the computer.
 - The benchmark is [only partly representative](decisions.md#test-programs): it is good for small loops.
 - The search tries only one and two instructions, so longer rules come only from agents.
+
+### ARM: the result of the search
+
+On 31 December 2026, from 9:07 to 10:08, as the designer ordered (Q458). The run is `stage4-arm7tdmi`, with 60 seconds for each proof and 3,000 for each pattern. It stopped after its search, because it had found more than 200 rules for larger patterns and nobody had chosen what to do with them. No agent had started.
+
+- **The search took 3,680 seconds.** Other programs ran at the same time.
+- **For single operations, it proved 778 rules** for 229 of 288 patterns.
+- **For larger patterns, it found 2,105 rules, and all are proved.** Nearly all are for a shift by one fixed distance inside another operation, such as `(add $a (shl $b 3))`.
+- **46 candidates are undecided,** all because a proof reached its 60 seconds: 39 for `mul` by a constant, and 7 for `mins`, `maxs`, `minu`, `maxu`, `abds` and `abdu` with a constant. Each of these patterns has other rules that are proved. With 600 seconds for each pattern, [389 were undecided](search.md#sequences-of-two).
+- No pattern was left out because of time. For `(eq $a #c)`, some instructions were tried with only four constants, which is a fixed limit of the search.
+
+The search found nothing wrong with itself, so the run continued with all larger patterns and with agents.
+
+### ARM: the result of the agents
+
+The same run, from 10:15 to 10:46, with Haiku 5.5 at medium effort. The tool was at 9300ae3c. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered, and 44 of 51 optional ones.** The search alone had covered all required ones. All 3,033 rules are proved, but no program was compiled with them yet.
+
+| | ARM7TDMI |
+|---|---|
+| Open entries for agents, all optional | 24 |
+| – solved | 17 |
+| Agents | 10 |
+| Submissions, of them accepted | 23, 22 |
+| Rules by agents | 150 |
+| Proofs, of them without an answer | 6,088, 0 |
+| Weighted tokens, of 5,000,000 | 1,683,555 |
+| Cost at API prices | 16.8 cents |
+| Time, without the pause after the search | 5,538 s |
+
+- **Still open: `divu`, `divs`, `remu`, `rems`, `ctlznz`, `ctls` and `bitreverse`.** ARM7TDMI has no instruction for division, and a rule cannot contain a loop. The other three are possible: on OpenRISC, an agent wrote `bitreverse` with 30 instructions. Here, the agents mostly thought of rewrites, which cannot name values in between, or called the sequence too long.
+- **Lengths** in instructions, for any registers: `avgfloors` and `avgceils` 3, `shlsatu` 4, `fshl`, `fshr`, `addsats`, `subsats` and `bswap` 5, `cmps` and `cmpu` 6, `shlsats` 7, `ctpop` 15, `ctlz` 24.
+- **125 of the 150 rules are for one number each,** such as a division by 4. For `fshl` and `fshr`, 62 of them came before the general rule, and they need 2 instructions instead of 5. The 63 for `divu` and `remu` have no effect, because no rule covers any registers there.
+- **It cost more than the other three runs, probably because of long answers.** `find_instructions` often answered with 14,000 to 57,000 characters on ARM, and `work_list` with 24,000 to 31,000. Five of the ten agents were replaced because their conversation was too long, the first after 27 seconds.
+- **Second attempts solved 3 of 10 entries,** for 10% of the tokens: `bfxu`, `bfxs` and `cttznz`.
+- **Work was lost once again:** an agent had proved a rule for `ctpop` with `check`, but its successor got no text of it and wrote it again.
+- **One proof came near its limit:** `ctpop` took 41 and 45 of 60 seconds.
+- **Agents again called the limit in dollars tight,** and one gave up `remu` partly for this reason, with most of the budget left.
+- **Three submissions took 54 to 83 seconds, although their proofs took one second.** The reason is not known. The computer was short of memory during a part of this time, because of another test. No proof was lost.
+
+[What the other three runs do not show](#three-real-isas) holds here too.
 
 ## Experiment: areas or a message board
 

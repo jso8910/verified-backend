@@ -1082,8 +1082,9 @@ fn a_yes_to_replacing_allows_no_rule_for_something_else() {
         panic!("about the old rule");
     };
     assert_eq!(json!(wants_to), "remove");
-    // The last answer counts, so the first yes has ended too (Q510).
-    assert_eq!(state(&run, "a", new, json!([old])), "refused");
+    assert_eq!(state(&run, "a", own, json!([old])), "refused");
+    // The yes to replacing the rule stays (Q516).
+    assert_eq!(state(&run, "a", new, json!([old])), "waits_for_proof");
 }
 
 /// Puts a changed part back into its value.
