@@ -10,5 +10,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+isa-abi.workspace = true
+isa-spec.workspace = true
 object.workspace = true
 sim.workspace = true
+source-hash.workspace = true
+
+[build-dependencies]
+source-hash.workspace = true
+
+[dev-dependencies]
+isa-riscv.workspace = true

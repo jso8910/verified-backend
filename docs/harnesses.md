@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) and [measuring a change](#measuring-a-change) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -487,6 +487,34 @@ Those of the selection harness, with these differences:
 - `post` and `read_board` exist only with the message board.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
+
+#### Measuring a change
+
+**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and the real list of the benchmark is not connected. Nobody has measured a benchmark program with it: its tests use only invented programs and one linked program of the simulator's tests, and three programs of `tests/c` ran once by hand.
+
+**What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
+
+- first the failures, each with the program, the level and which rules
+- new divided by old, for the cycles and the bytes of each program at `-O2` and `-Os`. The cycles at `-O2` and the bytes at `-Os` [decide](decisions.md#harnesses-for-the-llm), so they are in the first two columns.
+- the geometric means, first inside each group and then over the groups: for integer groups, floating-point groups and all. Programs without a group, such as `tests/c`, are shown and count in no mean.
+- how many linked files the new rules change, and in how many groups
+- how many programs ran, how often a stored result was enough, and the time
+
+**If a program fails,** also because of a limit or because of the old rules, its group has no mean at that level, and the level has no total. The second part holds for programs without a group too. A kind without any groups has no mean either.
+
+**How it works:**
+
+- The caller gives everything: the programs, their options and limits, whether they run with simulated interrupts, the compiler with each set of rules, and the compiled library functions. The code knows no other programs, so it cannot name one of the hidden half. The caller can add notes to the report, such as [the warning about a register class](trust.md#rules-of-a-trial).
+- **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
+- Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
+- **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. **A measurement of the hidden half must not use a file,** because the cycles of its single programs [must not exist](decisions.md#test-programs) before the last run.
+- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
+
+**What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
+
+**How to test.** `cargo test -p programs`, without LLVM: scripts stand in for Clang and the linker. The tests change each part of the key, compare the means with numbers calculated by hand, let programs fail in every way, cut off the file with the results, and look for names of a half that the code did not get.
+
+Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `crc32`, `sha256` and `sort` of `tests/c`, with and without the rule `shl_constant`. The size and the executed instructions were the same as from [`compile`](#compiling-a-program) in all 12 cases. No other ISA was tried, and this is not a test that stays.
 
 #### What needs care
 
