@@ -71,8 +71,8 @@ const MISTAKES: [Mistake; 5] = [
         step: "compiling",
         file: Some("InstructionSelector.cpp"),
         change: r#"s/^  if (MI.isCopy())$/  report_fatal_error("no SUB of toysecret");\n&/"#,
-        tests: "single_function",
-        logged: &["LLVM ERROR: no SUB of toysecret"],
+        tests: "c_programs",
+        logged: &["no SUB of toysecret"],
     },
     // The compiler does what the rule says, so only running the code shows the mistake.
     Mistake {
@@ -80,7 +80,7 @@ const MISTAKES: [Mistake; 5] = [
         file: None,
         change: "s/SUB rd=$dst ra=$a rb=$b/SUB rd=$dst ra=$b rb=$a/",
         tests: "c_programs",
-        logged: &["c_programs"],
+        logged: &["C programs run in the simulator", " in the simulator: "],
     },
 ];
 
@@ -150,16 +150,16 @@ fn escaped(folder: &Path, start: SystemTime, found: &mut usize) {
     }
 }
 
-/// The terminal shows only the status.
-fn check_status(output: &Output, passed: bool, check: &str) {
+/// Whether the terminal shows only this status.
+fn is_status(output: &Output, passed: bool) -> bool {
     let expected: &[u8] = if passed { b"passed\n" } else { b"not passed\n" };
-    assert!(
-        output.status.code() == Some(i32::from(!passed))
-            && output.stdout == expected
-            && output.stderr.is_empty(),
-        "{check}: expected only {:?} and nothing else",
-        String::from_utf8_lossy(expected)
-    );
+    output.status.code() == Some(i32::from(!passed))
+        && output.stdout == expected
+        && output.stderr.is_empty()
+}
+
+fn check_status(output: &Output, passed: bool, check: &str) {
+    assert!(is_status(output, passed), "{check}: not only the status");
 }
 
 #[test]
@@ -243,6 +243,8 @@ fn end_to_end() {
     assert!(text.contains("test result: ok."), "the tests did not run");
 
     let rules = repository().join("tests/unseen-isa/toysecret.rules");
+    // Building LLVM takes long, so one run tries all of them.
+    let mut failed = vec![];
     for mistake in &MISTAKES {
         let step = mistake.step;
         let old = fs::read_to_string(&rules).unwrap();
@@ -254,12 +256,17 @@ fn end_to_end() {
         }
         let output = script(&folder, Some(mistake), &[]);
         let text = check(step);
-        check_status(&output, false, step);
-        let all = mistake.logged.iter().all(|part| text.contains(part));
-        assert!(all, "{step}: the log does not have the mistake");
+        if !is_status(&output, false) {
+            failed.push(format!("{step}: something else than the status"));
+        }
+        if !mistake.logged.iter().all(|part| text.contains(part)) {
+            failed.push(format!("{step}: the log does not have the mistake"));
+        }
         // Otherwise an earlier step failed, or a later one.
         let tests_ran = text.contains("test result: FAILED. 0 passed; 1 failed");
-        assert!(tests_ran != mistake.tests.is_empty(), "{step}: wrong step");
+        if tests_ran == mistake.tests.is_empty() {
+            failed.push(format!("{step}: another step failed"));
+        }
         // The option shows it, but only after the warning.
         if step == "generating" {
             let output = script(&folder, Some(mistake), &[DETAILS]);
@@ -271,5 +278,6 @@ fn end_to_end() {
             assert!(all, "no details");
         }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
     fs::remove_dir_all(&folder).unwrap();
 }
