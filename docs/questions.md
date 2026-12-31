@@ -33,4 +33,59 @@ Until the answer, the coordinator and all agents do as in a, and look at no numb
 - **(a, recommended)** For 1, `work_list` with the number of a submission: it already shows the agent's area and results. For 2, a new tool `list_areas`, with an optional pattern. For 3, one new tool `overview`. This adds only two tools, and each description stays short.
 - **(b)** For 1, a new tool `show_submission`. For 2, a part of `work_list`. For 3, one tool for each kind. Each tool then does only one thing, but every agent pays for more descriptions in each call.
 
-The next one is Q405.
+## Prompts of the optimization harness: Q405
+
+**Q405: Are the texts for the optimization harness OK, with these new details?** **Waits:** merging them ([#122](https://github.com/jso8910/verified-backend/pull/122)), and later the round of questions with Haiku before the practice run. Nothing else waits. The texts are in `prompts/optimization` there, and `vb prompt optimization or1k` on that branch prints them as an LLM gets them. Most of them only say what is decided. The details below are not decided yet, and the drafts contain the recommended ones, except where it says otherwise.
+
+1. **Two agents have the same idea.** The orchestrator gives it to the one whose area it fits better, or else to the one that asked first. *Other way:* both may try it, and the measurement decides. That costs more, but two versions of one idea can differ.
+2. **What decides whether a new rule is in scope:** it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
+3. **When an agent ends:** when it has no idea left that is likely to help. *Other way:* it goes on until its limit, which uses the whole budget, but probably for weaker ideas.
+4. **"Do not try small variations without a reason."** This saves tokens and measurements. It could also stop a trial that would have helped.
+5. **Agents hear where the search is weak:** patterns with several operations, and rules with several instructions.
+6. **The orchestrator hears the normal limit of an area in tokens,** because it may give an agent less. It also hears that agents don't know their limits, and that it must not mention them.
+7. **Not in the drafts yet: the orchestrator also gets `report_problem` and `find_instructions`.** Then it can say what does not work, and see what the CPU can do before it divides the areas. *Other way:* neither, which makes each of its calls a little shorter.
+8. **Not in the drafts yet: `accept` gets a field for the reason** that an agent must give if a single program gets clearly slower. The reason is decided, but no tool has a place for it. *Other way:* the reason goes into the agent's note.
+
+A review of the texts on 31 December found five more. The first four are being corrected in the drafts as described here:
+
+9. **Shortly before its limit, an agent accepts the best submission for each of its ideas,** and first waits for those that are still being measured. The decision says "its best submission", only one. An agent with good results for two ideas would then lose one of them. *Other way:* only one, as the decision says now.
+10. **What agents hear about the search fits the rules that the run starts with.** The texts say that rules for single operations are "probably good already", because a search found them. That is wrong for the practice run: its 44 rules come from Haiku without the search. With such rules, agents hear that they should also look at single operations. *Other way:* the same text for both, but then agents leave out rules that are easy to improve.
+11. **An agent may improve a rule after it was accepted,** by submitting a replacement. The first draft said that it accepts only one version for each idea. *Other way:* only one, which costs fewer measurements.
+12. **As long as costs are not compared, a rule outside of the agent's area is refused,** also if the agent needs it to make its own rule worthwhile. It can ask the orchestrator. *Other way:* allowed if the submission also has a rule inside of the area. But then agents could add any rule anywhere.
+13. **Smaller sentences,** which are easy to change: how the orchestrator answers an agent that disagrees with a refusal, when it ends a round or the run, how large an area is, the order of the final report, and what a last note contains. The coordinator will show the complete final texts before the first run, as decided.
+
+- **(a, recommended)** All 13 as described.
+- **(b)** Name the numbers that should be different, or change the texts directly.
+
+## Continuing with a lower limit: Q406
+
+**Q406: If an optimization run continues with a lower limit for each area, what holds for areas that were already started?** **Waits:** piece 3 of the orchestrator (C8), probably from the morning of 31 December. The reviewer of [the first piece](harnesses.md#optimization-harness) found that nothing decides this. The coordinator checked it in the code of both harnesses.
+
+- **(a, recommended)** They keep the limit that they got, which is in the log. Only new areas get the new one. So no agent loses its limit in the middle of an experiment. The budget of the whole run still holds for everything. It is built like this now.
+- **(b)** The lower limit holds for all areas at once. The harness for selection does this today. It saves tokens sooner, but can end an agent that has a result waiting.
+- **(c)** The run refuses to continue with another limit. This is simplest to explain, but a wrong setting then needs a new run.
+
+## Two details of the budget: Q407 and Q408
+
+Nothing waits for these before the practice run. The orchestrator is built with the stricter option of each, and both are small changes. The agent that builds this part asked, and the coordinator checked the facts in decisions.md and in the code.
+
+**Q407: May you raise the budget of an optimization run that ended because too little was left for another round?** Decided is that [a run whose budget is used up can go on with a larger one](decisions.md#the-runner), if you say so. But an optimization run also ends earlier: it starts no round for which the rest is too small. The code allows a raise only after the budget is really used up.
+- **(a, recommended)** Yes, also then, because the budget is the reason for the end here too. It still needs your order each time.
+- **(b)** No, only if it is really used up. It is built like this now. A larger budget then needs a new run.
+
+**Q408: How many tokens may the agent that writes the final report use?** Decided is only that the runner keeps a part back for the report, 500,000 weighted tokens in the practice run. If a run ends early, much more is left.
+- **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
+- **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
+
+## Flags of Lanai's conditional instructions: Q409
+
+**Q409: What happens to the flags if the condition of a Lanai instruction is false?** **Waits:** nothing. Lanai's instructions with two registers can have a condition, such as `and.f.eq`. LLVM's description, which has the text of the manual (`LanaiInstrFormats.td`, "Register Register"), says that the result is written "iff condition DDDI is true", and that `F` decides whether the instruction changes the flags. It does not say what holds for the flags if the condition is false. Our specification lets them change anyway (`rr` in `definitions.rs` of `isa-lanai`). That was the author's reading, and nobody asked you.
+
+The coordinator noticed it on 31 December, because a new program fails if Google's own compiler for Lanai compiles it. That code is wrong with both readings, but in different cases, so it does not show which one is right. No hand-written rule and no rule from the search uses such an instruction to set flags, so no result so far depends on it.
+- **(a, recommended)** The flags are unknown then, with [the effect for unknown values](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away). A proof then holds for both readings. No rule can use these flags after a false condition, which probably costs nothing.
+- **(b)** They change anyway, as now. If this is wrong, a rule could be proved and still give a wrong program on a real CPU.
+- **(c)** They stay as they were, as on ARM. The same risk, if this is wrong.
+
+It is a small change in `isa-spec`, and Lanai's rules are proved again. It should come before a run on Lanai whose results count.
+
+The next one is Q410.

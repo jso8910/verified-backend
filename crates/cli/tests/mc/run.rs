@@ -783,6 +783,23 @@ pub fn check_installed_clang(isa: &str, model: &TargetModel, tools: &Tools) {
                     "volatile_structs-Os",
                 ],
             ),
+            // In our `memmove`, at every level: the C library is always compiled in the same way.
+            mistake(
+                "an `and.f` under a condition (`and.f.eq`) replaces the comparison of the value in its \
+                 result register with 0. If the condition is false, that value is another one, and \
+                 the flags do not describe it. LanaiInstrInfo::optimizeCompareInstr does not look \
+                 at the condition. In our specification, the instruction sets the flags anyway, so \
+                 memmove copies whole words from and to addresses that are not aligned if the \
+                 number of bytes is a multiple of 4. If it left them alone, only a copy of 0 bytes \
+                 would go wrong. The manual does not say which is right",
+                &[": misaligned"],
+                &[
+                    "memory_functions-O0",
+                    "memory_functions-O1",
+                    "memory_functions-O2",
+                    "memory_functions-Os",
+                ],
+            ),
         ],
     });
     let mut used = check_programs(isa, model, &tools);
