@@ -2517,6 +2517,13 @@ fn each_criterion_goes_before_the_next_one() {
             "select second\n(sub $a $b)\nADD_R rd=$t rn=$a rm=$b\nADD_R rd=$u rn=$t rm=$b\n\
              ADD_R rd=$dst rn=$u rm=$b",
         ),
+        // Both need 4 cycles, no additional register, and 8 bytes of instructions.
+        (
+            "bytes with words near the code",
+            &format!("select first\n(sub $a $b)\n{multiply}"),
+            "select second\n(sub $a $b)\nLDR_I_PCREL rd=$t offset=pool(7)\n\
+             ADD_R rd=$dst rn=$a rm=$t",
+        ),
         (
             "flags",
             "select first\n(sub $a $b)\nSUB_R rd=$dst rn=$a rm=$b",

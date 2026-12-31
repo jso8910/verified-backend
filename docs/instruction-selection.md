@@ -53,7 +53,7 @@ GlobalISel runs in the mode in which it does not stop at an operation that it ca
   2. a `select` before a `rewrite`, whose cost is not known
   3. [fewest cycles](instruction-costs.md)
   4. fewest additional registers at the same time, besides the operands and the result. Values that take the place of each other need one together, and none if the result can be in the same register. Two values share no register if both are needed at once, if an instruction needs them to be different, or if no register fits both. A value never takes the place of an operand. Each fixed register that is overwritten counts as one, without flags. `Registers::additional` in `crates/rules/src/registers.rs` calculates this. If the ISA wants a result to differ from one operand, as in ARM's `MUL`, it counts as different from all that the instruction only reads, because LLVM can only keep it apart from all ([decision](decisions.md#choosing-by-the-cost-of-whole-expressions)). For a pseudo-instruction, it counts what LLVM reserves, from `Pseudo` in `crates/rules/src/pseudo.rs`. There, only a value that replaces another one in the same operand shares its register.
-  5. fewest bytes
+  5. fewest bytes, with 4 for each word near the code (`pool`) that the rule loads, even if several loads share one
   6. fewest changed flags. A flag is a register with one bit.
   7. the order of the file
 

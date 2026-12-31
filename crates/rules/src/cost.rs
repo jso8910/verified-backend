@@ -36,7 +36,7 @@ pub struct RuleCost {
     pub cycles: u32,
     /// See [`Registers::additional`].
     pub registers: usize,
-    /// See [`Rule::bytes`].
+    /// See [`Rule::bytes_with_words`].
     pub bytes: usize,
     /// How many flags it changes. A flag is a register with one bit.
     pub flags: usize,

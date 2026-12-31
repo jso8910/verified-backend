@@ -149,7 +149,7 @@ impl Rule {
             is_rewrite: matches!(self.action, Action::Rewrite(_)),
             cycles: self.cost_with(model, decoder)?,
             registers: Registers::new(model, self)?.additional(model, self)?,
-            bytes: self.bytes(model),
+            bytes: self.bytes_with_words(model),
             flags: flags.count(),
         })
     }

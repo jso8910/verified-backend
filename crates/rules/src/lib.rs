@@ -326,4 +326,13 @@ impl Rule {
         let sizes = steps.map(|step| usize::from(model.instructions[step.form].size));
         sizes.sum()
     }
+
+    /// [`Self::bytes`] with 4 for each word near the code that an instruction loads. This
+    /// only compares rules: the words are not where the instructions are, so LLVM must not
+    /// count them, and several loads can share one.
+    pub fn bytes_with_words(&self, model: &TargetModel) -> usize {
+        let operands = self.steps().iter().flat_map(|step| &step.operands);
+        let words = operands.filter(|operand| matches!(operand, Operand::Pool(_)));
+        self.bytes(model) + 4 * words.count()
+    }
 }

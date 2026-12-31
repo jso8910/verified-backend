@@ -1486,6 +1486,16 @@ mod tests {
             rewrite another
               (add $a $a)
               (shl $a 1)
+
+            select pool
+              (eq $a $b)
+              LDR_I_PCREL rd=$t offset=pool(0x12345)
+              CMP_R rn=$a rm=$t
+              MOV_I_COND rd=$a -> $dst imm=1 cond=eq
+
+            select copy
+              (copy $a)
+              MOV_R rd=$dst rm=$a
             ";
         let rules = marked(&model, rules);
         let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
@@ -1495,12 +1505,16 @@ mod tests {
             ("one", "{3, 2, 4, 0, 8, 4}"),
             ("other", "{1, 0, 4, 1, 4, 0}"),
             ("another", "{1, 1, 0, 0, 0, 0}"),
+            // With the word near the code.
+            ("pool", "{1, 0, 5, 1, 16, 4}"),
         ] {
             let row = text.split(&format!("{{\"{name}\", ")).nth(1).unwrap();
             // A row ends with its numbers.
             let end = row.split("}}").next().unwrap();
             assert!(format!("{end}}}").ends_with(numbers), "{name}: {row}");
         }
+        // LLVM only gets the size of the instructions.
+        assert!(text.contains("{\"pool\", P_RULE0, 12, "), "{text}");
     }
 
     /// The compiler marks these as dead. The branch reads only one of four flags.
