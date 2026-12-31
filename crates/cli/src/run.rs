@@ -1,6 +1,7 @@
 //! `vb run selection`: lets agents write the rules of an ISA. It calls a real LLM.
 //! `vb run search`: only takes the rules that the search finds, without an LLM.
-use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
+//! `vb run optimization` is in `optimization.rs`, and shares the reading of options.
+use std::{collections::BTreeMap, fs, num::NonZero, path::Path, str::FromStr, time::Duration};
 
 use cli::versions;
 use harness::{Compiler, LargerRules, Run, default_folder};
@@ -17,21 +18,28 @@ pub fn usage() -> String {
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--without-search] [--only-required | --entries <entry>...]\n           {SEARCH}\n           Only the designer may use --raise-budget-to.\n       \
-     vb {COMMAND} search <isa> <run> [--continue] [--seconds <limit for each proof>]\n           {SEARCH}",
+         [--without-search] [--only-required | --entries <entry>...]\n           {SEARCH}\n           {PROOFS_AT_ONCE}\n           Only the designer may use --raise-budget-to.\n       \
+     vb {COMMAND} search <isa> <run> [--continue] [--seconds <limit for each proof>]\n           {SEARCH}\n           {PROOFS_AT_ONCE}",
         efforts = runner::Effort::NAMES.join("|"),
     )
 }
 
 /// In git, so these commands belong in the main folder of the repository.
-const RULES: &str = "rules";
+pub const RULES: &str = "rules";
+
+/// See [`proofs_at_once`].
+pub const PROOFS_AT_ONCE: &str =
+    "[--proofs-at-once <most rules that are proved at once at the start and the end>]";
 
 /// The options of the search, for both commands.
 const SEARCH: &str = "[--pattern-seconds <limit for all proofs of one pattern in the search>]\n           \
      [--larger-rules take | leave-out | <most rules for larger patterns that it takes unasked>]";
 
 /// The options and their values, which are empty for those in `flags`.
-fn named<'a>(arguments: &[&'a str], flags: &[&str]) -> Result<BTreeMap<&'a str, &'a str>, String> {
+pub fn named<'a>(
+    arguments: &[&'a str],
+    flags: &[&str],
+) -> Result<BTreeMap<&'a str, &'a str>, String> {
     let mut rest = arguments.iter();
     let mut values = BTreeMap::new();
     while let Some(name) = rest.next() {
@@ -47,14 +55,57 @@ fn named<'a>(arguments: &[&'a str], flags: &[&str]) -> Result<BTreeMap<&'a str, 
 }
 
 /// An option that nobody took is one that does not exist.
-fn no_more(values: &BTreeMap<&str, &str>) -> Result<(), String> {
+pub fn no_more(values: &BTreeMap<&str, &str>) -> Result<(), String> {
     match values.keys().next() {
         Some(name) => Err(format!("there is no option {name}")),
         None => Ok(()),
     }
 }
 
-/// Takes the options of [`SEARCH`]. Without them, their defaults hold.
+/// Takes the value of an option that must be there.
+pub fn take<'a>(values: &mut BTreeMap<&str, &'a str>, name: &str) -> Result<&'a str, String> {
+    values.remove(name).ok_or(format!("{name} is missing"))
+}
+
+/// The options about agents that both harnesses have. `limit` is the name of the one with the
+/// limit of an entry or an area.
+pub fn agent_settings(
+    values: &mut BTreeMap<&str, &str>,
+    limit: &str,
+    open: Open,
+) -> Result<Settings, String> {
+    let mut take = |name| take(values, name);
+    let mut settings = Settings::new(
+        take("--claude")?.into(),
+        take("--claude-version")?,
+        take("--model")?,
+        take("--effort")?.parse()?,
+        positive::<u64>("--budget", take("--budget")?)? as f64,
+        positive::<u64>(limit, take(limit)?)? as f64,
+        open,
+    )?;
+    settings.stuck_after = seconds("--stuck-seconds", take("--stuck-seconds")?)?;
+    settings.attempts = positive("--attempts", take("--attempts")?)?;
+    settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
+    settings.agents = positive("--agents", take("--agents")?)?;
+    settings.commit = built_from();
+    Ok(settings)
+}
+
+/// Takes `--raise-budget-to`, which only a run that continues can have.
+pub fn raised_budget(
+    values: &mut BTreeMap<&str, &str>,
+    is_continued: bool,
+) -> Result<Option<f64>, String> {
+    let raised = values.remove("--raise-budget-to");
+    if raised.is_some() && !is_continued {
+        return Err("--raise-budget-to requires --continue".into());
+    }
+    let raised = raised.map(|value| positive::<u64>("--raise-budget-to", value));
+    Ok(raised.transpose()?.map(|budget| budget as f64))
+}
+
+/// Takes the options of [`SEARCH`] and [`PROOFS_AT_ONCE`]. Without them, their defaults hold.
 fn harness_settings(
     values: &mut BTreeMap<&str, &str>,
     proof_limit: Duration,
@@ -72,6 +123,7 @@ fn harness_settings(
             })?),
         };
     }
+    proofs_at_once(values, &mut settings)?;
     Ok(settings)
 }
 
@@ -139,34 +191,14 @@ impl Options {
         if only_required && entries.is_some() {
             return Err("--only-required and --entries exclude each other".into());
         }
-        let raise_budget_to = values
-            .remove("--raise-budget-to")
-            .map(|value| positive::<u64>("--raise-budget-to", value).map(|n| n as f64))
-            .transpose()?;
-        if raise_budget_to.is_some() && !is_continued {
-            return Err("--raise-budget-to requires --continue".into());
-        }
-        let mut take = |name| values.remove(name).ok_or(format!("{name} is missing"));
+        let raise_budget_to = raised_budget(&mut values, is_continued)?;
         let open = Open {
-            group_size: positive("--group-size", take("--group-size")?)?,
+            group_size: positive("--group-size", take(&mut values, "--group-size")?)?,
         };
-        let mut settings = Settings::new(
-            take("--claude")?.into(),
-            take("--claude-version")?,
-            take("--model")?,
-            take("--effort")?.parse()?,
-            positive::<u64>("--budget", take("--budget")?)? as f64,
-            positive::<u64>("--entry-limit", take("--entry-limit")?)? as f64,
-            open,
-        )?;
-        settings.stuck_after = seconds("--stuck-seconds", take("--stuck-seconds")?)?;
-        settings.attempts = positive("--attempts", take("--attempts")?)?;
-        settings.stop_time = seconds("--stop-seconds", take("--stop-seconds")?)?;
+        let mut settings = agent_settings(&mut values, "--entry-limit", open)?;
         settings.only_required = only_required;
         settings.search = !without_search;
-        settings.agents = positive("--agents", take("--agents")?)?;
-        settings.commit = built_from();
-        let proof_limit = seconds("--seconds", take("--seconds")?)?;
+        let proof_limit = seconds("--seconds", take(&mut values, "--seconds")?)?;
         let harness = harness_settings(&mut values, proof_limit)?;
         no_more(&values)?;
         Ok(Self {
@@ -216,14 +248,26 @@ fn built_from() -> Option<Commit> {
 }
 
 /// 0 would mean that nothing ever starts, or that everything is stuck at once.
-fn positive<T: FromStr + PartialOrd + From<u8>>(name: &str, value: &str) -> Result<T, String> {
+pub fn positive<T: FromStr + PartialOrd + From<u8>>(name: &str, value: &str) -> Result<T, String> {
     let number = value.parse().ok().filter(|number| *number > T::from(0));
     number.ok_or(format!(
         "{name} must be a whole number above 0, and not {value}"
     ))
 }
 
-fn seconds(name: &str, value: &str) -> Result<Duration, String> {
+/// Takes `--proofs-at-once`, which every run can have. Without it, the default holds.
+pub fn proofs_at_once(
+    values: &mut BTreeMap<&str, &str>,
+    settings: &mut harness::Settings,
+) -> Result<(), String> {
+    if let Some(most) = values.remove("--proofs-at-once") {
+        let most = positive("--proofs-at-once", most)?;
+        settings.proofs_at_once = NonZero::new(most).expect("it is above 0");
+    }
+    Ok(())
+}
+
+pub fn seconds(name: &str, value: &str) -> Result<Duration, String> {
     positive(name, value).map(Duration::from_secs)
 }
 
@@ -290,6 +334,19 @@ mod tests {
             wrong.contains("take, leave-out or a whole number"),
             "{wrong}"
         );
+        // Q501
+        let at_once = |harness: harness::Settings| harness.proofs_at_once.get();
+        assert_eq!(at_once(options.harness), 16);
+        assert_eq!(at_once(search_options(&[]).unwrap().1), 16);
+        let more = ["--proofs-at-once", "3"];
+        let text = format!("{before} {}", more.join(" "));
+        let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(at_once(options.unwrap().harness), 3);
+        assert_eq!(at_once(search_options(&more).unwrap().1), 3);
+        for wrong in ["0", "-1", "all", ""] {
+            let error = search_options(&["--proofs-at-once", wrong]).unwrap_err();
+            assert!(error.contains("a whole number above 0"), "{error}");
+        }
         let both = format!("{only_required} --entries a");
         let both = Options::parse(&both.split_whitespace().collect::<Vec<_>>());
         assert!(both.err().unwrap().contains("exclude each other"));

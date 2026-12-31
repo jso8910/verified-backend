@@ -1,6 +1,6 @@
 mod elf;
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use isa_abi::{Abi, registers::ReturnAddress};
 use isa_spec::{
@@ -16,7 +16,7 @@ use toy_isas::{
         Item::{self, Inst, Label, Word32},
         Toy,
     },
-    toyflags, toymin,
+    toyflags, toymin, toymixed,
 };
 
 use elf::{ABSOLUTE, CODE, CONTENTS, DATA, DATA_BYTES, EXIT, Elf, OUTPUT, STACK_TOP, Symbol};
@@ -70,7 +70,11 @@ fn both_versions_run_a_linked_c_program() {
             records_executed: true,
             ..Options::steps(10_000)
         };
-        assert_eq!(program.run_both(options), program.run_with(options));
+        let exit = program.run_with(options);
+        assert_eq!(program.run_both(options), exit);
+        let exit = exit.unwrap();
+        let cycles = exit.executed.unwrap().into_values().sum::<u64>();
+        assert_eq!(cycles, exit.cycles);
     }
     let stopped = Options::steps(100);
     assert_eq!(program.run_both(stopped), program.run_with(stopped));
@@ -182,6 +186,26 @@ fn both_versions_do_the_same_in_delay_slots() {
             assert!(steps < 24 || !failure.output.is_empty(), "{failure}");
         }
     }
+}
+
+/// Each instruction gets its own cycles, also one in a delay slot. They are counted by hand
+/// from the table of the OR1200.
+#[test]
+fn a_delay_slot_has_its_own_cycles() {
+    // It adds 1 up to 3, each time with a multiplication in the delay slot. The store in the
+    // last delay slot ends the program.
+    let before = "MOVHI 6 0, ORI 6 6 12288, MOVHI 3 0, MOVHI 4 0, ADDI 4 4 3";
+    let body = "ADDI 3 3 1, SFLTS 3 4, BF loop, MUL 5 3 3, J loop, SW 4 6 5";
+    let program = load_loop(isa_or1k::machine(), &isa_or1k::abi::abi(), before, body);
+    let options = Options {
+        records_executed: true,
+        ..Options::steps(100)
+    };
+    let exit = program.run_both(options).unwrap();
+    assert_eq!((exit.status, exit.cycles), (3 * 3, 25));
+    let cycles = [1, 1, 1, 1, 1, 3, 3, 3, 3 * 3, 1, 1];
+    let expected = (CODE..).step_by(4).zip(cycles);
+    assert_eq!(exit.executed, Some(expected.collect()));
 }
 
 /// The cycles are counted by hand from the disassembly and Ibex's table.
@@ -735,7 +759,10 @@ fn a_program_starts_as_after_a_call() {
     assert_eq!((pushed.status, pushed.executed), (STACK_TOP - 4, None));
     let below = exit(ReturnAddress::Stack { offset: -4 }, true);
     assert_eq!(below.status, STACK_TOP);
-    assert_eq!(below.executed, Some(HashSet::from([CODE, CODE + 4])));
+    assert_eq!(
+        below.executed,
+        Some(HashMap::from([(CODE, 1), (CODE + 4, 1)]))
+    );
 }
 
 #[test]
@@ -797,4 +824,27 @@ fn wrong_files_are_refused() {
     let mut wide = Elf::new(&toy, &abi, &[]).bytes();
     wide[4] = 2;
     assert_eq!(refused(&wide), "expected a 32-bit ELF file, not Elf64");
+}
+
+/// Instructions of 2, 4 and 6 bytes.
+#[test]
+fn the_size_of_an_instruction_is_known() {
+    let toy = Toy::new(toymixed::machine());
+    let long = [Value(5), Value(0)];
+    let cut_off = toy.encode("MOVI32", &[5, 0])[..4].try_into().unwrap();
+    let items = [
+        Inst("CADD", &[Value(5), Value(6)]),
+        Inst("ADD", &[Value(5), Value(5), Value(6)]),
+        Inst("MOVI32", &long),
+        Word32(u32::from_le_bytes(cut_off)),
+    ];
+    let size = |items, offset| {
+        let program = load(&toy, &toymixed::abi(), items);
+        program.instruction_size(CODE.wrapping_add_signed(offset))
+    };
+    let sizes = [0, 2, 6, 12].map(|offset| size(&items, offset));
+    assert_eq!(sizes, [Some(2), Some(4), Some(6), None]);
+    assert_eq!(size(&items[..3], 6), Some(6));
+    // Not aligned, and not in memory.
+    assert_eq!([1, -2, 16].map(|offset| size(&items, offset)), [None; 3]);
 }

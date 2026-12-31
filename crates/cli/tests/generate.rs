@@ -1,7 +1,7 @@
 //! Tests how `vb generate` treats rule files.
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -292,6 +292,151 @@ fn a_killed_run_has_stored_the_contradiction() {
         error.contains("another `vb prove` may be at work"),
         "{error}"
     );
+}
+
+/// Q382. A run replaces its whole folder while `vb prove` is at work on the files in it. The new
+/// ones stay as they are, with a contradiction that the old ones did not have. The same if only
+/// the file with the proofs is replaced (Q482).
+#[test]
+fn replaced_files_are_not_overwritten() {
+    let text = fs::read_to_string(hand_written::rule_file("or1k")).unwrap();
+    let rule = |header: &str| {
+        let mut rules = text.split("\n\n");
+        let is_it = |rule: &&str| rule.lines().any(|line| line == header);
+        rules.find(is_it).unwrap()
+    };
+    let add = rule("select add");
+    let wrong = rule("select sub").replace("(sub ", "(add ");
+    // Nobody can prove it, so there is time to replace the files.
+    let slow = rule("rewrite clmul");
+    // What is replaced.
+    const FOLDER: &str = "or1k.rules";
+    const PROOFS: &str = "or1k.proofs";
+    let (before, at_once) = ("add", "this contradicts the stored answer");
+    thread::scope(|scope| {
+        for (name, rules, signal, replaced) in [
+            ("before-the-first-save", vec![add, slow], before, FOLDER),
+            ("between-two-saves", vec![&wrong, slow], at_once, FOLDER),
+            (
+                "before-a-contradiction",
+                vec![add, slow, &wrong],
+                before,
+                FOLDER,
+            ),
+            ("only-proofs-before", vec![add, slow], before, PROOFS),
+            ("only-proofs-between", vec![&wrong, slow], at_once, PROOFS),
+            ("not-replaced", vec![&wrong, slow], at_once, ""),
+        ] {
+            let is_replaced = !replaced.is_empty();
+            scope.spawn(move || {
+                let rules = rules.join("\n\n");
+                let folder = write_rules_of("or1k", &format!("replaced-{name}"), &rules);
+                let file = folder.join("or1k.rules");
+                let proofs = proofs_of(&file);
+                let read = || fs::read_to_string(&proofs).unwrap();
+                let file_name = file.to_str().unwrap();
+                // Random inputs need no time of the solver.
+                run(&["prove", "or1k", file_name, "--seconds", "0"]).unwrap_err();
+                let forged = read().replace(" wrong ", " proved bits ");
+                fs::write(&proofs, &forged).unwrap();
+                let marked = forged.replace(" unknown ", " unknown contradicted ");
+                assert_ne!(marked, forged);
+
+                let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+                command.args(["prove", "or1k", file_name, "--seconds", "3", "--again"]);
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut running = command.spawn().unwrap();
+                let mut lines = BufReader::new(running.stdout.take().unwrap()).lines();
+                let mut lines = lines.by_ref().map(Result::unwrap);
+                let is_there = lines.any(|line| line.contains(signal));
+                let first = read();
+                if replaced == FOLDER {
+                    // Like `write_whole`. The rules have the same text.
+                    let old = folder.with_extension("old");
+                    let _ = fs::remove_dir_all(&old);
+                    fs::rename(&folder, &old).unwrap();
+                    write_rules_of("or1k", &format!("replaced-{name}"), &rules);
+                    fs::write(&proofs, &marked).unwrap();
+                    fs::remove_dir_all(&old).unwrap();
+                } else if is_replaced {
+                    fs::write(&proofs, &marked).unwrap();
+                }
+                let printed = lines.collect::<Vec<_>>().join("\n");
+                let output = running.wait_with_output().unwrap();
+                let error = String::from_utf8(output.stderr).unwrap();
+                assert!(is_there && !output.status.success(), "{name}: {error}");
+                // The replacement did not come too late.
+                assert!(printed.contains("clmul"), "{name}: {printed}");
+                // What was saved before it.
+                assert_eq!(first != forged, signal == at_once, "{name}: {first}");
+                let says_it = error.contains("somebody has replaced or removed")
+                    && error.contains(&format!("{replaced} since"))
+                    && error.contains("Call `vb prove` again");
+                assert_eq!(says_it, is_replaced, "{name}: {error}");
+                // The summary says that everything is stored.
+                let has_summary = [&printed, &error].map(|text| text.contains(" with a limit of "));
+                assert_eq!(
+                    has_summary,
+                    [false, !is_replaced],
+                    "{name}: {printed}{error}"
+                );
+                if is_replaced {
+                    assert_eq!(read(), marked, "{name}");
+                    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "{name}");
+                } else {
+                    assert!(
+                        read().contains(" wrong contradicted "),
+                        "{name}: {}",
+                        read()
+                    );
+                }
+                if name == "before-a-contradiction" {
+                    // It cannot be stored, so it must be printed.
+                    assert!(printed.contains(at_once), "{name}: {printed}");
+                }
+            });
+        }
+    });
+}
+
+/// Q382. A run replaces the files after `vb prove` has read the rules, and before it has the lock.
+/// The lock is then on the new file, so the answers must be about the rules in that one too.
+#[test]
+fn proves_the_rules_that_are_locked() {
+    let rule = |name: &str| {
+        let instruction = name.to_uppercase();
+        format!("select {name}\n  ({name} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
+    };
+    let folder = write_rules("replaced-before-the-lock", &rule("sub"));
+    let file = folder.join("toymin.rules");
+    run(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]).unwrap();
+    let proofs = fs::read_to_string(proofs_of(&file)).unwrap();
+    let marked = proofs.replace(" proved bits ", " wrong contradicted ");
+    assert_ne!(marked, proofs);
+    fs::write(proofs_of(&file), &marked).unwrap();
+
+    // At first, a pipe has the name of the rule file, so `vb prove` waits while it reads.
+    let new = folder.join("new");
+    fs::rename(&file, &new).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    command.args(["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]);
+    let running = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    // This waits until `vb prove` has opened the pipe.
+    let mut pipe = fs::File::options().write(true).open(&file).unwrap();
+    fs::rename(&new, &file).unwrap();
+    pipe.write_all(rule("add").as_bytes()).unwrap();
+    drop(pipe);
+    let output = running.unwrap().wait_with_output().unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    // It has proved the new rule, and the contradiction in the new file is still there.
+    assert!(printed.starts_with("sub ("), "{printed}");
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(proofs_of(&file)).unwrap(), marked);
 }
 
 /// Only a run that has stored everything prints the summary: scripts/prove-all.sh needs it.

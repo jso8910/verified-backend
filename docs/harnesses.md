@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) and [measuring a change](#measuring-a-change) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. [An orchestrator](#leading-an-optimization) can lead agents in it. [`vb run optimization`](#starting-an-optimization) starts and continues it. No real LLM has used it, and its final rules cannot be written yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -27,7 +27,7 @@ None of the tools below has to be trusted, except the prover. A search with a mi
 
 Decided on 28 December 2026. Before an LLM starts, the tool searches for selection rules itself, with a short time limit for each entry. It tries all instructions, then short sequences, and proves the ones that do the same as the operation. For larger patterns, it goes the other way: it reads the meaning of each instruction as a pattern. The LLM gets the results, and whatever the search could not solve.
 
-**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT] [--pattern-seconds LIMIT] [--larger-rules CHOICE]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. `--pattern-seconds` is [the limit for all proofs of one pattern together](search.md#decisions) in the search, 600 without the option. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. `vb run selection --continue` refuses a run of `vb run search`: the runner writes `began` before everything else, and continues only a run that has it.
+**Built: the run with only the search.** `vb run search ISA RUN [--continue] [--seconds LIMIT] [--pattern-seconds LIMIT] [--larger-rules CHOICE] [--proofs-at-once N]` needs no LLM, no server and no key ([decided](decisions.md#the-search-inside-a-run)). `LIMIT` is for the solver and one rule, in the search and in the proofs after it. Without the option, it is 60 seconds. `--pattern-seconds` is [the limit for all proofs of one pattern together](search.md#decisions) in the search, 600 without the option. The command ends the run for good, writes its rules to `rules/ISA/RUN`, and prints a report, which is also in `report.txt` beside the log. After an error or a stop, `--continue` goes on. It refuses a run that has agents, because it would end that one too. `vb run selection --continue` refuses a run of `vb run search`: the runner writes `began` before everything else, and continues only a run that has it.
 
 **Built: a run asks before it takes very many rules for larger patterns** ([decided](decisions.md#the-search-inside-a-run), Q321, 30 December 2026). With more than 200, it stops after the search with an error that has their number. No rule is added, and no agent starts. The result is saved, so `--continue` with the same limits does not search again. `--larger-rules take` takes them all, `--larger-rules leave-out` takes none, and a number replaces the 200. Without a choice, the run stops at the same place again. `vb run selection` has `--pattern-seconds` and `--larger-rules` too. Both change nothing with `--without-search`, or if a continued run has the rules of its search already.
 
@@ -117,7 +117,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 4. Ask whether the compiler may put the result of each new rule [in the stack pointer](#the-question-about-the-stack-pointer). No answer in time does not refuse the submission.
 5. Check the whole new rule set like `vb generate`. No covered entry may get open, broken or [undecided](work-list.md#entries) ([decision](decisions.md#harnesses-for-the-llm)). What counts is the state after the whole submission. A new rule is also refused if [rewrites surely lead back to each other](work-list.md#how-it-is-decided) with it, even if nothing covers their entries yet ([decided](decisions.md#harnesses-for-the-llm)). The answer names them, and those that are in the run already with their numbers.
 6. Check that each new rule is for an entry of this agent, or that the submission would be refused without it, for a reason that it does not have with it. This happens also if step 5 found something.
-7. Prove each new rule. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
+7. Prove each new rule, with its [steps](#intermediate-steps) if the submission has some. Other agents can work in the meantime. If they changed the rules, steps 2, 5 and 6 are repeated, but not what steps 3, 4 and 7 found out about each rule alone.
 8. Write the change to the log, then make it. If the run has ended in the meantime, the submission is refused.
 
 **If two answers about a rule contradict each other,** in a submission or a `check`, [the prover may have a mistake](decisions.md#random-inputs-and-the-prover). So the whole run stops: no rule is added any more, every call and the end of the run fail with the same message, and the runner stops its agents. The message names the rule, has both answers, and says that the designer must hear about it. There are two cases: random inputs and the solver contradict each other, or the solver calls a rule wrong and the evaluator finds nothing wrong for the solver's own example, which is then in the message. `prover::is_contradiction` recognizes the error. **Known gap:** after that, nothing more is written to the log. So it does not have the tokens and messages that other agents still use until they stop, and the costs of this run are a little too low.
@@ -126,7 +126,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
-**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a `check` with `run` 64 KiB and 50 instructions, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `run_instructions`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a `check` with `run` 64 KiB and 50 instructions, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `run_instructions`, `report_characters`, `note_characters`, `question_characters`, `submissions` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
 
 **[A refusal names all problems](decisions.md#details-of-the-selection-harness), as far as they are known then:**
 
@@ -140,7 +140,7 @@ For one entry, `work_list` shows the newest submissions that have at most 100,00
 
 A rule is named by its name and a number, which is the line of the call that added it. So an old number never names a newer rule with the same name.
 
-**`find_instructions`** searches by a part of the name, an operation such as `+` or `load8`, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. What it cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
+**`find_instructions`** searches by a part of the name, an operation, the kinds of all operands, and changed registers and flags. `crates/model/src/meaning.rs` writes the meaning, such as `$rd = $ra + imm`, and every answer explains the notation. It shows the operands as a rule writes them, such as `imm: from 0 to 0xffff, or reloc("%hi", @s)` or `cond: one of eq (0), ne (1)`. The operation can be a word of the answers, such as `+` or `load8`, or an operation of rules, such as `shl` or `mulhs` (Q415). If the answers use another word for it, they say which one was searched. So a search for `mulhs` finds every multiplication. What the notation cannot express is listed: today only the new value of the base register in 16 forms of ARM's `LDM`, and effects that the ISA specification itself only describes in words.
 
 **Agents see costs,** because [the goal is the lowest cost, then the smallest code](decisions.md#what-the-prompt-says). `crates/harness/src/costs.rs` asks `Rule::cost_with` for them, and nothing compares or refuses a rule because of them.
 
@@ -180,10 +180,10 @@ If a rule was proved again with more time, only the last attempt is there.
 
 **What is missing,** besides the other two tools:
 
-- `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and takes no [intermediate steps](#intermediate-steps). `work_list` lists no facts.
+- `submit_rule` compares no [costs](decisions.md#costs-before-the-proof), and if a proof has no answer in time, it does not name [the facts that fit the rule](decisions.md#facts-and-the-proof-helper).
 - `vb mcp selection` does not [search](#the-search-runs-first). So the field `search` of each entry in `work_list` always says `not_searched` there, or `null` for the section `frame`. A run with `--without-search` says the same.
 - `check` cannot compare instructions with instructions. That comes later, and the answer says so.
-- The [proof helper](decisions.md#facts-and-the-proof-helper). The log has a place for its steps already, and no answer shows them.
+- The [proof helper](decisions.md#facts-and-the-proof-helper), [which is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need). The log has a place for its steps already, and no answer shows them.
 - A limit for the size of an answer, except for the earlier submissions in `work_list` and for `check` with `run`.
 
 #### The question about the stack pointer
@@ -302,27 +302,30 @@ When the budget is used up, the runner prints a report. It also proves the rules
 
 **Ctrl-C asks the agents to stop.** It gives them the same time as a budget stop to report their final token counts. A second Ctrl-C kills their process groups. Then the runner ends at once with exit code 130, also during a proof. The tokens of the agents are in the log by then. The solver is a library in the same process, so nothing of it stays behind. Z3 normally handles SIGINT itself during a question. The runner switches that off (`ctrl_c=false`), because it would miss the signal, and the proof would count as undecided. The proof is lost, and the run can be continued. After only one Ctrl-C, the runner waits for proofs that are already running, and for the end of the search if no agent has started. Then no agent starts.
 
+**Memory at the start.** A run proves all its rules again when it starts or continues, several at once. One proof needs about 50 to 70 MB. Measured with the hand-written rules of `toymin` and RV32IM: 0.6 GB for 8 at once, 1.1 GB for 16, and 3.4 GB for 64. Without enough memory, a right rule can be refused, or the program ends. A wrong rule was never accepted in about 7,000 tries. So [a setting limits the number](decisions.md#the-runner) (Q440), in both harnesses: `proofs_at_once` in `harness::Settings`, 16 without it, and never more than one for each processor. It also holds for the rules of the search, which a run proves at its start, and at the end of a run, where all rules are proved again ([decided](decisions.md#the-runner), Q501). The search itself has no such limit. `--proofs-at-once N` of `vb run` changes it, also with `--continue`, and 0 is refused.
+
 - **Two rounds.** The first gives each [group of entries](decisions.md#details-of-the-selection-harness) to one agent. The second gives the entries that are still open to new agents, in new groups. In both, groups with optional entries wait until the required ones are finished.
 - **Loads and stores of stack frames wait** until all groups with the general ones have ended, with or without success, because general rules often cover them too. They are never in one group with the general ones. A free agent takes another group in the meantime, or waits.
 - **When a group starts, only entries that still need an agent are given out:** not those that are covered by then, and not optional ones that are no error any more. For example, all comparisons of `toymin` are broken without rules, because they become branches that have none. When the branches are covered, the comparisons work. An entry that `--entries` names is given out until it is covered.
 - **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit. Each process gets all options again, including effort.
 - **A group ends** when its entries are covered, the agent has nothing more to do, the token limit is reached, or it reaches the failure limit. After the first crash or stuck agent, the replacement starts a new session and works on the entries that are still open.
+  - **It gets the texts of the rules that the agents before it had proved with `check`, and that nobody has submitted** ([decided](decisions.md#the-runner), Q416.1 and Q500), also if there is no note. The list has at most 10,000 characters, as it is shown (`checked_characters`), the newest first, and the text says how many are missing. The same rule under another name counts as submitted, and so does one whose submission was refused: `work_list` shows it with the answer. A changed form is another rule. `Run::checked_rules` reads this from the log. These rules do not count as proved, and `submit_rule` proves them again. An optimization run does not do this.
 - **A process is stuck** after 5 minutes with no message and no running tool. Waiting for a rate limit does not count. The runner sends SIGINT and gives it 60 seconds to finish. After the signal it cannot call tools. The runner kills the process group if the process times out or starts another answer. The log has the longest silence of each agent when its process ends. The time before an agent is stuck, the stop time and the number of attempts are settings.
-- **Built, and no harness uses it yet: a round that gets new places while agents work.** It is for [the optimization harness](decisions.md#runs-of-the-optimization-harness), where the orchestrator asks for agents during a round. A place is what a group is in the selection harness: one agent at a time works on it, and gets replaced as above. `Round` in `crates/runner/src/swarm/round.rs` has it, and the rest of the runner is the same for both.
+- **A round that gets new places while agents work.** It is for [the optimization harness](#leading-an-optimization), where the orchestrator asks for agents during a round. A place is what a group is in the selection harness: one agent at a time works on it, and gets replaced as above. `Round` in `crates/runner/src/swarm/round.rs` has it, and the rest of the runner is the same for both.
   - A free worker takes a new place at once. Otherwise, it waits, in the order in which the places were added. At most as many agents as in the settings work at once, and one place beside them, for the orchestrator.
   - Each place has its own limit in tokens, which all of its agents share. The harness gives a highest limit for normal places and another one for the place beside them. A limit above it is refused, and never reduced silently.
   - `drop_waiting` ends all places that have had no agent, with a reason in the log. The others go on. This is for the end of a round whose orchestrator is gone ([decided](decisions.md#details-of-the-optimization-harness)).
   - The round ends when nobody works, nothing waits, and whoever adds places has said that no more come. A stop, Ctrl-C and a panic end every wait. If whoever adds places waits for something else, it must look for a stop itself.
   - The log gets each place before its agent starts (`place`), with its round, number, limit and text, and the end of adding (`round_closed`). A killed runner continues with the same places, limits, sessions and order.
-- **Built, and no harness uses it yet: a reserve for the final report** (`Budget`). It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
-  - `Swarm::write_report` starts a new agent in a place of its own, when no round works. Only then the rest can be used. The agent and its replacements together get at most the reserve, and all agents of the run never more than the budget, except for [answers in progress](#budget-rate-limits-and-context). Whether the report may use more if more is left is open (Q408).
+- **A reserve for the final report** (`Budget`), only in the optimization harness. It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
+  - `Swarm::write_report` starts a new agent in a place of its own, when no round works. Only then the rest can be used. The agent and its replacements together get at most the reserve, and all agents of the run never more than the budget, except for [answers in progress](#budget-rate-limits-and-context). It gets no more if more is left ([decided](decisions.md#more-details-of-the-optimization-harness), Q408).
   - The last answers of the others can go above the budget without the reserve. Then the report has less. So the reserve must be larger than one answer of each agent that works at once.
-  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, and later another agent writes a new report. The reserve stays the same. While the report is written, no round works or gets places.
+  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, but the old report stays, because nothing writes a new one yet. The reserve stays the same. While the report is written, no round works or gets places.
   - The place of the report can end without a report, because its agents used up the reserve or failed too often. The harness must look whether there is one.
-  - A new round starts only if a certain part of the budget is left without the reserve. A round that has started goes on with less. Whether the budget can be raised after this end is open (Q407), and until then it cannot.
+  - A new round starts only if a certain part of the budget is left without the reserve. A round that has started goes on with less. The budget may be raised after this end too, if the designer says so ([decided](decisions.md#the-runner), Q407). That is not built: until then, the runner refuses it.
   - None of these numbers has a default. The log has them at each start (`budget_divided`), and the reason for each stop. A run cannot continue with other numbers, except for a raise of the budget.
-- **Built, and no harness uses it yet: a message before the limit of a place.** The harness gives a share of the limit, without a default, and a text. An agent whose place has used this share gets the text in its session, only when all its calls have their results. Then it works until it ends or reaches the limit. Nothing is accepted automatically.
-  - It comes once for each place, also after a crash or `--continue`, and the log has it (`limit_near`). If the agent is replaced before it got the message, the next one has it in its first message. An agent that takes over later does not get it, and whether it should is open (Q411). If the conversation gets too long at the same time, the note comes first.
+- **A message before the limit of a place,** only in the optimization harness. The harness gives a share of the limit, without a default, and a text. An agent whose place has used this share gets the text in its session, only when all its calls have their results. Then it works until it ends or reaches the limit. Nothing is accepted automatically.
+  - It comes once for each place, also after a crash or `--continue`, and the log has it (`limit_near`). If the agent is replaced before it got the message, the next one has it in its first message. An agent that takes over later hears it at its start ([decided](decisions.md#more-details-of-the-optimization-harness), Q411), without another line in the log. If the conversation gets too long at the same time, the note comes first.
 - **Each place can have [a role](#the-server),** which decides the tools of its agents. It follows from the place, so it stays the same after `--continue`.
 - **An error that every agent would have** stops the run. Examples are a login error, a different version or model, no usage left, a tool that is not ours, an unreachable server, or tokens that cannot be counted.
 - **After a budget stop, only a raise in the log lets agents go on,** also if the last count is lower than the estimate that stopped them. The same holds for the final report, if it used up the whole budget (`reserve_used`).
@@ -351,6 +354,7 @@ Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#wh
 - **Waiting for a rate limit** also counts if the run stopped during the wait, but without the time until it continued.
 - **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. A run without the search says so there. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
 - **A rule for `ltu` also counts for `gtu`,** the same comparison with swapped operands, because the compiler uses it for both.
+- **[An optimization](#the-state-of-an-optimization) can be read, but its submissions are not counted yet.** The breakdown says so.
 - **A damaged log gives an error** with the number of the line. Only an incomplete last line is left out, as when a run continues, and the breakdown says so.
 - **`--hand-written FILE`** also shows the lengths of the rules in this file. This is no comparison of their quality: the log has no costs and no results of programs.
 - **Nothing about hidden programs or [the unseen ISA](decisions.md#the-isa-that-nobody-used) gets in.** The command refuses the log of an unseen ISA. It has no results of programs. It withholds each text from the log that names an unseen ISA, a suite or any program of the benchmark, or that has a path in the home folder, and gives the line in the log instead. This holds for answers to refused rules, reports, settings, reasons and errors. Names of rules and notes between agents are never printed alone. `crates/cli/src/names.rs` compares all names, without capitals and without everything between the words. So `CRC-32` and `crc 32` are found too, and so is a name after an escaped line break. The name of a program inside a longer word is not found, such as `crc32step`. At the end, the whole breakdown is checked again, and nothing is printed if something got in. No agent may know which programs are hidden, so all count. Some of them have normal words as names, such as `cover`, so harmless texts are withheld too.
@@ -375,7 +379,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), and [the compiler applies them](instruction-selection.md#combine-rules), but no harness takes them.
 
 #### Structure of the optimization harness
 
@@ -388,7 +392,7 @@ Submitting and accepting are separate (decided on 28 December 2026):
 3. The tool compiles and runs many programs with and without the change, and reports executed instructions and size for each program. No LLM can forget this, and it costs no tokens.
 4. The subagent submits other versions, then accepts the best one by its number. Only this changes the rules.
 
-It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission can also [switch off a combining rule of LLVM](decisions.md#combining-).
+It can accept only one submission, so what it accepts is always exactly what was measured. Rules that belong together go in one submission. [Decisions](decisions.md#harnesses-for-the-llm) says what the server refuses, and a submission could also [switch off a combining rule of LLVM](decisions.md#combining-), which is [only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
@@ -396,7 +400,7 @@ Subagents do not start subagents (decided on 28 December 2026). If an area is to
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Facts are the exception: [they are proved again](decisions.md#facts-and-the-proof-helper). Only proofs may be kept for other runs.
 
-**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
+**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write its last note. [A new agent writes the final report](decisions.md#details-of-the-optimization-harness), with a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
 #### Notes
 
@@ -409,10 +413,10 @@ Each subagent can write notes about its experiments. The server stores them by n
 |---|---|
 | The subagent | Its own notes |
 | The orchestrator | All notes |
-| An agent that takes over an area in the same round | All notes about the area |
-| An agent of a later round | No notes, except the note of an idea that is handed to it |
+| An agent that takes over an area in the same round | The notes of the agents that it follows. With one agent for each area, these are all notes about the area ([decided](decisions.md#more-details-of-the-optimization-harness), Q417) |
+| An agent of a later round | No notes, except those of ideas that are handed to it |
 
-An idea is handed over if its rule waited because of its [cost](#costs), became worthwhile, and its author is gone. The agent that now has the area gets the submission with its results and its note. So the note must make sense alone, and should not describe other experiments, which the new agent is not supposed to know.
+An idea is handed over if its rule waited because of its [cost](#costs), became worthwhile, and its author is gone. [Ideas that were left over](decisions.md#more-details-of-the-optimization-harness) at the end of a round are handed over too (Q467). The agent that now has the area gets the submission with its results and its note. So the note must make sense alone, and should not describe other experiments, which the new agent is not supposed to know.
 
 The server keeps a copy of the note as it was when the idea was submitted, so that it always fits the rules that were measured.
 
@@ -457,6 +461,13 @@ LLVM's targets mostly solve this by hand. Selection prefers larger patterns, and
 
 Another difficulty: the cost must be lower for all constants that the rule allows, but which selection rules apply also depends on the constants. The tool has to divide the constants into cases.
 
+**Limits of the search for the least cost,** which is built on branches and not merged. The authors measured these numbers, and [the decisions](decisions.md#choosing-by-the-cost-of-whole-expressions) say what follows from them:
+
+- **Nested operations:** in a thread with 2 MB of stack, 220 inside each other work in the tool, and 240 crash the program. The finished compiler is not measured yet.
+- **Constants that grow:** 14 rewrites inside each other that name a constant twice took 23 s, and 20 did not end within 60 s.
+- **The warning "it is never used":** the hand-written rules of the eight ISAs need at most 681 steps for one rule, and one slow example on toymin needs 12,734. Its work list takes 73 s instead of 6.7 s.
+- **A circle of rewrites:** `set` turns `a < b` into `a < b ? 1 : 0`, and `unset` turns it back. With rules for `>=` and `xor` but none for branches, `a < b ? 1 : 0` costs 3 with only `unset`, and has no way with both if each operation takes only its own last resort.
+
 #### Working at the same time
 
 Two problems need different solutions.
@@ -466,18 +477,18 @@ Two problems need different solutions.
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
 - **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves rules to another agent by changing them. All agents can read the lists of all areas. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
-- **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
+- **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens. [The details](decisions.md#the-message-board) are decided, and nothing is built.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
 
 #### Areas
 
-Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the log and the orchestrator are missing. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
+Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses it. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.
-- **An answer of the orchestrator** about a new rule holds for one idea and one outermost operation until the end of the round, also if it is "no". `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. This is also so if the author changes the rule before the answer comes.
-- **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each.
+- **An answer of the orchestrator** holds only for the area that the question names, also if another agent takes over this area (Q531). If two areas share an idea, each has its own question. In a log from before, an answer counts for the area that the submission had at that line. About a new rule, it holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). A no to removing forbids only that: an earlier yes to replacing stays, and without one, replacing is a question again. A no to replacing forbids both (Q516). This is also so if the author changes the rule before the answer comes.
+- **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each. New rules of one idea with the same outermost operation and the same text of the note [are one question](decisions.md#areas-of-the-optimization-harness) (Q523).
 - **A rule whose idea the orchestrator refused** is still allowed if a rule in scope needs it (Q344). `needed` in the counts includes these rules, and `needed_but_denied` counts them alone.
 - **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
 - **Off** is one setting. Then every rule is in scope.
@@ -492,25 +503,254 @@ Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the l
 
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 
+#### The state of an optimization
+
+**State: built, without writing the final rules.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
+
+**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again, those with [steps](#steps-in-a-submission) with the same steps, which its log has too. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. New answers of the prover are also compared with those in the log of the run about the rules that the run has at its end, [see below](#starting-an-optimization). About its other rules they are not: if one was wrong there and is proved here, nobody notices the contradiction.
+
+**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
+
+**A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
+
+1. Read the rules and the note. The submission keeps a copy of the note, and of the rules that it replaces or removes.
+2. Look at the [areas](#areas). Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
+3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
+4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
+5. Measure it, [as below](#measuring-a-submission).
+6. If its author wants it, [accept it](#accepting-a-submission).
+
+`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). Whatever leaves the common queue, for example to wait for the orchestrator, gets in at the end again. After a restart, the common queue is made again in the order in which the submissions arrived.
+
+**What the orchestrator gets at once** is limited, so that no agent can fill its context (Q425). Both numbers are settings:
+
+- **At most 5 questions of an agent are open at a time** (`open_questions`). Each part of a submission that needs an answer is one, but new rules of one idea with the same outermost operation count once (Q523). In the log, each rule still has a number of its own, and the question has that of its first rule. A rule that joins an open question is no news for the orchestrator, but `overview` shows it, and the answer holds for it. A submission that would need more is refused after its checks, with the reason `too_many_questions`, and the agent splits it. This also holds for one that is proved or measured already, if a change of the areas or rules leads to a new question, so its author must submit it again (a known limit). `ask_orchestrator` gets an error, and the log has the limit `open_questions`. If no orchestrator works any more, both say instead that nobody can answer (Q468), and the open ones stay for the report.
+- **All news of one answer have at most 100,000 characters together,** as in `work_list` (`shown_characters`). The rest comes with the next call, and `has_more` says so. `heard` in the log then names the last question that arrived, because one line can ask several.
+- **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
+- **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
+
+##### Starting an optimization
+
+**State: built, and tested only with the scripted client.** `vb run optimization ISA RUN/NAME` starts or continues an optimization, and calls a real LLM. The help of `vb` has all options.
+
+**What it does:**
+
+1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given.
+2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
+3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
+4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
+5. It starts [the orchestrator](#leading-an-optimization), which starts agents, and at the end an agent that writes the final report. The agents hear that rules come from the search if the log of `RUN` has one.
+6. It prints [the report](#the-report-of-an-optimization), also if the budget is used up. After Ctrl-C or an error, it prints only the reason, and `--continue` goes on. With the same options, `--continue` prints the report of an optimization that has ended again, and starts nobody.
+
+**It does not write the final rules into `rules/` yet.** The accepted ones are in the log.
+
+The log and all other files are in the folder `NAME`, inside the folder of `RUN`. Another optimization of `RUN` starts with the rules of `RUN` again, and sees nothing of the first one.
+
+**`--from RUN/OTHER`** starts with the rules that `OTHER` had accepted when it stopped. It must be an optimization of the same `RUN`, and one that has not ended normally. The rules are proved again. The log says where it started, because its result does not count in comparisons.
+
+**A contradiction about a rule of `RUN`** ([decided](decisions.md#stored-proofs), Q317) goes into three files, whether `--from`, `--continue` or an agent's work finds it: the log of the optimization, which stops for everybody, the log of `RUN`, and its `ISA.proofs`. An earlier optimization that the rule is from hears of it too. `Place::tell` in `crates/harness/src/optimization.rs` does this for all of them.
+
+- The name of the rule does not count, so a rule that an earlier optimization has renamed is found too.
+- The optimization need not have started with the rule. If an earlier one has replaced it, and an agent submits it again, the answer is compared with that in the log of `RUN`. Every start does the same for the answers in the logs of all optimizations of `RUN`, and `--continue` for those in its own.
+- Each file is written whatever happens to the others. If another program uses the log of `RUN`, its proofs get the mark all the same.
+- If agents find two contradictions at the same time, everybody hears the first one, and all are written.
+- **Every start and every `--continue` first completes what is missing,** for example after the program was killed between two files. This comes before the client, LLVM, the versions and the programs are checked. The error has the contradiction.
+- Agents only hear that they must stop. What could not be written, and what to do next, is only for whoever started the command, also if the contradiction is about no rule of `RUN` and the start goes on. The runner then does not continue by itself.
+- **The error of the command always has the contradiction,** also if Ctrl-C, the budget or another error stopped the work first. It never says then that `--continue` goes on.
+- **A start looks at the logs of all optimizations of `RUN`,** also without `--from` ([decided](decisions.md#stored-proofs), Q483). `--continue` looks at its own log and at that of `RUN`, and refuses if one of them has a contradiction (Q475).
+- **A start refuses if one of these logs has a line that cannot be read** (Q484), because nobody knows then whether a rule of `RUN` is contradicted. An empty log, or one whose last line is not complete, is no reason: a program that is killed leaves such a log. A folder that nobody may open is a reason too.
+- **Known gap:** if neither the log of the optimization nor that of `RUN` can be written, only the error says not to continue. If the contradiction is about an agent's own rule, this holds already if the first of them cannot be written.
+
+**`--continue`** goes on with the same optimization. It refuses if one of these has changed since the start, and names it: the generated compiler, LLVM, the simulator, the ISA with its costs, or the programs. Old and new measurements must not be mixed. Each of them has a hash in the log:
+
+| Name | What the hash covers |
+|---|---|
+| The generated compiler | The crate `emit` with everything that it uses, and how the harness builds with it |
+| LLVM | The revision, our patch, the scripts that download, patch and build it, and the source of compiler-rt's functions |
+| The simulator | The crate `sim` with everything that it uses, and whether it has debug assertions |
+| The ISA with its costs | The specification and the ABI, as for the proofs |
+| The programs | Our folders in `tests`, the script that downloads the rest, the names, C files and expected outputs of the measured programs, and which groups count as integer or floating point. **A change in a downloaded header is not noticed.** |
+
+**`--from` and `--continue` also check where the first rules are from.** Each one must still be in the line that it names, in the log of `RUN` or of an earlier optimization. If somebody has made the run again under the same name, for example, nothing starts.
+
+The hash of LLVM is from when `vb` was built, but LLVM is built from what is in the folder now. So the command refuses if one of these files has changed since then. **A change while the command runs is not noticed.**
+
+The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
+
+**How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
+
+##### Measuring a submission
+
+**What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Only [`accept`](#accepting-a-submission) changes the rules.
+
+**How it works:**
+
+- **Before an optimization starts,** LLVM is built and all programs run with the rules of the selection run. If one fails, the optimization does not start. The caller must always give the programs in a real run. Only tests leave them out, and then the log says in `not_checked` that nobody checked them.
+- **Both sides are made for the same build of LLVM:** the accepted rules, and the same with only this submission. Each has a folder of its own with its library and its compiled library functions. While a measurement uses them, nothing deletes them, and LLVM is not built again. `compile` goes on with the accepted rules.
+- **If the submission needs a new pseudo-instruction,** LLVM is built again first, and other work goes on. If that fails, the author hears it, and the next submission does not get the instruction.
+- **At most one submission is measured at a time,** the oldest first, and never while the state is locked. Until it has a result, it counts as unfinished.
+- **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
+- **The author sees** the failures first, then the means, every program that changed or failed with both numbers, the names of all others by their group (`unchanged_programs`, Q528), and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
+- **If a library function compiles with the accepted rules and not with the submission,** the log has it in `broken_functions`, and [`accept` refuses the submission](#accepting-a-submission).
+- **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, also not after another measurement (Q450), the breakdown names it before everything else, and the run goes on. This also holds if another program was stopped in the same measurement: then there are no numbers, but the log has every program that failed, and the author hears of the wrong result. After `compile`, a run stops instead.
+- **If the tool or the computer fails,** for example because Clang crashes or reaches its time limit, that is no result. As with `compile`, only what the compiler clearly does not support counts as a failure of the submission. The author hears that the rules are not the reason, and the log has the cause. The tool first measures once more by itself (Q422), and programs that already passed come from the stored results. If a program gave a wrong result, it does not, because that must stay. After a second failure, the author can submit the change again.
+- **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
+
+**What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
+
+**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules.
+
+##### Accepting a submission
+
+**What it does.** `accept NUMBER` applies one measured submission to the accepted rules, exactly as it was measured, or says why not. Nothing else changes the rules of an optimization. Its author can do this, the agent that has taken over, or the agent of a later round that got the idea.
+
+**When it is refused,** with the most serious reason first. `decide` in `crates/harness/src/accepting.rs` is one function without side effects:
+
+1. A program failed, at any level and with any of the two sets of rules. If it gave a wrong result in any measurement of this submission, `accept` says so before anything runs again (Q450). The agent can submit the same rules again under a new number.
+2. A required entry would have no rule.
+3. A library function compiled with the accepted rules, and does not any more (Q439).
+4. There is no mean, because no program belongs to a group (Q437).
+5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
+6. It is worse than the last result that an answer has shown to the agent. The refusal shows the new one, so if the agent calls `accept` again, that one counts. If the program stops before the answer is in the log, the agent has seen nothing, and also gets the news again. **If the submission comes from another agent,** by a take-over or from an earlier round, `accept` is refused once and shows the numbers, unless the log shows that the agent has seen the current ones, for example with `work_list` (Q479, Q493, Q494). Numbers that were measured again since then are not the current ones.
+7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
+8. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. Programs without a group do not count (Q436). If programs change and both means stay the same, the change is accepted (Q438).
+
+**The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers. If a mean is so close to 1 that 64 binary digits cannot tell, all digits count. That takes less than a millisecond if programs of only two groups changed, and gets slow only if many groups of very different sizes all changed and still nearly cancel out.
+
+**If something has changed since the measurement:**
+
+- **A rule that the submission replaces or removes:** refused with the new version of the rule, and nothing runs.
+- **Only other rules:** checked and measured again, and compared with what the agent saw.
+- **Only the areas:** checked again. The numbers still count.
+
+`accept` waits at most two minutes for this, as `compile` does (Q435). Then the answer says that it goes on, and the agent calls `accept` again. So rules change only during a call.
+
+**One at a time.** The decision, the last check of the version, the areas and the rules belong to one step while the state is locked. The areas are tried first, on a copy. Then one line in the log, `changed`, changes both. After a crash they follow from the same line, so they cannot differ. If another agent was faster, everything above starts again.
+
+**The number of an accepted rule** says how many changes were accepted before and with it, and is 0 for the rules of the start. So it shows nothing about the calls of others.
+
+**The answer** names the new rules with their numbers, and every program with more cycles at `-O2`, without a limit.
+
+**What is trusted.** Every rule still needs its proof by this program, so a mistake here can only lead to slower or larger code, or to an entry that no rule covers.
+
+**How to test.** `cargo test -p harness accepting` compares the decision with a second, slow calculation on random numbers, and uses the stand-ins for the rest: two agents in both orders and at once, and an optimization that was killed after each line of the log.
+
+##### Log and restart
+
+**The log** has the events of the selection harness that also fit here, and these:
+
+| Event | When |
+|---|---|
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. After `--from`, also the stopped optimization, and which rules are from it. |
+| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
+| `note_written` | An agent wrote a note. The line of the call has the text. |
+| `submitted` | A submission got its number. With the copy of the note and the old rules. |
+| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `measured` | The numbers of a submission, or why there are none. |
+| `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
+| `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
+| `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
+| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. `decided` names the rule of the submission, or the line of `asked`. A question about a rule also ends when its submission moves on, and every question ends with its round. No line says that. The reason of the orchestrator is only for people, and no agent sees it. |
+| `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
+| `run_ended` | The orchestrator has ended the run, with its last note. |
+| `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
+| `heard` | An agent has got its news up to this line, or up to this question of the line. |
+
+All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
+
+**After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
+
+**News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed. The orchestrator also gets one line for each agent with new reports, without their text (Q524).
+
+**What is missing:** writing the final rules, so an optimization cannot be finished yet. And comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+
+##### The report of an optimization
+
+**What it does.** `OptimizationReport` in `crates/runner/src/report/optimization.rs` reads a log and says for people what the optimization did, wherever the log ends. [`vb run optimization`](#starting-an-optimization) prints it at the end.
+
+**What it has,** in this order:
+
+- What makes the result worthless: wrong results of programs, contradictions, and a start with `--from`, because such a result does not count in comparisons
+- Each program with cycles and bytes at both levels, at the start and at the end, and the geometric means of the change
+- Each submission: accepted, refused, not accepted before its round ended, or waiting, with the reason and the line that has its rules
+- What is left
+- [What the areas cost](decisions.md#areas-of-the-optimization-harness)
+- The weighted tokens of each agent and of the orchestrator
+- All reports of agents, the last note of the orchestrator and the final report
+
+**How it works:**
+
+- The numbers of the start come from the first comparison before the rules changed. Without one, they come from the first line of the log.
+- Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
+- Waiting times leave out the time while the program was stopped (Q481): from the last line before a start to the line `continued`. A program that is killed writes no line, so what it did after its last one is left out too.
+- The reason why a place ended belongs to its last agent. For each place, the report also has the number of agents that crashed or were stuck, lost their session, had too long a conversation or were replaced. An agent can count in several of these numbers. The reasons are only in the log.
+- It leaves out calls that nobody can read or that are over a limit of the run, and messages of the compiler. They are only in the log.
+- An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
+- **A fact that is not in the log is called "not in the log",** never zero.
+- The orchestrator has two numbers of tokens ([decided](decisions.md#areas-of-the-optimization-harness), Q469): all of them, and those of the answers in which it calls `decide`. An answer that also calls other tools counts completely. Requests that Claude Code makes by itself, such as for a shorter conversation, are only in the first number.
+
+**It is not for `docs/runs/` or for agents:** it has numbers of single programs and texts of agents that nobody has checked.
+
 #### Tools of the optimization harness
 
 [Decisions](decisions.md#details-of-the-optimization-harness) has the details: what the orchestrator may do, when a change is accepted, and the numbers of the practice run.
 
-Those of the selection harness, with these differences:
+`check`, `find_instructions`, `compile` and `report_problem` are those of the selection harness. The descriptions and answers of the others are in `prompts/optimization`, not in the code. Subagents have:
 
-- `work_list` shows accepted rules, and the subagent's own area and results.
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
-- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). The agent cannot change these.
-- `accept` applies one submission to the rules, by its number.
+- `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
+- `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
+- `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
+- `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. How often the benchmark uses a rule is not known yet, and the answer says so.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused.
-- `post` and `read_board` exist only with the message board.
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it, and none about a submission with this rule (Q449): the agent submits the others alone, and can ask about them. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
+
+The orchestrator has:
+
+- `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. Each submission has the names of its new rules. With an agent and a number, it shows everything about one submission.
+- `list_rules` and `read_notes` show the rules and notes of everybody.
+- `start_agent` makes an area and wants an agent for it. It refuses a limit above the normal one, more agents in a round than the settings allow, and lists that do not fit together.
+- `wait_for_news` waits for a question, the end of an agent, an accepted change or a report of an agent. It returns at once if no agent works.
+- `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
+- `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
+
+It also has `find_instructions` and `report_problem`, as the agents (Q405). It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
+
+**Decided:** the last note is an argument of `end_run` (Q459), `end_round` and `end_run` are refused while agents work (Q460), `wait_for_news` has no longest time (Q461), the budget is no news, but the answers show the used share (Q462), and no two areas of a run have the same name (Q463).
+
+Not built: `post` and `read_board`, which exist only with the message board.
+
+#### Leading an optimization
+
+**What it does.** `optimize` in `crates/runner/src/optimize.rs` lets an orchestrator and its agents work, until the final report is there or the run stops. It also continues a run.
+
+**How it works:**
+
+- **The orchestrator starts nobody itself.** `start_agent` only writes `agent_wanted` into the log. The runner adds [a place](#the-runner) for each wanted area that has none, in the order of the log. So it does not matter where the program is killed.
+- **For the runner, all rounds of the orchestrator are one,** because the orchestrator works in all of them. The names of agents have the round of the orchestrator. `crates/harness/src/optimization/leading.rs` counts its rounds and the agents in each.
+- **After the orchestrator has ended the run,** or if it works no more, areas without an agent are dropped, and agents that work finish. Then another agent writes the report. It also does this if the budget without the reserve is used up.
+- **No news is lost.** The log says which news have arrived: those of an answer after which the agent made another call. All others come again after a crash, for the next process and for the next orchestrator. The same holds for the results that an answer shows: only then has the agent seen them. When the run is opened again, `process_stopped` says this for each agent whose last answer is not sure. An open question comes to each new orchestrator.
+- **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.
+- **Ideas of a round that is over go to a later agent.** When an agent begins, it gets the submissions of earlier rounds that its area contains and that nobody else has: those with a result, and those that still waited for the orchestrator. It gets each with its note, and with numbers of its own. `overview` also names who had it first (`first_agent`), and the new agent does not hear that. It can accept them itself, so nothing is accepted automatically. A submission stays for the report if a program had a wrong result, or if another version of the idea is accepted. The choice is in `ideas_for` ([decided](decisions.md#more-details-of-the-optimization-harness), Q467).
+- **If no orchestrator works any more,** `submissions` tells an agent that nobody can answer its question, and waits for none. `ask_orchestrator` says the same at once, and what was asked before gets this sentence as news. The question stays open for the report (Q468).
+- **One new orchestrator takes over,** after a crash or after a conversation that got too long, whatever the setting for attempts is (Q389). The conversation counts also if its session is lost before the note, and only once if the process crashes then. If Claude Code no longer finds the session of a working orchestrator, that does not count (Q485), because nobody made a mistake, and the limit in tokens still holds. After the second one, no new agent starts, the working ones finish, and the report comes.
+- **An orchestrator that stops without `end_run`** hears once that the run has not ended, and the log has this (`reminded`). If it stops again, it is as if it worked no more (Q472).
+- **`--continue` needs the same numbers** of rounds, of agents in a round, and the same limit of the orchestrator (Q473).
+- **No call waits for ever.** `wait_for_news` ends when there is news, when nobody works, and when the run stops, also by Ctrl-C. It also ends when the process of its agent has stopped or another orchestrator takes over.
+- **Submissions are checked, proved and measured** by as many threads as agents can work at once (Q471). `check` and `accept` prove in the agent's own call.
+
+**What is trusted.** Nothing here can accept a rule. That agents hear nothing of the orchestrator's reasons depends on this code and on tests, and so do the limits.
+
+**How to test.** `cargo test -p harness --test optimization leading` plays the runner: every limit, all news, each end of a wait, and a log that is cut after each step. It searches all answers to an agent for secret words. `cargo test -p runner --test swarm optimizing` does it with `claude.sh` and real tools: two areas and one more, a refused and an allowed question, a smaller area, used-up limits, a used-up budget, a crash of each role, Ctrl-C, and a log that is cut after each step. One such run has one round and measures nothing. The other one has two rounds, measurements with a stand-in for LLVM, and an orchestrator that is replaced, reminded and lost.
+
+**What is missing.** If the orchestrator works no more, the report has no last note. If the budget is raised after the report, the old report stays.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 
 #### Measuring a change
 
-**State: built, but not connected.** `crates/programs/src/measure` compares two sets of rules on a list of programs. No tool and no command uses it yet, and nothing gives it the names of benchmark programs. Which ones are visible is [an open question](questions.md) (Q402). Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
+**State: built, and used for [submissions](#measuring-a-submission).** `crates/programs/src/measure` compares two sets of rules on a list of programs. No command uses it yet, and nothing gives it the names of benchmark programs. A small command will write [the list of the visible ones](decisions.md#test-programs) (Q402), and is not built. Nobody has measured a benchmark program with it: its tests use only invented programs, one linked program of the simulator's tests and `tests/c`, and three programs of `tests/c` ran once by hand.
 
 **What it does.** `Measure::compare` gets a list of programs in groups, and two sets of rules. It gives:
 
@@ -531,7 +771,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 - Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
 - **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole, after each set of rules and also between programs if the last time was more than 30 seconds ago. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. Only one `Measure` may have the file at a time: with two, the last one that saves wins, and the results of the other are lost. If its folder does not exist, that is an error before anything runs.
 - **A measurement of the hidden half needs more care, and that is not built.** The numbers of its single programs [must not exist](decisions.md#test-programs) before the last run, so it must not use a file with results. That is not enough. The folders of `Tools` keep object files, linked files and programs for this machine, with the names of the programs, so they must be deleted at the end, also after an error or a panic. `Comparison` and its report have names, ratios and errors of single programs, and counts of files, groups and runs, and the time. Only the geometric means over all, integer and floating-point groups may be shown.
-- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
+- A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. So [`accept`](#accepting-a-submission) compares whole numbers instead.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
 
@@ -539,13 +779,31 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `crc32`, `sha256` and `sort` of `tests/c`, with and without the rule `shl_constant`. The size and the executed instructions were the same as from [`compile`](#compiling-a-program) in all 12 cases. No other ISA was tried, and this is not a test that stays.
 
+##### Where the time goes
+
+**State: only the counting is built, and nothing uses it.** No compiler writes the marks yet, so it was tested only with invented programs. What a rule-writing LLM will see is [open](questions.md) (Q428 to Q432).
+
+**What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule.NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
+
+**How it works:**
+
+- The caller gives the programs, as for every measurement, and two sets of rules: the normal one, and the same one with marks. The library functions need marks too, otherwise their cycles have none.
+- **Marks must not change a program.** Both linked files are compared: the address, size, access rights and content of everything that is loaded, and the entry point. Only the file with marks runs, and its output is checked as always.
+- **A wrong mark, or a changed program, is an error for the whole list,** because it is a mistake of the compiler. Wrong are two marks at one address, and a mark where no instruction starts. One case is not found: a mark at data between instructions, or inside an instruction that never ran, if the bytes there look like an instruction. It has 0 cycles, and changes no other number.
+- A program that fails, for example because of a limit, does not stop the others.
+- The results stay in memory, and never get into the file with results. They have no names of programs, only the order of the list and the index of the group. Only an error names its program.
+
+**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number, and nothing here can notice it.
+
+**How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
+
 #### What needs care
 
 - **Rules influence each other**, also in different areas. So the comparison is always with all rules accepted so far.
 - **Rules can fit the benchmark too well.** Some programs stay hidden from the LLMs, and are used only for the final result.
 - **Executed instructions are not time.** The simulator counts them exactly, so there is no noise. The benchmark should use the same costs of instructions as above.
 - **Endless loops between a rule of the LLM and one of LLVM's.** LLVM's rules do not follow our costs. The same limit as in [Costs](#costs) stops combining, which is safe, and [our tests fail](decisions.md#combining-) (decided on 28 December 2026).
-- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026).
+- **Cost of a call to a library function.** The ISA specification may give it. Otherwise it is [measured](decisions.md#combining-) (decided on 28 December 2026), but [this is only built if a run shows the need](decisions.md#built-only-if-a-run-shows-the-need).
 
 ### Both harnesses
 
@@ -558,6 +816,7 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 | Specification | An instruction's meaning looks wrong |
 | Rule format | It cannot express a rule that the agent needs |
 | Harness | A tool fails, an error message is confusing, a feature is missing |
+| Areas | The division into areas gets in the way of a good idea. Only in the optimization harness (Q470) |
 | General complaint | Not enough information, unclear instructions, or any idea for an improvement |
 | Giving up | The agent cannot solve an entry, and says why |
 | Too many values | The agent gives up an entry because every rule for it needs [more new values at once](decisions.md#legalization) than a rule for stack frames can have. Refused for an entry that is not in the section `frame`, because only these have the limit. The report of the run says that this limit is the reason, with the agent's text. |
@@ -567,7 +826,7 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 - The log links each report to the calls before it, so that people can see what happened.
 - The prompts ask agents to report problems and complaints, even small ones.
 
-**At the end of each run, the reports are grouped and summarized**: duplicates together, with how many agents reported each, and what could be improved. In the optimization harness the orchestrator does this, and its prompt says so. The selection harness has no orchestrator, so the agent that [runs it for the designer](next-steps.md#5-first-experiments) does it. All original reports stay in the log.
+**At the end of each run, the reports are grouped and summarized**: duplicates together, with how many agents reported each, and what could be improved. In the optimization harness, the agent that writes the final report does this, and its prompt says so. The selection harness has no orchestrator, so the agent that [runs it for the designer](next-steps.md#5-first-experiments) does it. All original reports stay in the log.
 
 #### Intermediate steps
 
@@ -580,7 +839,7 @@ Decided on 29 December 2026. An agent can prove a rule in steps, from its first 
 | Helper fact | A statement with variables, and a condition if needed | Proves it for all values first. A later step names it and says which values to put in. The tool then assumes "if the condition holds, the fact holds", so a forgotten condition does no harm. A fact can only use facts that were proved before it. |
 | Unknown value | A part of the expression, and facts about it | Replaces the part everywhere by a value about which only these facts are known. If the proof succeeds, it holds for the real value too. If not, the answer is "unknown" and never "wrong", because the example may be impossible. |
 
-**The form** (30 December 2026, Q223, passed on by vb-advisor). The prover [proves and uses helper facts](prover.md#helper-facts-of-an-agent), and knows [`unknown` and `case`](prover.md#unknown-values-and-cases). `then` is not built, and no tool takes steps yet.
+**The form** (30 December 2026, Q223, passed on by vb-advisor). The prover [proves and uses helper facts](prover.md#helper-facts-of-an-agent), and knows [`unknown` and `case`](prover.md#unknown-values-and-cases) and [`then`](prover.md#steps-in-between), which is built except below a case. `submit_rule` takes them, and stored proofs [have them](prover.md#proofs-with-steps). [Limits](#steps-in-a-submission) of their own are not built yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -593,7 +852,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
   use division $a $b
 ```
 
-- **Where:** in a second argument of `submit_rule`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
+- **Where:** in a second argument of `submit_rule`, `proofs`, as `proof RULE` blocks. The format of rule files stays as it is. Expressions are written as in [rules](rules.md).
 - **The words** are `fact`, `if`, `use`, `unknown`, `case`, `then` for a step in between, and `with` for bits or whole numbers.
 - **What a step can name:** the operands of the pattern, values between two instructions such as `$t`, the result `$dst`, and also `sp` before the rule and registers that never change, such as RISC-V's `x0` (30 December 2026, Q264, passed on by vb-advisor). Flags, memory, and numbers without 32 bits are not possible at first. That includes memory from before the rule (Q261). The answer then names what is missing.
 - **The built-in facts about division** have the fixed names `divide-unsigned` and `divide-signed`, so that `use` can name them for other values (30 December 2026, Q260, passed on by vb-advisor). An agent's own fact cannot have such a name. The prompt lists them with their text.
@@ -606,12 +865,43 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **Bits or whole numbers:** the agent can choose for each step, and [the tool translates](decisions.md#a-fact-about-division). For this, the translation also learns shifts by constants, masks of the lowest bits, cutting out and extending bits, choices, and signed comparisons. [This translation is built](prover.md#whole-numbers). If whole numbers are not possible, the answer names the operation that prevents it, so that the agent can move it into a step of its own.
 - **The agent never writes a question for the solver, and never the final claim.** The tool builds the claim from the rule, and checks that the steps together prove exactly this.
 - **The answer names the step that failed, and why.**
-- **Limits** for the number of steps, their size, the time of each and the total time are settings. Claude proposes values after measuring.
+- **[More details](decisions.md#steps-of-a-proof-in-a-submission)** were decided on 31 December 2026: the direction and place of `then`, the time for steps, and what `check` takes.
+- **Limits** for the number of steps, their size, the time of each and the total time are settings. [The values](decisions.md#steps-of-a-proof-in-a-submission) (Q465) are four times the most steps and ten times the longest text of the three proofs that were measured, three times each on a computer with other work (31 December 2026):
+
+  | Proof | Steps | Text | Time at most |
+  |---|---|---|---|
+  | `remu` | 2 | 147 bytes | 0.1 s |
+  | `rems` | 12, and 4 cases | 529 bytes | 0.9 s |
+  | The upper half of a 32-bit product | 9 | 784 bytes | 14.8 s, of it 0.4 s for each fact |
+
 - **Tests without an LLM:**
   - The scripted client proves `remu` and `rems` with the built-in fact about division switched off, and the upper half of a 32-bit multiplication from four 16-bit ones.
   - Attacks: a wrong fact, facts that use each other in a circle, a fact whose condition is false, cases with a gap, steps that prove another rule, and an unknown value that hides a real mistake.
 - **Which facts an agent sees,** and [a helper for slow proofs](decisions.md#facts-and-the-proof-helper): an agent sees the built-in facts and its own.
 - **Afterwards,** Claude proposes a small run with a cheap model and a fixed budget: does an agent find the proof of `remu` without the built-in fact, and without the tool trying whole numbers?
+
+##### Steps in a submission
+
+**State: built,** except for what [is missing](#times-and-methods-are-only-in-the-log). The designer decided three points of it: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
+
+- **The argument `proofs`** has one `proof RULE` block for each rule that needs steps. A block for a rule that is not in the submission, two blocks for one rule, or a mistake in a block refuse the submission before anything is proved, and the answer names the line. Without the argument, nothing changes.
+- **A rule counts as proved only if the prover proved it with exactly these steps.** The log and [the file with the proofs](#the-file-with-the-proofs) have them. When a run continues or ends, each such rule is proved again with them.
+- **If there is no proof,** the answer names the step and the reason, without [times and time limits](#times-and-methods-are-only-in-the-log). It says "wrong" only if the rule itself has an example, never because a step is wrong.
+- **The same rule can come again** with other steps, and [every answer is compared](#the-state-of-a-run) with the earlier ones, with and without steps.
+- **`work_list` with `facts`** lists the facts that the agent may see: the built-in ones, and those that were proved for its own submissions and for earlier attempts at its entries.
+- **Another agent sees the rules of a submission, but not its steps,** nor what the answer says about them. A fact with the name of a hidden one works as if it were new, because each block has only its own facts.
+- **Whoever takes over only some entries of a submission** sees only the steps and facts for the rules of these entries ([decided](decisions.md#facts-and-the-proof-helper), Q478), as the tool writes them, so without comments. The answer is hidden for the other rules with steps, and so is the name of a block that is for no submitted rule. An error is hidden completely, unless every step is visible, because it can be about each block. If the tool cannot read the blocks, all of them are hidden. Whoever takes over the entries of all its rules sees everything.
+- **Existing limits hold:** the steps count for the 64 KiB of a submission. The limit of the solver counts for each fact, for each method again, and then for the rule. The question about the stack pointer proves the facts once more.
+- **[Limits for the steps of each rule](decisions.md#steps-of-a-proof-in-a-submission)** (Q465): at most 64 steps and 8 KiB of text. Otherwise the submission is refused before anything is proved. All facts together get three times the solver's limit for a rule. If this time is over, the answer names the fact that was being proved, and says that the time was for all facts. All are settings: `rule_steps`, `rule_steps_bytes` and `fact_limits`. `vb prove` also gives facts three times its limit when it repeats a proof. Two details (Q499):
+  - The question about the stack pointer has its own time limit, and its facts get three times that.
+  - Each fact, each `use` inside a fact, each `use`, `unknown` and `then`, and each case counts as one step. The text is the block as the tool writes it, so comments do not count.
+- **[`submit_change`](#the-state-of-an-optimization) of the optimization harness** takes `proofs` in the same form and with the same limits. A mistake there refuses the change before it gets a number. Different from the selection harness:
+  - The steps are read from the line of the call each time that an optimization continues. If they cannot be read then, it does not continue, and names the line. No proof goes on without them.
+  - The steps, the facts and what the answers say about them belong to the author of the submission: the agent that submitted it, or whoever took over its area in the round. An agent of a later round sees those of an idea that was handed to it, and nothing else of the old agent. The orchestrator and the agent of the final report only see that there were steps. `shows_steps_to` in `crates/harness/src/optimization.rs` decides it for all answers.
+  - The facts of the selection run are in no list.
+  - The prompt does not offer steps yet, as [decided](decisions.md#details-of-the-optimization-harness) for the practice run (Q396): `steps` in `BUILT` leaves out the text, `proofs` of `submit_change` and `facts` of `work_list`.
+- **One text is not filtered,** in both harnesses: if the prover proves a fact that is false for the evaluator, it has a mistake, and the run ends for good. Every later call gets the reason, which shows the statement of the fact.
+- **For a `select` rule, whole numbers only help in facts.** With `DIV`, `MUL` and `SUB` on RISC-V, no steps for `rems` were found that work within 60 seconds. The `rewrite` rule for `rems` takes less than a second.
 
 #### Rules for the tool
 
@@ -676,21 +966,27 @@ The instructions for the agents are text files in `prompts/`, so that people can
 
 | File | For | Step |
 |---|---|---|
-| `prompts/selection/agent.md` | An agent of the selection harness: its task, the rule format and examples. The same for all agents and ISAs. Built | 4 |
-| `prompts/selection/start.md`, `facts.md`, `handover.md` | Its first message, with the ISA, the facts about it and its entries, and the note of the agent before it. Built | 4 |
+| `prompts/shared/` | What both harnesses need: the rule format with the examples, how to treat data, reports, the helpers that are missing, and the beginning of a first message. Built | 4, 6 |
+| `prompts/selection/agent.md` | An agent of the selection harness: its task. The same for all agents and ISAs. `rule-format.md` has two sentences of the rule format that only this harness needs. Built | 4 |
+| `prompts/selection/start.md`, `facts.md`, `handover.md`, `checked-rules.md`, `checked-rules-left-out.txt` | Its first message, with the ISA, the facts about it and its entries, the note of the agent before it, and the rules that the agents before it had only checked. Built | 4 |
 | `prompts/selection/note.md`, `go-on.md` | Asks an agent for a short note, and tells one that was interrupted to go on. Built | 4 |
 | `prompts/selection/compile/` | The description of the tool `compile` and of its arguments, and its answers while LLVM is built, while another call goes on, and after a failure or a wrong result. Built | 4 |
-| `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
-| `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
-| `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
+| `prompts/optimization/agent.md`, `orchestrator.md`, `report.md` | A subagent, the orchestrator, and the agent that writes the final report. `lists.md` explains the list of an area to the first two, `read-rules.md` explains rules to the last two, and `later-messages.md` tells all of them that messages during the work count too. No real run has used them | 6 |
+| `prompts/optimization/parts.md` | Parts of `agent.md` that depend on what is built, such as `combine` rules, and those of `agent.md` and `orchestrator.md` that depend on whether the rules at the start come from the search. Drafts | 6 |
+| `prompts/optimization/*-start.md`, `*-handover.md`, `ideas.md`, `short-note.md` | The first messages, and what an agent gets from the one before it. Drafts | 6 |
+| `prompts/optimization/note.md`, `go-on.md`, `not-ended.md`, `before-limit.md` | Asks for a short note, tells an agent to go on, tells an orchestrator that stopped too early to go on or to end the run, and tells it before its limit to accept its best submission or to leave it. Drafts | 6 |
+| `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step and the built-in facts. Shortened from the [draft](progress.md#division-and-intermediate-steps) of the designer to what is built. Tips that turn out wrong in tests are corrected or removed. Built, and part of the prompt of the selection harness. That of the optimization harness gets it when `BUILT` says so. `prompts/selection/proofs.md` and `prompts/optimization/parts.md` have what differs between them | 4 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
+No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it. `vb prompt optimization ISA` prints everything that all roles of the optimization harness can get, if the rules at the start of the run come from [the search](#the-search-runs-first). With `--without-search`, it prints the texts for a run whose rules do not. The area, the notes and the settings in it are only examples, from `prompts/optimization/example.json`.
 
 - **The rule format comes from [rules](rules.md):** its patterns, its table of operations and its instructions, so that agents and people read the same. Changing these sections changes the prompt. Left out are LLVM's names for the operations, and the three operations that LLVM never makes.
 - **The facts about the ISA** come from its specification and its ABI: the names of the registers and flags, the ones that always read the same value, the byte order, the alignment, the stack pointer, the frame pointer and the return address. `facts.md` has the sentences, and `crates/server/src/facts.rs` chooses them. Nothing is written for one ISA. The ABI does not say which register is 0 only by convention, so the message names the first register, and says that no register can be relied on.
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
-- Missing: the [built-in facts](decisions.md#facts-and-the-proof-helper), and `prompts/proofs.md`.
+- **The [built-in facts](decisions.md#facts-and-the-proof-helper)** come from `rules::steps::BUILT_IN`, which the prover uses too. So the prompt and `work_list` always show what is proved.
+- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, offers steps for proofs, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role.
+- Not offered yet in the texts of the optimization harness: [steps](#steps-in-a-submission), with the [built-in facts](decisions.md#facts-and-the-proof-helper) and `prompts/proofs.md`. Missing: texts for runs of the optimization harness without areas.
 
 #### Budget, rate limits and context
 
@@ -733,7 +1029,7 @@ A field that is missing or `null` stops nothing.
 
 So the agents start with `--autocompact 150000`. The minimum is 100,000. For subagents, the definition in `--agents` has a setting of its own, `autoCompactWindow`, according to the documentation. A test then compares 100,000, 150,000, 250,000 and the default with the same token budget, and the best one stays. The instructions tell agents to write notes after each experiment, because they do not know when compaction comes.
 
-**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note: at 80,000 tokens it asks, and at 90,000 it ends the agent without a note. It only stops an agent between a result and the next request. So one answer, or one long result, can still go over these numbers.
+**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note: at 80,000 tokens it asks, and at 90,000 it ends the agent without a note. The log has it when the runner asks (`too_long`). So another agent takes over even if the note never comes, and a continued run asks again. It only stops an agent between a result and the next request. So one answer, or one long result, can still go over these numbers.
 
 ## What is trusted
 
@@ -750,9 +1046,11 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Others change an answer about the stack pointer in the log, in both directions and with other versions, change a rule in the log so that a wrong one was proved or a right one was wrong, or put a wrong rule into the log and the files: the run must end for good, and only the line of this rule in `ISA.proofs` may change. This also holds if the same rule comes again in another call or with another name, if the first answer is from the search, and if a `vb prove` is at work. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
   `crates/harness/tests/compile` tests `compile` without LLVM: a script stands in for its build, Clang and the linker, and the program that it links is one for RV32IM. The tests cover new rules with and without a build, several calls at once, builds that fail, that somebody stops or deletes, a build of an earlier start, wrong results, crashes, endless programs, a register class that no rule needs, every kind of error, and that no answer has a path. The two minutes of `wait` are not tested, and the limit of a build only with one second and without LLVM, in `crates/harness/src/compiler.rs`. `real_llvm` in the same file does it with the real LLVM, Clang and simulator for `toymin`. It needs two builds of LLVM, so it only runs with `--ignored`. It compiles every program at both levels, and changes a rule without a build.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
+  `crates/harness/tests/in_steps` tests submissions with steps: `remu` and `rems` with the built-in fact switched off, and the upper half of a 32-bit multiplication from four 16-bit ones, each also after a restart and at the end of the run. Others have a mistake in the form, change the steps in the log, or attack: a wrong fact, a circle, a fact whose condition is false, cases with a gap, steps for another rule, an unknown value that hides a mistake, very long and very deep blocks, strange characters and the name of a built-in fact. One looks for hidden facts in every answer to another agent. A test in `crates/server/src/prompt.rs` proves the examples in `prompts/proofs.md`.
   `crates/harness/tests/areas.rs` tests the [areas](#areas) alone: wrong lists, random lists, in which no left side may have two areas, who decides about each kind of change, and changes of the areas while a submission is proved.
+  `crates/harness/tests/optimization.rs` tests [the state of an optimization](#the-state-of-an-optimization) on `toymin`. It submits changes without a note, outside of the area, that random inputs or only the proof find to be wrong, and that leave a required entry open. It looks for the notes, rules and results of one agent in all answers to another one. Two agents work at once with three threads. `optimization/in_steps.rs` looks for the steps of one agent in all answers to the others, the orchestrator and the agent of the final report, and tests false facts, new versions of a rule, take-overs and ideas of a later round. The test cuts the log after each step of a submission: afterwards each one must have the same result, and a new proof if it is right. Tests in `optimization.rs` itself change the areas, end the round, crash and contradict a proof in the middle of a step. `crates/cli/src/optimization/tests.rs` tests [the command](#starting-an-optimization): its options, and that it starts, continues and uses `--from` with a stand-in for LLVM and without programs.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
-  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. Nothing compares the time of answers about hidden programs yet, and the attacks on hidden facts and areas wait for those parts.
+  `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. `attacks/optimization.rs` in the crate `harness` attacks areas, notes, the orchestrator, limits and hidden programs in an optimization, and `swarm/attacks.rs` in the crate `runner` an orchestrator that starts agents without an end. A test that is ignored there is an attack that still succeeds, and says why. Nothing compares the time of answers about hidden programs yet. The attacks on facts, measurements, `accept` and the end of a round wait for those parts, and no test shows whether a real model follows an instruction in a note.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   `crates/runner/tests/swarm/places.rs` has a small client that adds places during a round: while others work, more than there are workers, and when the last agent ends. It tests the limit of one place, limits that are too large, the budget, Ctrl-C and a rate limit while a place waits, and a crash of each agent. One test cuts the log after every line, and continues.
 
@@ -976,7 +1274,7 @@ On 31 December 2026, between 1:45 and 3:07, as the designer [ordered for stage 4
 **What stayed open:**
 
 - **Lanai: `mul`, `mulhu`, `mulhs`, `divu`, `divs`, `remu` and `rems`.** Lanai has no instruction for them, and a rule cannot contain a loop.
-- **Lanai: `bitreverse`.** The agent's rule has 31 instructions. The prover showed that its result is right, but not within 60 seconds that the assumptions of the proof do not contradict each other. So the rule does not count. This is a limit of the prover, and [question Q414](questions.md#stage-4-one-limit-of-the-prover-and-texts-for-agents-q414-to-q416).
+- **Lanai: `bitreverse`.** The agent's rule has 31 instructions. The prover showed that its result is right, but not within 60 seconds that the assumptions of the proof do not contradict each other. So the rule does not count. This is a limit of the prover. [An example may answer this question](decisions.md#details-of-proofs) in the future (Q414, not built).
 - **OpenRISC: `mulhs`.** The agents calculated it from `mulhu` with two corrections, and the prover ran out of time. Both asked for proof steps, which [are not built](prover.md).
 
 **Lengths,** in instructions, for the general case:
@@ -1008,7 +1306,7 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 | Lanai, one rule replaced | 70 | 1.047 | 1.050 | 0.999 |
 
 - **No program gave a wrong result,** also not GCC's tests, the C tests and the libraries for small devices. At `-Os`, the means are nearly the same. Three tests of the tool failed, because they are written for the hand-written rules: `opposite_branches` on RV32IM, and `checks_before_operations` and `selection` on Lanai.
-- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule is proved, because [the proof assumes that an address fits](prover.md#what-a-proof-assumes), and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. What to do is [an open question](questions.md) (Q420).
+- **On Lanai, programs do not link with the rules of the run.** So one rule was replaced by the hand-written one for this table. The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule was proved, because the proof assumed that an address fits, and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. Since then, [a rule for an address must work for every 32-bit address](decisions.md#details-of-proofs) (Q420), so the prover refuses this one. The hand-written rules use two instructions, which reach every address, and LLVM's own backend for Lanai does the same in its usual setting. The run is not repeated: a new search without an LLM replaces this one rule.
 
 **What this does not show:**
 
@@ -1016,11 +1314,85 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 - The benchmark is [only partly representative](decisions.md#test-programs): it is good for small loops.
 - The search tries only one and two instructions, so longer rules come only from agents.
 
+### ARM: the result of the search
+
+On 31 December 2026, from 9:07 to 10:08, as the designer ordered (Q458). The run is `stage4-arm7tdmi`, with 60 seconds for each proof and 3,000 for each pattern. It stopped after its search, because it had found more than 200 rules for larger patterns and nobody had chosen what to do with them. No agent had started.
+
+- **The search took 3,680 seconds.** Other programs ran at the same time.
+- **For single operations, it proved 778 rules** for 229 of 288 patterns.
+- **For larger patterns, it found 2,105 rules, and all are proved.** Nearly all are for a shift by one fixed distance inside another operation, such as `(add $a (shl $b 3))`.
+- **46 candidates are undecided,** all because a proof reached its 60 seconds: 39 for `mul` by a constant, and 7 for `mins`, `maxs`, `minu`, `maxu`, `abds` and `abdu` with a constant. Each of these patterns has other rules that are proved. With 600 seconds for each pattern, [389 were undecided](search.md#sequences-of-two).
+- No pattern was left out because of time. For `(eq $a #c)`, some instructions were tried with only four constants, which is a fixed limit of the search.
+
+The search found nothing wrong with itself, so the run continued with all larger patterns and with agents.
+
+### ARM: the result of the agents
+
+The same run, from 10:15 to 10:46, with Haiku 5.5 at medium effort. The tool was at 9300ae3c. The coordinator read every call, every text of the agents and every rule.
+
+**All 54 required entries are covered, and 44 of 51 optional ones.** The search alone had covered all required ones. All 3,033 rules are proved, but no program was compiled with them yet.
+
+| | ARM7TDMI |
+|---|---|
+| Open entries for agents, all optional | 24 |
+| – solved | 17 |
+| Agents | 10 |
+| Submissions, of them accepted | 23, 22 |
+| Rules by agents | 150 |
+| Proofs, of them without an answer | 6,088, 0 |
+| Weighted tokens, of 5,000,000 | 1,683,555 |
+| Cost at API prices | 16.8 cents |
+| Time, without the pause after the search | 5,538 s |
+
+- **Still open: `divu`, `divs`, `remu`, `rems`, `ctlznz`, `ctls` and `bitreverse`.** ARM7TDMI has no instruction for division, and a rule cannot contain a loop. The other three are possible: on OpenRISC, an agent wrote `bitreverse` with 30 instructions. Here, the agents mostly thought of rewrites, which cannot name values in between, or called the sequence too long.
+- **Lengths** in instructions, for any registers: `avgfloors` and `avgceils` 3, `shlsatu` 4, `fshl`, `fshr`, `addsats`, `subsats` and `bswap` 5, `cmps` and `cmpu` 6, `shlsats` 7, `ctpop` 15, `ctlz` 24.
+- **125 of the 150 rules are for one number each,** such as a division by 4. For `fshl` and `fshr`, 62 of them came before the general rule, and they need 2 instructions instead of 5. The 63 for `divu` and `remu` have no effect, because no rule covers any registers there.
+- **It cost more than the other three runs, probably because of long answers.** `find_instructions` often answered with 14,000 to 57,000 characters on ARM, and `work_list` with 24,000 to 31,000. Five of the ten agents were replaced because their conversation was too long, the first after 27 seconds.
+- **Second attempts solved 3 of 10 entries,** for 10% of the tokens: `bfxu`, `bfxs` and `cttznz`.
+- **Work was lost once again:** an agent had proved a rule for `ctpop` with `check`, but its successor got no text of it and wrote it again.
+- **One proof came near its limit:** `ctpop` took 41 and 45 of 60 seconds.
+- **Agents again called the limit in dollars tight,** and one gave up `remu` partly for this reason, with most of the budget left.
+- **Three submissions took 54 to 83 seconds, although their proofs took one second.** The reason is not known. The computer was short of memory during a part of this time, because of another test. No proof was lost.
+
+[What the other three runs do not show](#three-real-isas) holds here too.
+
+### The practice run of phase C
+
+On 31 December 2026, 12:39 to 12:52, as [the designer ordered](progress.md#the-practice-run-of-phase-c), once. The first run of the [optimization harness](#starting-an-optimization) with a real LLM: OpenRISC, Haiku 5.5 with medium effort, one round, at most four agents at once. It started with the 44 rules of [the first small run](#the-three-small-runs). It tests the harness, and [its results do not count](decisions.md#details-of-the-optimization-harness). The coordinator read what all eight agents thought, called and submitted.
+
+**The harness works from the start to the report.** Nothing crashed, no session was lost, the prover and random inputs never disagreed, and no program gave a wrong result in the measurements. The run ended by itself.
+
+| | |
+|---|---|
+| Agents | 8: the orchestrator, six for areas, and one for the final report |
+| Weighted tokens | 1,595,253 of 5,000,000 |
+| Cost at API prices | About 16 cents, of at most 50 |
+| Time | 12.3 minutes |
+| Accepted | 6 submissions with 40 rules |
+| Proved and measured, but not accepted | 5: four had almost no effect on the programs that count, and one made them slower |
+| Refused | 5: no proof within 60 seconds (2), more than 5 questions at once (2), a wrong rule (1). Random inputs found the wrong one before anything used it |
+
+**GCC's complete tests pass with the final rules:** all 5,797 programs give the right result in the simulator, at all four levels. This ran afterwards without an LLM, as decided, with main at `3f783ec6`.
+
+**The programs need 69% fewer cycles and 22% fewer bytes at `-O2`** (at `-Os` 68% and 21%). These are geometric means over the groups of the visible half. **This does not show how good the tool is.** Nearly all of it comes from four rules for multiplication and division (65% fewer cycles). The rules at the start had none, so the compiler called library functions. The next best were the rules for comparisons as values and for `select` (6%), and for branches that compare with a constant (5%). Nobody compared the result with LLVM's own backend. The benchmark is also [only partly representative](decisions.md#test-programs), and good for small loops.
+
+**What the log shows:**
+
+- **All agents for areas and the orchestrator thought that money was scarce,** because Claude Code tells them its limit of $0.50. So the orchestrator gave each agent only 200,000 tokens instead of 400,000, and first left out an area. Only a third of the budget was used. [The better text](decisions.md#what-the-prompt-says) (Q415.1) is decided, but was not built yet.
+- **Three of six agents ran out of these tokens.** At 80%, they hear that they must start no new idea. One then gave up a finished draft for bit fields and counting zeros, which had failed only because its note was missing. Another one lost a submission that was proved and measured, but not accepted yet.
+- **`submit_change` failed 4 of 22 times because its note did not exist yet.** The agents sent it together with `write_notes`, or before.
+- **Too many questions:** two submissions were refused for this, although one answer would have been enough for all of their rules. When the orchestrator answered such a question, its answers to the others got an error.
+- **The refusal of `accept` does not say which programs count.** One agent made two of our own test programs better, which belong to no group, and did not understand the refusal. It reported this. The orchestrator sees reports only in `overview`, and did not react.
+- **The last note of the orchestrator has a wrong claim:** it guesses that a rule set gave much gain that was slower and not accepted. The final report did not repeat this.
+- **The final report took 22% of all tokens.** The answers of `overview` are long, and the conversation was condensed once. The report is careful and mostly right, but mixes up which rules were in which submission.
+- **Slow steps:** two rules without a proof hold a submission for 2 minutes, and `accept` takes up to 38 seconds.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
 
 - **Compare** four settings: areas, board, both, and neither. Same ISA, model, prompts and budget in tokens.
+  - Without areas, all agents get the same text, and the orchestrator only decides how many there are and when a round ends ([decided](decisions.md#the-message-board), Q486).
 - **Rounds** are a second question: one long round, or several short ones with the same total budget.
 - **Repeat** each one several times, because results vary, and on more than one ISA.
 - **Measure** executed instructions and size of programs that the agents never saw, the tokens used, how many different rules were accepted, how many submissions repeated an earlier one, and how often accepting failed because a rule had changed.

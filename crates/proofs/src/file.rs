@@ -3,15 +3,15 @@
 use std::{
     collections::BTreeSet,
     fmt::{self, Display, Formatter},
-    fs::{self, File},
-    io::{self, Write},
+    io,
     path::Path,
 };
 
 use prover::{Decision, Method};
 use rules::stack_pointer::StackPointer;
+use source_hash::files::replace;
 
-use crate::Versions;
+use crate::{Steps, Versions};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofFile {
@@ -27,6 +27,9 @@ pub struct Entry {
     /// See [`crate::rule_hash`].
     pub hash: String,
     pub answer: Answer,
+    /// Below the line of a rule that is proved with them. If the answer is another one now,
+    /// they stay, so that `vb prove` can try them again. The hash covers them.
+    pub steps: Option<Steps>,
     /// Two answers about the rule contradict each other, now or earlier. It stays until the
     /// rule or something in the first line changes, and `vb prove` fails until then. For a rule
     /// of a run, it stays until the rule changes, see [`Entry::stays_contradicted`]. The
@@ -42,13 +45,62 @@ impl Entry {
     pub(crate) fn stays_contradicted(&self) -> bool {
         self.contradicted && self.origin.run().is_some()
     }
+
+    /// Whether a proof has steps exactly if the line says so. Without a proof, only the hash
+    /// can say whether some are missing.
+    pub(crate) fn check_steps(&self) -> Result<(), String> {
+        let name = &self.name;
+        match (self.answer, &self.steps) {
+            (
+                Answer::Proved {
+                    way: Way::InSteps, ..
+                },
+                None,
+            ) => Err(format!("{name}: the steps of its proof are missing")),
+            (
+                Answer::Proved {
+                    way: Way::Alone(_), ..
+                },
+                Some(_),
+            ) => Err(format!(
+                "{name}: it has steps, but its line does not say so"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How a rule is proved. The file has one word for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Alone(Method),
+    /// With [`Entry::steps`]. The methods of the facts are there.
+    InSteps,
+}
+
+const IN_STEPS: &str = "steps";
+
+impl Way {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Alone(method) => word(&Method::WORDS, method),
+            Self::InSteps => IN_STEPS,
+        }
+    }
+
+    fn named(word: &str) -> Option<Self> {
+        match word {
+            IN_STEPS => Some(Self::InSteps),
+            _ => named(&Method::WORDS, word).map(Self::Alone),
+        }
+    }
 }
 
 /// The answer of the prover. Only the first one lets a rule be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Proved {
-        method: Method,
+        way: Way,
         /// `None` if nobody has to ask, see `rules::stack_pointer::is_open`.
         stack_pointer: Option<StackPointer>,
     },
@@ -115,16 +167,21 @@ impl Answer {
     /// [`Answer::Proved`].
     ///
     /// The file has one word for the method. So it is an error if the two questions about
-    /// a rule were proved in different ways, and nothing is stored.
-    pub fn new(decision: &Result<Decision, String>) -> Result<Self, String> {
-        let answer = Self::in_one_way(decision)?;
-        Self::check_ways(decision)?;
+    /// a rule were proved in different ways, and nothing is stored. With `steps`, the same word
+    /// is right for both.
+    pub fn new(decision: &Result<Decision, String>, steps: Option<&Steps>) -> Result<Self, String> {
+        let answer = Self::in_one_way(decision, steps)?;
+        Self::check_ways(decision, steps)?;
         Ok(answer)
     }
 
     /// Whether both questions were proved in the same way, see [`Self::new`].
-    pub(crate) fn check_ways(decision: &Result<Decision, String>) -> Result<(), String> {
-        if let Ok(decision) = decision
+    pub(crate) fn check_ways(
+        decision: &Result<Decision, String>,
+        steps: Option<&Steps>,
+    ) -> Result<(), String> {
+        if steps.is_none()
+            && let Ok(decision) = decision
             && let Some(Ok((prover::Answer::Proved, times))) = &decision.stack_pointer
             && times.method() != decision.times.method()
         {
@@ -140,7 +197,10 @@ impl Answer {
     /// Like [`Self::new`], but takes the way of the rule for both questions. That is enough
     /// to compare it with a stored answer. It is not for the file, unless a stored `wrong` or
     /// `not-sp` wins.
-    pub(crate) fn in_one_way(decision: &Result<Decision, String>) -> Result<Self, String> {
+    pub(crate) fn in_one_way(
+        decision: &Result<Decision, String>,
+        steps: Option<&Steps>,
+    ) -> Result<Self, String> {
         let decision = match decision {
             Ok(decision) => decision,
             // One of the two has shown that the rule is wrong, or is wrong itself.
@@ -153,7 +213,7 @@ impl Answer {
                 let method = method.ok_or("a proof without the solver")?;
                 let stack_pointer = decision.stack_pointer.as_ref();
                 Self::Proved {
-                    method,
+                    way: steps.map_or(Way::Alone(method), |_| Way::InSteps),
                     stack_pointer: stack_pointer.map(|asked| match asked {
                         Ok((answer, _)) => answer.for_stack_pointer(),
                         // A contradiction. The rule itself is still proved.
@@ -205,6 +265,21 @@ impl Answer {
         }
     }
 
+    /// This proof with `sp-unknown` in place of `sp`, if the rule was proved again as `new`,
+    /// where that question has no answer.
+    pub(crate) fn without_may(self, new: Self) -> Option<Self> {
+        match self {
+            Self::Proved {
+                way,
+                stack_pointer: Some(StackPointer::May),
+            } if new.stack_pointer() == Some(StackPointer::Unknown) => Some(Self::Proved {
+                way,
+                stack_pointer: Some(StackPointer::Unknown),
+            }),
+            _ => None,
+        }
+    }
+
     /// Whether the file can have this answer after a contradiction. It never keeps the
     /// other one of the two.
     pub(crate) fn can_be_contradicted(self) -> bool {
@@ -227,8 +302,8 @@ impl Answer {
     /// This answer after `not-sp`, which stays.
     pub(crate) fn with_not_sp(self) -> Self {
         match self {
-            Self::Proved { method, .. } => Self::Proved {
-                method,
+            Self::Proved { way, .. } => Self::Proved {
+                way,
                 stack_pointer: Some(StackPointer::MustNot),
             },
             _ => {
@@ -290,12 +365,8 @@ impl Display for ProofFile {
         writeln!(f, "prover {prover} isa {isa} abi {abi} z3 {z3}")?;
         for entry in &self.entries {
             write!(f, "{} {} {}", entry.name, entry.hash, entry.answer.word())?;
-            if let Answer::Proved {
-                method,
-                stack_pointer,
-            } = entry.answer
-            {
-                write!(f, " {}", word(&Method::WORDS, method))?;
+            if let Answer::Proved { way, stack_pointer } = entry.answer {
+                write!(f, " {}", way.word())?;
                 if let Some(answer) = stack_pointer {
                     write!(f, " {}", word(&STACK_POINTER, answer))?;
                 }
@@ -307,6 +378,9 @@ impl Display for ProofFile {
                 Origin::HandWritten => writeln!(f, " hand-written")?,
                 Origin::Search(run) => writeln!(f, " search:{run}")?,
                 Origin::Llm(run) => writeln!(f, " llm:{run}")?,
+            }
+            if let Some(steps) = &entry.steps {
+                write!(f, "{steps}")?;
             }
         }
         Ok(())
@@ -338,11 +412,22 @@ impl ProofFile {
         };
         let mut entries: Vec<Entry> = vec![];
         for (number, line) in lines {
+            // The name of a rule never begins with a space.
+            if line.starts_with(' ') {
+                let entry = entries.last_mut();
+                let entry = entry.ok_or_else(|| format!("line {number}: steps without a rule"))?;
+                let steps = entry.steps.get_or_insert(Steps(String::new()));
+                steps.0 += &format!("{line}\n");
+                continue;
+            }
             let entry = read_entry(line).map_err(|error| format!("line {number}: {error}"))?;
             if entries.iter().any(|other| other.name == entry.name) {
                 return Err(format!("line {number}: {} is there twice", entry.name));
             }
             entries.push(entry);
+        }
+        for entry in &entries {
+            entry.check_steps()?;
         }
         let file = Self { versions, entries };
         // For everything that nobody thought of above, such as other line ends.
@@ -355,23 +440,15 @@ impl ProofFile {
     /// Replaces the file. If the program or the computer stops meanwhile, the whole old
     /// file or the whole new one is there.
     ///
-    /// It is an error if the rules come from more than one run. Then the old file stays.
+    /// It is an error if the rules come from more than one run, or if a line would not say
+    /// whether its proof has steps. Then the old file stays.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         self.check_one_run().map_err(io::Error::other)?;
-        let mut name = path.file_name().unwrap_or_default().to_owned();
-        name.push(format!(".{}.new", std::process::id()));
-        let new = path.with_file_name(name);
-        let written = File::create(&new).and_then(|mut file| {
-            file.write_all(self.to_string().as_bytes())?;
-            // Otherwise the new name could be on the disk before the content.
-            file.sync_all()
-        });
-        let replaced = written.and_then(|()| fs::rename(&new, path));
-        if replaced.is_err() {
-            // The first error says more than one about this file.
-            let _ = fs::remove_file(&new);
-        }
-        replaced
+        let mut entries = self.entries.iter();
+        entries
+            .try_for_each(Entry::check_steps)
+            .map_err(io::Error::other)?;
+        replace(path, &self.to_string())
     }
 }
 
@@ -393,9 +470,9 @@ fn read_entry(line: &str) -> Result<Entry, String> {
         details => (false, details),
     };
     let answer = match (*answer, details) {
-        ("proved", [method, details @ ..]) => {
-            let method = named(&Method::WORDS, method)
-                .ok_or_else(|| format!("`{method}` is no way to prove a rule"))?;
+        ("proved", [way, details @ ..]) => {
+            let way =
+                Way::named(way).ok_or_else(|| format!("`{way}` is no way to prove a rule"))?;
             let stack_pointer = match details {
                 [] => None,
                 [word] => Some(
@@ -404,10 +481,7 @@ fn read_entry(line: &str) -> Result<Entry, String> {
                 ),
                 _ => return Err(format!("`{line}` has too many words")),
             };
-            Answer::Proved {
-                method,
-                stack_pointer,
-            }
+            Answer::Proved { way, stack_pointer }
         }
         ("proved", []) => return Err(format!("`{line}` does not say how the rule is proved")),
         (word, []) => {
@@ -437,6 +511,8 @@ fn read_entry(line: &str) -> Result<Entry, String> {
         name: (*name).into(),
         hash: read_hash(hash)?,
         answer,
+        // They come in the next lines.
+        steps: None,
         contradicted,
         origin: read_origin(origin)?,
     })
@@ -461,7 +537,7 @@ mod tests {
 
     const fn proved(stack_pointer: Option<StackPointer>) -> Answer {
         Answer::Proved {
-            method: Method::Bits,
+            way: Way::Alone(Method::Bits),
             stack_pointer,
         }
     }
@@ -503,7 +579,7 @@ mod tests {
         }
         // The way does not matter.
         let whole_numbers = Answer::Proved {
-            method: Method::WholeNumbers,
+            way: Way::Alone(Method::WholeNumbers),
             stack_pointer: Some(StackPointer::May),
         };
         assert!(must_not.contradicts(whole_numbers) && !may.contradicts(whole_numbers));
@@ -555,7 +631,7 @@ mod tests {
         }
         // The way is that of the last proof.
         let with = |stack_pointer| Answer::Proved {
-            method: Method::WholeNumbers,
+            way: Way::Alone(Method::WholeNumbers),
             stack_pointer,
         };
         let kept = kept_after(&[must_not, with(Some(StackPointer::May))]);

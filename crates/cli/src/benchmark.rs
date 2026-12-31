@@ -7,6 +7,11 @@ use crate::names::Text;
 
 pub const LIST: &str = include_str!("../../../tests/benchmark.txt");
 
+/// A program with fewer instructions on any ISA does not count.
+const TOO_SHORT: u64 = 10_000;
+/// A program with more instructions on any ISA waits for a faster simulator.
+const TOO_LONG: u64 = 200_000_000;
+
 const SUITES: [&str; 3] = ["Embench", "TACLeBench", "DeviceLibraries"];
 
 /// Programs that do nearly the same thing.
@@ -130,6 +135,139 @@ pub fn read(list: &str) -> Result<Vec<Group<'_>>, String> {
         Some(group) => Err(format!("no programs: {}", group.name)),
         None => Ok(groups),
     }
+}
+
+/// Two groups of similar length. One of them gets hidden.
+pub type Pair<'a> = [&'a str; 2];
+
+/// The pairs that a list gives. They are no secret.
+pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
+    // Integer, floating point, and the groups that have only programs that wait.
+    let mut kinds = [vec![], vec![], vec![]];
+    for group in groups {
+        let counted = group.programs.iter().map(|program| program.instructions);
+        let counted: Vec<_> = counted.filter(|i| i.smallest >= TOO_SHORT).collect();
+        if counted.is_empty() {
+            continue;
+        }
+        let logarithms = counted.iter().map(|i| (i.mean as f64).ln());
+        let length = logarithms.sum::<f64>() / counted.len() as f64;
+        let kind = match group.arithmetic {
+            _ if counted.iter().all(|i| i.largest > TOO_LONG) => 2,
+            Arithmetic::Integer => 0,
+            Arithmetic::FloatingPoint => 1,
+        };
+        kinds[kind].push((length, group.name));
+    }
+    let mut pairs = vec![];
+    let mut left_over = vec![];
+    for mut kind in kinds {
+        kind.sort_by(|(a, first), (b, second)| a.total_cmp(b).then(first.cmp(second)));
+        let (neighbours, longest) = kind.as_chunks::<2>();
+        pairs.extend(neighbours.iter().map(|pair| pair.map(|(_, name)| name)));
+        left_over.extend(longest.iter().map(|(_, name)| *name));
+    }
+    match left_over[..] {
+        [] => {}
+        [first, second] => pairs.push([first, second]),
+        _ => return Err(format!("{} groups have no neighbour", left_over.len())),
+    }
+    Ok(pairs)
+}
+
+/// The programs that can be measured of the groups in `names`, which has the visible half of
+/// the benchmark: one name of a group in each line, and comments with `#`. `list` has all
+/// groups. Programs that are too short or too long are left out, and so are groups that have no
+/// others.
+///
+/// **No error has a name or a line of the file,** only numbers (Q451). The missing groups are the
+/// hidden ones, and nobody knows what a wrong file has.
+pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    let mut groups = read(list)?;
+    let pairs = pairs(&groups)?;
+    let lines = (1..).zip(names.lines().map(str::trim_end));
+    let lines = lines.filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
+    let mut chosen = HashSet::new();
+    for (number, line) in lines {
+        if !pairs.iter().flatten().any(|name| *name == line) {
+            return Err(format!(
+                "line {number} is not the name of a group of the benchmark that counts"
+            ));
+        }
+        if !chosen.insert(line) {
+            return Err(format!("line {number} has a group again"));
+        }
+    }
+    let is_chosen = |name: &&&str| chosen.contains(**name);
+    let wrong = pairs.iter();
+    let wrong = wrong.filter(|pair| pair.iter().filter(is_chosen).count() != 1);
+    match wrong.count() {
+        0 => {}
+        wrong => {
+            return Err(format!(
+                "one group of each pair is visible, but this is not so for {wrong} of {} pairs",
+                pairs.len()
+            ));
+        }
+    }
+    groups.retain_mut(|group| {
+        group.programs.retain(|program| {
+            let Instructions {
+                smallest, largest, ..
+            } = program.instructions;
+            smallest >= TOO_SHORT && largest <= TOO_LONG
+        });
+        chosen.contains(group.name) && !group.programs.is_empty()
+    });
+    Ok(groups)
+}
+
+#[test]
+fn only_the_visible_groups_are_measured() {
+    let list = "\
+        integer: a\n  Embench a 10000 20000 15000\n  Embench short 9999 20000 15000\n  \
+        Embench long 10000 200000001 15000\n\
+        integer: b, too\n  TACLeBench b 10000 200000000 16000\n\
+        integer: c\n  Embench c 10000 200000001 15000\n\
+        floating point: d\n  Embench d 10000 200000001 15000\n\
+        integer: tiny\n  Embench tiny 1 2 1\n";
+    let found = |names: &str| {
+        let groups = visible(list, names)?;
+        let names = groups.iter().map(|group| {
+            let programs = group.programs.iter().map(|program| program.name);
+            (group.name, programs.collect::<Vec<_>>())
+        });
+        Ok::<_, String>(names.collect::<Vec<_>>())
+    };
+    assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
+    assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
+    let pairs = |wrong| {
+        let text = "one group of each pair is visible, but this is not so for";
+        Err(format!("{text} {wrong} of 2 pairs"))
+    };
+    // Missing groups, and a list that has both halves.
+    assert_eq!(found(""), pairs(2));
+    assert_eq!(found("a\n"), pairs(1));
+    assert_eq!(found("a\nb, too\nc\n"), pairs(1));
+    assert_eq!(found("a\nb, too\nc\nd\n"), pairs(2));
+    assert_eq!(found("a\nc\na\n"), Err("line 3 has a group again".into()));
+    for wrong in ["e", "tiny", "Embench a", " a"] {
+        let error = "line 4 is not the name of a group of the benchmark that counts";
+        assert_eq!(found(&format!("a\n\nc\n{wrong}\n")), Err(error.into()));
+    }
+}
+
+/// Two programs of a group can have the same name, but only in different suites.
+#[test]
+fn a_program_is_known_by_its_suite_and_name() {
+    let is_right = read(LIST).unwrap().iter().all(|group| {
+        let programs = group.programs.iter();
+        let names: HashSet<_> = programs
+            .map(|program| (program.suite, program.name))
+            .collect();
+        names.len() == group.programs.len()
+    });
+    assert!(is_right);
 }
 
 #[test]

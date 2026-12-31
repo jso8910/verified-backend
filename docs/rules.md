@@ -81,7 +81,7 @@ A `combine` rule has the limits of a `rewrite`, and more (`check_combine` in `ch
 
 | Text | Matches |
 |---|---|
-| `(add $a $b)` | One of the [operations](#operations) |
+| `(add $a $b)` | One of the operations below |
 | `$a` | A value in a register. The same name twice means the same value |
 | `#c` | A constant |
 | `24` | This constant |
@@ -208,12 +208,10 @@ The compiler also makes some of these operations itself. For example, stack fram
 | `$a`, `$dst`, `$t` | A value of the pattern, the result, or a value passed between instructions. Each is written once |
 | `$a -> $dst` | The register is read and then written |
 | `r0` | A register by its name in the ABI |
-| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, [cannot be calculated yet](decisions.md#a-number-inside-a-name) |
+| `c & 0xffff` | A number calculated from the pattern's constants. An operand with names gets the name that is written as this number. A number inside a longer name, such as `lsl #5`, cannot be calculated yet |
 | `eq`, `"#1"` | One of the operand's names |
 | `@s`, `reloc("%hi", @s)` | An address, or the part of it that a relocation with this operator stores |
 | `pool(c)`, `pool(@s)` | A PC-relative operand that points to a word near the code with this value |
-
-`Rule::text` in `text.rs` writes a rule as text again, for rules that the tool makes itself.
 
 Numbers are signed and 64 bits wide while they are calculated. Constants start sign-extended, so the constant `0xffffffff` is -1. An operand receives the result modulo 2^32.
 
@@ -223,6 +221,8 @@ Numbers are signed and 64 bits wide while they are calculated. Constants start s
 - Another operand can follow a calculation with spaces, as in `imm=c & 0xffff ra=$a`.
 
 ### What the tool works out itself
+
+`Rule::text` in `text.rs` writes a rule as text again, for rules that the tool makes itself. What is not built yet for operands is in [decisions](decisions.md#a-number-inside-a-name).
 
 - **Ranges.** A rule applies only if every number fits its operand and the ISA allows the instruction. No condition is needed for that. A shift by less than 0 or more than 63 in a condition or numeric instruction operand can keep a rule from applying. The rule check already refuses such a shift in an instruction operand that uses no pattern constants. In `pool(...)` and `#(...)`, such a shift makes the rule wrong if the rule applies to those constants.
 - **Clobbers.** Registers and flags that an instruction changes besides its operands come from the ISA specification. A rule may read flags only after one of its own instructions wrote them.

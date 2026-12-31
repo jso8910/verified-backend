@@ -471,6 +471,18 @@ fn refused_before_any_test() {
     }
 }
 
+/// An agent that writes `#32` means the number, so the refusal says how to write it (Q415).
+#[test]
+fn a_number_is_no_constant_of_the_pattern() {
+    let rule = |zero: &str| format!("rewrite rotate\n (rotl $a $b)\n (rotr $a (sub {zero} $b))\n");
+    for zero in ["#0", "(value #0)"] {
+        let advice = "no constant `0`. Write the number itself without `#`, as in `(add $a 0)`.";
+        fails(toymin(), &rule(zero), advice);
+    }
+    passes(toymin(), &rule("0"));
+    passes(toymin(), &rule("(value 0)"));
+}
+
 /// The compiler has a bit for each node of a pattern.
 #[test]
 fn patterns_have_a_limited_size() {
@@ -1476,20 +1488,25 @@ fn many_rules_are_refused_for_their_own_reasons() {
     let mut form = model.syntax.forms.iter().map(|form| form.form.name == "LW");
     let load = form.position(|is_load| is_load).unwrap();
     let lost = model::lost_access(&model.syntax.forms[load]);
-    let text = "select it\n (add $a $b)\n LW rd=$x rs1=$a offset=0\n ADD rd=$dst rs1=$a rs2=$b";
-    let good = RuleSet::parse(&model, text).unwrap().rules.remove(0);
-    // Reading the text would refuse this one.
-    let mut wrong = good.clone();
-    let Action::Select(steps) = &mut wrong.action else {
-        unreachable!("it has instructions");
-    };
-    steps[0].operands[0] = Operand::Register {
-        input: None,
-        output: model.abi.registers.zero().map(Place::Fixed),
-    };
-    for _ in 0..2 {
-        assert_eq!(refusals.refusal(&good), Ok(None));
-        assert_eq!(refusals.refusal(&wrong), Ok(Some(lost.clone())));
+    let [add, load] = ["ADD rd=$y rs1=$a rs2=$b", "LW rd=$x rs1=$a offset=0"];
+    // Also if a later instruction loses the access.
+    for (index, first) in [[load, add], [add, load]].into_iter().enumerate() {
+        let first = first.join("\n ");
+        let text = format!("select it\n (add $a $b)\n {first}\n ADD rd=$dst rs1=$a rs2=$b");
+        let good = RuleSet::parse(&model, &text).unwrap().rules.remove(0);
+        // Reading the text would refuse this one.
+        let mut wrong = good.clone();
+        let Action::Select(steps) = &mut wrong.action else {
+            unreachable!("it has instructions");
+        };
+        steps[index].operands[0] = Operand::Register {
+            input: None,
+            output: model.abi.registers.zero().map(Place::Fixed),
+        };
+        for _ in 0..2 {
+            assert_eq!(refusals.refusal(&good), Ok(None));
+            assert_eq!(refusals.refusal(&wrong), Ok(Some(lost.clone())));
+        }
     }
 }
 

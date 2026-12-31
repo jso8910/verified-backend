@@ -15,8 +15,11 @@ use isa_spec::{
 };
 use model::{
     TargetModel,
-    conditions::either,
-    sequence::{Case, Cases, Help, Optional, RequirementKind, Semantics, Sequence, Verdict},
+    conditions::{all, either},
+    sequence::{
+        Case, Cases, Conclusion, Help, Optional, Otherwise, RequirementKind, Semantics, Sequence,
+        Verdict,
+    },
 };
 use rand::{
     RngExt, SeedableRng,
@@ -680,6 +683,100 @@ fn values_that_nobody_compared_are_not_equal() {
     }
 }
 
+/// Several conclusions are shown one after the other, up to the first that is not.
+#[test]
+fn it_says_how_many_conclusions_are_shown() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut loads = semantics.sequence();
+    push(&model, &mut loads, "LW", &[x(7), constant(0, 12), x(5)]);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is = |number| equal(a.clone(), constant(number, 32));
+    let (right, wrong) = (equal(a.clone(), a.clone()), is(1));
+    let ask = |sequence: &Sequence, assumptions: &[Expr], conclusions: &[Expr]| {
+        let (help, nothing_more) = (Help::default(), |_: &Claim, _: &[Optional]| Ok(None));
+        let sequences = [&empty, sequence];
+        let conclusions = conclusions.iter().map(|claim| Conclusion {
+            claim,
+            has_time: true,
+            otherwise: &nothing_more,
+        });
+        let conclusions: Vec<_> = conclusions.collect();
+        semantics.prove_each(
+            &sequences,
+            assumptions,
+            help,
+            &conclusions,
+            LIMIT,
+            &nothing_more,
+        )
+    };
+    for (conclusions, count) in [
+        (vec![right.clone(), wrong.clone(), right.clone()], 1),
+        (vec![wrong.clone(), right.clone()], 0),
+        (
+            vec![right.clone(), right.clone(), all([right.clone(), wrong])],
+            2,
+        ),
+    ] {
+        let (verdict, shown) = ask(&semantics.sequence(), &[], &conclusions).unwrap();
+        assert!(
+            is_refuted(&verdict) && shown == count,
+            "{verdict:?} {shown}"
+        );
+    }
+    let is_4 = [is(4)];
+    let all_shown = Ok((Verdict::Proved, 2));
+    assert_eq!(ask(&loads, &is_4, &[right.clone(), is(4)]), all_shown);
+    // The address of the load may not be aligned. This comes before any conclusion.
+    let (verdict, shown) = ask(&loads, &[], &[right.clone(), right]).unwrap();
+    let is_broken = matches!(verdict, Verdict::Broken { .. });
+    assert!(is_broken && shown == 0, "{verdict:?} {shown}");
+    assert!(ask(&loads, &is_4, &[]).is_err());
+}
+
+/// A conclusion that only another solver gets takes no time from the next one.
+#[test]
+fn another_solver_has_its_own_time() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut empty = semantics.sequence();
+    let a = value(&mut empty, &x(5));
+    let is_right = equal(add(a.clone(), a.clone()), mul(a, constant(2, 32)));
+    let limit = Duration::from_secs(1);
+    let slow = |_: &Claim, _: &[Optional]| {
+        thread::sleep(limit + limit / 10);
+        Ok(Some(Answer::AlwaysTrue))
+    };
+    let nothing_more = |_: &Claim, _: &[Optional]| Ok(None);
+    let conclusions = [
+        Conclusion {
+            claim: &is_right,
+            has_time: false,
+            otherwise: &slow,
+        },
+        Conclusion {
+            claim: &is_right,
+            has_time: true,
+            otherwise: &nothing_more,
+        },
+    ];
+    let (verdict, shown) = semantics
+        .prove_each(
+            &[&empty],
+            &[],
+            Help::default(),
+            &conclusions,
+            limit,
+            &nothing_more,
+        )
+        .unwrap();
+    assert_eq!((verdict, shown), (Verdict::Proved, 2));
+}
+
 /// Cases only show the claim for which they are shown to cover everything.
 #[test]
 fn cases_are_for_one_claim() {
@@ -1029,6 +1126,50 @@ fn an_undecided_assumption_is_never_a_proof() {
         reason == Unknown::Assumptions(Reason::TimeLimit(limit))
     });
     assert!(is_undecided);
+}
+
+/// Z3 has no time for the question whether the assumptions can hold. An example answers it
+/// for 32 values in 32 registers. There is none for one more, and that is no proof.
+#[test]
+fn an_example_shows_that_assumptions_are_possible() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let out_of_time: Otherwise = &|claim, _| {
+        let limit = Duration::from_secs(1);
+        Ok(Some(Answer::Unknown(match claim.conclusion {
+            Expr::Const { .. } => Unknown::Assumptions(Reason::TimeLimit(limit)),
+            _ => Unknown::Conclusion(Reason::TimeLimit(limit)),
+        })))
+    };
+    let ask = |count: u16, conclusion: &Expr| {
+        let values: Vec<_> = (0..count).map(|n| semantics.unknown(n, 5)).collect();
+        let pairs = values.iter().enumerate();
+        let pairs = pairs.flat_map(|(n, a)| values[..n].iter().map(move |b| differ(a, b)));
+        let assumptions: Vec<_> = pairs.collect();
+        let conclusions = [Conclusion {
+            claim: conclusion,
+            has_time: false,
+            otherwise: out_of_time,
+        }];
+        let help = Help::default();
+        let verdict = semantics.prove_each(
+            &[],
+            &assumptions,
+            help,
+            &conclusions,
+            Duration::ZERO,
+            out_of_time,
+        );
+        verdict.unwrap().0
+    };
+    let is_true = bool_const(true);
+    assert_eq!(ask(32, &is_true), Verdict::Proved);
+    let is_open = |verdict: Verdict| matches!(verdict, Verdict::Unknown { .. });
+    assert!(is_open(ask(33, &is_true)));
+    // The question about the conclusion always needs the solver.
+    let first = semantics.unknown(0, 5);
+    assert!(is_open(ask(32, &equal(first.clone(), first))));
 }
 
 /// Every requirement is easy and takes a few milliseconds, but there are too many

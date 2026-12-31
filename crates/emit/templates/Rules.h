@@ -441,6 +441,8 @@ private:
   /// If this is not null, `write` inserts nothing, and only notes registers here.
   Noted *Notes = nullptr;
   unsigned NumPlanned = 0;
+  /// The planned ways of the next copies that `insert` adds.
+  ArrayRef<const Way *> Copies;
   bool MakesRegisters = true;
   bool IsExpanded = false;
   std::optional<LiveRegUnits> InUse;

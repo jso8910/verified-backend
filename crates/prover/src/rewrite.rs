@@ -12,7 +12,7 @@ use rules::{
 
 use crate::{
     method::Budget,
-    question::{Failure, Guarded, Question, Search, implies, same_accesses},
+    question::{Calculated, Failure, Guarded, Question, Search, implies, same_accesses},
     steps::Help,
 };
 
@@ -28,24 +28,29 @@ pub fn prove(
     let replacement = question.describe(replacement, Side::Replacement)?;
     question.read_steps(None)?;
 
-    let mut parts = vec![
+    let parts = vec![
         replacement.has_behavior.clone(),
         implies(&pattern.has_result, replacement.has_result.clone()),
         same_accesses(&pattern.loads, &always(&replacement.loads)),
         same_accesses(&stores(&pattern), &always(&stores(&replacement))),
     ];
-    parts.push(match (&pattern.meaning, &replacement.meaning) {
+    let defined = &pattern.has_result;
+    let calculated = match (&pattern.meaning, &replacement.meaning) {
         (Meaning::Value(ours), Meaning::Value(theirs))
         | (Meaning::Store { value: ours, .. }, Meaning::Store { value: theirs, .. })
             if ours.expr_width() == theirs.expr_width() =>
         {
-            implies(&pattern.has_result, equal(ours.clone(), theirs.clone()))
+            let same = |ours| Ok(implies(defined, equal(ours, theirs.clone())));
+            question.calculated(ours, defined, false, same)?
         }
         // Both have the only label of the pattern.
-        (Meaning::Branch(ours), Meaning::Branch(theirs)) => equal(ours.clone(), theirs.clone()),
-        _ => bool_const(false),
-    });
-    question.show(None, parts, &pattern.has_result, budget, |calculate| {
+        (Meaning::Branch(ours), Meaning::Branch(theirs)) => {
+            let same = |ours| Ok(equal(ours, theirs.clone()));
+            question.calculated(ours, &bool_const(true), true, same)?
+        }
+        _ => Calculated::never(),
+    };
+    question.show(None, parts, calculated, defined, budget, |calculate| {
         question.case(calculate)
     })
 }

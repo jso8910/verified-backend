@@ -135,6 +135,7 @@ dependencies = [
  "isa-spec",
  "isa-testing",
  "model",
+ "nix",
  "object",
  "programs",
  "proofs",
@@ -147,6 +148,7 @@ dependencies = [
  "server",
  "sha2",
  "sim",
+ "source-hash",
  "toy-isas",
 ]
 
@@ -763,6 +765,7 @@ dependencies = [
  "object",
  "sim",
  "source-hash",
+ "toy-isas",
 ]
 
 [[package]]
@@ -964,9 +967,12 @@ name = "runner"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "isa-abi",
  "isa-riscv",
+ "isa-spec",
  "model",
  "nix",
+ "programs",
  "proofs",
  "prover",
  "rules",
@@ -976,6 +982,7 @@ dependencies = [
  "serde_json",
  "server",
  "signal-hook",
+ "sim",
  "toy-isas",
 ]
 
@@ -1113,6 +1120,7 @@ dependencies = [
  "rand",
  "rmcp",
  "rules",
+ "serde",
  "serde_json",
  "tokio",
  "toy-isas",

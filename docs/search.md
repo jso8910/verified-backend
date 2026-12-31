@@ -47,6 +47,8 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 
 For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
 
+The names of found rules begin with `search.`, such as `search.add`. Agents often choose names such as `add` themselves, so the mark avoids two rules with one name (Q415).
+
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
 **All proofs of one pattern together get 10 minutes** ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). `limits.rs` has this limit:
@@ -138,7 +140,7 @@ For constants, each of the two instructions can also have a part: the lower or t
 
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
-The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that was found with two instructions counts for the patterns that were still searched, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
+The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that this search has found until then counts for the patterns that were still searched, and `vb find-operations` names each of them as not searched for sequences. If it was a repeated search, the rules that the complete searches before it have proved stay, and so do their undecided candidates ([decided](decisions.md#the-search-inside-a-run), Q441 and Q508). The work list then says `found` for an entry with such a rule, `undecided` if there are only undecided candidates, and `not_searched` instead of "nothing fits" if there is neither.
 
 This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
 

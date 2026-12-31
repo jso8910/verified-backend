@@ -34,8 +34,8 @@ use rules::{
 };
 
 use common::{
-    LIMIT, RUNS, Target, fails, instruction, is_refused_by_tester, passes, toyflags, toymin,
-    toyshort,
+    LIMIT, RUNS, Target, fails, instruction, is_refused_by_tester, passes, solve_with_then,
+    toyflags, toymin, toyshort,
 };
 
 /// The prover's answer about one rule.
@@ -543,6 +543,17 @@ fn registers_beside_implicit_ones() {
         &["instruction 1 with", "$t in r5"],
     );
     passes(reads(sum.clone()), rule);
+    // Only the second proof of the rule finds this, and a step in between does not hide it.
+    for value in ["$dst", "(sub $a $b)"] {
+        let answer = |target: common::Toy| {
+            target.with(|model| {
+                let rule = &RuleSet::parse(model, rule).unwrap().rules[0];
+                solve_with_then(model, rule, About::Rule, value)
+            })
+        };
+        is_wrong(answer(reads(zero())), &["instruction 1 with", "$t in r5"]);
+        assert_eq!(answer(reads(sum.clone())), Ok(Answer::Proved), "{value}");
+    }
 
     // An operand that is read can be in a register that the instruction writes. LLVM
     // can copy `$a` there for the ADD, and keep it in another register too.
@@ -839,6 +850,82 @@ fn addresses_of_symbols() {
         ),
         &["gives 0x0 instead of 0x1"],
     );
+}
+
+/// The program chooses its symbols, so a rule has to work for each address that one can have.
+/// The target of a branch only has to be where the linker accepts it.
+#[test]
+fn every_address_of_a_symbol_must_fit() {
+    let text = |place: &str| format!("the linker does not accept every address of {place}");
+    let refused = |target, rule: &str, place: &str| {
+        is_wrong(
+            answer(target, rule),
+            &[&text(place), "every 32-bit address"],
+        );
+    };
+    let (first, second) = ("`@s` in instruction 1", "`@s` in instruction 2");
+    // These reach the lowest 2 MB. Both sides give the same wherever a program links.
+    refused(
+        lanai(),
+        "select symbol\n (value @s)\n SLI imm=@s rd=$dst",
+        first,
+    );
+    refused(
+        lanai(),
+        "select sum\n (add $a (value @s))\n SLI imm=@s rd=$t\n ADD_R rs1=$a rs2=$t rd=$dst",
+        first,
+    );
+    passes(
+        lanai(),
+        "select symbol\n (value @s)\n OR_RI_HI rs1=r0 imm=reloc(\"hi\", @s) rd=$t\n \
+         OR_RI_LO rs1=$t imm=reloc(\"lo\", @s) rd=$dst",
+    );
+    // The condition of a rule says nothing about the address.
+    refused(
+        lanai(),
+        "select symbol\n (add (value @s) #c)\n if c == 0\n SLI imm=@s rd=$dst",
+        first,
+    );
+
+    let rule = "select symbol\n (value @s)\n LUI rd=$h imm=reloc(\"%hi\", @s)\n \
+                ORI rd=$dst ra=$h imm=reloc(\"%lo\", @s)";
+    let with = |operator: &str, range, alignment| {
+        let (machine, mut abi) = toymin();
+        for relocation in &mut abi.elf.relocations {
+            if relocation.operator.as_deref() == Some(operator) {
+                relocation.range = range;
+                relocation.alignment = alignment;
+            }
+        }
+        (machine, abi)
+    };
+    for range in [
+        Range::Wrapping,
+        Range::Signed(32),
+        Range::Unsigned(32),
+        Range::SignedOrUnsigned(32),
+    ] {
+        passes(with("%hi", range, 1), rule);
+    }
+    for (operator, place) in [("%hi", first), ("%lo", second)] {
+        // Only one bit is missing, or only odd addresses are.
+        for (range, alignment) in [
+            (Range::Unsigned(31), 1),
+            (Range::Signed(31), 1),
+            (Range::SignedOrUnsigned(30), 1),
+            (Range::Wrapping, 2),
+        ] {
+            refused(with(operator, range, alignment), rule, place);
+        }
+    }
+
+    // A label only fits near its branch, and that is enough. The symbol that is compared
+    // must always fit.
+    let branch = "select branch\n (branch (eq $a (value @s)) @l)\n \
+                  LUI rd=$h imm=reloc(\"%hi\", @s)\n ORI rd=$t ra=$h imm=reloc(\"%lo\", @s)\n \
+                  BEQ ra=$a rb=$t target=@l";
+    passes(toymin(), branch);
+    refused(with("%lo", Range::Unsigned(31), 1), branch, second);
 }
 
 /// A pattern can have a symbol and a label, and the answer must not depend on

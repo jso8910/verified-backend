@@ -68,6 +68,9 @@ fn finds(isa: &str, expected: &str) {
         // The output is a rule file.
         let set = RuleSet::parse(model, &found.to_string()).unwrap();
         assert_eq!(set.rules.len(), found.rules().count());
+        // So no rule of an agent has such a name by accident.
+        let is_marked = |rule: &Rule| rule.name.starts_with("search.");
+        assert!(set.rules.iter().all(is_marked));
         Ok(())
     })
     .unwrap();
