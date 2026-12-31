@@ -4,16 +4,16 @@ use std::{fs, path::Path};
 use cli::benchmark;
 use model::TargetModel;
 use programs::{
-    ONLY_USED, c_files, entries, host_output, in_parallel, stem,
+    c_files, in_parallel, stem,
     suites::{
-        DEVICE_LIBRARIES, LEVELS, OWN_LIBRARY, Program,
+        LEVELS, OF_OTHERS, OWN_LIBRARY, Prints, Program, Suite,
         lists::{self, Group, LEFT_OUT, Large, Target, group_of, read_large},
         repository,
     },
 };
 
 use crate::{
-    run::{Test, compile_file, run_all},
+    run::{Test, compile_program, run_all},
     tools::Tools,
 };
 
@@ -40,7 +40,7 @@ fn is_in_short(
 fn every_program_runs_at_every_level() {
     let isas = isa_names();
     let list = "# a comment\nturns on all ISAs\n  one 100 million\n\nturns on or1k rv32im toymin\n  two 600 million\n";
-    let large = read_large(list, &isas);
+    let large = read_large(list, &isas).unwrap();
     let names: Vec<_> = large.iter().map(|large| large.name).collect();
     assert_eq!(names, ["one", "two"]);
     assert_eq!([&large[0], &large[1]].map(Large::needs_more), [false, true]);
@@ -80,7 +80,7 @@ pub fn read_lists(
         machine: model.machine,
         abi: model.abi,
     };
-    let groups = lists::read_lists(&target, lists, present);
+    let groups = lists::read_lists(&target, lists, present).unwrap();
     for group in &groups {
         let (levels, names) = (group.levels.join(" "), group.programs.join(" "));
         println!("{kind} at {levels}: {}: {names}", group.excuse.why);
@@ -102,12 +102,9 @@ fn check(
     let isas = isa_names();
     let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
     let groups = read_lists(isa, model, kind, lists, &names);
-    let expected = in_parallel(programs, |program| {
-        let options: Vec<_> = program.options.iter().map(|option| &**option).collect();
-        let output = || host_output(tools, &program.name, &program.files, &options);
-        program.prints_result.then(output)
-    });
-    let large = read_large(large, &isas);
+    let prefix = format!("{kind}-");
+    let expected = in_parallel(programs, |program| program.expected(tools, &prefix));
+    let large = read_large(large, &isas).unwrap();
     let unknown = large.iter().find(|large| !names.contains(&large.name));
     let unknown = unknown.map(|large| large.name);
     assert_eq!(unknown, None, "a large program is not there");
@@ -141,14 +138,8 @@ fn check(
             _ => tools,
         };
         let name = format!("{}{level}", program.name);
-        let mut options = vec![*level, "-w", "-fhosted"];
-        options.extend(program.options.iter().map(|option| &**option));
-        let objects = program
-            .files
-            .iter()
-            .map(|file| compile_file(compiler, &format!("{kind}-{name}-"), file, &options));
         Test {
-            objects: objects.collect(),
+            objects: compile_program(compiler, kind, program, level),
             name,
             expected: (*expected).clone(),
             options: program.linker,
@@ -248,10 +239,11 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
                 name: format!("{prefix}{name}"),
                 files,
                 options,
+                target_options: OF_OTHERS,
                 // With `ONLY_USED`, the linker would not notice what is missing in a
                 // function that nobody calls.
                 linker: &[OWN_LIBRARY],
-                prints_result: false,
+                prints: Prints::Anything,
             });
         }
     }
@@ -271,86 +263,17 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
     check(isa, model, tools, "GCC", &lists, large, &programs);
 }
 
-/// Runs the programs of TACLeBench. Most check their results themselves. For the
-/// others, a file in `tests/tacle-bench` prints the result, which is compared with that
-/// of this machine, or checks it.
-pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/tacle-bench");
-    let bench = repository("tacle-bench").join("bench");
-    // Those in `parallel` are made of several tasks.
-    let folders =
-        ["app", "kernel", "sequential", "test"].map(|folder| entries(&bench.join(folder)).unwrap());
-    let programs = folders.concat().into_iter().map(|folder| {
-        let name = folder.file_name().unwrap().to_str().unwrap();
-        let mut files = c_files(&folder).unwrap();
-        let result = own.join(format!("{name}_result.c"));
-        let mut options = vec![];
-        let prints_result = result.exists();
-        if prints_result {
-            // `main` of the program gets another name.
-            options.push("-Dmain=program_main".to_owned());
-            files.push(result);
-        }
-        Program {
-            name: name.to_owned(),
-            files,
-            options,
-            linker: &[OWN_LIBRARY, ONLY_USED],
-            prints_result,
-        }
-    });
-    let programs: Vec<_> = programs.collect();
-    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
-    benchmark::check_programs("TACLeBench", &names).unwrap();
-    let with_result = programs.iter().filter(|program| program.prints_result);
-    assert_eq!(
-        with_result.count(),
-        10,
-        "without its file in tests/tacle-bench, nothing checks the result of a program"
-    );
-    let list = include_str!("../../../../tests/tacle-bench/left-out.txt");
-    check(
-        isa,
-        model,
-        tools,
-        "TACLeBench",
-        &[(LEFT_OUT, list)],
-        include_str!("../../../../tests/tacle-bench/large.txt"),
-        &programs,
-    );
+/// Runs the programs of a suite of the benchmark.
+pub fn check_suite(suite: Suite, isa: &str, model: &TargetModel, tools: &Tools) {
+    let programs = downloaded(suite);
+    let (kind, lists, large) = (suite.name(), suite.left_out(), suite.large());
+    check(isa, model, tools, kind, lists, large, &programs);
 }
 
-/// Runs libraries that real devices use, each with a small program of our own in
-/// `tests/device-libraries`. What it prints is compared with this machine. Those with
-/// cryptography also compare their results with official test vectors.
-pub fn check_device_libraries(isa: &str, model: &TargetModel, tools: &Tools) {
-    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/device-libraries");
-    let names = DEVICE_LIBRARIES.map(|library| format!("{}_main", library.name));
-    let written = c_files(&own).unwrap();
-    let written: Vec<_> = written.iter().map(|file| stem(file)).collect();
-    assert_eq!(
-        written, names,
-        "a program in tests/device-libraries has no entry"
-    );
-    let names = DEVICE_LIBRARIES.map(|library| library.name);
-    benchmark::check_programs("DeviceLibraries", &names).unwrap();
-    let programs = DEVICE_LIBRARIES.map(|library| {
-        let name = library.name;
-        let root = repository("device-libraries").join(library.repository);
-        let mut files = vec![own.join(format!("{name}_main.c"))];
-        files.extend(library.files.iter().map(|file| root.join(file)));
-        let headers = library.headers.iter().map(|path| root.join(path));
-        // Our configuration files, if the library needs any.
-        let headers = headers.chain([own.join(name)]);
-        let headers = headers.map(|path| format!("-I{}", path.display()));
-        let options = library.options.iter().map(|option| option.to_string());
-        Program {
-            name: name.to_owned(),
-            files,
-            options: headers.chain(options).collect(),
-            linker: &[OWN_LIBRARY, ONLY_USED],
-            prints_result: true,
-        }
-    });
-    check(isa, model, tools, "DeviceLibraries", &[], "", &programs);
+/// The programs of a suite, which must be exactly those in `tests/benchmark.txt`.
+pub fn downloaded(suite: Suite) -> Vec<Program> {
+    let programs = suite.programs().unwrap();
+    let names: Vec<_> = programs.iter().map(|program| &*program.name).collect();
+    benchmark::check_programs(suite.name(), &names).unwrap();
+    programs
 }

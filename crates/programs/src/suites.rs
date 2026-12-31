@@ -9,21 +9,162 @@ use std::{
 
 use sim::Options;
 
+use crate::{ONLY_USED, PROGRAMS, Tools, c_files, entries, host_output, options_of, outside, stem};
+
 pub mod lists;
 
 /// The optimization levels of the tests.
 pub const LEVELS: [&str; 4] = ["-O0", "-O1", "-O2", "-Os"];
 
-/// A program of several C files.
+/// A program of one or more C files.
+#[derive(Clone, Debug)]
 pub struct Program {
     pub name: String,
     pub files: Vec<PathBuf>,
-    /// For Clang.
+    /// For Clang, also on this machine.
     pub options: Vec<String>,
+    /// For Clang, only for the target. They come before the others.
+    pub target_options: &'static [&'static str],
     pub linker: &'static [&'static str],
-    /// Whether what it prints must be the same as on this machine. Otherwise its exit
-    /// status says whether its results are right.
-    pub prints_result: bool,
+    pub prints: Prints,
+}
+
+/// What a program should print. Its exit status must be 0 in any case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prints {
+    /// It checks its results itself.
+    Nothing,
+    SameAsHere,
+    /// It checks its results itself, and what it prints does not matter.
+    Anything,
+}
+
+impl Program {
+    /// Clang's options for the target, besides the level.
+    pub fn clang(&self) -> Vec<&str> {
+        let own = self.options.iter().map(|option| &**option);
+        self.target_options.iter().copied().chain(own).collect()
+    }
+
+    /// What it should print, as for [`crate::check`]. `prefix` keeps the files of parallel
+    /// tests apart.
+    pub fn expected(&self, tools: &Tools, prefix: &str) -> Option<Result<Vec<u8>, String>> {
+        match self.prints {
+            Prints::Nothing => Some(Ok(vec![])),
+            Prints::SameAsHere => {
+                let name = format!("{prefix}{}", self.name);
+                let options: Vec<_> = self.options.iter().map(|option| &**option).collect();
+                Some(host_output(tools, &name, &self.files, &options))
+            }
+            Prints::Anything => None,
+        }
+    }
+}
+
+/// For Clang. Others' programs have many warnings, and call the whole C library.
+pub const OF_OTHERS: &[&str] = &["-w", "-fhosted"];
+
+/// Programs that are kept together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suite {
+    /// Our own in `tests/c`, which are not in the benchmark.
+    C,
+    Embench,
+    TacleBench,
+    DeviceLibraries,
+}
+
+impl Suite {
+    /// As `tests/benchmark.txt` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::C => "C",
+            Self::Embench => "Embench",
+            Self::TacleBench => "TACLeBench",
+            Self::DeviceLibraries => "DeviceLibraries",
+        }
+    }
+
+    /// All of its programs, **for the tests of a finished compiler.** Nobody may measure the
+    /// hidden half of the benchmark, so what measures takes the names of programs from its
+    /// caller instead: `measure::named`.
+    pub fn programs(self) -> Result<Vec<Program>, String> {
+        match self {
+            Self::C => own_programs(),
+            Self::Embench => embench(),
+            Self::TacleBench => tacle_bench(),
+            Self::DeviceLibraries => device_libraries(),
+        }
+    }
+
+    /// The lists of programs that cannot work, with their names, for [`lists::read_lists`].
+    pub fn left_out(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::C | Self::DeviceLibraries => &[],
+            Self::Embench => &[(
+                lists::LEFT_OUT,
+                include_str!("../../../tests/embench/left-out.txt"),
+            )],
+            Self::TacleBench => &[(
+                lists::LEFT_OUT,
+                include_str!("../../../tests/tacle-bench/left-out.txt"),
+            )],
+        }
+    }
+
+    /// The list of its large programs, for [`lists::read_large`].
+    pub fn large(self) -> &'static str {
+        match self {
+            Self::TacleBench => include_str!("../../../tests/tacle-bench/large.txt"),
+            Self::C | Self::Embench | Self::DeviceLibraries => "",
+        }
+    }
+}
+
+fn own_programs() -> Result<Vec<Program>, String> {
+    let files = crate::programs()?.into_iter();
+    let program = |file: PathBuf| Program {
+        name: stem(&file).to_owned(),
+        options: vec![],
+        target_options: options_of(&file),
+        files: vec![file],
+        linker: &[],
+        prints: Prints::SameAsHere,
+    };
+    Ok(files.map(program).collect())
+}
+
+/// A folder of ours in `tests`.
+fn own_folder(name: &str) -> PathBuf {
+    Path::new(PROGRAMS).with_file_name(name)
+}
+
+/// The programs of Embench check their results themselves.
+fn embench() -> Result<Vec<Program>, String> {
+    let embench = outside("VB_EMBENCH", "embench/embench-iot")?;
+    let [support, sources] = ["support", "src"].map(|name| embench.join(name));
+    let common = [
+        own_folder("embench").join("board.c"),
+        support.join("main.c"),
+        support.join("beebsc.c"),
+    ];
+    let mut folders = entries(&sources)?;
+    folders.retain(|path| path.is_dir());
+    let program = |folder: PathBuf| {
+        Ok(Program {
+            name: stem(&folder).to_owned(),
+            files: [c_files(&folder)?, common.to_vec()].concat(),
+            options: vec![
+                "-DWARMUP_HEAT=1".to_owned(),
+                "-DGLOBAL_SCALE_FACTOR=1".to_owned(),
+                format!("-I{}", support.display()),
+            ],
+            target_options: &["-w"],
+            linker: &[ONLY_USED],
+            prints: Prints::Nothing,
+        })
+    };
+    folders.into_iter().map(program).collect()
 }
 
 /// Some programs define functions of the C library themselves. The first definition
@@ -37,19 +178,93 @@ pub fn repository(name: &str) -> PathBuf {
     named.unwrap_or_else(usual).join(name)
 }
 
-/// Where the C files of a library by others are, and the options that it needs.
-pub struct DeviceLibrary {
-    /// Our file in `tests/device-libraries` is `NAME_main.c`.
-    pub name: &'static str,
-    /// The folder of `scripts/fetch-programs.sh`, and in it those with headers.
-    pub repository: &'static str,
-    pub headers: &'static [&'static str],
-    /// From the folder of the repository.
-    pub files: &'static [&'static str],
-    pub options: &'static [&'static str],
+/// Most programs of TACLeBench check their results themselves. For the others, a file in
+/// `tests/tacle-bench` prints the result, which is compared with that of this machine, or
+/// checks it.
+fn tacle_bench() -> Result<Vec<Program>, String> {
+    let own = own_folder("tacle-bench");
+    let bench = repository("tacle-bench").join("bench");
+    let mut programs = vec![];
+    // Those in `parallel` are made of several tasks.
+    for folder in ["app", "kernel", "sequential", "test"] {
+        for folder in entries(&bench.join(folder))? {
+            let name = folder.file_name().unwrap().to_str().unwrap();
+            let mut files = c_files(&folder)?;
+            let result = own.join(format!("{name}_result.c"));
+            let mut options = vec![];
+            let mut prints = Prints::Nothing;
+            if result.exists() {
+                // `main` of the program gets another name.
+                options.push("-Dmain=program_main".to_owned());
+                files.push(result);
+                prints = Prints::SameAsHere;
+            }
+            programs.push(Program {
+                name: name.to_owned(),
+                files,
+                options,
+                target_options: OF_OTHERS,
+                linker: &[OWN_LIBRARY, ONLY_USED],
+                prints,
+            });
+        }
+    }
+    let with_result = programs.iter().filter(|p| p.prints == Prints::SameAsHere);
+    match with_result.count() {
+        10 => Ok(programs),
+        _ => Err(
+            "without its file in tests/tacle-bench, nothing checks the result of a \
+                  program"
+                .to_owned(),
+        ),
+    }
 }
 
-pub const DEVICE_LIBRARIES: [DeviceLibrary; 10] = [
+/// Libraries that real devices use, each with a small program of our own in
+/// `tests/device-libraries`. What it prints is compared with this machine. Those with
+/// cryptography also compare their results with official test vectors.
+fn device_libraries() -> Result<Vec<Program>, String> {
+    let own = own_folder("device-libraries");
+    let names = DEVICE_LIBRARIES.map(|library| format!("{}_main", library.name));
+    let written = c_files(&own)?;
+    if !written.iter().map(|file| stem(file)).eq(&names) {
+        return Err("a program in tests/device-libraries has no entry".to_owned());
+    }
+    let programs = DEVICE_LIBRARIES.map(|library| {
+        let name = library.name;
+        let root = repository("device-libraries").join(library.repository);
+        let mut files = vec![own.join(format!("{name}_main.c"))];
+        files.extend(library.files.iter().map(|file| root.join(file)));
+        let headers = library.headers.iter().map(|path| root.join(path));
+        // Our configuration files, if the library needs any.
+        let headers = headers.chain([own.join(name)]);
+        let headers = headers.map(|path| format!("-I{}", path.display()));
+        let options = library.options.iter().map(|option| option.to_string());
+        Program {
+            name: name.to_owned(),
+            files,
+            options: headers.chain(options).collect(),
+            target_options: OF_OTHERS,
+            linker: &[OWN_LIBRARY, ONLY_USED],
+            prints: Prints::SameAsHere,
+        }
+    });
+    Ok(programs.into())
+}
+
+/// Where the C files of a library by others are, and the options that it needs.
+struct DeviceLibrary {
+    /// Our file in `tests/device-libraries` is `NAME_main.c`.
+    name: &'static str,
+    /// The folder of `scripts/fetch-programs.sh`, and in it those with headers.
+    repository: &'static str,
+    headers: &'static [&'static str],
+    /// From the folder of the repository.
+    files: &'static [&'static str],
+    options: &'static [&'static str],
+}
+
+const DEVICE_LIBRARIES: [DeviceLibrary; 10] = [
     DeviceLibrary {
         name: "cmsis-dsp",
         repository: "cmsis-dsp",

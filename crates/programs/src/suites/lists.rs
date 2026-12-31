@@ -6,6 +6,10 @@ use isa_spec::machine::{Endianness, Machine};
 
 use super::{LEVELS, USUAL_STEPS};
 
+fn check(is_right: bool, problem: impl FnOnce() -> String) -> Result<(), String> {
+    is_right.then_some(()).ok_or_else(problem)
+}
+
 /// Why a program does not count, and how it fails.
 #[derive(Clone, Default)]
 pub struct Excuse {
@@ -34,17 +38,20 @@ impl Large<'_> {
 }
 
 /// Reads a list of large programs. `tests/tacle-bench/large.txt` explains the format.
-pub fn read_large<'a>(list: &'a str, isas: &[String]) -> Vec<Large<'a>> {
+pub fn read_large<'a>(list: &'a str, isas: &[String]) -> Result<Vec<Large<'a>>, String> {
     let mut large = vec![];
     let mut turns = vec![];
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
-            assert!(!turns.is_empty(), "a heading with ISAs comes first: {line}");
+            let has_turns = !turns.is_empty();
+            check(has_turns, || {
+                format!("a heading with ISAs comes first: {line}")
+            })?;
             let mut words = line.split_whitespace();
             let name = words.next().unwrap();
             let millions = words.next().and_then(|number| number.parse().ok());
-            let millions = millions.unwrap_or_else(|| panic!("no number of instructions: {line}"));
-            assert!(millions >= 100, "not a large program: {line}");
+            let millions = millions.ok_or_else(|| format!("no number of instructions: {line}"))?;
+            check(millions >= 100, || format!("not a large program: {line}"))?;
             large.push(Large {
                 name,
                 millions,
@@ -55,13 +62,13 @@ pub fn read_large<'a>(list: &'a str, isas: &[String]) -> Vec<Large<'a>> {
                 "all ISAs" => isas.to_vec(),
                 _ => names.split(' ').map(String::from).collect(),
             };
-            let unknown = turns.iter().find(|name| !isas.contains(name));
-            assert_eq!(unknown, None, "unknown ISA in: {line}");
+            let are_known = turns.iter().all(|name| isas.contains(name));
+            check(are_known, || format!("unknown ISA in: {line}"))?;
         } else {
-            assert!(line.is_empty(), "not a heading: {line}");
+            check(line.is_empty(), || format!("not a heading: {line}"))?;
         }
     }
-    large
+    Ok(large)
 }
 
 /// Programs that do not count, for one reason.
@@ -85,24 +92,25 @@ impl Group {
 fn read_groups(
     kind: &str,
     list: &str,
-    applies: impl Fn(&str) -> bool,
+    applies: impl Fn(&str) -> Result<bool, String>,
     present: &[&str],
-) -> Vec<Group> {
+) -> Result<Vec<Group>, String> {
     let mut groups: Vec<Group> = vec![];
     let mut counts = vec![];
     let mut downloaded = true;
+    let no_heading = |line| format!("a heading comes first: {line}");
     for line in list.lines().filter(|line| !line.starts_with('#')) {
         if line.starts_with(' ') {
-            let group = groups.last_mut().expect("a heading comes first");
+            let group = groups.last_mut().ok_or_else(|| no_heading(line))?;
             let is_checked = !downloaded || !group.excuse.errors.is_empty();
-            assert!(is_checked, "no error is given for {line}");
+            check(is_checked, || format!("no error is given for {line}"))?;
             for name in line.split_whitespace() {
                 let is_right = present.contains(&name) == downloaded;
-                assert!(is_right, "{name} is there: {}", !downloaded);
+                check(is_right, || format!("{name} is there: {}", !downloaded))?;
                 group.programs.push(name.to_owned());
             }
         } else if let Some(error) = line.strip_prefix("=> ") {
-            let group = groups.last_mut().expect("a heading comes first");
+            let group = groups.last_mut().ok_or_else(|| no_heading(line))?;
             group.excuse.errors.push(error.to_owned());
         } else if !line.is_empty() {
             let conditions = line
@@ -111,12 +119,19 @@ fn read_groups(
             let (conditions, reason) = conditions.unwrap_or(("", line));
             let conditions = conditions.split(", ").filter(|text| !text.is_empty());
             let (levels, others): (Vec<_>, Vec<_>) = conditions.partition(|c| c.starts_with('-'));
-            assert!(levels.iter().all(|level| LEVELS.contains(level)), "{line}");
+            let are_known = levels.iter().all(|level| LEVELS.contains(level));
+            check(are_known, || format!("unknown level in: {line}"))?;
             let mut listed = LEVELS.to_vec();
             listed.retain(|level| levels.is_empty() || levels.contains(level));
             downloaded = !others.contains(&"not downloaded");
             let slow = others.contains(&"slow to compile");
-            counts.push(!downloaded || others.into_iter().all(&applies));
+            let mut all_apply = true;
+            if downloaded {
+                for condition in others {
+                    all_apply &= applies(condition)?;
+                }
+            }
+            counts.push(all_apply);
             groups.push(Group {
                 excuse: Excuse {
                     why: format!("{kind}: {reason}"),
@@ -130,12 +145,12 @@ fn read_groups(
     }
     let mut counts = counts.into_iter();
     groups.retain(|_| counts.next().unwrap());
-    groups
+    Ok(groups)
 }
 
 /// Checks that at most one group has a program at each level. Another one would have no
 /// effect, so nothing would notice if it is wrong.
-fn check_listed_once(groups: &[Group]) {
+fn check_listed_once(groups: &[Group]) -> Result<(), String> {
     let mut listed = HashSet::new();
     for group in groups {
         for (program, level) in group
@@ -143,12 +158,11 @@ fn check_listed_once(groups: &[Group]) {
             .iter()
             .flat_map(|p| group.levels.iter().map(move |l| (p, l)))
         {
-            assert!(
-                listed.insert((program, level)),
-                "{program} is listed twice at {level}"
-            );
+            let is_new = listed.insert((program, level));
+            check(is_new, || format!("{program} is listed twice at {level}"))?;
         }
     }
+    Ok(())
 }
 
 /// What the conditions in the lists ask about.
@@ -162,7 +176,11 @@ pub struct Target<'a> {
 }
 
 /// Reads the lists of programs that do not count on an ISA. Each list has a name.
-pub fn read_lists(target: &Target, lists: &[(&str, &str)], present: &[&str]) -> Vec<Group> {
+pub fn read_lists(
+    target: &Target,
+    lists: &[(&str, &str)],
+    present: &[&str],
+) -> Result<Vec<Group>, String> {
     let Target {
         isa,
         isas,
@@ -173,21 +191,25 @@ pub fn read_lists(target: &Target, lists: &[(&str, &str)], present: &[&str]) -> 
     let by_reference = call.by_reference_above.is_some()
         || call.aggregates_by_reference
         || call.spilled_aggregates_by_reference;
-    let applies = |condition: &str| match condition {
-        "big-endian" => machine.data_endianness == Endianness::Big,
-        "128-bit long double" => abi.data.long_double.size == 16,
-        "structures passed directly" => !by_reference,
-        "structures passed by reference" => by_reference,
-        "vectors passed directly" => call.by_reference_above.is_none(),
-        "stack aligned to less than 16 bytes" => abi.stack_alignment < 16,
-        "slow to compile" => true,
-        name if isas.iter().any(|known| known == name) => name == isa,
-        _ => panic!("unknown condition {condition}"),
+    let applies = |condition: &str| {
+        Ok(match condition {
+            "big-endian" => machine.data_endianness == Endianness::Big,
+            "128-bit long double" => abi.data.long_double.size == 16,
+            "structures passed directly" => !by_reference,
+            "structures passed by reference" => by_reference,
+            "vectors passed directly" => call.by_reference_above.is_none(),
+            "stack aligned to less than 16 bytes" => abi.stack_alignment < 16,
+            "slow to compile" => true,
+            name if isas.iter().any(|known| known == name) => name == isa,
+            _ => return Err(format!("unknown condition {condition}")),
+        })
     };
-    let read = |(name, list): &(&str, &str)| read_groups(name, list, applies, present);
-    let groups: Vec<_> = lists.iter().flat_map(read).collect();
-    check_listed_once(&groups);
-    groups
+    let mut groups = vec![];
+    for (name, list) in lists {
+        groups.extend(read_groups(name, list, applies, present)?);
+    }
+    check_listed_once(&groups)?;
+    Ok(groups)
 }
 
 pub fn group_of<'a>(groups: &'a [Group], program: &str, level: &str) -> Option<&'a Group> {
@@ -208,21 +230,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "unknown ISA in: turns on or1k z80")]
     fn large_programs_need_known_isas() {
-        read_large("turns on or1k z80\n  one 100 million\n", &isa_names());
+        let found = read_large("turns on or1k z80\n  one 100 million\n", &isa_names());
+        assert_eq!(found.err().unwrap(), "unknown ISA in: turns on or1k z80");
     }
 
     #[test]
-    #[should_panic(expected = "not a large program:   one 99 million")]
     fn small_programs_are_not_large() {
-        read_large("turns on or1k\n  one 99 million\n", &isa_names());
+        let found = read_large("turns on or1k\n  one 99 million\n", &isa_names());
+        assert_eq!(
+            found.err().unwrap(),
+            "not a large program:   one 99 million"
+        );
     }
 
     #[test]
-    #[should_panic(expected = "no number of instructions:   one")]
     fn large_programs_need_a_number() {
-        read_large("turns on or1k\n  one\n", &isa_names());
+        let found = read_large("turns on or1k\n  one\n", &isa_names());
+        assert_eq!(found.err().unwrap(), "no number of instructions:   one");
     }
 
     #[test]
@@ -232,7 +257,7 @@ mod tests {
                     (slow to compile, yes, -O2) Slow\n=> x\n  five\n\n\
                     (not downloaded) A fourth\n  six\n";
         let present = ["one", "two", "three", "four", "five"];
-        let groups = read_groups("Left out", list, |c| c != "no", &present);
+        let groups = read_groups("Left out", list, |c| Ok(c != "no"), &present).unwrap();
         let found = groups.iter().map(|group| {
             (
                 &*group.excuse.why,
@@ -261,33 +286,39 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "one is listed twice at -O1")]
     fn second_entries_are_noticed() {
         let list =
             "(-O0, -O1) A\n=> x\n  one\n\n(-O2) B\n=> x\n  one\n\n(-O1, -Os) C\n=> x\n  one\n";
-        check_listed_once(&read_groups("Left out", list, |_| true, &["one"]));
+        let found =
+            check_listed_once(&read_groups("Left out", list, |_| Ok(true), &["one"]).unwrap());
+        assert_eq!(found.err().unwrap(), "one is listed twice at -O1");
     }
 
     #[test]
-    #[should_panic(expected = "six is there: false")]
     fn unknown_programs_are_errors() {
-        read_groups("Left out", "A reason\n=> x\n  six\n", |_| true, &["one"]);
-    }
-
-    #[test]
-    #[should_panic(expected = "no error is given for   one")]
-    fn errors_are_needed() {
-        read_groups("Left out", "A reason\n  one\n", |_| true, &["one"]);
-    }
-
-    #[test]
-    #[should_panic(expected = "one is there: true")]
-    fn downloaded_programs_are_noticed() {
-        read_groups(
+        let found = read_groups(
             "Left out",
-            "(not downloaded) A\n  one\n",
-            |_| true,
+            "A reason\n=> x\n  six\n",
+            |_| Ok(true),
             &["one"],
         );
+        assert_eq!(found.err().unwrap(), "six is there: false");
+    }
+
+    #[test]
+    fn errors_are_needed() {
+        let found = read_groups("Left out", "A reason\n  one\n", |_| Ok(true), &["one"]);
+        assert_eq!(found.err().unwrap(), "no error is given for   one");
+    }
+
+    #[test]
+    fn downloaded_programs_are_noticed() {
+        let found = read_groups(
+            "Left out",
+            "(not downloaded) A\n  one\n",
+            |_| Ok(true),
+            &["one"],
+        );
+        assert_eq!(found.err().unwrap(), "one is there: true");
     }
 }
