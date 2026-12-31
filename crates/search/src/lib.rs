@@ -9,20 +9,20 @@
 //!    how they were made.
 //!
 //! `docs/search.md` describes both. Only the prover has to be right.
-mod code;
+pub mod code;
 mod constant;
 #[cfg(test)]
 mod files;
 mod found;
-mod instructions;
+pub mod instructions;
 pub mod judge;
-mod numbers;
+pub mod numbers;
 pub mod pairs;
 mod parallel;
 pub mod pattern;
 mod progress;
 pub mod reading;
-mod trial;
+pub mod trial;
 
 use model::TargetModel;
 use rules::Rule;

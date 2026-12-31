@@ -88,7 +88,7 @@ struct Step {
 }
 
 /// A form of an instruction with chosen registers. All other operands are inputs.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Code {
     /// Of constants, inputs and results.
     slots: Vec<Lanes>,
