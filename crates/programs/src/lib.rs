@@ -30,6 +30,10 @@ const LIBC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/libc");
 /// some call instructions do not reach past them.
 pub const FAR_CALLS: [&str; 2] = ["-Xclang", "-mcmodel=large"];
 
+/// Makes the linker leave out functions that nobody calls, for the programs of the
+/// benchmark. Then their size counts only code that can run.
+pub const ONLY_USED: &str = "--gc-sections";
+
 /// Links a program with those of the `libraries` that it needs, and returns its path,
 /// or the linker's errors.
 pub fn link(

@@ -246,6 +246,8 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 For each successful simulator run, the tests write one line to `target/tmp/VB<ISA>/*.quality`: the name of the program, the number of executed instructions, the size of the ELF `.text` section in bytes, the [cycles](instruction-costs.md), and the seconds that the simulator needed. `scripts/compare-quality.sh BEFORE AFTER` compares the first three numbers of two runs. The cycles are an estimate, and the toy ISAs have no costs of their own: there, each instruction counts as one. The full messages of programs that fail are in `*.problems`.
 
+**The size counts only code that a program can use.** For the programs of the benchmark, from Embench and TACLeBench, the linker leaves out functions that nobody calls ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The test `unused_functions` checks that they are gone, and that functions stay if only a table has their address. On rv32im, the code of Embench's programs is on average 63% smaller than before, so older sizes cannot be compared with new ones. All other tests link everything, because the linker would not notice what is missing in a function that nobody calls.
+
 ## What is trusted
 
 The simulator and the ISA specification, except where QEMU or another assembler checks them too. Random tests can miss mistakes, so a passed test is never a proof.

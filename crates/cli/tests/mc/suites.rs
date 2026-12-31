@@ -8,7 +8,7 @@ use std::{
 use cli::benchmark;
 use isa_spec::machine::Endianness;
 use model::TargetModel;
-use programs::{c_files, entries, host_output, in_parallel, stem};
+use programs::{ONLY_USED, c_files, entries, host_output, in_parallel, stem};
 
 use crate::{
     run::{Test, USUAL_STEPS, compile_file, run_all},
@@ -138,10 +138,15 @@ struct Program {
     files: Vec<PathBuf>,
     /// For Clang.
     options: Vec<String>,
+    linker: &'static [&'static str],
     /// Whether what it prints must be the same as on this machine. Otherwise its exit
     /// status says whether its results are right.
     prints_result: bool,
 }
+
+/// Some programs define functions of the C library themselves. The first definition
+/// wins, which is that of the program.
+const OWN_LIBRARY: &str = "--allow-multiple-definition";
 
 /// Where `scripts/fetch-programs.sh` puts a repository.
 fn repository(name: &str) -> PathBuf {
@@ -408,9 +413,7 @@ fn check(
             objects: objects.collect(),
             name,
             expected: (*expected).clone(),
-            // Some programs define functions of the C library themselves. The
-            // first definition wins, which is that of the program.
-            options: &["--allow-multiple-definition"],
+            options: program.linker,
             is_large: large_of(program).is_some_and(Large::needs_more),
             excuse: group.map(|group| group.excuse.clone()),
             note: String::new(),
@@ -507,6 +510,9 @@ pub fn check_torture(isa: &str, model: &TargetModel, tools: &Tools) {
                 name: format!("{prefix}{name}"),
                 files,
                 options,
+                // With `ONLY_USED`, the linker would not notice what is missing in a
+                // function that nobody calls.
+                linker: &[OWN_LIBRARY],
                 prints_result: false,
             });
         }
@@ -551,6 +557,7 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
             name: name.to_owned(),
             files,
             options,
+            linker: &[OWN_LIBRARY, ONLY_USED],
             prints_result,
         }
     });
