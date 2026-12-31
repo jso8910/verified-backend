@@ -169,7 +169,10 @@ fn system() -> Result<String, String> {
             ("missing", shared!("missing")),
             ("data", shared!("data")),
             ("rule format", &format),
-            ("proofs", proofs()?.trim_end()),
+            (
+                "proofs",
+                &proofs(include_str!("../../../prompts/selection/proofs.md"))?,
+            ),
         ],
     )
 }
@@ -190,10 +193,21 @@ fn rule_format(which_frame_rules: &str, too_many_values: &str) -> Result<String,
     )
 }
 
-/// How to give the prover steps, with its own facts.
-fn proofs() -> Result<String, String> {
+/// How to give the prover steps, with its own facts. `own` has the sections that differ between
+/// the harnesses.
+fn proofs(own: &str) -> Result<String, String> {
     let facts = BUILT_IN.map(|fact| format!("{}\n\n```\n{}\n```", fact.purpose, fact.block()));
-    fill(PROOFS, &[("built-in facts", &facts.join("\n\n"))])
+    let text = fill(
+        PROOFS,
+        &[
+            ("built-in facts", &*facts.join("\n\n")),
+            ("the tool", section(own, "steps, the tool")?),
+            ("the answer", section(own, "steps, the answer")?),
+            ("the facts", section(own, "steps, the facts")?),
+            ("giving up", section(own, "steps, giving up")?),
+        ],
+    )?;
+    Ok(text.trim_end().into())
 }
 
 /// Only the table of the operations, without LLVM's names for them and without those that

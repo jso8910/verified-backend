@@ -29,6 +29,7 @@ mod groups;
 #[cfg(test)]
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+mod in_steps;
 mod instructions;
 pub mod log;
 mod measuring;

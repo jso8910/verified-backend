@@ -14,7 +14,21 @@ pub fn accept(run: &Optimization, agent: &str, submission: u64) -> Result<Value,
 
 /// Submits a change and works until it has a result.
 pub fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u64 {
-    let answer = submit(run, agent, rules, replaces).unwrap();
+    measured_in_steps(run, agent, rules, replaces, None)
+}
+
+pub fn measured_in_steps(
+    run: &Optimization,
+    agent: &str,
+    rules: &str,
+    replaces: Value,
+    proofs: Option<&str>,
+) -> u64 {
+    let answer = match proofs {
+        Some(proofs) => submit_in_steps(run, agent, rules, replaces, proofs),
+        None => submit(run, agent, rules, replaces),
+    };
+    let answer = answer.unwrap();
     let number = answer["submission"].as_u64().unwrap();
     let shown = finish(run, agent, number);
     assert_eq!(shown["state"], "measured", "{shown}");
@@ -833,7 +847,8 @@ fn accepting_continues_wherever_it_was_killed() {
     let test = Test::new("accept-killed");
     let run = test.start();
     measured(&run, "a", DOUBLE, json!([]));
-    measured(&run, "b", ADD_SUB, json!([]));
+    let steps = add_sub_steps();
+    measured_in_steps(&run, "b", ADD_SUB, json!([]), Some(&steps));
     together(&test, "double+add_sub", RUNS - 7, OTHERS);
     let start = lines(&test.folder).len();
     accept(&run, "a", 1).unwrap();
@@ -856,6 +871,19 @@ fn accepting_continues_wherever_it_was_killed() {
         }
         let names = ["double", "add_sub"].map(String::from);
         assert_eq!(accepted(&test.folder), (names.into(), 2), "{count}");
+        // The steps came with the call, and every start needs them to prove the rule again.
+        let after = rules_after(model("toymin"), &lines(&test.folder)).unwrap();
+        for rule in after.iter().filter(|rule| rule.changed > 0) {
+            let kept = rule.steps.as_ref().map(|kept| kept.text(model("toymin")));
+            let expected = (rule.name == "add_sub").then(|| steps.split_once('\n').unwrap().1);
+            assert_eq!(kept.is_some(), expected.is_some(), "{count}");
+            assert!(
+                kept.is_none_or(|kept| kept.contains("fact secret")),
+                "{count}"
+            );
+        }
+        assert_eq!(show(&run, "b", 1)["proofs"], steps, "{count}");
+        assert_eq!(in_steps::facts(&run, "b"), [in_steps::true_fact("add_sub")]);
         // Never with the numbers that belong to other rules.
         let compared = test.compared();
         assert_eq!(compared.last().unwrap().version, 1, "{count}");

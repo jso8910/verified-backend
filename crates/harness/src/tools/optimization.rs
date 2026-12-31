@@ -1,6 +1,6 @@
 //! The tools of the optimization harness, with the arguments and answers that only it has. The
 //! texts are in `prompts/optimization/tools.md`.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -286,6 +286,9 @@ pub struct SubmissionsArguments {
     #[serde(default)]
     #[schemars(description = text("work_list.wait"))]
     pub wait: bool,
+    #[serde(default)]
+    #[schemars(description = text("work_list.facts"))]
+    pub facts: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -326,6 +329,9 @@ pub struct SubmitChangeArguments {
     pub replaces: Vec<RuleId>,
     #[schemars(description = text("submit_change.note"))]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = include_str!("../../../../prompts/proofs-argument.txt"))]
+    pub proofs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -340,7 +346,7 @@ pub struct AcceptArguments {
     pub reason: Option<String>,
 }
 
-/// A [`RuleId`] with the texts of this harness.
+// A [`RuleId`] with the texts of this harness.
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields)]
 #[allow(dead_code)]
@@ -414,7 +420,7 @@ pub enum ReportKind {
     Specification,
     RuleFormat,
     Harness,
-    /// How the work is divided into areas (Q470).
+    // How the work is divided into areas (Q470).
     Areas,
     General,
 }
@@ -466,6 +472,9 @@ pub struct ListedSubmissions {
 pub struct SubmissionLine {
     pub submission: u64,
     pub note: String,
+    /// The names of the new ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     pub state: SubmissionState,
     /// See [`SubmissionDetails::question`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,7 +522,11 @@ pub struct MeasuredChange {
     /// New divided by old, over groups of programs.
     pub totals: Vec<Means>,
     pub groups: Vec<Means>,
+    /// Those where a number changed, and those that failed.
     pub programs: Vec<MeasuredProgram>,
+    /// The names of all others, by their group (Q528).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unchanged_programs: BTreeMap<String, Vec<String>>,
     #[serde(rename = "changed_files_at_O2")]
     pub changed_files_at_o2: ChangedCount,
     #[serde(rename = "changed_files_at_Os")]
@@ -554,6 +567,20 @@ pub struct MeasuredProgram {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct OldNew(pub Option<u64>, pub Option<u64>);
 
+impl MeasuredProgram {
+    pub(crate) fn is_unchanged(&self) -> bool {
+        let numbers = [
+            self.cycles_at_o2,
+            self.bytes_at_os,
+            self.cycles_at_os,
+            self.bytes_at_o2,
+        ];
+        numbers
+            .iter()
+            .all(|OldNew(old, new)| old.is_some() && old == new)
+    }
+}
+
 /// How many compiled programs are different with the submission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ChangedCount {
@@ -568,6 +595,9 @@ pub struct WholeSubmission {
     #[serde(flatten)]
     pub details: SubmissionDetails,
     pub rules: String,
+    /// The steps for them. Whoever may not see them only sees that there were some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<String>,
     /// As they were when it was submitted.
     pub replaces: Vec<CurrentRule>,
     /// The same.

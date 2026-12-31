@@ -21,7 +21,7 @@ pub mod compiler;
 #[path = "../../../sim/tests/sim/elf.rs"]
 #[allow(dead_code)]
 mod elf;
-use compiler::StandIn;
+use compiler::{StandIn, machine_number};
 use elf::{EXIT, Elf};
 
 /// How many instructions the program runs, how many follow that never run, and its status.
@@ -35,7 +35,9 @@ pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
     items.extend([Inst("XOR", &zero), Inst("ADDI", &set), Inst("SW", &exit)]);
     items.extend((0..others).map(|_| nop()));
     let toy = Toy::new(toymin::machine());
-    Elf::new(&toy, &toymin::abi(), &items).bytes()
+    let mut abi = toymin::abi();
+    abi.elf.machine = machine_number(abi.elf.machine);
+    Elf::new(&toy, &abi, &items).bytes()
 }
 
 /// The program with the accepted rules: 10 instructions and 4 that never run.

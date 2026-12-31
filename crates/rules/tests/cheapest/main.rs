@@ -6,19 +6,20 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;
+#[path = "../../../../tests/expressions.rs"]
+mod expressions;
 mod sides;
 
-use std::{collections::BTreeSet, fs, rc::Rc};
+use std::{collections::BTreeSet, env, fs, io::Write, path::Path, rc::Rc};
 
-use isa_spec::{
-    cost::{CostTable, cycles},
-    machine::Machine,
-};
+use isa_spec::machine::Machine;
 use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use rules::{
     Node, RuleSet,
-    compiler::{Case, Compiler, NoCosts, Register, Tree, everything, with_enough_stack},
+    compiler::{
+        Case, Compiler, FEW_REWRITES, NoCosts, Register, Tree, everything, with_enough_stack,
+    },
     cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, Operation},
@@ -37,30 +38,14 @@ const SRA: Operation = Operation::Binary(Binary::ShiftRightArithmetic);
 /// The toy ISA, whose instructions cost 1, except for these.
 fn with_costs(costs: &[(&str, u16)]) -> Machine {
     let (mut machine, _) = common::toymin();
-    let names: Vec<_> = machine
-        .isa
-        .instructions
-        .iter()
-        .map(|i| i.name.clone())
-        .collect();
-    for (known, _) in costs {
-        assert!(
-            names.iter().any(|name| name.eq_ignore_ascii_case(known)),
-            "{known}"
-        );
-    }
-    let rows = names.into_iter().map(|name| {
-        let mut known = costs.iter();
-        let known = known.find(|(other, _)| other.eq_ignore_ascii_case(&name));
-        (
-            vec![name],
-            cycles(known.map_or(1, |(_, cost)| *cost)).into(),
-        )
+    let costs = costs.iter().map(|(name, cost)| {
+        let mut all = machine.isa.instructions.iter();
+        let known = all.find(|known| known.name.eq_ignore_ascii_case(name));
+        let known = known.unwrap_or_else(|| panic!("no instruction {name}"));
+        (known.name.clone(), *cost)
     });
-    machine.costs = vec![CostTable {
-        processor: "a test".into(),
-        rows: rows.collect(),
-    }];
+    let costs = costs.collect();
+    expressions::set_costs(&mut machine, &costs);
     machine
 }
 
@@ -87,7 +72,63 @@ fn costs(compiler: &Compiler, tree: &Rc<Tree>, shared: &[Rc<Tree>]) -> Case {
         .costs(&is_used, tree, shared, None, everything(0))
         .unwrap();
     assert_eq!(cases.len(), 1);
-    cases.remove(0)
+    let case = cases.remove(0);
+    if let Some(file) = env::var_os("VB_ASKED") {
+        write_question(Path::new(&file), compiler, tree, shared, &case);
+    }
+    case
+}
+
+/// Adds a question and its answer to the file for `scripts/compare-costs.sh`, which asks the
+/// finished compiler the same.
+fn write_question(
+    file: &Path,
+    compiler: &Compiler,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    case: &Case,
+) {
+    // The compiler selects a deeper one in several parts, and would write out all instructions.
+    let is_huge = case.used.iter().nth(1000).is_some();
+    // It selects nothing for a value that is in a register already.
+    let is_there = matches!(**tree, Tree::Value(_));
+    // In a program, a value with several uses can always be in a register already.
+    let is_only_here = |part: &Rc<Tree>| {
+        matches!(**part, Tree::Operation(..)) && !shared.iter().any(|other| Rc::ptr_eq(part, other))
+    };
+    let is_new = expressions::reused(tree).iter().any(is_only_here);
+    if is_huge || is_there || is_new || !expressions::is_seen(tree) {
+        return;
+    }
+    let expected = expressions::all_expected(compiler, tree, shared);
+    write_expected(file, compiler, tree, shared, expected);
+}
+
+/// The same with another answer than that of the work list.
+fn write_expected(
+    file: &Path,
+    compiler: &Compiler,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    expected: expressions::Expected,
+) {
+    let model = compiler.model;
+    let rules = compiler.rules_of_file().into_iter();
+    let rules: Vec<_> = rules.map(|rule| rule.text(model)).collect();
+    let asked: expressions::Asked = (
+        expressions::instruction_costs(&model.machine),
+        rules.join("\n"),
+        expressions::function(tree, shared),
+        expected,
+    );
+    let line = serde_json::to_string(&asked).unwrap() + "\n";
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .unwrap();
+    // In one piece, because several tests write at the same time.
+    file.write_all(line.as_bytes()).unwrap();
 }
 
 /// The names of the rules that write an expression without unknown constants, and its
@@ -104,6 +145,26 @@ fn chosen_with(
 ) -> Option<(Vec<String>, u32)> {
     let compiler = Compiler::new(model, rules).unwrap();
     let case = costs(&compiler, tree, shared);
+    used_by(&compiler, &case)
+}
+
+/// The same for an operation of two registers at a limit. This is only an estimate for the
+/// compiler, so `scripts/compare-costs.sh` does not ask for it.
+fn chosen_at_limit(
+    model: &TargetModel,
+    rules: &RuleSet,
+    operation: Operation,
+) -> Option<(Vec<String>, u32)> {
+    with_enough_stack(|| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        let is_used = vec![true; rules.rules.len()];
+        let tree = Rc::new(Tree::operation(operation, [register(0), register(1)]));
+        let cases = compiler.costs(&is_used, &tree, &[], None, everything(0));
+        used_by(&compiler, &cases.unwrap()[0])
+    })
+}
+
+fn used_by(compiler: &Compiler, case: &Case) -> Option<(Vec<String>, u32)> {
     let names: Vec<_> = compiler.rules().map(|rule| rule.name.clone()).collect();
     let used = case.used.iter();
     let used = used.map(|rule| rule.map_or("-".into(), |rule| names[rule].clone()));
@@ -604,6 +665,17 @@ fn probes() -> String {
 
 /// Each constant is in exactly one case, and costs there what it costs if it is known.
 fn assert_like_known(compiler: &Compiler, tree: &Rc<Tree>, about: &str) {
+    let known_cost = |known: &Rc<Tree>| costs(compiler, known, &[]).cost;
+    assert_costs_like(compiler, tree, about, known_cost);
+}
+
+/// The same with the costs of known constants from `known_cost`.
+fn assert_costs_like(
+    compiler: &Compiler,
+    tree: &Rc<Tree>,
+    about: &str,
+    known_cost: impl Fn(&Rc<Tree>) -> Option<Cost>,
+) {
     let is_used = vec![true; compiler.rules().count()];
     let costs_from =
         |tree: &Rc<Tree>, path| compiler.costs(&is_used, tree, &[], None, path).unwrap();
@@ -618,7 +690,7 @@ fn assert_like_known(compiler: &Compiler, tree: &Rc<Tree>, about: &str) {
         let found = cases.iter().filter(has_value).map(|case| case.cost);
         let constants = [("c0".to_string(), value)].into_iter().collect();
         let known = known(tree, &constants, &mut []);
-        let alone = costs(compiler, &known, &[]).cost;
+        let alone = known_cost(&known);
         assert_eq!(found.collect::<Vec<_>>(), [alone], "{known:?}\n{about}");
     }
 }
@@ -815,6 +887,154 @@ fn a_node_that_is_there_twice_is_not_two_equal_ones() {
     });
 }
 
+/// `shifted` and `turn` lead back to a comparison with the constant 0. In the program, this
+/// constant is in a register, and in the result of the rewrites it is not. Both are the same
+/// operation. The compiler took them for two once, and found another cost. So this test needs
+/// `scripts/compare-costs.sh`, which asks the compiler too.
+#[test]
+fn a_rewrite_leads_back_to_a_constant_in_a_register() {
+    let shifted = "rewrite shifted\n(select (ltu $a $b) $x #c)\nif c > 2\n\
+                   (add (select (ltu $a $b) $x 0) #c)\n\n";
+    let rules = [FROM_SELECT, TURN, shifted, ADDITION, BRANCH, BRANCH_GREATER];
+    let rules = [&rules.concat(), COPY, CONSTANT].concat();
+    let [zero, one, three] = [0, 1, 3].map(|number| Rc::new(literal(number)));
+    let tree = choice(&less(&Rc::new(register(0)), &zero), &one, &three);
+    with(&[("LUI", 3), ("BLTU", 8)], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        let names = ["constant", "constant", "-", "constant", "add"];
+        assert_eq!(chosen, found(&names, 15));
+    });
+}
+
+/// A rule can name two constants the same if they are equal. So `(add 5 5)` is one operation,
+/// whether it has one constant twice, as after `to_add`, or two, as after `to_sub` and `back`.
+/// The compiler took these for two once, and chose `add`, which costs the same. This needs
+/// `scripts/compare-costs.sh` too.
+#[test]
+fn equal_constants_are_the_same_operand() {
+    let there = "rewrite to_sub\n(add $a #c)\n(sub $a #(-c))\n\n";
+    let back = "rewrite back\n(sub $a #c)\n(add $a #(-c))\n\n";
+    let rules = [
+        CONSTANT,
+        ADDITION,
+        there,
+        SUBTRACTION,
+        back,
+        SHIFT_TO_DOUBLE,
+    ]
+    .concat();
+    let shifted = node(SHL, &[&Rc::new(literal(5)), &Rc::new(literal(1))]);
+    let tree = node(ADD, &[&Rc::new(register(0)), &shifted]);
+    with(&[], &rules, |model, rules| {
+        let chosen = chosen_with(model, rules, &tree, &[]);
+        assert_eq!(chosen, found(&["constant", "constant", "sub", "add"], 4));
+    });
+}
+
+/// Asks only the compiler, about an expression with more operations inside each other than it
+/// reads. `way` is the right answer with any limit of rewrites, see `expressions::costs`.
+///
+/// The work list always sees the whole expression. So `cargo test` only checks that the rules
+/// can be read, and `scripts/compare-costs.sh` checks the answer.
+fn ask_compiler(
+    costs: &[(&str, u16)],
+    rules: &str,
+    tree: &Rc<Tree>,
+    shared: &[Rc<Tree>],
+    way: &str,
+) {
+    assert!(!expressions::is_seen(tree));
+    with(costs, rules, |model, rules| {
+        let compiler = Compiler::new(model, rules).unwrap();
+        if let Some(file) = env::var_os("VB_ASKED") {
+            let expected = expressions::Expected::default().map(|_| way.to_owned());
+            write_expected(Path::new(&file), &compiler, tree, shared, expected);
+        }
+    });
+}
+
+const XOR: Operation = Operation::Binary(Binary::Xor);
+const AVERAGE: &str =
+    "select average\n(avgflooru $a $b)\nOR rd=$x ra=$a rb=$b\nOR rd=$dst ra=$x rb=$b\n\n";
+
+/// Subtracts three registers from an operation. The compiler reads four operations inside each
+/// other, so in an operand of the root, `first` has only registers as operands.
+fn far_inside(first: &Rc<Tree>) -> Rc<Tree> {
+    let registers = [1, 2, 3].map(|number| Rc::new(register(number)));
+    let all = registers.iter();
+    all.fold(first.clone(), |tree, register| {
+        node(SUB, &[&tree, register])
+    })
+}
+
+/// After `spread`, there are two averages. In one, the second operand is the register of $b, and
+/// in the other one that of $c. `twice` only fits the last one. The compiler took them for the
+/// same operation once: it chose a dearer way, or stopped because `twice` did not fit any more.
+#[test]
+fn two_equal_constants_are_in_different_registers() {
+    let twice = "select twice\n(avgflooru (xor #a (sub $b $c)) $c)\nORI rd=$dst ra=$b imm=a\n\n";
+    let [first, second] = [
+        "(avgflooru (xor #a (sub $b $c)) $u)",
+        "(avgflooru (xor $p (sub $b $c)) $v)",
+    ];
+    let numbers = [5, 5, 7, 7].map(|number| Rc::new(literal(number)));
+    let [five, other_five, seven, other_seven] = &numbers;
+    let difference = || node(SUB, &[five, other_five]);
+    let near = node(SUB, &[&node(SUB, &[seven, other_seven]), &difference()]);
+    let tree = node(XOR, &[&near, &far_inside(&difference())]);
+    for (a, b, way) in [
+        (
+            first,
+            second,
+            "15 0 28 0 twice constant sub xor average xor",
+        ),
+        (
+            second,
+            first,
+            "15 0 28 0 constant sub xor average twice xor",
+        ),
+    ] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $p #a) (sub $b $c)) \
+             (sub (sub (sub (sub $v $u) $x) $y) $z))\n(xor {a} {b})\n\n"
+        );
+        let rules = [CONSTANT, SUBTRACTION, EXCLUSIVE, AVERAGE, twice, &spread].concat();
+        ask_compiler(&[("SUB", 9)], &rules, &tree, &numbers[..2], way);
+    }
+}
+
+/// The compiler reads the same `and` at three places, and at the last one, $v, with registers as
+/// operands. So after `spread`, `inner` fits the second operand of one average and only the first
+/// one of the other. The compiler took both averages for the same operation once, and stopped
+/// because `inner` did not fit any more.
+#[test]
+fn an_operation_is_read_with_fewer_operands_further_inside() {
+    let inner = "select inner\n(avgflooru $x (and $b #c))\nANDI rd=$m ra=$b imm=c\n\
+                 ORI rd=$dst ra=$x imm=c\n\n";
+    let [first, second] = ["(avgflooru $s $t)", "(avgflooru $u $v)"];
+    let and = node(
+        Operation::Binary(Binary::And),
+        &[&Rc::new(register(0)), &Rc::new(literal(5))],
+    );
+    let near = node(SUB, &[&node(SUB, &[&and, &and]), &and]);
+    let tree = node(XOR, &[&near, &far_inside(&and)]);
+    for (a, b) in [(first, second), (second, first)] {
+        let spread = format!(
+            "rewrite spread\n(xor (sub (sub $s $t) $u) (sub (sub (sub $v $x) $y) $z))\n\
+             (xor {a} {b})\n\n"
+        );
+        let rules = [CONSTANT, SUBTRACTION, EXCLUSIVE, AVERAGE, inner, &spread].concat();
+        let shared = std::slice::from_ref(&and);
+        ask_compiler(
+            &[("SUB", 9)],
+            &rules,
+            &tree,
+            shared,
+            "5 0 20 0 inner inner xor",
+        );
+    }
+}
+
 /// A constant can have other uses too, and an equal one can have none.
 #[test]
 fn equal_constants_are_not_mixed_up() {
@@ -986,24 +1206,96 @@ fn growing_expressions_end() {
 }
 
 /// Two rewrites make the same operation larger in different ways, so there are far too many
-/// expressions, although no rewrite is more than 20 deep.
+/// expressions, although no rewrite is more than 20 deep. The work list then has no answer.
+/// Only [`Compiler::costs`] searches again with few rewrites inside each other.
 #[test]
-fn a_search_with_too_many_steps_has_no_answer() {
+fn a_search_with_too_many_steps_uses_few_rewrites() {
     let grow = "rewrite shift_both\n(sub $a $b)\n(sub (shl $a 1) (shl $b 2))\n\n\
                 rewrite add_one\n(sub $a $b)\n(sub (add $a 1) (add $b 1))\n\n";
     let rules = [grow, SUBTRACTION, ADDITION, SHIFT, CONSTANT].concat();
     with(&[("SUB", 9)], &rules, |model, rules| {
+        assert_eq!(chosen_at_limit(model, rules, SUB), found(&["sub"], 9));
+        assert_only_open(
+            model,
+            rules,
+            "`sub`",
+            "`add`",
+            "took more than 1000000 steps",
+        );
+    });
+}
+
+/// The same if the first operand gets deeper with each rewrite.
+#[test]
+fn a_search_that_is_too_deep_uses_few_rewrites() {
+    let deeper = format!("{}$a{}", "(add ".repeat(20), " 1)".repeat(20));
+    let deeper = format!("rewrite deeper\n(sub $a $b)\n(sub {deeper} $b)\n\n");
+    let rules = [&*deeper, SUBTRACTION, ADDITION, CONSTANT].concat();
+    with(&[("SUB", 9)], &rules, |model, rules| {
+        assert_eq!(chosen_at_limit(model, rules, SUB), found(&["sub"], 9));
+        assert_only_open(model, rules, "`sub`", "`add`", "inside each other");
+    });
+}
+
+/// These two follow each other in too many orders.
+const ADD_AND_SUB: &str = "rewrite sub_add\n(sub $a $b)\n(add (add $a (xor $b -1)) 1)\n\n\
+                           rewrite add_sub\n(add $a $b)\n(sub $a (sub 0 $b))\n\n";
+
+/// After a limit, the cases still have each constant exactly once, also if one search splits
+/// them further than the one before it.
+#[test]
+fn few_rewrites_keep_the_cases_of_constants() {
+    let add_large = "select add_large\n(add $a #c)\nif c > 1\nADDI rd=$dst ra=$a imm=c\n\n";
+    let to_xor = "rewrite to_xor\n(add $a #c)\nif c == 9\n(xor $a 3)\n\n";
+    let xor_three = "select xor_three\n(xor $a 3)\nXORI rd=$dst ra=$a imm=3\n\n";
+    let rules = [ADD_AND_SUB, to_xor, ADDITION, add_large, xor_three];
+    let rules = [&rules.concat(), EXCLUSIVE, CONSTANT, &probes()].concat();
+    with(&[("ADDI", 2), ("ADD", 3)], &rules, |model, rules| {
         let compiler = Compiler::new(model, rules).unwrap();
-        let tree = Rc::new(Tree::operation(SUB, [register(0), register(1)]));
         let is_used = vec![true; rules.rules.len()];
-        let answer = compiler.costs(&is_used, &tree, &[], None, everything(0));
-        let error = assert_only_undecided(&compiler, answer, "took more than 1000000 steps");
-        assert_only_open(model, rules, "`sub`", "`add`", &error);
+        let known_cost = |known: &Rc<Tree>| {
+            let cases = compiler.costs(&is_used, known, &[], None, everything(0));
+            cases.unwrap()[0].cost
+        };
+        let add = |constant| Rc::new(Tree::operation(ADD, [register(0), constant]));
+        // The least cost for each of the three kinds of constants.
+        for (constant, cycles) in [(9, 1), (2, 2), (1, 4)] {
+            let cost = known_cost(&add(literal(constant))).unwrap();
+            assert_eq!(cost.cycles, cycles, "{constant}");
+        }
+        assert_costs_like(
+            &compiler,
+            &add(Tree::unknown(0)),
+            "at the limit",
+            known_cost,
+        );
+    });
+}
+
+/// Each search with few rewrites finds the one instruction.
+#[test]
+fn few_rewrites_need_few_steps() {
+    let add_constant = "select add_constant\n(add $a #c)\nADDI rd=$dst ra=$a imm=c\n\n";
+    let rules = [ADD_AND_SUB, ADDITION, add_constant, EXCLUSIVE, CONSTANT].concat();
+    with(&[], &rules, |model, rules| {
+        assert_eq!(chosen_at_limit(model, rules, ADD), found(&["add"], 1));
+        let compiler = Compiler::new(model, rules).unwrap();
+        let tree = Rc::new(Tree::operation(ADD, [register(0), register(1)]));
+        let is_used = vec![true; rules.rules.len()];
+        for most in FEW_REWRITES {
+            compiler.set_limits(1000, most);
+            let cases = compiler.costs(&is_used, &tree, &[], None, everything(0));
+            let case = cases.unwrap().remove(0);
+            let expected = expressions::expected_costs(&compiler, &case);
+            assert!(expected.ends_with(" add"), "{most}: {expected}");
+            assert_eq!(case.cost.unwrap().cycles, 1, "{most}: {expected}");
+        }
     });
 }
 
 /// The search calls itself for each operation inside another one. Before its stack is full, it
-/// gives up and has no answer (Q418), in all ways that it can go deeper.
+/// gives up (Q418), in all ways that it can go deeper. These are too deep without any rewrite,
+/// so there is no answer.
 #[test]
 fn deep_expressions_have_no_answer() {
     type Wrap = fn(&Rc<Tree>) -> Rc<Tree>;
@@ -1049,21 +1341,44 @@ fn deep_expressions_have_no_answer() {
     }
 }
 
-/// A rewrite that names its constant twice doubles the expression of it each time. Its
-/// operations are steps too (Q413). So the search for a rule that is never used gives up, and
-/// there is no warning (Q423). The search has few steps apart from these.
+/// The operations of a constant that rewrites make are steps too (Q413). So the search for a
+/// rule that is never used gives up, and there is no warning (Q423). The search has few steps
+/// apart from these.
 #[test]
 fn growing_constants_are_steps() {
     let hidden =
         "select hidden\n(mul $a #c)\nif c == 3\nXOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
     let times = "select times\n(mul $a #c)\nXOR rd=$dst ra=$a rb=$a\n\n";
-    for (constant, is_found) in [("c * 3", true), ("c * c", false)] {
+    let longer = "(".repeat(20) + "c" + &*" * 3)".repeat(20);
+    for (constant, is_found) in [("c * 3", true), (&*longer, false)] {
         let grow = format!("rewrite grow\n(mul $a #c)\n(mul $a #({constant}))\n\n");
         with(&[], &[hidden, times, &grow].concat(), |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
             let index = compiler.rules().position(|rule| rule.name == "hidden");
             let why = compiler.why_hidden(index.unwrap()).unwrap();
             assert_eq!(why.is_some(), is_found, "{constant}: {why:?}");
+        });
+    }
+}
+
+/// A rewrite that names its constant twice doubles the expression of it each time. So the
+/// size of one constant has a limit too (Q503).
+#[test]
+fn a_constant_that_is_too_large_has_no_answer() {
+    for (constant, has_answer) in [("c * 3", true), ("c + c", false)] {
+        let rules = format!(
+            "rewrite grow\n(mul $a #c)\n(mul $a #({constant}))\n\n\
+             select times\n(mul $a #c)\nXOR rd=$dst ra=$a rb=$a\n\n"
+        );
+        with(&[], &rules, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let tree = Rc::new(Tree::operation(MUL, [register(0), Tree::unknown(0)]));
+            let answer = compiler.costs(&[true; 2], &tree, &[], None, everything(1));
+            if has_answer {
+                assert!(answer.unwrap().iter().all(|case| case.cost.is_some()));
+            } else {
+                assert_only_undecided(&compiler, answer, "a constant with more than 1000");
+            }
         });
     }
 }

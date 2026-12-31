@@ -380,6 +380,11 @@ impl<'a> Kept<'a> {
 fn bound(names: &BTreeSet<String>, kind: &str, name: &str) -> Result<(), String> {
     match names.contains(name) {
         true => Ok(()),
+        // An agent that writes `#32` means the number.
+        false if kind == "constant" && name.parse::<u32>().is_ok() => Err(format!(
+            "the pattern has no constant `{name}`. Write the number itself without `#`, as in \
+             `(add $a {name})`. `#` is only for the constants that the pattern names"
+        )),
         false => Err(format!("the pattern has no {kind} `{name}`")),
     }
 }
