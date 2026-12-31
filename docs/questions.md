@@ -6,16 +6,6 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## A rule whose result is the return address: Q339
-
-**Waits:** nothing. The stricter answer is built, in [#99](https://github.com/jso8910/verified-backend/pull/99), and can be changed later.
-
-You decided that a rule must not use the register with the return address for a value in between (Q216), because the compiler then stops at every function with a call. One case is not clear: a rule writes its final result to this register, and a later instruction of the same rule reads it back. The compiler accepts this case (tried by the author of #99, not checked by anybody else yet).
-
-**Q339: Is such a rule refused too?**
-- **(a, recommended)** Yes. The words of your decision cover it, the error says what to do instead (use a new `$name`), and no rule of our public ISAs needs it.
-- **(b)** No, only what the compiler really cannot handle is refused.
-
 ## Words near the code in the size of a rule: Q340
 
 **Waits:** nothing. It should be answered before [choosing by cost](decisions.md#choosing-by-the-cost-of-whole-expressions) is merged, so that the order of the rules changes only once.
@@ -42,4 +32,22 @@ You decided that a rule that fits no list belongs to its author until the end of
 - **(a, recommended)** Only if the outermost operation stays the same, as for all versions of one idea. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked.
 - **(b)** Always. Then an author could turn an allowed rule into any other one that fits no list, and nobody would look at it.
 
-The next one is Q343.
+## The size of micro-ecc in the benchmark: Q343
+
+**Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
+
+You chose micro-ecc (signatures) for the benchmark. A program above 200 million instructions on any ISA is not measured until the simulator is faster (Q271). micro-ecc is above that on our made-up ISAs and on Lanai, mostly because of slow multiplication. All results were right. The largest numbers at `-O2` and `-Os` are on toyshort (measured on commit b94d6669, before the new memory functions):
+
+| Work | Million instructions |
+|---|---|
+| P-256, one signature | 407 |
+| P-256, one verification | 470 |
+| P-192, one signature and one verification | 371 |
+| P-192, one signature | about 171, calculated and not measured |
+
+**Q343: How does it fit?**
+- **(a, recommended)** One signature with P-192. The result is compared with the official example of RFC 6979. P-192 has smaller keys than P-256, which newer devices mostly use (from memory, not checked), but the code does the same kind of work. If the measured number is above 200 million, you are asked again.
+- **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
+- **(c)** Another program instead.
+
+The next one is Q344.
