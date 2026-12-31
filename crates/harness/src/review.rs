@@ -191,13 +191,15 @@ pub fn missing(list: &WorkList) -> Vec<String> {
 
 /// Why a run does not accept a change: `vb generate` would refuse the rules because of
 /// it, or it takes away what was covered. A required entry that is still open is no
-/// reason, because a run starts without rules.
+/// reason, because a run starts without rules. Only the entries that count are protected.
 pub fn objections(
     before: &WorkList,
     (after, reason): (&WorkList, Option<Reason>),
+    counts: impl Fn(&Entry) -> bool,
 ) -> Vec<(Reason, String)> {
     let refused = reason.into_iter().zip(after.refused.iter().cloned());
-    let worse = pairs(before, after).filter_map(|(before, after)| {
+    let worse = pairs(before, after).filter(|(_, after)| counts(after));
+    let worse = worse.filter_map(|(before, after)| {
         let (reason, what) = match (before.state, after.state) {
             (old, State::Broken) if old != State::Broken => (Reason::Breaks, "would break"),
             (State::Covered, State::Open) => (Reason::Uncovers, "would no longer be covered"),

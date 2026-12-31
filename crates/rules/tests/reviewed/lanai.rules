@@ -55,15 +55,17 @@ select address_in_a_register_that_is_always_minus_1
   (load32 $a)
   LD_RM_ZERO rs1=$a rd=$dst
 
-; proved
+; wrong: the linker does not accept every address
 select symbol_21_bit
   (load32 (value @s))
   LD_SLS addr=@s rd=$dst
 
-; wrong
-select symbol_21_bit_wrong
+; wrong: `LD_RM_ZERO` for @s
+select symbol_wrong_address
   (load32 (add (value @s) 4))
-  LD_SLS addr=@s rd=$dst
+  OR_RI_HI rs1=r0 imm=reloc("hi", @s) rd=$high
+  OR_RI_LO rs1=$high imm=reloc("lo", @s) rd=$t
+  LD_RM_ZERO rs1=$t rd=$dst
 
 ; wrong
 select pre_vs_post

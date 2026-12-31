@@ -24,7 +24,7 @@ use std::{
 
 use model::TargetModel;
 use proofs::{Entry, Origin, Steps, rule_hash};
-use prover::{Answer, Asked, Decision, Open, Times};
+use prover::{Answer, Asked, Decision, Open, StepSettings, Times};
 use rules::{
     Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
@@ -50,8 +50,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InSteps {
     pub proof: steps::Proof,
-    /// See [`Settings::has_built_in_fact`].
-    pub has_built_in_fact: bool,
+    /// From [`Settings`].
+    pub settings: StepSettings,
 }
 
 /// A rule, and whether the compiler may put its result in the stack pointer. This does
@@ -86,10 +86,9 @@ impl<'m> Marked<'m> {
         let given = steps.clone();
         Self::with(model, text, steps, |rule| match given {
             None => prover::stack_pointer(model, rule, None, limit),
-            Some(InSteps {
-                proof,
-                has_built_in_fact,
-            }) => prover::stack_pointer_in_steps(model, rule, &proof, has_built_in_fact, limit),
+            Some(InSteps { proof, settings }) => {
+                prover::stack_pointer_in_steps(model, rule, &proof, settings, limit)
+            }
         })
     }
 
@@ -431,12 +430,9 @@ pub fn prove<'m>(
             let asked = prover::ask(marked.model, rule, About::Rule, None, limit)?;
             Ok((asked, vec![]))
         }
-        Some(InSteps {
-            proof,
-            has_built_in_fact,
-        }) => {
+        Some(InSteps { proof, settings }) => {
             let (model, about) = (marked.model, About::Rule);
-            prover::ask_in_steps(model, rule, about, proof, *has_built_in_fact, limit)
+            prover::ask_in_steps(model, rule, about, proof, *settings, limit)
         }
     })
 }
@@ -545,21 +541,44 @@ pub struct Logged {
     pub steps: Option<steps::Proof>,
     /// The line of the call that added it.
     pub call: u64,
+    /// See [`View::number`].
+    pub number: u64,
     /// The line of the change itself.
     pub changed: u64,
+}
+
+impl Logged {
+    /// The steps as a log has them.
+    pub(crate) fn steps_text(&self, model: &TargetModel) -> Option<String> {
+        let text = self.steps.as_ref()?.text(model);
+        let (_, lines) = text.split_once('\n').expect("the first line has an end");
+        Some(lines.into())
+    }
 }
 
 /// The rules after the changes in a log. Nothing is proved here.
 pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
     let mut texts = vec![];
+    let is_optimization = is_optimization(lines);
+    let mut changes = 0;
     for line in lines {
-        let Event::Changed(change) = &line.event else {
-            continue;
+        let start: Vec<_>;
+        let (call, removed, new, mut steps) = match &line.event {
+            Event::Changed(change) => {
+                changes += 1;
+                let steps = change.steps.clone();
+                (change.call, &change.removed[..], &change.added, steps)
+            }
+            // Those of another run, in its order.
+            Event::Optimizes(first) => {
+                start = first.rules.iter().map(|rule| rule.text.clone()).collect();
+                (line.number, &[][..], &start, first.steps.clone())
+            }
+            _ => continue,
         };
         let explain = |error| format!("line {} of the log: {error}", line.number + 1);
         let mut added = vec![];
-        let mut steps = change.steps.clone();
-        for text in &change.added {
+        for text in new {
             let parts = RuleSet::split(model, text);
             for (text, rule) in parts.map_err(|why| explain(why.into()))? {
                 let steps = steps.remove(&rule.name);
@@ -568,7 +587,8 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
                     steps: steps.transpose().map_err(explain)?,
                     name: rule.name,
                     text,
-                    call: change.call,
+                    call,
+                    number: if is_optimization { changes } else { call },
                     changed: line.number,
                 });
             }
@@ -576,9 +596,14 @@ pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, S
         if let Some(name) = steps.keys().next() {
             return Err(explain(format!("steps for `{name}`, which is not added")));
         }
-        texts = exchange(texts, |rule| &rule.name, &change.removed, added).map_err(explain)?;
+        texts = exchange(texts, |rule| &rule.name, removed, added).map_err(explain)?;
     }
     Ok(texts)
+}
+
+fn is_optimization(lines: &[Line]) -> bool {
+    let first = lines.first().map(|line| &line.event);
+    matches!(first, Some(Event::Optimizes(_)))
 }
 
 /// Why a change did not happen.
@@ -595,13 +620,13 @@ pub struct Rules<'m> {
     rules: Vec<Accepted<'m>>,
     /// Counts the changes.
     version: u64,
+    /// Whether they are those of an optimization. See [`View::number`].
+    is_optimization: bool,
 }
 
 #[derive(Clone)]
 struct Accepted<'m> {
     rule: ProvedRule<'m>,
-    /// The line of the call that added it. With its name, it says which rule this is,
-    /// also after another one got the same name.
     number: u64,
 }
 
@@ -609,6 +634,10 @@ struct Accepted<'m> {
 pub struct View<'a> {
     pub rule: &'a Rule,
     pub text: &'a str,
+    /// With its name, it says which rule this is, also after another one got the same name. In
+    /// a run of the selection harness, it is the line of the call that added the rule. An
+    /// optimization counts the accepted changes, so 0 is a rule of the start: a line of the log
+    /// would show an agent how much the others do.
     pub number: u64,
 }
 
@@ -619,6 +648,7 @@ impl<'m> Rules<'m> {
             model,
             rules: vec![],
             version: 0,
+            is_optimization: false,
         }
     }
 
@@ -661,7 +691,7 @@ impl<'m> Rules<'m> {
             };
             let steps = rule.steps.clone().map(|proof| InSteps {
                 proof,
-                has_built_in_fact: settings.has_built_in_fact,
+                settings: settings.in_steps(),
             });
             let limit = settings.stack_pointer_limit;
             let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
@@ -687,7 +717,7 @@ impl<'m> Rules<'m> {
             proved.map_err(|why| unproved_again(answers, marked.rule(), text, why))
         };
         let indexed: Vec<_> = texts.iter().enumerate().collect();
-        let proved = try_in_parallel(&indexed, ask, is_wrong);
+        let proved = try_in_parallel(settings.proofs_at_once, &indexed, ask, is_wrong);
         let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
         found.sort_by_key(|(index, ..)| *index);
         // One after the other, because the same rule can be there with two names: then both
@@ -715,7 +745,7 @@ impl<'m> Rules<'m> {
         };
         let mut rules = Self::new(model);
         let mut questions = Questions::default();
-        for (Logged { call: number, .. }, (rule, proof)) in texts.iter().zip(proved) {
+        for (Logged { number, .. }, (rule, proof)) in texts.iter().zip(proved) {
             questions.stack_pointer.extend(rule.marked().question());
             questions.proofs.push(proof);
             let added = rules.replace(*number, &[], vec![rule]);
@@ -725,18 +755,19 @@ impl<'m> Rules<'m> {
             return Err(NotAgain::Unproved(reason));
         }
         rules.version = version;
+        rules.is_optimization = is_optimization(lines);
         Ok((rules, questions))
     }
 
     /// Proves all rules again, several at the same time. Returns the same rules with the new
     /// answers, and what the log says about the proofs, both in the order of the rules.
-    pub fn prove_again(&self, limit: Duration) -> Result<(Self, Questions), NotAgain> {
+    pub fn prove_again(&self, settings: &Settings) -> Result<(Self, Questions), NotAgain> {
         let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
-            let proved = prove_again(limit, marked);
+            let proved = prove_again(settings.proof_limit, marked);
             proved.map_err(|why| unproved(&marked.rule.name, &marked.text, why))
         };
-        let proved = try_in_parallel(&self.rules, ask, is_wrong)?;
+        let proved = try_in_parallel(settings.proofs_at_once, &self.rules, ask, is_wrong)?;
         let mut again = self.clone();
         let mut questions = Questions::default();
         for (accepted, (rule, proof)) in again.rules.iter_mut().zip(proved) {
@@ -804,7 +835,7 @@ impl<'m> Rules<'m> {
     }
 
     /// Makes a change that was checked for this version of the rules, all of it or
-    /// nothing. It is in the log before anybody can see it.
+    /// nothing. It is in the log before anybody can see it. Returns its line.
     pub fn commit(
         &mut self,
         version: u64,
@@ -812,7 +843,7 @@ impl<'m> Rules<'m> {
         removed: &[String],
         added: Vec<ProvedRule<'m>>,
         log: &mut Log,
-    ) -> Result<(), NotChanged> {
+    ) -> Result<(u64, Event), NotChanged> {
         if version != self.version {
             return Err(NotChanged::Outdated);
         }
@@ -828,16 +859,20 @@ impl<'m> Rules<'m> {
                 .collect(),
         };
         let mut after = self.clone();
-        after
-            .replace(call, removed, added)
-            .map_err(NotChanged::Refused)?;
         after.version += 1;
+        let number = match self.is_optimization {
+            true => after.version,
+            false => call,
+        };
+        after
+            .replace(number, removed, added)
+            .map_err(NotChanged::Refused)?;
         // From here on, nothing can fail or crash. Otherwise, a call that ends with an
         // error could have made a change.
-        log.append(Event::Changed(change))
-            .map_err(NotChanged::Refused)?;
+        let event = Event::Changed(change);
+        let line = log.append(event.clone()).map_err(NotChanged::Refused)?;
         *self = after;
-        Ok(())
+        Ok((line, event))
     }
 
     /// The only function that changes the rules.
@@ -906,8 +941,17 @@ fn exchange_any<T>(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{cell::RefCell, slice, sync::Mutex, thread};
+pub(crate) mod tests {
+    use std::{
+        cell::RefCell,
+        num::NonZero,
+        slice,
+        sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
 
     use prover::Method;
     use rules::test::{Failure, Inputs, Notice};
@@ -921,6 +965,27 @@ mod tests {
     const ADD: &str = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
     const SUB: &str = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
     const WRONG: &str = "select or\n  (or $a $b)\n  XOR rd=$dst ra=$a rb=$b";
+
+    /// Counts how many threads do something at the same time.
+    #[derive(Default)]
+    pub(crate) struct AtOnce {
+        now: AtomicUsize,
+        highest: AtomicUsize,
+    }
+
+    impl AtOnce {
+        pub(crate) fn during<T>(&self, act: impl FnOnce() -> T) -> T {
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.highest.fetch_max(now, Ordering::SeqCst);
+            let result = act();
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+
+        pub(crate) fn highest(&self) -> usize {
+            self.highest.load(Ordering::SeqCst)
+        }
+    }
 
     fn proved<'m>(model: &'m TargetModel<'m>, text: &str) -> ProvedRule<'m> {
         prove(&marked(model, text), LIMIT).0.ok().expect(text)
@@ -945,7 +1010,7 @@ mod tests {
         let steps = "proof add\n  fact same $x\n    (eq $x $x)\n  use same $a\n";
         let steps = InSteps {
             proof: steps::proofs(model, steps).unwrap().remove(0),
-            has_built_in_fact: true,
+            settings: StepSettings::default(),
         };
         assert_eq!(steps.proof.facts[0].method, None);
         let marked = Marked::with(model, ADD, Some(steps), |_| Ok(None));
@@ -1317,11 +1382,43 @@ mod tests {
             let entries = rules.entries(|_| Ok(Origin::HandWritten)).unwrap();
             entries[0].answer.clone()
         };
-        let (again, questions) = rules.prove_again(LIMIT).unwrap();
+        let (again, questions) = rules.prove_again(&settings(LIMIT)).unwrap();
         assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
         let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
         assert_ne!(stored(&rules), new);
+    }
+
+    /// Q440: also with more processors, no more rules than this are proved at once.
+    #[test]
+    fn proves_few_rules_at_once_when_a_run_continues() {
+        let model = model("toymin");
+        let added = (0..12).map(|index| ADD.replacen("add", &format!("add{index}"), 1));
+        let line = Line {
+            number: 3,
+            milliseconds: 0,
+            event: Event::Changed(Change {
+                steps: BTreeMap::new(),
+                call: 2,
+                removed: vec![],
+                added: added.collect(),
+            }),
+        };
+        for most in [1, 2] {
+            let mut settings = settings(LIMIT);
+            settings.proofs_at_once = NonZero::new(most).unwrap();
+            let count = AtOnce::default();
+            let lines = slice::from_ref(&line);
+            let restored = Rules::restore_with(
+                model,
+                lines,
+                &mut Answers::default(),
+                &settings,
+                |text, _, limit| count.during(|| Marked::new(model, text, limit)),
+            );
+            assert_eq!(restored.ok().unwrap().0.views().count(), 12);
+            assert!(count.highest() <= most, "{} with {most}", count.highest());
+        }
     }
 
     /// Q184: when a run continues, this question gets more time as a proof does.
@@ -1464,7 +1561,7 @@ mod tests {
         for (index, (version, removed, added)) in refused.into_iter().enumerate() {
             let answer = rules.commit(version, 8, &removed, added, &mut log);
             assert_eq!(
-                answer == Err(NotChanged::Outdated),
+                matches!(answer, Err(NotChanged::Outdated)),
                 index == 0,
                 "{answer:?}"
             );
@@ -1545,7 +1642,7 @@ mod tests {
 
         let mut rules = Rules::new(model);
         let prove_again = |rules: &Rules, limit| {
-            let proved = rules.prove_again(limit);
+            let proved = rules.prove_again(&settings(limit));
             proved.map(|(rules, questions)| (rules.text(), questions.proofs.len()))
         };
         assert_eq!(prove_again(&rules, LIMIT), Ok(("\n".into(), 0)));
@@ -1606,7 +1703,7 @@ mod tests {
         assert!(asked.eq(&names));
         assert_eq!(of(questions), names);
         let (rules, questions) = rules
-            .prove_again(LIMIT)
+            .prove_again(&settings(LIMIT))
             .unwrap_or_else(|why| panic!("{why:?}"));
         assert_eq!(rules.text(), texts.join("\n\n") + "\n");
         assert_eq!(of(questions), names);
@@ -1663,7 +1760,7 @@ mod tests {
             prove_with(&marked(model, text), |_| proved()).0.unwrap()
         });
         rules.replace(0, &[], added.collect()).unwrap();
-        let why = rules.prove_again(Duration::ZERO).err().unwrap();
+        let why = rules.prove_again(&settings(Duration::ZERO)).err().unwrap();
         assert!(matches!(why, NotAgain::Wrong(why) if is_named(&why)));
     }
 

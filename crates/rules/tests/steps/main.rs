@@ -11,7 +11,7 @@ mod unknown;
 
 use std::time::{Duration, Instant};
 
-use prover::{Answer, InSteps, solve_in_steps};
+use prover::{Answer, InSteps, StepSettings, solve_in_steps};
 use rules::{
     RuleSet,
     steps::{self, Proof},
@@ -48,7 +48,8 @@ fn prove_changed(
         };
         change(proof);
         let start = Instant::now();
-        let result = solve_in_steps(model, rule, About::Rule, proof, false, limit);
+        let settings = StepSettings::with_built_in_fact(false);
+        let result = solve_in_steps(model, rule, About::Rule, proof, settings, limit);
         // Only a test that fails shows this.
         println!("{text}\n{steps}\n{result:?} after {:?}\n", start.elapsed());
         result

@@ -337,7 +337,7 @@ impl<'m> Run<'m> {
             Ok::<_, String>((result, questions))
         };
         // Every error here ends the run or the program.
-        let results = try_in_parallel(&new, ask, |_| true)?;
+        let results = try_in_parallel(self.settings.proofs_at_once, &new, ask, |_| true)?;
         let mut outcome = Outcome {
             proved: vec![],
             left_out: vec![],
@@ -505,7 +505,7 @@ fn together<'m>(
             Err((Reason::RuleSet, error)) => return Ok(Err(error)),
             result => result.map_err(|(_, error)| error)?,
         };
-        let reasons = objections(before, (&after, reason));
+        let reasons = objections(before, (&after, reason), |_| true);
         let texts: Vec<_> = reasons.into_iter().map(|(_, text)| text).collect();
         Ok(match texts.is_empty() {
             true => Ok(after),
@@ -546,13 +546,13 @@ fn is_copy(rule: &Rule) -> bool {
 
 /// Writes a file completely or not at all, and it is on the disk afterwards.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
-    let written = programs::replace(path, text);
+    let written = source_hash::files::replace(path, text);
     written.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{num::NonZero, sync::Mutex};
 
     use rules::test::About;
     use search::PATTERN_LIMIT;
@@ -561,6 +561,7 @@ mod tests {
     use crate::{
         Settings,
         common::{LIMIT, folder, model, versions},
+        proved::tests::AtOnce,
         run::tests::{at, names, submit},
         saved::found,
     };
@@ -720,6 +721,26 @@ mod tests {
             // The run goes on.
             assert!(run.rules().is_ok());
         }
+    }
+
+    /// Q440: the start of a run includes the rules of the search.
+    #[test]
+    fn proves_few_found_rules_at_once() {
+        let model = model("toymin");
+        let texts = (0..12).map(|index| ADD.replacen("add", &format!("add{index}"), 1));
+        let texts: Vec<_> = texts.collect();
+        let texts: Vec<_> = texts.iter().map(String::as_str).collect();
+        let mut settings = Settings::new(LIMIT);
+        settings.proofs_at_once = NonZero::new(2).unwrap();
+        let run = Run::start(model, &folder("search-at-once"), "run", settings).unwrap();
+        let count = AtOnce::default();
+        let proofs = Proofs {
+            mark: |text: &str, limit| Marked::new(model, text, limit),
+            prove: |marked: &Marked<'static>, limit| count.during(|| prove(marked, limit)),
+        };
+        let outcome = run.prove_found(&texts, &proofs).unwrap();
+        assert_eq!(outcome.proved.len(), 12);
+        assert!(count.highest() <= 2, "{}", count.highest());
     }
 
     /// Without an answer, the rule is still taken.

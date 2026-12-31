@@ -5,17 +5,19 @@
 //!   library, so LLVM is built again only if a rule needs a new pseudo-instruction.
 //! - Such a build is a program of its own in the background. It holds a lock until it ends,
 //!   so there is never a second one for the same run, also after this program was killed.
-//! - Everything else happens one call at a time.
+//! - Everything else happens one call at a time, except that a measurement uses what was made
+//!   for it beside all calls. Until it has ended, nothing of that is deleted, and LLVM is not
+//!   built again.
 //!
 //! The files are in a folder beside the log. No tool shows them, and an error for an agent
 //! never has a path or a message that nobody has looked at: see [`Failed`].
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io,
+    io, mem,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{self, Child, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError,
         atomic::{AtomicBool, Ordering},
@@ -31,8 +33,9 @@ use nix::{
     unistd::Pid,
 };
 use programs::{
-    ElfFile, Output, Tools, check, compile_file, functions, host_output, in_parallel,
-    library_files, link, load, options_of, outside, prevent_core_dumps, programs, stem, unseen,
+    ElfFile, Output, Tools, check, compile_file, entries, functions, host_output, in_parallel,
+    is_from_outside, library_files, link, load, measure, options_of, outside, prevent_core_dumps,
+    programs, stem, unseen,
 };
 use rules::RuleSet;
 use sim::{Options, Reason, Simulator};
@@ -44,8 +47,8 @@ use crate::{
 
 /// A program that runs longer is stopped.
 const MOST_INSTRUCTIONS: u64 = 20_000_000;
-/// How long a call with `wait` waits for a build.
-const WAIT: Duration = Duration::from_secs(120);
+/// How long a call with `wait` waits at most.
+pub const WAIT: Duration = Duration::from_secs(120);
 /// Between two looks at a build.
 const PAUSE: Duration = Duration::from_millis(200);
 /// How long the assembly in an answer can be.
@@ -225,28 +228,86 @@ impl Drop for Lock {
     }
 }
 
+/// The rules that something was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Which {
+    /// Those of the run, by their version.
+    Accepted(u64),
+    /// Those of this version, changed as the submission with this number wants it.
+    Changed { version: u64, submission: u64 },
+}
+
 #[derive(Default)]
 struct Work {
     build: Option<Child>,
-    /// The rules for which the last build began, by their version, and why it failed.
-    tried: Option<(u64, Option<String>)>,
-    /// Why the last build failed, until the log and an agent hear about it.
+    /// The rules for which the last build began, and why it failed.
+    tried: Option<(Which, Option<String>)>,
+    /// The accepted rules whose build has failed once. It begins once more by itself, because
+    /// their instructions were built before.
+    failed_once: Option<Which>,
+    /// Why the last build for the rules of the run failed, until the log and an agent hear
+    /// about it.
     unreported: Option<String>,
-    made: Option<Made>,
+    /// The same for each submission, until its measurement hears about it.
+    broken: BTreeMap<Which, String>,
+    /// All for the last build. A measurement that uses one of them has a second [`Arc`].
+    made: Vec<Arc<Made>>,
+    /// How many builds have begun.
+    builds: u64,
+    /// How many folders for [`Made`] this has begun.
+    folders: u64,
     /// What programs print on this computer.
     expected: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 /// What all programs need with the same rules.
 struct Made {
-    /// Of the rules.
-    version: u64,
+    which: Which,
+    /// The number of the build that this is for.
+    build: u64,
+    /// Everything below is there, and nothing else uses it.
+    folder: PathBuf,
     /// The options that load the rules.
     options: [String; 2],
     /// The functions that programs can call.
     objects: Vec<PathBuf>,
     /// Those that do not compile, with the errors.
     failed: Vec<(String, String)>,
+    /// See [`Target::warning`].
+    warning: Option<String>,
+}
+
+/// One side of a measurement. While it exists, nothing of it changes or disappears.
+pub struct Side {
+    made: Arc<Made>,
+    /// For the files of the measurement.
+    tools: Tools,
+}
+
+impl Side {
+    pub fn rules(&self) -> measure::Rules {
+        measure::Rules {
+            tools: self.tools.clone(),
+            options: self.made.options.to_vec(),
+            library: self.made.objects.clone(),
+        }
+    }
+
+    /// With the same one, everything that comes from this program is the same: the rules, the
+    /// compiler and the library functions.
+    pub fn key(&self) -> (Which, u64) {
+        (self.made.which, self.made.build)
+    }
+
+    pub fn warning(&self) -> Option<&str> {
+        self.made.warning.as_deref()
+    }
+
+    /// The library functions that do not compile, with the errors. A program that needs one
+    /// cannot be linked.
+    pub fn failed(&self) -> &[(String, String)] {
+        &self.made.failed
+    }
 }
 
 impl Work {
@@ -259,6 +320,21 @@ impl Work {
             let _ = killpg(Pid::from_raw(id), Signal::SIGTERM);
             let _ = build.wait();
         }
+    }
+
+    /// Whether a measurement uses the last build.
+    fn is_in_use(&self) -> bool {
+        self.made.iter().any(|made| Arc::strong_count(made) > 1)
+    }
+
+    /// Forgets what was made for other rules, unless a measurement uses it. For a submission,
+    /// that of the accepted rules stays, because both are needed.
+    fn make_room(&mut self, which: Which) {
+        let is_other_side = |made: &Made| {
+            matches!(which, Which::Changed { .. }) && matches!(made.which, Which::Accepted(_))
+        };
+        self.made
+            .retain(|made| is_other_side(made) || Arc::strong_count(made) > 1);
     }
 }
 
@@ -297,9 +373,10 @@ impl<'m> Trials<'m> {
         loop {
             let building = match self.work_unless_busy() {
                 Some(mut work) => {
-                    if self.is_ready(&mut work, rules, version, notes)? {
+                    let which = Which::Accepted(version);
+                    if let Some(made) = self.make_ready(&mut work, which, rules, notes)? {
                         let _busy = Busy::new(&self.is_busy);
-                        let answer = self.program(&mut work, &file, arguments);
+                        let answer = self.program(&mut work, &made, &file, arguments);
                         if let Ok(Answer::Compiled(compiled)) = &answer
                             && compiled.stopped.is_some()
                         {
@@ -345,22 +422,106 @@ impl<'m> Trials<'m> {
         version: u64,
         notes: &mut Vec<CompilerNote>,
     ) -> Result<(), Failed> {
-        let is_ready = self.is_ready(&mut self.work(), rules, version, notes);
-        is_ready.map(|_| ())
+        let which = Which::Accepted(version);
+        let made = self.make_ready(&mut self.work(), which, rules, notes);
+        made.map(|_| ())
+    }
+
+    /// Prepares the rules of the run with this version for a measurement. None while LLVM is
+    /// being built. Then somebody has to ask again later.
+    pub fn accepted(
+        &self,
+        (rules, version): (&RuleSet, u64),
+        notes: &mut Vec<CompilerNote>,
+    ) -> Result<Option<Side>, Failed> {
+        let mut work = self.work();
+        let made = self.make_ready(&mut work, Which::Accepted(version), rules, notes)?;
+        made.map(|made| self.side(&mut work, made)).transpose()
+    }
+
+    /// Prepares both sides of a measurement for one build of LLVM: the rules `old` of the run
+    /// with this version, and `new`, which are the same with this submission. None as for
+    /// [`Self::accepted`]. [`Failed::Build`] is always about the submission.
+    pub fn sides(
+        &self,
+        old: (&RuleSet, u64),
+        (new, submission): (&RuleSet, u64),
+        notes: &mut Vec<CompilerNote>,
+    ) -> Result<Option<[Side; 2]>, Failed> {
+        let version = old.1;
+        let changed = Which::Changed {
+            version,
+            submission,
+        };
+        let mut work = self.work();
+        let has_ended = self.end_build(&mut work)?;
+        // Before anything starts another build.
+        if let Some(why) = work.broken.remove(&changed) {
+            return Err(Failed::Build(why));
+        }
+        if !has_ended {
+            return Ok(None);
+        }
+        let accepted = |work: &mut Work, notes: &mut Vec<CompilerNote>| {
+            let which = Which::Accepted(version);
+            let mut made = self.make_ready(work, which, old.0, notes);
+            if let Err(Failed::Build(why)) = &made
+                && work.failed_once.replace(which) != Some(which)
+            {
+                work.tried = None;
+                work.unreported = Some(why.clone());
+                made = self.make_ready(work, which, old.0, notes);
+            }
+            made.map_err(|failed| match failed {
+                Failed::Build(why) => Failed::Tool(why),
+                other => other,
+            })
+        };
+        // A build keeps the pseudo-instructions of the one before, and adds what is new. So
+        // the accepted rules come first, and after a build for the submission, both can use
+        // it.
+        if accepted(&mut work, notes)?.is_none() {
+            return Ok(None);
+        }
+        let Some(new) = self.make_ready(&mut work, changed, new, notes)? else {
+            return Ok(None);
+        };
+        let Some(old) = accepted(&mut work, notes)? else {
+            return Ok(None);
+        };
+        if old.build != new.build {
+            return Err(Failed::Tool("the two sides have different builds".into()));
+        }
+        let old = self.side(&mut work, old)?;
+        Ok(Some([old, self.side(&mut work, new)?]))
+    }
+
+    /// An error if real time stopped a library function. The next call makes it again.
+    fn side(&self, work: &mut Work, made: Arc<Made>) -> Result<Side, Failed> {
+        let mut errors = made.failed.iter();
+        if let Some((name, error)) = errors.find(|(_, error)| is_from_outside(error)) {
+            work.made.retain(|other| !Arc::ptr_eq(other, &made));
+            return Err(Failed::Tool(format!("{name}: {error}")));
+        }
+        let tools = self.tools(made.folder.join("measured"))?;
+        Ok(Side { made, tools })
     }
 
     /// Deletes the build of LLVM, after the run has ended for good. The generated files and
-    /// the rules stay. Also returns why the last build failed, if nobody has heard it yet.
-    pub fn remove_build(&self) -> (Option<String>, Result<(), String>) {
+    /// the rules stay. Also returns why builds failed, if nobody has heard it yet.
+    pub fn remove_build(&self) -> (Vec<String>, Result<(), String>) {
         let mut work = self.work();
         let ended = self.end_build(&mut work);
         work.stop_build();
-        work.made = None;
-        let failed = work.unreported.take();
-        (failed, ended.and_then(|_| self.remove_files()))
+        let failed = work.unreported.take().into_iter();
+        let failed = failed.chain(mem::take(&mut work.broken).into_values());
+        let failed = failed.collect();
+        let removed = ended.and_then(|_| self.remove_files(&work));
+        work.made.clear();
+        (failed, removed)
     }
 
-    fn remove_files(&self) -> Result<(), String> {
+    fn remove_files(&self, work: &Work) -> Result<(), String> {
         // Without a target, no build of this run has ever begun.
         if !self.targets().exists() {
             return Ok(());
@@ -368,17 +529,14 @@ impl<'m> Trials<'m> {
         let build = &self.compiler.build;
         let start = Instant::now();
         let _lock = loop {
-            match self.lock()? {
+            match self.lock()?.filter(|_| !work.is_in_use()) {
                 Some(lock) => break lock,
                 None if start.elapsed() < END => thread::sleep(PAUSE),
-                None => return Err(format!("{} is still being built", build.display())),
+                None => return Err(format!("{} is still in use", build.display())),
             }
         };
         remove(&self.complete())?;
-        match fs::remove_dir_all(build) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(build, error)),
-            _ => Ok(()),
-        }
+        remove_folder(build)
     }
 
     /// Exists after a build that has ended well, until the next one begins.
@@ -388,6 +546,43 @@ impl<'m> Trials<'m> {
 
     fn targets(&self) -> PathBuf {
         self.folder.join("targets")
+    }
+
+    /// What the last build that has ended well knows, while there is no [`Self::complete`].
+    fn described(&self) -> PathBuf {
+        self.folder.join("described.txt")
+    }
+
+    /// After a build that failed or was stopped, forgets the pseudo-instructions that were new
+    /// in it. Otherwise every later build would have them too, although only one submission
+    /// needs them, and could fail for the same reason.
+    fn forget_failed(&self, directory: &Path) -> Result<(), String> {
+        let (from, to) = (self.described(), trial::described_file(directory));
+        if self.complete().exists() || !to.exists() {
+            return Ok(());
+        }
+        match from.exists() {
+            true => copy(&from, &to),
+            false => remove(&to),
+        }
+    }
+
+    /// A new folder for rules that are about to be made. Deletes all that nobody needs any
+    /// more, also those of an earlier start.
+    fn new_folder(&self, work: &mut Work) -> Result<PathBuf, String> {
+        let all = self.folder.join("rules");
+        fs::create_dir_all(&all).map_err(|error| at(&all, error))?;
+        for folder in entries(&all)? {
+            if work.made.iter().all(|made| made.folder != folder) {
+                remove_folder(&folder)?;
+            }
+        }
+        // With the number of this process, so that a compiler of an earlier start that still
+        // runs writes to another one.
+        work.folders += 1;
+        let folder = all.join(format!("{}-{}", process::id(), work.folders));
+        fs::create_dir_all(&folder).map_err(|error| at(&folder, error))?;
+        Ok(folder)
     }
 
     /// Looks whether the build has ended. Returns false while it goes on.
@@ -406,38 +601,43 @@ impl<'m> Trials<'m> {
         let log = fs::read(self.folder.join("build.log")).unwrap_or_default();
         let log = String::from_utf8_lossy(&log[log.len().saturating_sub(4000)..]);
         let why = format!("{status}: {log}");
-        work.unreported = Some(why.clone());
-        if let Some((_, reason)) = &mut work.tried {
-            *reason = Some(why);
+        match &mut work.tried {
+            Some((which @ Which::Changed { .. }, _)) => {
+                work.broken.insert(*which, why);
+            }
+            tried => {
+                work.unreported = Some(why.clone());
+                if let Some((_, reason)) = tried {
+                    *reason = Some(why);
+                }
+            }
         }
         Ok(true)
     }
 
     /// Prepares everything that all programs need with these rules. If LLVM must be built
-    /// for that, starts it, and returns false until it has ended.
-    fn is_ready(
+    /// for that, starts it, and returns None until it has ended. A build does not start while
+    /// a measurement uses the last one.
+    fn make_ready(
         &self,
         work: &mut Work,
+        which: Which,
         rules: &RuleSet,
-        version: u64,
         notes: &mut Vec<CompilerNote>,
-    ) -> Result<bool, Failed> {
+    ) -> Result<Option<Arc<Made>>, Failed> {
         if !self.end_build(work)? {
-            return Ok(false);
+            return Ok(None);
         }
-        if work
-            .made
-            .as_ref()
-            .is_some_and(|made| made.version == version)
-        {
-            return Ok(true);
+        if let Some(made) = work.made.iter().find(|made| made.which == which) {
+            return Ok(Some(Arc::clone(made)));
         }
         // Everything below changes files that a build uses, also one of an earlier start.
         let Some(lock) = self.lock()? else {
-            return Ok(false);
+            return Ok(None);
         };
         let targets = self.targets();
         let directory = targets.join(&self.model.names.id);
+        self.forget_failed(&directory)?;
         let target = Target::new(
             self.model,
             self.compiler.machine_number,
@@ -457,16 +657,20 @@ impl<'m> Trials<'m> {
         let commands = trial::commands_file(&self.compiler.build);
         let why = if complete.exists() && commands.exists() {
             let _busy = Busy::new(&self.is_busy);
-            let library = self.folder.join("rules.so");
-            // The old library disappears.
-            work.made = None;
+            work.make_room(which);
+            let folder = self.new_folder(work)?;
+            let library = folder.join("rules.so");
             match trial::build(&target, &directory, &self.compiler.build, &library)? {
                 Outcome::Library(library) => {
-                    if let Some(warning) = target.warning() {
+                    let warning = target.warning();
+                    if let (Which::Accepted(version), Some(warning)) = (which, &warning) {
+                        let warning = warning.clone();
                         notes.push(CompilerNote::UnneededClasses { version, warning });
                     }
-                    work.made = Some(self.make(library.path(), version)?);
-                    return Ok(true);
+                    let made = self.make(library.path(), (which, work.builds), folder, warning)?;
+                    let made = Arc::new(made);
+                    work.made.push(Arc::clone(&made));
+                    return Ok(Some(made));
                 }
                 Outcome::BuildAgain(why) => why,
             }
@@ -474,19 +678,28 @@ impl<'m> Trials<'m> {
             "there is no complete build".to_owned()
         };
         if let Some((tried, reason)) = &work.tried
-            && *tried == version
+            && *tried == which
         {
             let reason = reason.as_ref().unwrap_or(&why).clone();
             work.unreported = None;
             return Err(Failed::Build(reason));
         }
+        if work.is_in_use() {
+            return Ok(None);
+        }
+        work.made.clear();
+        let described = trial::described_file(&directory);
+        if complete.exists() && described.exists() {
+            copy(&described, &self.described())?;
+        }
         remove(&complete)?;
         emit::write(&directory, &target.files).map_err(|error| at(&directory, error))?;
         work.build = Some(self.start_build(&targets, lock)?);
-        work.tried = Some((version, None));
+        work.builds += 1;
+        work.tried = Some((which, None));
         match work.unreported.take() {
             Some(why) => Err(Failed::BuildAgain(why)),
-            None => Ok(false),
+            None => Ok(None),
         }
     }
 
@@ -517,18 +730,21 @@ impl<'m> Trials<'m> {
         child.map_err(|error| format!("cannot start {command:?}: {error}"))
     }
 
-    fn tools(&self) -> Result<Tools, String> {
+    /// LLVM's programs, with a folder for their files.
+    fn tools(&self, folder: PathBuf) -> Result<Tools, String> {
         let triple = self.model.names.triple.clone();
-        Tools::new(
-            self.compiler.build.join("bin"),
-            triple,
-            self.folder.join("files"),
-        )
+        Tools::new(self.compiler.build.join("bin"), triple, folder)
     }
 
     /// Compiles the functions that programs can call, always at -O2, as our tests do.
-    fn make(&self, library: &Path, version: u64) -> Result<Made, String> {
-        let tools = self.tools()?;
+    fn make(
+        &self,
+        library: &Path,
+        (which, build): (Which, u64),
+        folder: PathBuf,
+        warning: Option<String>,
+    ) -> Result<Made, String> {
+        let tools = self.tools(folder.join("functions"))?;
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let options = ["-mllvm".to_owned(), rules];
         let files = library_files(&self.compiler.source)?;
@@ -537,10 +753,13 @@ impl<'m> Trials<'m> {
             compile_file(&tools, "library-", file, Output::Object, &options)
         });
         let mut made = Made {
-            version,
+            which,
+            build,
+            folder,
             options: options.clone(),
             objects: vec![],
             failed: vec![],
+            warning,
         };
         for (file, compiled) in files.iter().zip(compiled) {
             match compiled {
@@ -554,12 +773,12 @@ impl<'m> Trials<'m> {
     fn program(
         &self,
         work: &mut Work,
+        made: &Made,
         file: &Path,
         arguments: &CompileArguments,
     ) -> Result<Answer, Failed> {
-        let Work { made, expected, .. } = work;
-        let made = made.as_ref().ok_or_else(|| "nothing is made".to_owned())?;
-        let tools = self.tools()?;
+        let expected = &mut work.expected;
+        let tools = self.tools(self.folder.join("files"))?;
         let level = arguments.level;
         let used = tools.path("used-rules");
         remove(&used)?;
@@ -685,7 +904,7 @@ fn not_compiled(program: &str, errors: &str) -> Failed {
 }
 
 /// `failed` are the functions of the library that do not compile, with the errors.
-fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
+pub fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
     let reasons = failed.iter().map(|(name, errors)| {
         let errors = unsupported(errors)?;
         Some(format!("{name}: {errors}"))
@@ -707,7 +926,7 @@ fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
 
 /// The errors of the compiler about what it does not support, without paths. None if it
 /// crashed or reports anything else.
-fn unsupported(errors: &str) -> Option<String> {
+pub fn unsupported(errors: &str) -> Option<String> {
     let lines = errors.lines().filter_map(|line| line.split_once("error: "));
     let lines: BTreeSet<_> = lines.map(|(_, error)| without_paths(error)).collect();
     let is_clear = |line: &String| line.contains("is not supported");
@@ -717,7 +936,7 @@ fn unsupported(errors: &str) -> Option<String> {
 }
 
 /// The first errors, and how many more there are.
-fn shown(errors: &[String]) -> String {
+pub fn shown(errors: &[String]) -> String {
     let first = &errors[..errors.len().min(MOST_ERRORS)];
     let more = match errors.len() - first.len() {
         0 => String::new(),
@@ -766,6 +985,19 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Removes a folder with everything in it, if it is there.
+fn remove_folder(path: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(at(path, error)),
+        _ => Ok(()),
+    }
+}
+
+fn copy(from: &Path, to: &Path) -> Result<(), String> {
+    let copied = fs::copy(from, to);
+    copied.map(|_| ()).map_err(|error| at(from, error))
+}
+
 fn at(path: &Path, error: io::Error) -> String {
     format!("{}: {error}", path.display())
 }
@@ -774,8 +1006,13 @@ fn at(path: &Path, error: io::Error) -> String {
 mod tests {
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
+    use rules::stack_pointer::StackPointer;
+
     use super::*;
-    use crate::common::folder;
+    use crate::{
+        common::{LIMIT, folder, model},
+        stand_in::StandIn,
+    };
 
     fn agent(failed: Failed) -> String {
         match failed {
@@ -936,5 +1173,53 @@ mod tests {
         assert_eq!(shorten(&lines, 7), ("f:".into(), 2));
         // Nothing after a line that is left out.
         assert_eq!(shorten(&["f:", "a long line", "b"], 6), ("f:".into(), 2));
+    }
+
+    /// Another build would replace the compiler that the measurement still uses.
+    #[test]
+    fn llvm_stays_as_long_as_a_measurement_uses_it() {
+        // Needs an instruction that LLVM does not know without it.
+        const BRANCH: &str = "select branch_same\n  (branch (eq (add $a $c) (add $b $c)) @l)\n  \
+                              MOV rd=$t ra=$a\n  BEQ ra=$t rb=$b target=@l";
+        let model = model("toymin");
+        let folder = folder("in-use");
+        let stand_in = StandIn::new(model, &folder.join("stand-in"));
+        let trials = Trials::new(model, folder.join("trials"), stand_in.compiler.clone());
+        let none = RuleSet { rules: vec![] };
+        let mut branch = RuleSet::parse(model, BRANCH).unwrap();
+        branch.rules[0].moves_sp = Some(StackPointer::May);
+        let builds = || trials.work().builds;
+        let sides = || trials.sides((&none, 0), (&branch, 1), &mut vec![]).unwrap();
+        fn wait<T>(mut get: impl FnMut() -> Option<T>) -> T {
+            let start = Instant::now();
+            loop {
+                if let Some(found) = get() {
+                    return found;
+                }
+                assert!(start.elapsed() < LIMIT);
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        let side = wait(|| trials.accepted((&none, 0), &mut vec![]).unwrap());
+        assert_eq!(builds(), 1);
+        for _ in 0..3 {
+            assert!(sides().is_none());
+            assert_eq!(builds(), 1, "a build began although the last one is in use");
+        }
+        assert!(side.made.folder.exists());
+        drop(side);
+        let sides = wait(sides);
+        assert_eq!(builds(), 2);
+
+        thread::scope(|scope| {
+            let removed = scope.spawn(|| trials.remove_build());
+            thread::sleep(Duration::from_millis(500));
+            let is_there = stand_in.compiler.build.exists();
+            drop(sides);
+            assert!(is_there, "the build was deleted although it is in use");
+            assert_eq!(removed.join().unwrap(), (vec![], Ok(())));
+        });
+        assert!(!stand_in.compiler.build.exists());
     }
 }

@@ -21,3 +21,4 @@ source-hash.workspace = true
 
 [dev-dependencies]
 isa-riscv.workspace = true
+toy-isas.workspace = true

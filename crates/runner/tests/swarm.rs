@@ -17,6 +17,8 @@ use runner::{
 };
 use serde_json::{Value, json};
 
+#[path = "../../harness/tests/common/base.rs"]
+mod base;
 #[path = "swarm/breakdown.rs"]
 mod breakdown;
 /// Only a part of it is needed here.
@@ -27,6 +29,10 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "../../harness/tests/common/measured.rs"]
+mod measured;
+#[path = "swarm/optimizing.rs"]
+mod optimizing;
 #[path = "swarm/places.rs"]
 mod places;
 #[path = "../../harness/tests/common/saved.rs"]
@@ -1374,6 +1380,30 @@ fn an_agent_with_a_long_conversation_leaves_a_note() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// Q416.1 and Q500: also without a note, and also for the agent after the next one.
+#[test]
+fn an_agent_gets_the_checked_rules_of_those_before_it() {
+    let mut test = Test::new("checked_rules", 2);
+    test.settings.open.group_size = 1;
+    test.settings.conversation = Some(Conversation {
+        note_at: 800,
+        end_at: 900,
+    });
+    let rule = "select mine\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    let check = json!({ "rules": rule });
+    // Too long for a note.
+    test.step(FIRST, 0, &format!("call check '{check}'\n{}", long(900)));
+    let [second, third] = [2, 3].map(|number| format!("round1-group1-agent{number}"));
+    test.step(&second, 0, &long(900));
+    test.start().unwrap();
+    let quoted = json!(rule).to_string();
+    let has_it = |agent: &str| test.arguments(agent, 0).join("\n").contains(&quoted);
+    assert_eq!([FIRST, &second, &third].map(has_it), [false, true, true]);
+    // The other group starts later, and replaces nobody.
+    assert!(!has_it("round1-group2-agent1"));
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 #[test]
 fn a_long_conversation_only_stops_when_all_results_are_there() {
     let mut test = Test::new("two_calls", 1);
@@ -1444,7 +1474,10 @@ fn agent_that_calls_a_tool() {
     let arguments = env::var("VB_TEST_ARGUMENTS").unwrap();
     let arguments = serde_json::from_str(&arguments).unwrap();
     let tool = env::var("VB_TEST_TOOL").unwrap();
-    println!("{:?}", client.call(&tool, arguments));
+    match client.call(&tool, arguments) {
+        Ok(answer) => println!("{answer}"),
+        Err(why) => println!("error: {why}"),
+    }
 }
 
 /// A command that submits a right rule for this operation of toymin.
@@ -1763,6 +1796,7 @@ fn the_setting_only_required_is_in_the_log_and_the_report() {
 fn runner_in_another_process() {
     match env::var("VB_TEST_RUNNER").as_deref() {
         Ok(WHOLE) => drop(with_whole_run(Test::at(WHOLE, 3)).start()),
+        Ok(name @ optimizing::INTERRUPTED) => optimizing::in_this_process(name),
         Ok(name @ places::IN_ANOTHER_PROCESS) => places::wait_for_ever(name),
         Ok(name @ (places::KILLED | places::TWICE)) => places::three_that_wait(name),
         Ok(name) => {

@@ -5,7 +5,7 @@
 //! uses of facts that are proved already. So a use for the values e adds "if K(e), then
 //! F(e)", which is true in every state, whatever e is and whatever the rule does. That
 //! is why a use can never prove too much, also without its condition.
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use isa_spec::{
     claim::Example,
@@ -51,25 +51,75 @@ impl Help<'_> {
 #[derive(Default)]
 pub struct Proved<'p>(Vec<&'p Fact>);
 
+/// What holds for the steps of every rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepSettings {
+    /// `false` leaves out the built-in facts about division. Then no step can use one either.
+    pub has_built_in_fact: bool,
+    /// All facts of one question about a rule together get the time limit of the solver this
+    /// many times.
+    pub fact_limits: u32,
+}
+
+impl Default for StepSettings {
+    fn default() -> Self {
+        Self {
+            has_built_in_fact: true,
+            fact_limits: 3,
+        }
+    }
+}
+
+impl StepSettings {
+    pub fn with_built_in_fact(has_built_in_fact: bool) -> Self {
+        Self {
+            has_built_in_fact,
+            ..Self::default()
+        }
+    }
+}
+
 /// Proves the facts in their order, up to the first that has no proof. `limit` is for each
-/// of them, and for each method. Also returns the times, for those that were tried.
+/// of them, and for each method, and `total` for all of them. Also returns the times, for
+/// those that were tried.
 pub fn prove<'p>(
     model: &TargetModel,
     proof: &'p Proof,
     limit: Duration,
+    total: Duration,
 ) -> (Result<Proved<'p>, Failure>, Vec<(String, Times)>) {
+    // `None` if that is too late to be a time.
+    let end = Instant::now().checked_add(total);
     let mut proved = Proved::default();
     let mut times = vec![];
     for fact in &proof.facts {
-        let budget = Budget::new(fact.method, limit);
+        let budget = Budget::new(fact.method, limit).until(end);
         let result = proved.show(model, fact, &budget);
         times.push((fact.name.clone(), budget.times()));
         match result {
             Ok(()) => proved.0.push(fact),
-            Err(failure) => return (Err(about(fact, failure)), times),
+            Err(failure) => {
+                let is_over = end.is_some_and(|end| Instant::now() >= end);
+                let failure = match failure {
+                    Failure::Unknown(open) if is_over => Failure::Unknown(after(total, open)),
+                    failure => failure,
+                };
+                return (Err(about(fact, failure)), times);
+            }
         }
     }
     (Ok(proved), times)
+}
+
+/// Says that the time for all facts was over too. Agents hear no times.
+fn after(total: Duration, open: Open) -> Open {
+    let named = |text: String, time: &str| {
+        format!("{text}. All facts of a rule together get {time}, and it was over")
+    };
+    Open {
+        reason: named(open.reason, &format!("{total:?}")),
+        for_agents: named(open.for_agents, "a limited time"),
+    }
 }
 
 /// Names the fact.
@@ -308,7 +358,7 @@ mod tests {
 ";
         on_toymin(|model| {
             let proof = read(model, facts);
-            let (proved, times) = prove(model, &proof, LIMIT);
+            let (proved, times) = prove(model, &proof, LIMIT, LIMIT);
             let proved = proved.unwrap_or_else(|failure| panic!("{}", failure.text()));
             assert_eq!(times.len(), 3);
             let edges = [0, 1, 2, 31, 32, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff];
@@ -334,13 +384,65 @@ mod tests {
         });
     }
 
+    /// Q465. Each of these facts needs the whole time for bits, and then a little for whole
+    /// numbers. So each has a proof within its own limit, but all of them take longer than the
+    /// time for all.
+    #[test]
+    fn all_facts_share_a_time() {
+        let fact = |number: usize| {
+            format!(
+                "  fact division{number} $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+"
+            )
+        };
+        let facts: String = (1..=5).map(fact).collect();
+        on_toymin(|model| {
+            let proof = read(model, &facts);
+            let limit = Duration::from_secs(1);
+            let (proved, times) = prove(model, &proof, limit, 60 * limit);
+            assert!(proved.is_ok());
+            assert_eq!(times.len(), 5);
+            for (name, times) in &times {
+                assert_eq!(
+                    times.method(),
+                    Some(Method::WholeNumbers),
+                    "{name}: {times}"
+                );
+            }
+
+            let start = Instant::now();
+            let (proved, times) = prove(model, &proof, limit, 3 * limit);
+            assert!(start.elapsed() < 5 * limit, "{:?}", start.elapsed());
+            let Err(Failure::Unknown(open)) = proved else {
+                panic!("the time for all facts was not over: {times:?}");
+            };
+            // The last one that was tried, and not the one after it.
+            let (last, _) = times.last().unwrap();
+            assert!((2..5).contains(&times.len()), "{times:?}");
+            for (text, time) in [(open.reason, "3s"), (open.for_agents, "a limited time")] {
+                assert!(text.starts_with(&format!("the fact `{last}`: ")), "{text}");
+                let shared = format!("All facts of a rule together get {time}, and it was over");
+                assert!(text.ends_with(&shared), "{text}");
+            }
+
+            // One that is too slow alone is not about the others.
+            let (proved, _) = prove(model, &proof, Duration::ZERO, limit);
+            let Err(Failure::Unknown(open)) = proved else {
+                panic!("nothing is proved without time");
+            };
+            assert!(!open.reason.contains("together"), "{}", open.reason);
+        });
+    }
+
     /// The facts are about values with 32 bits. The reader has no expression with another
     /// width, so only a mistake of the prover can give one.
     #[test]
     fn a_variable_has_32_bits() {
         on_toymin(|model| {
             let proof = read(model, "  fact f $x\n    (eq $x $x)\n  use f $a");
-            let proved = prove(model, &proof, LIMIT).0;
+            let proved = prove(model, &proof, LIMIT, LIMIT).0;
             let proved = proved.unwrap_or_else(|failure| panic!("{}", failure.text()));
             let semantics = Semantics::new(model);
             let value = semantics.unknown(0, 32);

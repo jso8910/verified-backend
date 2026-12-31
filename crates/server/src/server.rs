@@ -11,8 +11,8 @@ use std::{
 };
 
 use harness::{
-    Run,
-    tools::{Description, descriptions},
+    Optimization, Run,
+    tools::{Answer, Description, descriptions},
 };
 use rand::{TryRng, rngs::SysRng};
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ use crate::{
     agents::{Activity, Agents, Role},
     calls::{ToolCall, Tools},
     http,
+    prompt::optimization::tools_of,
 };
 
 /// The header with the name of the agent.
@@ -64,10 +65,30 @@ impl Key {
 /// stop the solver earlier.
 pub fn serve<T>(run: &Run, action: impl FnOnce(&Server) -> T) -> Result<T, String> {
     let call = |agent: &str, tool: &str, arguments: &Value| {
-        let answer = run.call_json(agent, tool, arguments)?;
-        serde_json::to_string(&answer).map_err(|error| error.to_string())
+        written(run.call_json(agent, tool, arguments)?)
     };
     serve_tools(descriptions(), call, action)
+}
+
+/// The same for an optimization, with the tools of each role. A call of `wait_for_news` ends
+/// only when somebody has called [`Optimization::stop_waiting`], so `action` must do that.
+pub fn serve_optimization<T>(
+    run: &Optimization,
+    action: impl FnOnce(&Server) -> T,
+) -> Result<T, String> {
+    let roles = [Role::Agent, Role::Orchestrator, Role::Reporter];
+    let call = |agent: &str, tool: &str, arguments: &Value| {
+        written(run.call_json(agent, tool, arguments)?)
+    };
+    serve_roles(
+        roles.map(|role| (role, tools_of(role))).into(),
+        call,
+        action,
+    )
+}
+
+fn written(answer: Answer) -> Result<String, String> {
+    serde_json::to_string(&answer).map_err(|error| error.to_string())
 }
 
 /// The same for any tools. `call` gets the agent, the tool and its arguments, and

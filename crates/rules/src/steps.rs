@@ -43,6 +43,15 @@ pub struct Proof {
     pub cases: Vec<Case>,
 }
 
+impl Proof {
+    /// How many steps it has: facts, uses, unknown values, steps in between and cases.
+    pub fn count(&self) -> usize {
+        let facts = self.facts.iter().map(|fact| 1 + fact.uses.len());
+        let cases = self.cases.iter().map(|case| 1 + case.steps.len());
+        facts.chain(cases).sum::<usize>() + self.steps.len()
+    }
+}
+
 /// Something that helps to prove the rule itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {

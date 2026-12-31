@@ -454,6 +454,42 @@ impl<'q> Question<'q> {
         self.assume(is_multiple(address.clone(), alignment));
     }
 
+    /// Whether the pattern has the address of this symbol as a value. The target of a branch
+    /// is none.
+    pub fn is_value(&self, symbol: &str) -> bool {
+        let mut is_value = false;
+        self.rule.pattern.visit(&mut |node| {
+            is_value |= matches!(node, Node::Symbol(name) if name == symbol);
+        });
+        is_value
+    }
+
+    /// Whether `condition` is true for every address of a symbol, and every address `own` of
+    /// an instruction. No other assumption counts, not even one of the rule.
+    pub fn always(
+        &self,
+        own: &Expr,
+        condition: &Expr,
+        budget: &Budget,
+    ) -> Result<Verdict, Failure> {
+        let alignment = self.model.machine.instruction_alignment;
+        let assumptions = [is_multiple(own.clone(), alignment)];
+        let verdict = budget.bits(|left| {
+            let whole: Otherwise = &|claim, optional| budget.whole_numbers(claim, optional);
+            let nothing = sequence::Help::default();
+            self.semantics
+                .prove_with(&[], &assumptions, nothing, condition, left, whole)
+        });
+        verdict.map_err(Failure::from)
+    }
+
+    /// The address of a symbol in an example of [`Self::always`].
+    pub fn address_in(&self, symbol: &str, example: &Example) -> Result<u32, String> {
+        self.in_example(&[&self.before], example, |calculate| {
+            calculate(&self.addresses[symbol])
+        })
+    }
+
     /// What one side of the rule does.
     pub fn describe(&mut self, node: &Node, side: Side) -> Result<Tree, Failure> {
         describe(node, side, self.model.machine.strict_alignment, self)
@@ -590,7 +626,22 @@ impl<'q> Question<'q> {
         // This is about the rule alone. So the example also shows that what the uses say
         // is no contradiction, which would prove everything.
         let nothing = sequence::Help::default();
-        match self.ask(&sequences, &negate(has_result.clone()), nothing, budget)? {
+        let verdict = self.ask(&sequences, &negate(has_result.clone()), nothing, budget)?;
+        let is_late = matches!(
+            &verdict,
+            Verdict::Unknown {
+                reason: Unknown::Conclusion(Reason::TimeLimit(_)),
+                ..
+            }
+        );
+        // The rule itself is proved. So any input answers this question, wherever it is from.
+        if is_late
+            && let wanted = [&self.assumptions[..], slice::from_ref(has_result)].concat()
+            && let Some(example) = self.semantics.example(&sequences, &wanted)
+        {
+            return self.check_steps(&sequences, &example);
+        }
+        match verdict {
             Verdict::Refuted(example) => self.check_steps(&sequences, &example),
             Verdict::Proved | Verdict::Contradiction => Err(never()),
             Verdict::Broken { .. } => Err(Failure::Error(

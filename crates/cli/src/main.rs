@@ -14,6 +14,9 @@
 //! proofs are repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
+//! `vb prompt optimization <isa> [--without-search]` prints everything that the agents of the
+//! optimization harness get, with an example of an area. The option is for a run whose first
+//! rules do not come from the search. No run uses it yet.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
@@ -64,6 +67,7 @@ use rules::{
     test::{Failure, Inputs, test},
 };
 use search::Progress;
+use server::optimization::{StartingRules, all_prompts};
 
 mod run;
 use run::Options;
@@ -75,6 +79,7 @@ const USAGE: &str = "usage: vb list\n       \
     vb work-list <isa> <file> [--seconds <limit>] [--json]\n       \
     vb prove <isa> <file> --seconds <limit> [--again]\n       \
     vb prompt <isa> <entry>...\n       \
+    vb prompt optimization <isa> [--without-search]\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
     [--only-required] [--for-trials]] <isa>...\n       \
@@ -201,13 +206,26 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             }
             Ok(())
         }
+        ["prompt", "optimization", isa, option @ ..]
+            if matches!(option, [] | ["--without-search"]) =>
+        {
+            let rules = match option {
+                [] => StartingRules::WithSearch,
+                _ => StartingRules::WithoutSearch,
+            };
+            with_model_within(isa, question_limit, |model, _| {
+                let text = all_prompts(model, rules).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{text}")?;
+                Ok(())
+            })
+        }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
                 let list = list.map_err(Error::msg)?;
                 let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
-                let prompt =
-                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                let prompt = server::prompt_for(model, &list, &entries, None, &Default::default())
+                    .map_err(Error::msg)?;
                 write!(std::io::stdout(), "{prompt}")?;
                 Ok(())
             })
@@ -520,7 +538,8 @@ fn prove(
     };
     let versions = versions(model)?;
     let path = proofs_of(rules);
-    let save = |proofs: &ProofFile| lock.save(proofs, &path);
+    let mut saver = lock.saver(&path, old);
+    let mut save = |proofs: &ProofFile| saver.save(proofs);
     // Before the proofs, which can stop with an error.
     for (entry, steps) in old.iter().flat_map(|old| old.lost_steps(set)) {
         println!(
@@ -531,7 +550,7 @@ fn prove(
             path.display()
         );
     }
-    let proofs = proofs::prove(model, versions, task, save, report);
+    let proofs = proofs::prove(model, versions, task, &mut save, report);
     save(&proofs.map_err(Error::msg)?).map_err(Error::msg)?;
     // Only now: scripts/prove-all.sh takes the summary as a sign that everything is stored.
     counts.finish(limit)

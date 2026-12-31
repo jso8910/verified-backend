@@ -1,5 +1,5 @@
 //! The facts of the prover that a step can name.
-use prover::{Answer, solve_in_steps};
+use prover::{Answer, StepSettings, solve_in_steps};
 use rules::{
     RuleSet,
     steps::{self, BUILT_IN, Step},
@@ -22,7 +22,8 @@ fn prove(rule: &str, steps: &str, has_built_in_fact: bool) -> Result<Answer, Str
         let text = proof.text(model);
         assert_eq!(steps::proofs(model, &text).unwrap(), [proof.clone()]);
         let rule = &set.rules[0];
-        let result = solve_in_steps(model, rule, About::Rule, proof, has_built_in_fact, LIMIT);
+        let settings = StepSettings::with_built_in_fact(has_built_in_fact);
+        let result = solve_in_steps(model, rule, About::Rule, proof, settings, LIMIT);
         result.map(|result| result.answer)
     })
 }

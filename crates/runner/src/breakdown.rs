@@ -13,8 +13,8 @@ use std::{
 use harness::{
     Group, Logged,
     log::{
-        CompilerNote, Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked,
-        Searched, word,
+        CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
+        SearchChecked, Searched, word,
     },
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
@@ -43,6 +43,7 @@ pub struct Options<'a> {
 pub fn isa(lines: &[Line]) -> Result<&str, String> {
     match lines.first().map(|line| &line.event) {
         Some(Event::Started { isa, .. }) => Ok(isa),
+        Some(Event::Optimizes(start)) => Ok(&start.isa),
         _ => Err("the log does not begin with the start of a run".into()),
     }
 }
@@ -120,6 +121,8 @@ struct Reading<'a> {
     reports: Vec<Report<'a>>,
     /// Of `compile`, with their lines.
     compiler_failures: Vec<(u64, &'a str)>,
+    /// The programs with a wrong result in the measurements of an optimization.
+    wrong_measured: Vec<(u64, String)>,
     /// The programs that `compile` stopped, with their options and the first line of each.
     stopped_programs: BTreeMap<&'a str, u64>,
     unknown_proofs: Vec<UnknownProof<'a>>,
@@ -241,6 +244,7 @@ impl<'a> Reading<'a> {
             search: Search::default(),
             reports: vec![],
             compiler_failures: vec![],
+            wrong_measured: vec![],
             stopped_programs: BTreeMap::new(),
             unknown_proofs: vec![],
             helped: BTreeSet::new(),
@@ -258,17 +262,36 @@ impl<'a> Reading<'a> {
     /// of the harness also follows submissions and entries that were given up. Both must
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, line: &'a Line) -> Result<(), String> {
-        let is_start = matches!(line.event, Event::Started { .. } | Event::Continued { .. });
+        let is_start = matches!(
+            line.event,
+            Event::Started { .. } | Event::Optimizes(_) | Event::Continued { .. }
+        );
         match self.parts.last_mut() {
             Some((_, last)) if !is_start => *last = line.milliseconds,
             None if !is_start => return Err("the run has not started".into()),
             _ => self.parts.push((line.milliseconds, line.milliseconds)),
         }
         match &line.event {
-            Event::Started { .. } if line.number > 0 => {
+            Event::Started { .. } | Event::Optimizes(_) if line.number > 0 => {
                 return Err("the run starts a second time".into());
             }
             Event::Started { .. } | Event::Assigned { .. } => {}
+            Event::Optimizes(start) => self.ask(None, &start.questions),
+            Event::Optimization(OptimizationEvent::Moved {
+                submission,
+                questions,
+                ..
+            }) => {
+                let rules = Rc::clone(&self.called(*submission)?.rules);
+                self.ask(Some((*submission, &rules)), questions);
+            }
+            Event::Optimization(OptimizationEvent::Measured { result, .. }) => {
+                let wrong = result.wrong_results().into_iter();
+                self.wrong_measured
+                    .extend(wrong.map(|program| (line.number, program)));
+            }
+            // The rest of the report of an optimization is not built yet.
+            Event::Optimization(_) => {}
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;
                 // Without a line about the stop, the program was killed.
@@ -283,6 +306,7 @@ impl<'a> Reading<'a> {
             Event::Called { agent, call } => {
                 let text = match call {
                     Call::SubmitRule(arguments) => &*arguments.rules,
+                    Call::SubmitChange(arguments) => &arguments.rules,
                     Call::Check(arguments) => arguments.rules.as_deref().unwrap_or_default(),
                     _ => "",
                 };
@@ -346,6 +370,8 @@ impl<'a> Reading<'a> {
                 called.refused = refused;
                 let (agent, is_changed, call_of) = (called.agent, called.is_changed, called.call);
                 match (answer, call_of) {
+                    // Its answer has no entries.
+                    (Ok(_), Call::SubmitChange(_) | Call::Accept(_)) => {}
                     (Ok(answer), call) if call.is_change() => self.states_from(answer)?,
                     (Err(_), _) if is_changed => self.forget_states(),
                     (Ok(_), Call::ReportProblem(arguments)) => self.reports.push(Report {

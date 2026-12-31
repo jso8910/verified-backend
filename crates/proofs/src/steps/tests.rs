@@ -1,7 +1,7 @@
 //! What a file with steps can do wrong. Each test says which check notices it.
 use std::{fs, path::Path};
 
-use prover::{Answer as Said, Method};
+use prover::{Answer as Said, Method, StepSettings};
 use rules::{
     RuleSet,
     stack_pointer::{StackPointer, is_open},
@@ -61,10 +61,16 @@ fn with<T>(work: impl FnOnce(&TargetModel) -> T) -> T {
     work(&TargetModel::derive(&machine, &abi).unwrap())
 }
 
-/// Proves a rule with these steps, without the built-in fact about division.
+/// Without the built-in fact about division.
+const ALONE: StepSettings = StepSettings {
+    has_built_in_fact: false,
+    fact_limits: 3,
+};
+
+/// Proves a rule with these steps, [`ALONE`].
 fn entry(model: &TargetModel, rule: &Rule, proof: &str, limit: Duration) -> Entry {
     let proof = &steps::proofs(model, proof).unwrap()[0];
-    let decided = prover::decide_in_steps(model, rule, proof, false, limit);
+    let decided = prover::decide_in_steps(model, rule, proof, ALONE, limit);
     let (decision, facts) = decided.unwrap();
     let steps = Steps::new(model, rule, proof, &facts).unwrap();
     Entry {
@@ -151,7 +157,7 @@ fn really<'m>(
     limit: Duration,
 ) -> impl Fn(&Rule, Option<&Steps>) -> Result<Decision, String> + 'm {
     move |rule, steps| match steps {
-        Some(steps) => steps.repeat(model, rule, false, limit),
+        Some(steps) => steps.repeat(model, rule, ALONE, limit),
         None => prover::decide_each(model, rule, None, limit),
     }
 }
@@ -611,7 +617,8 @@ fn a_wrong_rule_with_steps_is_wrong() {
         let rules = RULES.replace("(sub $a (mul", "(add $a (mul");
         let set = RuleSet::parse(model, &rules).unwrap();
         let proof = &steps::proofs(model, REMU).unwrap()[0];
-        let decided = prover::decide_in_steps(model, &set.rules[0], proof, true, LIMIT);
+        let decided =
+            prover::decide_in_steps(model, &set.rules[0], proof, StepSettings::default(), LIMIT);
         let (decision, facts) = decided.unwrap();
         assert!(matches!(decision.answer, Said::Wrong(_)), "{decision:?}");
         assert!(decision.tested.is_err() && facts.is_empty());

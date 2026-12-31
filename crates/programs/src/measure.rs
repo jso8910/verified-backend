@@ -11,19 +11,25 @@ use std::{
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use isa_spec::syntax::ResolvedSyntax;
-use sim::{Options, Simulator};
+use sim::{Exit, Options, Reason, Simulator};
 use source_hash::Hash;
 
-use crate::{at, check, folder_of, unseen};
+use source_hash::files::folder_of;
+
+use crate::{at, check, unseen};
 
 mod compare;
 mod list;
 mod named;
 mod stored;
+mod time;
 
-pub use compare::{Changed, Compared, Comparison, Group, GroupMeans, List, Ratios, Totals};
+pub use compare::{
+    Changed, Compared, Comparison, Group, GroupMeans, List, Measured, Ratios, Totals,
+};
 pub use list::{LEVELS, Linked, Outcome, Program, Rules};
 pub use named::{Named, named};
+pub use time::{Time, Timed};
 
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,12 +46,45 @@ pub struct Cost {
     pub cycles: u64,
 }
 
+/// Why a program has no numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Clang failed, or the simulator cannot load the linked file. The text says whether it is
+    /// something that the rules do not support, or a crash.
+    NotBuilt,
+    /// The linker failed. If functions of the library are missing, only the caller knows why.
+    NotLinked,
+    /// It reached its limit of instructions, so nobody compared its output.
+    TooLong,
+    /// It ended with an error, or printed something else than it should.
+    WrongResult,
+    /// Nobody knows what it should print, or its size or its cycles are 0.
+    NoNumbers,
+    /// The compiler or the linker used up its time, or something else killed it. This says
+    /// nothing about the program, so it must not become a result.
+    Stopped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub problem: Problem,
+    /// It can have paths of this computer.
+    pub text: String,
+}
+
+impl Failure {
+    fn new(problem: Problem, text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self { problem, text }
+    }
+}
+
 /// The answer about one linked file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     /// Whether the cost comes from an earlier run of exactly this file.
     pub was_stored: bool,
-    pub cost: Result<Cost, String>,
+    pub cost: Result<Cost, Failure>,
 }
 
 /// A run that passed its check.
@@ -225,11 +264,8 @@ impl<'a> Measure<'a> {
         file: &[u8],
         options: Options,
         expected: Option<&Result<Vec<u8>, String>>,
-    ) -> Result<Stored, String> {
-        let program = self.simulator.load(file)?;
-        let exit = program.run_with(options);
-        let exit = exit.map_err(|failure| failure.to_string())?;
-        check(&exit, expected)?;
+    ) -> Result<Stored, Failure> {
+        let (_, exit) = self.checked(file, options, expected)?;
         Ok(Stored {
             output: hash_of(&[&exit.output]),
             cost: Cost {
@@ -237,6 +273,33 @@ impl<'a> Measure<'a> {
                 cycles: exit.cycles,
             },
         })
+    }
+
+    /// Runs a linked program, whether its result is known or not, and checks how it ended.
+    fn checked(
+        &self,
+        file: &[u8],
+        options: Options,
+        expected: Option<&Result<Vec<u8>, String>>,
+    ) -> Result<(sim::Program<'_>, Exit), Failure> {
+        let program = self.simulator.load(file);
+        let program = program.map_err(|error| Failure::new(Problem::NotBuilt, error))?;
+        let exit = program.run_with(options).map_err(|failure| {
+            let problem = match failure.reason {
+                Reason::StepLimit => Problem::TooLong,
+                _ => Problem::WrongResult,
+            };
+            Failure::new(problem, failure.to_string())
+        })?;
+        check(&exit, expected).map_err(|error| {
+            let is_unknown = exit.status == 0 && matches!(expected, Some(Err(_)));
+            let problem = match is_unknown {
+                true => Problem::NoNumbers,
+                false => Problem::WrongResult,
+            };
+            Failure::new(problem, error)
+        })?;
+        Ok((program, exit))
     }
 }
 

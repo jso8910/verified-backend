@@ -1,7 +1,12 @@
 //! Proofs written as text, as a file with stored proofs has them.
 use rules::steps;
 
-use crate::{MULHU_PROOF, REMU_PROOF, common::Target, or1k};
+use crate::{
+    MULHU_PROOF, REMU_PROOF,
+    common::Target,
+    examples::{REMS_PROOF, division},
+    or1k,
+};
 
 /// Everything that a proof can have, in the one notation.
 const EVERYTHING: &str = "proof r
@@ -33,6 +38,20 @@ const EVERYTHING: &str = "proof r
   case else
     use two $b 4294967295
 ";
+
+/// Q465. The limit was chosen with the numbers of the examples.
+#[test]
+fn every_part_of_a_proof_is_a_step() {
+    or1k().with(|model| {
+        let count = |text: &str| steps::proofs(model, text).unwrap()[0].count();
+        assert_eq!(count(REMU_PROOF), 2);
+        let rems = format!("proof rems\n{}{REMS_PROOF}", division());
+        assert_eq!(count(&rems), 1 + 12 + 4);
+        assert_eq!(count(MULHU_PROOF), 9);
+        // Three facts with two uses, six steps, three cases with three steps.
+        assert_eq!(count(EVERYTHING), 3 + 2 + 6 + 3 + 3);
+    });
+}
 
 #[test]
 fn a_proof_is_written_as_it_is_read() {

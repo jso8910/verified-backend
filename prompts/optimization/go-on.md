@@ -1,0 +1,1 @@
+Your work was interrupted, and continues now. A call that you were waiting for may have ended without an answer. What the tools have stored is still there. Look at the current state with them before you go on, and do not repeat a call that has already had its effect.

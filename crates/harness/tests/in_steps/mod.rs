@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use proofs::Way;
-use rules::steps::BUILT_IN;
+use rules::steps::{self, BUILT_IN};
 
 use super::{
     attacks::OR,
@@ -144,6 +144,62 @@ fn remainders_are_proved_in_steps() {
     assert!(matches!(answer, NotProved::Unknown(_)), "{answer:?}");
 }
 
+/// An optimization proves the rules of its run again. One that needs steps has them there too.
+#[test]
+fn an_optimization_starts_with_the_steps_of_its_run() {
+    let model = rv32im();
+    let folder = folder("optimization-in-steps");
+    // All rules in one submission.
+    let settings = Settings {
+        submission_rules: 100,
+        ..alone(LIMIT)
+    };
+    let run = Run::start(model, &folder, RUN, settings).unwrap();
+    assign_all(&run, "a");
+    let (rems, proof) = rems();
+    let known = known(model).into_iter();
+    let others = known.filter(|(text, _)| text.lines().nth(1).unwrap().trim() != "(rems $a $b)");
+    let others: Vec<_> = others.map(|(text, _)| text).collect();
+    add(&run, "a", &[&others.join("\n")]);
+    let changed = submit_with(&run, "a", &rems, &proof).unwrap();
+    assert!(changed.is_done, "{changed:?}");
+    let rules = folder.join("rules");
+    assert_eq!(run.finish(&rules, &versions(model)), Ok(vec![]));
+    drop(run);
+
+    let names = (RUN, "faster");
+    let options = || Options {
+        versions: Default::default(),
+        has_areas: true,
+        unfinished: 1,
+        note_characters: 100,
+        question_characters: 100,
+        measuring: None,
+    };
+    let start = Optimization::start(model, &folder, names, &rules, alone(LIMIT), options());
+    drop(start.unwrap());
+    let resume =
+        |limit| Optimization::resume(model, &folder, names, &rules, alone(limit), options());
+    drop(resume(LIMIT).unwrap());
+
+    // It uses the steps of its own log, so it has no answer with others. Without any, the prover
+    // could use its own fact about division, which `alone` leaves out only of steps.
+    let log = folder.join(RUN).join("faster/log.jsonl");
+    let text = fs::read_to_string(&log).unwrap();
+    let mut first: Line = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let Event::Optimizes(start) = &mut first.event else {
+        panic!("{first:?}");
+    };
+    assert_eq!(start.steps.keys().collect::<Vec<_>>(), ["rems"]);
+    let steps = start.steps.get_mut("rems").unwrap();
+    let last = "use division (sub 0 $a) (sub 0 $b)";
+    assert!(steps.contains(last), "{steps}");
+    *steps = steps.replace(last, "use division $b $a");
+    fs::write(&log, serde_json::to_string(&first).unwrap() + "\n").unwrap();
+    let error = resume(Duration::from_secs(2)).err().unwrap();
+    assert!(error.contains("rems"), "{error}");
+}
+
 #[test]
 fn a_product_in_halves_is_proved_in_steps() {
     let machine = Box::leak(Box::new(isa_or1k::machine()));
@@ -184,6 +240,67 @@ fn a_restart_needs_the_same_steps() {
     );
     fs::write(log(&folder), text).unwrap();
     assert!(names(&resume(LIMIT).unwrap()).contains(&"rems".into()));
+}
+
+/// Q465. Nothing is proved then, and no other rule of the submission is added.
+#[test]
+fn too_many_steps_are_refused() {
+    let model = model("toymin");
+    // The tool writes it without the comment and the additional spaces.
+    let written = "proof add\n  fact f $x\n    (eq $x $x)\n    with bits\n  use f $a\n  \
+                   case (eq $a 0)\n    use f $b\n  case else\n";
+    let sent = written.replace("  use f $a", "  use   f   $a ; this does not count");
+    assert_eq!(steps::proofs(model, &sent).unwrap()[0].text(model), written);
+    let both = format!("{ADD}\n{SUB}");
+    for (name, rule_steps, rule_steps_bytes, over) in [
+        ("fits", 5, written.len(), None),
+        (
+            "steps",
+            4,
+            written.len(),
+            Some((
+                Limit::RuleSteps,
+                "it has 5 steps, where each case counts too, and at most 4",
+            )),
+        ),
+        (
+            "bytes",
+            5,
+            written.len() - 1,
+            Some((Limit::RuleStepsBytes, " bytes, and at most ")),
+        ),
+    ] {
+        let folder = folder(&format!("many-steps-{name}"));
+        let settings = Settings {
+            rule_steps,
+            rule_steps_bytes,
+            ..alone(LIMIT)
+        };
+        let run = Run::start(model, &folder, RUN, settings).unwrap();
+        assign_all(&run, "a");
+        let result = submit_with(&run, "a", &both, &sent);
+        let Some((expected, text)) = over else {
+            assert!(result.unwrap().is_done);
+            assert_eq!(names(&run), ["add", "sub"]);
+            continue;
+        };
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("`proofs`: the block `proof add`: "),
+            "{error}"
+        );
+        assert!(error.contains(text), "{error}");
+        assert_eq!(reasons(&folder), [Reason::Limit]);
+        assert_eq!(limit(&folder), Some(expected));
+        assert_eq!(names(&run), [""; 0]);
+    }
+    let Settings {
+        fact_limits,
+        rule_steps,
+        rule_steps_bytes,
+        ..
+    } = Settings::new(LIMIT);
+    assert_eq!((fact_limits, rule_steps, rule_steps_bytes), (3, 64, 8192));
 }
 
 #[test]
@@ -573,6 +690,123 @@ fn nobody_sees_the_steps_of_others() {
     assert_eq!(facts(&run, "a")["proved"].as_array().unwrap().len(), 1);
     assert_eq!(facts(&run, "author"), mine);
     lines(&folder);
+}
+
+/// Q478. Whoever takes over only some entries of a submission sees only the steps for the
+/// rules of these entries.
+#[test]
+fn an_entry_that_is_taken_over_shows_only_its_steps() {
+    let model = model("toymin");
+    let folder = folder("some-steps");
+    let run = start_in_steps(model, &folder, Duration::from_secs(2));
+    let both_entries = ["`add`".to_owned(), "`sub`".to_owned()];
+    run.assign("author", &both_entries).unwrap();
+    let both = format!("{ADD}\n{SUB}");
+    let block = |rule: &str, fact: &str, body: &str| {
+        format!("proof {rule}\n  fact {fact} $x $y\n{body}  use {fact} $a $b\n")
+    };
+    let same = "    (eq $x $x)\n";
+    let submit = |agent: &str, proofs: &str| submit_with(&run, agent, &both, proofs);
+    // Only one block can be read, no block can be, and one is for a rule that is not there.
+    let add = block("add", "mine", same);
+    let wrong = "    (eq $x 0xbeef)\n";
+    submit("author", &format!("{add}proof sub\n  fact secret $x\n")).unwrap_err();
+    submit(
+        "author",
+        &format!("{add}{}", block("secret", "secret", same)),
+    )
+    .unwrap_err();
+    // Both have no answer, and then only one.
+    let secret = block("sub", "secret", wrong);
+    let mine = block("add", "mine", wrong);
+    assert!(
+        !submit("author", &format!("{mine}{secret}"))
+            .unwrap()
+            .is_done
+    );
+    // The comment is about steps of the other rule. Both rules have the same fact.
+    let shared = "  fact shared $x\n    (eq $x (or $x $x))\n  use shared $a\n";
+    let with_shared = |rule: &str, fact: &str| {
+        block(rule, fact, same).replace("  use", &format!("{shared}  use"))
+    };
+    let good = format!(
+        "; secret\n{}{}",
+        with_shared("add", "mine"),
+        with_shared("sub", "secret")
+    );
+    let changed = submit("author", &good).unwrap();
+    assert!(changed.is_done, "{changed:?}");
+
+    run.assign("some", &["`add`".to_owned()]).unwrap();
+    run.assign("rest", &["`sub`".to_owned()]).unwrap();
+    run.assign("other", &["`xor`".to_owned()]).unwrap();
+    run.assign("all", &both_entries).unwrap();
+    let attempts = |run: &Run, agent: &str, entry: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "entry": entry }));
+        serde_json::to_value(answer.unwrap()).unwrap()["attempts"].clone()
+    };
+    let facts = |run: &Run, agent: &str| {
+        let answer = run.call_json(agent, "work_list", &json!({ "facts": true }));
+        let facts = serde_json::to_value(answer.unwrap()).unwrap()["proved"].clone();
+        let of = |fact: &Value| {
+            let text = fact["text"].as_str().unwrap().trim_start();
+            let name = text.split(' ').nth(1).unwrap();
+            format!("{} {name}", fact["rule"].as_str().unwrap())
+        };
+        facts.as_array().unwrap().iter().map(of).collect::<Vec<_>>()
+    };
+    let check = |run: &Run| {
+        // The same for both entries: what counts is the rule.
+        for entry in ["`add`", "`sub`"] {
+            let seen = attempts(run, "some", entry);
+            assert_eq!(seen.as_array().unwrap().len(), 4);
+            let text = seen.to_string();
+            // Neither the fact, nor the comment, nor the rule that is not there.
+            assert!(!text.contains("secret"), "{text}");
+            assert_eq!(seen[0]["proofs"], seen[0]["error"]);
+            for (number, attempt) in seen.as_array().unwrap().iter().enumerate() {
+                let proofs = attempt["proofs"].as_str().unwrap();
+                // Without the name of the rule that is not there, only the error says it.
+                assert_eq!(proofs.contains("not shown"), number != 1, "{proofs}");
+                assert_eq!(attempt["error"].is_string(), number < 2, "{attempt}");
+                if let Some(error) = attempt["error"].as_str() {
+                    assert!(error.starts_with("not shown"), "{error}");
+                }
+            }
+            // The steps, and what the answer says about them.
+            for number in 1..4 {
+                let proofs = seen[number]["proofs"].as_str().unwrap();
+                assert!(
+                    proofs.starts_with("proof add\n  fact mine $x $y\n"),
+                    "{proofs}"
+                );
+            }
+            let rules = &seen[2]["answer"]["rules"];
+            assert_eq!([&rules[0]["name"], &rules[1]["name"]], ["add", "sub"]);
+            let problem = |rule: usize| rules[rule]["problem"]["unknown"].as_str().unwrap();
+            assert!(problem(0).contains("the fact `mine`"), "{}", problem(0));
+            assert!(problem(1).starts_with("not shown"), "{}", problem(1));
+
+            // Somebody with both entries sees everything, as it was written.
+            assert_eq!(attempts(run, "all", entry), attempts(run, "author", entry));
+            assert_eq!(attempts(run, "all", entry)[3]["proofs"], good);
+            let hidden = attempts(run, "other", entry).to_string();
+            assert!(
+                !hidden.contains("fact ") && !hidden.contains("`mine`"),
+                "{hidden}"
+            );
+        }
+        assert_eq!(facts(run, "some"), ["add mine", "add shared"]);
+        // Its shared fact is there, although the hidden one has the same text.
+        assert_eq!(facts(run, "rest"), ["sub secret", "sub shared"]);
+        assert_eq!(facts(run, "all"), facts(run, "author"));
+        assert_eq!(facts(run, "all").len(), 3);
+        assert!(facts(run, "other").is_empty());
+    };
+    check(&run);
+    drop(run);
+    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), alone(LIMIT)).unwrap();
+    check(&run);
 }
 
 /// The question about the stack pointer gets the steps too, and then its answer can name one.

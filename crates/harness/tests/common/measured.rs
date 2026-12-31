@@ -1,0 +1,84 @@
+//! What an optimization with a stand-in for LLVM measures. The linker of the stand-in takes one
+//! of a few small programs, depending on the rules that the compiler had, and the simulator
+//! really runs them.
+use std::{fs, path::Path};
+
+use harness::Measuring;
+use model::TargetModel;
+use programs::measure::{Arithmetic, Group, List, Program};
+use toy_isas::{
+    asm::{
+        Arg::Value as Number,
+        Item::{self, Inst},
+        Toy,
+    },
+    toymin,
+};
+
+#[path = "compiler.rs"]
+#[allow(dead_code)]
+pub mod compiler;
+#[path = "../../../sim/tests/sim/elf.rs"]
+#[allow(dead_code)]
+mod elf;
+use compiler::StandIn;
+use elf::{EXIT, Elf};
+
+/// How many instructions the program runs, how many follow that never run, and its status.
+/// Three more end it.
+pub fn program(runs: usize, others: usize, status: i64) -> Vec<u8> {
+    let nop = || Inst("NOP", &[]);
+    let zero = [Number(13), Number(13), Number(13)];
+    let set = [Number(1), Number(13), Number(status)];
+    let exit = [Number(1), Number(EXIT.into()), Number(13)];
+    let mut items: Vec<Item> = (0..runs).map(|_| nop()).collect();
+    items.extend([Inst("XOR", &zero), Inst("ADDI", &set), Inst("SW", &exit)]);
+    items.extend((0..others).map(|_| nop()));
+    let toy = Toy::new(toymin::machine());
+    Elf::new(&toy, &toymin::abi(), &items).bytes()
+}
+
+/// The program with the accepted rules: 10 instructions and 4 that never run.
+pub const RUNS: usize = 7;
+pub const OTHERS: usize = 4;
+
+/// Three programs, two of them in groups. The stand-in is in this folder too.
+pub fn measuring(model: &TargetModel, folder: &Path) -> (StandIn, Measuring) {
+    let stand_in = StandIn::new(model, &folder.join("stand-in"));
+    stand_in.write("program", program(RUNS, OTHERS, 0));
+    stand_in.write("output", "");
+    fs::create_dir(stand_in.place.join("with")).unwrap();
+    for (rule, runs, others, status) in [
+        ("add_sub", RUNS - 5, OTHERS + 5, 0),
+        ("sub_add", RUNS + 2, OTHERS, 0),
+        ("double", RUNS - 1, OTHERS + 1, 0),
+        ("smaller", RUNS, 0, 0),
+        ("branch_same", RUNS - 3, OTHERS, 0),
+    ] {
+        stand_in.write(&format!("with/{rule}"), program(runs, others, status));
+    }
+    let source = folder.join("program.c");
+    fs::write(&source, "int main(void) { return 0; }\n").unwrap();
+    let program = |name: &str| Program {
+        name: name.into(),
+        files: vec![source.clone()],
+        clang: vec![],
+        linker: vec![],
+        expected: Ok(vec![]),
+        options: sim::Options::steps(1000),
+    };
+    let group = |name: &str, arithmetic| Group {
+        name: format!("{name} group"),
+        arithmetic,
+        programs: vec![program(name)],
+    };
+    let list = List {
+        groups: vec![
+            group("first", Arithmetic::Integer),
+            group("second", Arithmetic::FloatingPoint),
+        ],
+        others: vec![program("third")],
+    };
+    let compiler = stand_in.compiler.clone();
+    (stand_in, Measuring { compiler, list })
+}

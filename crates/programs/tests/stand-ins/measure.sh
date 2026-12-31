@@ -14,6 +14,7 @@ while [ $# -gt 0 ]; do
     -rules=*) rules=${1#*=} ;;
     -O*) level=$1 ;;
     -fail) echo "error: as wanted" >&2; exit 1 ;;
+    -killed) kill -KILL $$ ;;
     --from-library) library=yes ;;
     --start-lib)
         if [ "$library" ]; then last=$2; fi

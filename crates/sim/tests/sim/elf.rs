@@ -78,7 +78,7 @@ impl Elf {
         }
         contents.resize(contents.len().next_multiple_of(4), 0);
 
-        let mut names = vec![0];
+        let mut names = b"\0.text\0".to_vec();
         let mut symbols = vec![0; 16];
         for symbol in &self.symbols {
             symbols.extend(self.words(&[names.len() as u32, symbol.address, 0]));
@@ -91,10 +91,19 @@ impl Elf {
         names.resize(names.len().next_multiple_of(4), 0);
         let sections_start = names_start + names.len() as u32;
         let (symbols_size, names_size) = (symbols.len() as u32, names.len() as u32);
+        // Who wants the size of the code looks for this name.
+        let code = self
+            .segments
+            .first()
+            .map_or([0; 10], |(address, _, data, _)| {
+                let size = data.len() as u32;
+                [1, 1, 6, *address, contents_start, size, 0, 0, 4, 0]
+            });
         let sections = [
             [0; 10],
             [0, 2, 0, 0, symbols_start, symbols_size, 2, 1, 4, 16],
             [0, 3, 0, 0, names_start, names_size, 0, 0, 1, 0],
+            code,
         ];
 
         let order = match self.endianness {
@@ -109,7 +118,7 @@ impl Elf {
                 .concat(),
         );
         file.extend(self.words(&[1, self.entry, 52, sections_start, 0]));
-        let counts = [52, 32, self.segments.len() as u16, 40, 3, 2];
+        let counts = [52, 32, self.segments.len() as u16, 40, 4, 2];
         file.extend(counts.map(|half| self.half(half)).concat());
         file.extend(self.words(&programs));
         file.extend([contents, symbols, names].concat());

@@ -122,6 +122,9 @@ impl Answers {
         if let Event::Started { prover, .. } | Event::Continued { prover, .. } = event {
             self.prover.clone_from(prover);
         }
+        if let Event::Optimizes(start) = event {
+            self.prover = Some(start.prover.clone());
+        }
         let Some(questions) = event.questions() else {
             return;
         };
