@@ -257,17 +257,36 @@ impl Copying {
         let from = match &rule.pattern {
             Node::Operation(Operation::Copy, operands) => &operands[0],
             Node::Operation(Operation::Binary(Binary::Add), operands) => {
-                let constants = match &operands[1] {
+                // The selector also swaps the operands.
+                let ([from, number @ (Node::Constant(_) | Node::Number(_))] | [number, from]) =
+                    &operands[..]
+                else {
+                    return Ok(None);
+                };
+                let mut constants = match number {
                     Node::Constant(name) => Constants::from([(name.clone(), 0)]),
                     Node::Number(number) if number.evaluate(&Constants::new())? == 0 => {
                         Constants::new()
                     }
                     _ => return Ok(None),
                 };
-                if !rule.applies(model, &constants)? {
+                // `RuleSelector::match` takes any register as one with 0 added, but only if
+                // the constant is the second operand. So a rule for nested additions copies
+                // too, if it applies when all of its constants are 0.
+                let mut from = from;
+                while let Node::Operation(Operation::Binary(Binary::Add), operands) = from
+                    && let Node::Constant(name) = &operands[1]
+                {
+                    constants.insert(name.clone(), 0);
+                    from = &operands[0];
+                }
+                // Other operands can have constants that have no value here.
+                if !matches!(from, Node::Register(_) | Node::Fixed(_))
+                    || !rule.applies(model, &constants)?
+                {
                     return Ok(None);
                 }
-                &operands[0]
+                from
             }
             _ => return Ok(None),
         };
@@ -856,7 +875,10 @@ fn operation_name(operation: Operation) -> String {
 mod tests {
     use isa_spec::isa_specification::Predicate;
 
-    use ::rules::stack_pointer::StackPointer;
+    use ::rules::{
+        compiler::{Compiler, Free, Register, Stage, Tree},
+        stack_pointer::StackPointer,
+    };
 
     use super::*;
 
@@ -1239,6 +1261,69 @@ mod tests {
         assert_eq!(bytes(&[COPY_ON_TOYSHORT, longer].concat()), 8 + 4);
     }
 
+    /// The compiler can also copy with a rule for nested additions, as if 0 was added
+    /// each time, or with one that has its constant first.
+    #[test]
+    fn a_branch_has_the_bytes_of_copies_by_additions() {
+        let mut toys = toy_isas::all().into_iter();
+        let (machine, abi) = toys.find(|(m, _)| m.name == "toyshort").unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let branch = "select branch_sum\n  (branch (eq (add $a $b) $a) @l)\n  \
+                      ADD rd=$a -> $t rs=$b\n  CMP rs=$t rb=$a\n  BEQ target=@l\n";
+        let plain = "select plain\n  (add $a #c)\n  if c == 0\n  MOV rd=$dst rs=$a\n";
+        // Two instructions, so its size differs from that of `plain`.
+        let longer = |pattern: &str, condition: &str| {
+            format!(
+                "select longer\n  {pattern}\n  if {condition}\n  MOV rd=$dst rs=$a\n  \
+                 CMP rs=$dst rb=$dst\n"
+            )
+        };
+        let nested = longer("(add (add $a #c) #d)", "c + d == 0");
+        let deeper = longer("(add (add (add $a #c) #d) #e)", "c + d + e == 0");
+        let swapped = longer("(add #c $a)", "c == 0");
+        let outer_swapped = longer("(add #d (add $a #c))", "c + d == 0");
+        // These copy nothing.
+        let inner_swapped = longer("(add (add #c $a) #d)", "c + d == 0");
+        let not_for_0 = longer("(add (add $a #c) #d)", "c == 5 && d == -5");
+        let cases: [(&[&str], _, _); 10] = [
+            (&[plain], Some("plain"), Some(6 + 2)),
+            (&[plain, &nested], Some("longer"), Some(6 + 4)),
+            (&[&nested], Some("longer"), Some(6 + 4)),
+            (&[plain, &deeper], Some("longer"), Some(6 + 4)),
+            (&[&swapped], Some("longer"), Some(6 + 4)),
+            (&[plain, &outer_swapped], Some("longer"), Some(6 + 4)),
+            (&[plain, &inner_swapped], Some("plain"), Some(6 + 2)),
+            (&[&inner_swapped], None, None),
+            (&[plain, &not_for_0], Some("plain"), Some(6 + 2)),
+            (&[&not_for_0], None, None),
+        ];
+        for (copies, uses, bytes) in cases {
+            let rules = marked(&model, &[&[branch], copies].concat().concat());
+            let found = super::pseudos(&model, &rules);
+            let found = found.map(|pseudos| pseudos["branch_sum"].bytes);
+            match bytes {
+                Some(bytes) => assert_eq!(found, Ok(bytes), "{copies:?}"),
+                None => assert!(matches!(found, Err(Refusal::MissingCopy(_))), "{copies:?}"),
+            }
+            // What the compiler takes for a copy when it expands the branch.
+            let compiler = Compiler::new(&model, &rules).unwrap();
+            let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
+            let registers = compiler.representatives();
+            let copy = Tree::Value(Register::Physical(registers[0]));
+            let free = Free::Only(vec![], Stage::DuringExpansion);
+            let all = vec![true; names.len()];
+            let to = Some(registers[1]);
+            let answer = compiler.select(&all, copy, 0, None, to, &free).unwrap();
+            let used: Vec<_> = answer
+                .used
+                .iter()
+                .map(|index| names[index.unwrap()])
+                .collect();
+            assert_eq!(used, Vec::from_iter(uses), "{copies:?}");
+            assert_eq!(answer.failed.is_empty(), uses.is_some(), "{copies:?}");
+        }
+    }
+
     /// The old value is copied to the fixed register before the addition reads `$a` and
     /// `$b`. LLVM only knows that the pseudo-instruction changes this register at its end,
     /// so without a class of their own, it could choose it for them.
@@ -1462,7 +1547,7 @@ mod tests {
             .find(|line| line.starts_with("constexpr Rule "));
         let table = table.unwrap();
 
-        let compiler = rules::compiler::Compiler::new(&model, &rules).unwrap();
+        let compiler = Compiler::new(&model, &rules).unwrap();
         let names: Vec<_> = compiler.rules().map(|rule| &*rule.name).collect();
         let place = |name: &str| names.iter().position(|other| *other == name);
         assert!(place("once") < place("twice"), "{names:?}");

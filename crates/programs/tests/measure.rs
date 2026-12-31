@@ -1,0 +1,699 @@
+//! Measuring programs, without LLVM. No benchmark program is used here: the linked program
+//! of the simulator's tests, and invented ones made from it.
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
+
+use isa_abi::Abi;
+use isa_spec::machine::Machine;
+use programs::{
+    Arithmetic, Tools,
+    measure::{
+        Changed, Comparison, Cost, Group, LEVELS, List, Measure, Program, Ratios, Results, Rules,
+        Run, Totals,
+    },
+    unseen,
+};
+use sim::Options;
+
+const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/tests/data");
+
+fn rv32im() -> (Machine, Abi) {
+    (isa_riscv::machine(), isa_riscv::abi::ilp32())
+}
+
+/// `crates/sim/tests/data/program.elf`, which ends with status 42, but here with 0.
+fn linked() -> Vec<u8> {
+    let mut file = fs::read(Path::new(DATA).join("program.elf")).unwrap();
+    // `li a4, 42` becomes `li a4, 0`.
+    let place = file
+        .chunks(4)
+        .position(|word| *word == 0x02a0_0713_u32.to_le_bytes());
+    put(&mut file, 4 * place.unwrap(), &[0x0000_0713]);
+    file
+}
+
+fn put(file: &mut [u8], at: usize, words: &[u32]) {
+    for (index, word) in words.iter().enumerate() {
+        file[at + 4 * index..][..4].copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+fn printed() -> Result<Vec<u8>, String> {
+    Ok(fs::read(Path::new(DATA).join("program.out")).unwrap())
+}
+
+fn ran(steps: u64, cycles: u64) -> Run {
+    let was_stored = false;
+    let cost = Ok(Cost { steps, cycles });
+    Run { was_stored, cost }
+}
+
+fn stored(run: &Run) -> Run {
+    assert!(run.cost.is_ok());
+    let was_stored = true;
+    Run {
+        was_stored,
+        ..run.clone()
+    }
+}
+
+#[test]
+fn only_a_changed_file_runs_again() {
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (file, output) = (linked(), printed());
+    let run = |file: &[u8], steps| measure.run(file, Options::steps(steps), Some(&output));
+    let first = run(&file, 10_000);
+    // The numbers of `a_linked_c_program_runs` in crates/sim.
+    assert_eq!(first, ran(395, 644));
+    assert_eq!(run(&file, 10_000), stored(&first));
+    // Another limit, although it is high enough too.
+    assert_eq!(run(&file, 10_001), first);
+    // One byte at the end, in the names of the symbols, which no program sees.
+    let mut other = file.clone();
+    *other.last_mut().unwrap() ^= 1;
+    assert_eq!(run(&other, 10_000), first);
+    assert_eq!(run(&other, 10_000), stored(&first));
+}
+
+#[test]
+fn a_result_is_only_for_its_machine_and_abi() {
+    let (machine, abi) = rv32im();
+    let (file, output) = (linked(), printed());
+    let run = |machine: &Machine, abi: &Abi, results: &Results| {
+        let measure = Measure::new(machine, abi).unwrap();
+        let measure = measure.with_results(results.clone());
+        let run = measure.run(&file, Options::steps(10_000), Some(&output));
+        (run, measure.results())
+    };
+    let (first, results) = run(&machine, &abi, &Results::default());
+    assert_eq!(first, ran(395, 644));
+    assert_eq!(run(&machine, &abi, &results).0, stored(&first));
+
+    // Only the cost of a multiplication, or of a branch that is not taken.
+    for name in ["mul", "bne"] {
+        let mut other = machine.clone();
+        let rows = &mut other.costs[0].rows;
+        let row = rows
+            .iter_mut()
+            .find(|(names, _)| names.iter().any(|n| n == name));
+        let cost = &mut row.unwrap().1;
+        *cost = match name {
+            "mul" => isa_spec::cost::Cost::from(5),
+            _ => cost.clone().without_effect(2),
+        };
+        let (changed, both) = run(&other, &abi, &results);
+        assert!(!changed.was_stored);
+        let cost = changed.cost.as_ref().unwrap();
+        assert!(cost.steps == 395 && cost.cycles > 644, "{name}: {cost:?}");
+        // Both results are known now.
+        assert_eq!(run(&other, &abi, &both).0, stored(&changed));
+        assert_eq!(run(&machine, &abi, &both).0, stored(&first));
+    }
+    let mut other = abi.clone();
+    other.stack_alignment *= 2;
+    assert_eq!(run(&machine, &other, &results).0, first);
+}
+
+#[test]
+fn what_failed_is_not_stored() {
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (file, output) = (linked(), printed());
+    let (wrong, unknown) = (Ok(vec![]), Err("reason".to_owned()));
+    let run = |steps, expected| measure.run(&file, Options::steps(steps), expected);
+    let error = |run: Run| {
+        assert!(!run.was_stored);
+        run.cost.unwrap_err()
+    };
+    for _ in 0..2 {
+        assert!(error(run(394, Some(&output))).contains("394"));
+        assert!(error(run(395, Some(&wrong))).starts_with("wrong output"));
+    }
+    assert_eq!(run(395, Some(&output)), ran(395, 644));
+    // The stored result does not hide that the output is wrong, or not known.
+    assert!(error(run(395, Some(&wrong))).starts_with("wrong output"));
+    assert_eq!(error(run(395, Some(&unknown))), "reason");
+    assert_eq!(run(395, None), stored(&ran(395, 644)));
+    let status = fs::read(Path::new(DATA).join("program.elf")).unwrap();
+    let run = measure.run(&status, Options::steps(395), None);
+    assert_eq!(error(run), "exit status 42");
+}
+
+/// Cycles and bytes of a program at each level.
+type Numbers = [(u64, u32); 2];
+
+/// A linked program with exactly these cycles and bytes: nothing, again and again, and then
+/// the end.
+fn invented((cycles, bytes): (u64, u32)) -> Vec<u8> {
+    /// Where the code is in the file, and the size of the section `.text`.
+    const CODE: usize = 0x1000;
+    const SIZE: usize = 8736 + 40 + 20;
+    let mut file = linked();
+    assert_eq!(file[SIZE..][..4], 0x250_u32.to_le_bytes());
+    assert!(bytes <= 0x250);
+    // `lui a5, 0x10000` needs a cycle and `sw zero, 4(a5)` two.
+    let mut code = vec![0x0000_0013; usize::try_from(cycles).unwrap() - 3];
+    code.extend([0x1000_07b7, 0x0007_a223]);
+    assert!(4 * code.len() <= 0x250);
+    put(&mut file, CODE, &code);
+    put(&mut file, SIZE, &[bytes]);
+    file
+}
+
+/// A folder with stand-ins for LLVM.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&place);
+        fs::create_dir_all(place.join("bin")).unwrap();
+        for tool in ["clang", "ld.lld"] {
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stand-ins/measure.sh");
+            symlink(script, place.join("bin").join(tool)).unwrap();
+        }
+        Self(place)
+    }
+
+    /// A set of rules, with what it makes of each C file. `library` is what it makes of the
+    /// only function that programs can call.
+    fn rules(&self, name: &str, made: &[(&str, Numbers)], library: (u64, u32)) -> Rules {
+        let folder = self.0.join(name);
+        for (program, numbers) in made {
+            for (level, numbers) in LEVELS.iter().zip(numbers) {
+                let folder = folder.join("made").join(level);
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join(program), invented(*numbers)).unwrap();
+            }
+        }
+        let files = folder.join("files");
+        let tools = Tools::new(self.0.join("bin"), "none".to_owned(), files).unwrap();
+        let object = tools.path("function.o");
+        fs::write(&object, invented(library)).unwrap();
+        Rules {
+            tools,
+            options: vec![format!("-rules={}", folder.join("made").display())],
+            library: vec![object],
+        }
+    }
+}
+
+/// It prints nothing.
+fn program(name: &str) -> Program {
+    Program {
+        name: name.to_owned(),
+        files: vec![format!("{name}.c").into()],
+        clang: vec![],
+        linker: vec![],
+        expected: Some(Ok(vec![])),
+        options: Options::steps(1000),
+    }
+}
+
+fn group(name: &str, arithmetic: Arithmetic, programs: &[&str]) -> Group {
+    Group {
+        name: name.to_owned(),
+        arithmetic,
+        programs: programs.iter().map(|name| program(name)).collect(),
+    }
+}
+
+/// Groups of different sizes, and a program without a group.
+fn list() -> List {
+    List {
+        groups: vec![
+            group("float", Arithmetic::FloatingPoint, &["f1", "f2", "f3"]),
+            group("pair", Arithmetic::Integer, &["p1", "p2"]),
+            group("single", Arithmetic::Integer, &["s"]),
+        ],
+        others: vec![program("other")],
+    }
+}
+
+const OLD: [(&str, Numbers); 7] = [
+    ("f1", [(10, 100), (10, 100)]),
+    ("f2", [(10, 100), (10, 100)]),
+    ("f3", [(10, 100), (11, 100)]),
+    ("p1", [(10, 100), (10, 100)]),
+    ("p2", [(20, 100), (20, 100)]),
+    ("s", [(80, 100), (80, 400)]),
+    ("other", [(10, 100), (10, 100)]),
+];
+const NEW: [(&str, Numbers); 7] = [
+    ("f1", [(10, 100), (10, 100)]),
+    ("f2", [(10, 100), (10, 100)]),
+    ("f3", [(80, 100), (11, 100)]),
+    ("p1", [(40, 100), (10, 200)]),
+    ("p2", [(20, 200), (20, 50)]),
+    ("s", [(10, 100), (80, 100)]),
+    ("other", [(100, 100), (10, 100)]),
+];
+
+fn with<R>(use_it: impl FnOnce(&Measure) -> R) -> R {
+    let (machine, abi) = rv32im();
+    use_it(&Measure::new(&machine, &abi).unwrap())
+}
+
+fn compare(list: &List, old: &Rules, new: &Rules) -> Comparison {
+    with(|measure| measure.compare(list, old, new, vec![]).unwrap())
+}
+
+fn is_near(found: Option<Ratios>, cycles: f64, size: f64) {
+    let found = found.unwrap();
+    let is_near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    let both = is_near(found.cycles, cycles) && is_near(found.size, size);
+    assert!(both, "{found:?} instead of {cycles} and {size}");
+}
+
+#[test]
+fn a_changed_library_function_runs_again() {
+    let place = Place::new("library");
+    let made = [("p", [(10, 100), (10, 100)])];
+    let rules =
+        [("old", 20), ("new", 30)].map(|(name, cycles)| place.rules(name, &made, (cycles, 100)));
+    let mut list = List::default();
+    list.others = vec![program("p")];
+    assert_eq!(
+        compare(&list, &rules[0], &rules[1]).changed_together.files,
+        0
+    );
+    list.others[0].linker = vec!["--from-library".to_owned()];
+    let compared = compare(&list, &rules[0], &rules[1]);
+    let program = &compared.programs[0];
+    for level in [0, 1] {
+        is_near(program.ratios(level), 1.5, 1.0);
+        assert!(
+            program.new[level]
+                .as_ref()
+                .unwrap()
+                .run
+                .cost
+                .as_ref()
+                .unwrap()
+                .cycles
+                == 30
+        );
+        assert_eq!(
+            compared.changed[level],
+            Changed {
+                files: 1,
+                compared: 1,
+                groups: 0
+            }
+        );
+    }
+    // The program's own objects are the same.
+    let object = |rules: &Rules| fs::read(rules.tools.path("0-O2-0-p.o")).unwrap();
+    assert_eq!(object(&rules[0]), object(&rules[1]));
+}
+
+/// All numbers are calculated by hand.
+#[test]
+fn groups_count_once_in_the_means() {
+    let place = Place::new("means");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    let compared = compare(&list(), &old, &new);
+    assert_eq!(compared.failures, [] as [String; 0]);
+    let [float, pair, single] = &compared.groups[..] else {
+        panic!("{:?}", compared.groups)
+    };
+    // The cube root of 1 * 1 * 8. An arithmetic mean would be 10 / 3.
+    is_near(float.levels[0], 2.0, 1.0);
+    is_near(float.levels[1], 1.0, 1.0);
+    // The square roots of 4 * 1, of 1 * 2, and of 2 * 1/2.
+    is_near(pair.levels[0], 2.0, 2_f64.sqrt());
+    is_near(pair.levels[1], 1.0, 1.0);
+    is_near(single.levels[0], 0.125, 1.0);
+    is_near(single.levels[1], 1.0, 0.25);
+    // Over the programs, all would be the sixth root of 4 for the cycles. `other` is ten
+    // times as slow, and does not count.
+    let [speed, size] = compared
+        .totals
+        .each_ref()
+        .map(|totals| totals.as_ref().unwrap());
+    is_near(speed.integer, 0.5, 2_f64.powf(0.25));
+    is_near(speed.floating_point, 2.0, 1.0);
+    is_near(speed.all, 0.5_f64.cbrt(), 2_f64.powf(1.0 / 6.0));
+    is_near(size.integer, 1.0, 0.5);
+    is_near(size.floating_point, 1.0, 1.0);
+    is_near(size.all, 1.0, 0.25_f64.cbrt());
+    is_near(compared.programs[6].ratios(0), 10.0, 1.0);
+
+    // How many files change.
+    assert_eq!(
+        compared.changed[0],
+        Changed {
+            files: 5,
+            compared: 7,
+            groups: 3
+        }
+    );
+    assert_eq!(
+        compared.changed[1],
+        Changed {
+            files: 3,
+            compared: 7,
+            groups: 2
+        }
+    );
+    assert_eq!(
+        compared.changed_together,
+        Changed {
+            files: 8,
+            compared: 14,
+            groups: 3
+        }
+    );
+    assert_eq!(compared.ran + compared.stored, 28);
+
+    let report = compared.to_string();
+    let lines: Vec<_> = report.lines().collect();
+    let columns = |line: usize| lines[line].split_whitespace().collect::<Vec<_>>();
+    assert_eq!(columns(2)[..4], ["0.5000", "0.5000", "1.0000", "1.1892"]);
+    assert!(lines[2].contains("integer") && lines[3].contains("floating"));
+    assert_eq!(columns(4)[..4], ["0.7937", "0.6300", "1.0000", "1.1225"]);
+    for program in &compared.programs {
+        assert!(report.contains(&format!(" {}", program.name)), "{report}");
+    }
+    assert!(report.contains("10.0000"), "{report}");
+    assert!(report.contains("-O2: 5 of 7, in 3 of 3 groups"), "{report}");
+}
+
+#[test]
+fn a_kind_without_groups_has_no_mean() {
+    let place = Place::new("kinds");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    let mut list = list();
+    list.groups.remove(0);
+    let compared = compare(&list, &old, &new);
+    let totals = compared.totals[0].as_ref().unwrap();
+    assert_eq!(totals.floating_point, None);
+    assert_eq!(totals.integer, totals.all);
+    let none = Totals {
+        integer: None,
+        floating_point: None,
+        all: None,
+    };
+    list.groups.clear();
+    assert_eq!(
+        compare(&list, &old, &new).totals,
+        [Some(none.clone()), Some(none)]
+    );
+
+    list.groups.push(group("empty", Arithmetic::Integer, &[]));
+    let error = |list: &List| with(|m| m.compare(list, &old, &new, vec![]).unwrap_err());
+    assert_eq!(error(&list), "the group empty has no programs");
+    list.groups = vec![group("same", Arithmetic::Integer, &["s"]); 2];
+    assert_eq!(error(&list), "there are two groups same");
+}
+
+/// Each failure is named, and no mean leaves out a program without a word.
+#[test]
+fn failures_come_first_and_leave_no_mean() {
+    let place = Place::new("failures");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    // At -O2, `s` has more steps with the old rules only.
+    let mut limited = list();
+    limited.groups[2].programs[0].options = Options::steps(60);
+    fs::write(place.0.join("old/made/-Os/s"), invented((10, 400))).unwrap();
+    fs::write(place.0.join("new/made/-Os/s"), invented((10, 100))).unwrap();
+    let compared = compare(&limited, &old, &new);
+    let [failure] = &compared.failures[..] else {
+        panic!("{:?}", compared.failures)
+    };
+    assert!(
+        failure.starts_with("with the old rules, s at -O2: "),
+        "{failure}"
+    );
+    let levels = |index: usize| compared.groups[index].levels.map(|level| level.is_some());
+    assert_eq!([0, 1, 2].map(levels), [[true; 2], [true; 2], [false, true]]);
+    assert!(compared.totals[0].is_none() && compared.totals[1].is_some());
+    // Its linked files are still compared.
+    assert_eq!(compared.changed[0].compared, 7);
+    let report = compared.to_string();
+    assert!(
+        report.starts_with(&format!("FAILED:\n- {failure}\n")),
+        "{report}"
+    );
+    assert!(report.contains("There is no total at -O2"), "{report}");
+    assert!(!report.contains("There is no total at -Os"), "{report}");
+
+    // One mistake for each reason, in the first program of `pair`, or in the one without a
+    // group, which leaves no total either.
+    let change: [(&str, fn(&mut Program)); 4] = [
+        ("Clang: ", |program| program.clang.push("-fail".to_owned())),
+        ("linker: ", |program| {
+            program.linker.push("-fail".to_owned())
+        }),
+        ("wrong output", |program| {
+            program.expected = Some(Ok(b"text".to_vec()))
+        }),
+        ("reason", |program| {
+            program.expected = Some(Err("reason".to_owned()))
+        }),
+    ];
+    for (reason, change) in change {
+        for has_group in [true, false] {
+            let mut list = list();
+            let (name, program) = match has_group {
+                true => ("p1", &mut list.groups[1].programs[0]),
+                false => ("other", &mut list.others[0]),
+            };
+            change(program);
+            let compared = compare(&list, &old, &new);
+            let starts = ["old", "new"].map(|rules| {
+                LEVELS.map(|level| format!("with the {rules} rules, {name} at {level}: {reason}"))
+            });
+            let starts = starts.as_flattened();
+            assert_eq!(compared.failures.len(), 4, "{:?}", compared.failures);
+            for (failure, start) in compared.failures.iter().zip(starts) {
+                assert!(failure.starts_with(start), "{failure}");
+            }
+            assert_eq!(compared.totals, [None, None]);
+            assert_eq!(compared.groups[1].levels == [None, None], has_group);
+            assert!(compared.groups[2].levels.iter().all(Option::is_some));
+        }
+    }
+}
+
+/// Two folders with the same rules, as if a change did nothing.
+#[test]
+fn the_same_rules_change_nothing() {
+    let place = Place::new("same");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &OLD, (10, 100)),
+    );
+    with(|measure| {
+        let first = measure.programs(&[&program("s")], &old);
+        assert!(first[0].iter().all(|o| !o.as_ref().unwrap().run.was_stored));
+        let notes = vec!["the final compiler can differ".to_owned()];
+        let compared = measure.compare(&list(), &old, &new, notes).unwrap();
+        assert_eq!(
+            compared.changed_together,
+            Changed {
+                files: 0,
+                compared: 14,
+                groups: 0
+            }
+        );
+        assert!(compared.stored >= 16);
+        for program in &compared.programs {
+            let was_stored = |o: &programs::measure::Outcome| o.as_ref().unwrap().run.was_stored;
+            assert!(program.new.iter().all(was_stored), "{}", program.name);
+            assert_eq!(
+                [0, 1].map(|l| program.ratios(l)),
+                [Some(Ratios {
+                    cycles: 1.0,
+                    size: 1.0
+                }); 2]
+            );
+        }
+        let report = compared.to_string();
+        assert!(
+            report.contains("Note: the final compiler can differ"),
+            "{report}"
+        );
+        let again = measure.compare(&list(), &old, &new, vec![]).unwrap();
+        assert_eq!((again.ran, again.stored), (0, 28));
+    });
+}
+
+/// Every file below a folder, with its name and content.
+fn everything(folder: &Path) -> Vec<u8> {
+    let mut all = vec![];
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        all.extend(path.as_os_str().as_encoded_bytes());
+        all.extend(match path.is_dir() {
+            true => everything(&path),
+            false => fs::read(&path).unwrap(),
+        });
+    }
+    all
+}
+
+fn contains(text: &[u8], part: &str) -> bool {
+    text.windows(part.len())
+        .any(|window| window == part.as_bytes())
+}
+
+/// The code gets only one half, so nothing about the other half can be anywhere.
+#[test]
+fn only_the_given_half_is_named() {
+    let place = Place::new("halves");
+    let visible = ["seen-a", "seen-b"];
+    let made = ["seen-a", "seen-b", "secret-c"].map(|name| (name, [(10, 100); 2]));
+    let rules = ["old", "new"].map(|name| place.rules(name, &made, (10, 100)));
+    let halves = [&visible[..], &["secret-c"]];
+    let [mut seen, secret] = halves.map(|half| List {
+        groups: vec![group(
+            &half[0].replace('-', "-group-"),
+            Arithmetic::Integer,
+            half,
+        )],
+        others: vec![],
+    });
+    seen.groups[0].programs[1].clang.push("-fail".to_owned());
+    let stored = place.0.join("stored.txt");
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (measure, problem) = measure.with_file(&stored).unwrap();
+    assert_eq!(problem, None);
+    let compared = measure
+        .compare(&seen, &rules[0], &rules[1], vec![])
+        .unwrap();
+    // Not even the names of the visible half are in the file.
+    let text = fs::read_to_string(&stored).unwrap();
+    let is_allowed = |word: &str| word == "end" || word.chars().all(|c| c.is_ascii_hexdigit());
+    assert!(text.split_whitespace().all(is_allowed), "{text}");
+    let report = compared.to_string();
+    assert!(
+        report.contains("seen-b") && !report.contains("secret"),
+        "{report}"
+    );
+    let files = || {
+        rules
+            .each_ref()
+            .map(|r| everything(&r.tools.path("")))
+            .concat()
+    };
+    assert!(contains(&files(), "seen-a") && !contains(&files(), "secret"));
+    // The test would notice it.
+    let report = compare(&secret, &rules[0], &rules[1]).to_string();
+    assert!(report.contains("secret-group-c") && contains(&files(), "secret-c"));
+}
+
+#[test]
+fn results_survive_in_a_file() {
+    let place = Place::new("stored");
+    let (old, new) = (
+        place.rules("old", &OLD, (10, 100)),
+        place.rules("new", &NEW, (10, 100)),
+    );
+    let file = place.0.join("stored.txt");
+    let (machine, abi) = rv32im();
+    let start = || {
+        let measure = Measure::new(&machine, &abi).unwrap();
+        measure.with_file(&file).unwrap()
+    };
+    let compare = |measure: &Measure| {
+        let compared = measure.compare(&list(), &old, &new, vec![]).unwrap();
+        assert!(compared.failures.is_empty() && compared.notes.is_empty());
+        (compared.ran, compared.totals)
+    };
+    let (measure, problem) = start();
+    assert_eq!(problem, None);
+    let (ran, totals) = compare(&measure);
+    assert!(ran > 0);
+    let text = fs::read_to_string(&file).unwrap();
+    let (measure, problem) = start();
+    assert_eq!((problem, compare(&measure)), (None, (0, totals.clone())));
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    // Nothing else is left beside it.
+    let count = |name: &str| fs::read_dir(place.0.join(name)).unwrap().count();
+    assert_eq!(count(""), ["bin", "old", "new", "stored.txt"].len());
+
+    // Every beginning of the file, a changed number, a missing line, and something else.
+    let line = text.find('\n').unwrap() + 1;
+    let (first, rest) = text.split_at(line);
+    let last = text.rfind("end ").unwrap();
+    let digit = first.len() - 2;
+    let other = if first.as_bytes()[digit] == b'1' {
+        "2"
+    } else {
+        "1"
+    };
+    let changed = format!("{}{other}\n{rest}", &first[..digit]);
+    let more = format!("{text}more\n");
+    for broken in [
+        "",
+        &text[..50],
+        first,
+        &text[..last],
+        &text[..text.len() - 1],
+        rest,
+        &changed,
+        &more,
+    ] {
+        fs::write(&file, broken).unwrap();
+        let (measure, problem) = start();
+        assert!(problem.unwrap().contains("not complete"), "{broken}");
+        assert_eq!(measure.results(), Results::default());
+    }
+    fs::write(&file, [0xff]).unwrap();
+    let (measure, problem) = start();
+    assert!(problem.is_some());
+    assert_eq!(compare(&measure).1, totals);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+
+    // A folder that disappears costs no numbers, but the report says so.
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let (measure, _) = measure
+        .with_file(&place.0.join("missing/stored.txt"))
+        .unwrap();
+    let compared = measure.compare(&list(), &old, &new, vec![]).unwrap();
+    assert_eq!(compared.totals, totals);
+    assert!(
+        compared
+            .to_string()
+            .contains("Note: the results are not stored: ")
+    );
+    let measure = Measure::new(&machine, &abi).unwrap();
+    assert!(measure.with_file(&place.0.join("stored.bin")).is_err());
+}
+
+/// The folder has an invented name of an ISA in its warning.
+#[test]
+fn a_protected_folder_has_a_warning_in_the_file() {
+    let place = Place::new("protected");
+    let folder = place.0.join(unseen::FOLDER);
+    fs::create_dir(&folder).unwrap();
+    let warning = format!("Stop. Toy {}.", unseen::MARK);
+    fs::write(folder.join(unseen::TOP_FILE), format!("> {warning}\n")).unwrap();
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    assert!(
+        !measure
+            .run(&linked(), Options::steps(1000), None)
+            .was_stored
+    );
+    let file = folder.join("stored.txt");
+    measure.results().write(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with(&format!("# {warning}\n")));
+    assert_eq!(Results::read(&file), Ok(measure.results()));
+}

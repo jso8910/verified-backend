@@ -1243,12 +1243,12 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
-- **Shorter measurements** (30 December 2026, passed on by vb-advisor). Not built. No program is left out, and all rules about accepting a change stay.
+- **Shorter measurements** (30 December 2026, passed on by vb-advisor). The first and the third point are [built](harnesses.md#measuring-a-change), the second is not. No program is left out, and all rules about accepting a change stay.
   - **Only programs whose compiled file changed run again.** For the others, the old results still apply, because their files are exactly the same.
   - **An agent goes on while its measurement runs.** It submits a change, starts with its next idea, and gets the result when it is ready. A change is still accepted only after its full measurement.
   - **Stored results are in a file for each run** (Q379, 31 December 2026, passed on by vb-advisor), with only hashes and numbers, and no names of programs. So they survive a crash. A measurement of the hidden half stores nothing.
-- **If a program fails or reaches its limit in a measurement,** the report names the failures first (Q380, 31 December 2026, passed on by vb-advisor). There is no mean for a group with a failed program, and no total for that optimization level, so no number leaves out a program without saying so. Not built.
-- **Measurements run without [simulated interrupts](simulator.md#interrupts)** (Q381, 31 December 2026, passed on by vb-advisor), like `compile`. The tests of the finished compiler run with them, so they find mistakes in the use of the stack, but later. Not built.
+- **If a program fails or reaches its limit in a measurement,** the report names the failures first (Q380, 31 December 2026, passed on by vb-advisor). There is no mean for a group with a failed program, and no total for that optimization level, so no number leaves out a program without saying so. [Built](harnesses.md#measuring-a-change).
+- **Measurements run without [simulated interrupts](simulator.md#interrupts)** (Q381, 31 December 2026, passed on by vb-advisor), like `compile`. The tests of the finished compiler run with them, so they find mistakes in the use of the stack, but later. [The code that measures](harnesses.md#measuring-a-change) takes this from its caller, and nothing calls it yet.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
 - **Where the time goes** (Q283, 30 December 2026, in a version of the designer, passed on by vb-advisor). Not built. Agents of the optimization harness and the orchestrator get two answers about the visible benchmark, both without code and without names of programs:
   - **An overview:** for each rule, its share of the cycles, and in how many groups of programs it occurs.
@@ -1423,7 +1423,7 @@ Decided on 29 December 2026. Being built. The runner starts the agents and count
 
 ### What the prompt says
 
-Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Being built, except for the costs. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
+Decided on 29 December 2026, after the designer had read the prompt and let 3 Haiku 5.5 and 1 Opus 5.6 answer questions about it. Built, also the costs that agents see. 40 of the 46 rules that they wrote were proved, and all 6 others assumed that `r0` is always 0.
 
 - **Where the operations come from:** the prompt begins with what gMIR is, and that a `select` rule has an operation on top and the assembly instructions of the CPU below it. The first example labels both parts.
 - **Facts about the whole ISA** are in the first message, made from the specification: the names of the registers in the ABI, which register always reads 0 or that none does, the byte order, and whether loads and stores must be aligned. It also names the stack pointer, the frame pointer and the return address, from the ABI.
@@ -1610,7 +1610,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 
 ### Attacks on the harness
 
-Decided on 29 December 2026. The attacks for unproved rules, broken input and access are built, the others not. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
+Decided on 29 December 2026. The attacks for unproved rules, broken input, access, hidden programs and slow proofs are built. [Not built](harnesses.md#how-to-test): the time of answers about hidden programs, hidden facts and areas. An agent that did not write the harness writes attacks on it. They run in `cargo test` without an LLM, and the first full run waits until all of them fail:
 
 - **Unproved rules:** use the proof of another rule, ISA or version, change a rule while it is being proved, or report a proof that timed out
 - **Hidden programs:** ask for them by name or path, and look for them in results, error messages, logs and the time of answers

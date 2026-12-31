@@ -15,6 +15,7 @@ pub mod areas;
 #[path = "../tests/common/mod.rs"]
 mod common;
 mod compiler;
+mod costs;
 mod groups;
 mod instructions;
 pub mod log;
