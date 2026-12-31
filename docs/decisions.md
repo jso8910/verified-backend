@@ -1535,7 +1535,9 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
   - **The draw happens once.** The script is reviewed and tried with invented groups first, and the designer is told before it runs. It waits until [the new programs](#more-programs-for-the-benchmark) and memory functions are merged and all lengths are measured again (30 December 2026, passed on by vb-advisor).
   - **The first full run with an LLM may start before the draw** (30 December 2026, passed on by vb-advisor), if three conditions hold:
     - Only the draw is missing. Everything else that must be ready before this run is ready.
-    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run. Whether the ten new programs may still be added then [is open](questions.md#the-first-run-before-the-draw-q307).
+    - The list of benchmark programs is fixed when the run starts, and does not change afterwards because of the run.
+      - The names and groups of [the ten new programs](#more-programs-for-the-benchmark) are fixed then too. Porting and measuring them may go on during the run (Q307, 30 December 2026, passed on by vb-advisor).
+      - If one of them does not work on all eight ISAs, the designer decides about it, without knowing any result of the run on benchmark programs.
     - Nobody measures the rules of this run on the benchmark programs before the draw.
 
     The run and the draw still need a message of the designer each.
