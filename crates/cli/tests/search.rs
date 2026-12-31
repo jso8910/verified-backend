@@ -1020,6 +1020,35 @@ fn similar_patterns_are_one_line() {
     .unwrap();
 }
 
+/// Random inputs are not enough for a sequence either.
+#[test]
+fn a_sequence_needs_a_proof() {
+    with_model("toymin", |model, _| {
+        // Wrong for one number in four billion, so random inputs do not find it.
+        let text = "select nearly_pair\n (eq $a 0x12345678)\n if 1 == 1\n \
+            SLTIU rd=$t1 ra=$a imm=0\n ADDI rd=$dst ra=$t1 imm=0\n";
+        let judged = judge(model, &[Group::new(parse(model, text))], LIMIT, 1).unwrap();
+        assert_eq!(
+            (judged[0].proved.len(), &judged[0].wrong[..]),
+            (0, &[0][..])
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Without time, larger patterns are named as undecided.
+#[test]
+fn undecided_larger_patterns_are_named() {
+    with_model("toymin", |model, _| {
+        let (larger, _) = find_larger(model, Duration::ZERO).unwrap();
+        let is_named = |c: &Compared| c.proved.is_empty() && !c.undecided.is_empty();
+        assert!(larger.iter().any(is_named));
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// The whole command, with a saved result with few rules, because the search takes long.
 #[test]
 fn a_run_with_only_the_search() {
