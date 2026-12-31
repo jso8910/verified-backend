@@ -444,12 +444,12 @@ Approved on 29 December 2026. [Built](instruction-selection.md#undefined-values)
 
 ### One value, one calculation
 
-Decided on 29 December 2026. Built for `rewrite`, and not yet for `combine` or in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
+Decided on 29 December 2026. Built for `rewrite`, and since 31 December 2026 for `combine`, but not yet in the random mixes. A proof gives each operand of a rule one value. But the compiler can calculate an operand that a `rewrite` uses twice in two ways, and [three proved rules gave a wrong program](trust.md#3-what-a-proof-assumes-about-the-compiler) because of that.
 
 - **A value that the replacement uses more than once is calculated once into a register,** and all uses read this register. This holds always, and not only if the value can be undefined, because that is simpler and calculates nothing twice.
 - **If the pattern of a `rewrite` has a `select`, every value that is not a constant is calculated into a register first, also with one use** (29 December 2026, not built). A `select` can have a defined result although an operand that it does not choose is undefined. If a later rule covers this operand together with the operation around it, it may give any number. With the value in a register, that rule sees only a register, and is proved for every number in it. By our decisions, only `select` has this property. The correction checks whether that is true.
 - **Constants are left out,** because both uses see the same number anyway, and can keep it inside the instruction. This holds only for real constants, whose value is a fixed number. An undefined value does not count as a constant.
-- **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because no compiler applies such rules yet. The tool reads, tests and proves them since 30 December 2026.
+- **`combine` rules get the same guarantees.** Different selection rules must not calculate a value again that is used twice, and the values of a pattern with a `select` are calculated first. This is recorded for [step 6](next-steps.md#6-optimization-harness), because only a compiler for tests applies such rules yet. The tool reads, tests and proves them since 30 December 2026.
   - **How** (Q300, 30 December 2026, passed on by vb-advisor): the proof stays that of a `rewrite`, so each operand is one number. A register is not enough here, because rules of LLVM still run on the result, and two uses of an undefined value may differ for LLVM. So the pass that applies `combine` rules puts LLVM's operation `G_FREEZE` on each value that is not constant and that the replacement uses twice, or once if the pattern has a `select`. This is trusted and tested, as for `rewrite`. The additional copies are measured with the pass.
   - **A test with exactly this example:** `select(c, a, b)` to `b ^ ((a ^ b) & -c)`, where `a` is undefined and not chosen. It must fail if the `G_FREEZE` is switched off. If no program can be found that shows it, the test looks at the operations after the pass, and the documents say so.
 - **LLVM's own combining and legalizing are checked:** do they do this correctly together with our rules?
@@ -978,6 +978,9 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, 20:12 and 22:15 to 22:19, reported on 31 December at about 0:55 | The same agent | Corrects the row above, which said too little. For a joined version, it also opened parts of `crates/cli/tests/unseen.rs` on purpose, and edited the file: a general helper moved from the test into shared code. A second small edit is not remembered. Whether these parts said anything about the ISA is **not known**: the agent is not sure any more. This was before the coordinator told all agents to leave this file alone. | It knows of no change because of it, but cannot confirm that. The general protection of builds changed in the same step, which was its task. |
 | 31 December 2026, about 1:39 | An agent with only this task | Read `crates/cli/tests/unseen.rs` completely, with the designer's own permission (Q383 b), to clear up the row above. Its answer: **no,** the file says nothing about the ISA itself, beyond its name. It read the file as it is on main after [#119](https://github.com/jso8910/verified-backend/pull/119), which contains the edits of the row above, but not the lines that these removed. | No. It does nothing else in this project. |
 | 31 December 2026, reported at 0:51 | The reviewer of the cost search (#112) | Tried one `git diff` that named `docs` without leaving out the protected folder. The command was refused before it ran, so it saw nothing. | No |
+| 31 December 2026, reported at about 1:32 | The agent that planned the orchestrator (C8) | Tried a search in the tests that did not leave out the protected folder. The command was refused before it ran, so it saw nothing. | No |
+| 31 December 2026, reported at about 1:35 | The agent that planned accepting changes (C6) | Not about the unseen ISA, but about the hidden half of the benchmark: it listed the folder above that of the hidden half, and counted the entries with its name, against the rule. The output was discarded, and it opened nothing. This was before the draw, so there was nothing in it to see. | No |
+| 31 December 2026, 1:46 | An agent that measured rules of the search, and the coordinator | Not about the unseen ISA, but about the hidden half of the benchmark: a measurement of all programs had started before the draw and ended after it. Its report named the best and the worst program for each ISA, with their numbers. Some of them may be hidden, and nobody knows which. The hand-written rules had been measured with all programs before. [Q403](questions.md) asks what holds from now on. | No |
 
 ## Stand-in rules †
 
@@ -1008,7 +1011,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 | What for | Improvements for any ISA | Improvements that depend on the ISA, or that LLVM lacks |
 | Written in | LLVM's `Combine.td` | Rule files |
 | Trust | Trusted and tested, not proved | Used only after a proof |
-| State | **Built** | **Not built** |
+| State | **Built** | **Only in a compiler for tests** |
 
 **LLVM's rules.** Two passes apply them, one before the legalizer and one after it. The details are chosen by Claude, and open to change. `Combiner.td` lists the rules, which are the same for every ISA:
 
@@ -1017,7 +1020,7 @@ Combining replaces operations by better ones before instructions are chosen. For
 - LLVM's code asks the legalizer what the ISA can do, and the legalizer asks the rule files. A division by a constant becomes a multiplication only if there are rules for `mul` and `mulhu`.
 - Without optimization (`-O0`), nothing is combined.
 
-**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). No code reads such rules yet.
+**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). The C++ code of the pass is built, but only a compiler for tests turns it on. `vb generate` refuses `combine` rules until the comparison of costs is built.
 
 - A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. Its proof is in the same file as the others, and no two rules of a file have the same name, whatever their kind. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
@@ -1066,7 +1069,7 @@ The compiler also compares costs, because a rule can be good alone and bad in so
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). Not built.
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, but only a compiler for tests turns it on. Not built: all that needs costs, and random tests of these rules (Q361, Q363, Q364), what the tool says about library calls (Q362), and switching off a rule of LLVM (Q365).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
@@ -1607,6 +1610,64 @@ Decided on 30 December 2026, passed on by vb-advisor (Q286, Q289 to Q293). Not b
 2. RV32IM and ARM once each, with areas, and the model that [the large comparison](next-steps.md#stages) chooses. The orchestrator has the same model.
 
 **Still open:** how many runs [the experiment](harnesses.md#experiment-areas-or-a-message-board) has (24 or 12), and the model of its orchestrator. The question comes again when the second stage shows what a run costs.
+
+### Details of the optimization harness
+
+Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for all). Not built.
+
+**The orchestrator:**
+
+- **It never submits rules, and never writes to an agent that is working** (Q387). It gives an agent a text only once, when it starts it: the description of the area. After that, the agent only gets fixed answers and changed lists. So there is only one kind of text to check for passed-on experiments.
+- **It may start more agents while a round is running** (Q388), for a part of a large area or for a new area. A setting limits their number for each round. Like the first ones, they get no notes of others, except if they take over an area.
+- **If it crashes, or its conversation gets too long,** one new orchestrator takes over (Q389). It gets the areas, all notes, the open questions, and the short note if there is one. The other agents go on in the meantime. If the second one crashes too, or the orchestrator reaches its limit of tokens, no new agent starts and the working ones finish. Then the run ends with a final report.
+- **A new agent writes the final report** (Q390). It gets all notes and reports, the results, and a last note of the orchestrator. Nobody can use the reserve of the budget before the end, also not the orchestrator.
+
+**Accepting a change.** "Mean" is the geometric mean of new cycles divided by old ones over the visible benchmark programs:
+
+- **A second measurement, because other rules changed, is compared with the result that the agent saw** (Q391). If the mean is worse, nothing changes, and the agent sees the new result and can accept again. If the cycles are equal, the size must not be worse either. If nothing changed again, there is no further measurement.
+- **A visible program "notices" a change** only if its cycles or its bytes differ, at `-O2` or `-Os` (Q392). Otherwise [the check for removing or replacing](#runs-of-the-optimization-harness) runs. One gap stays: if a single visible program changes by one cycle, the check does not run.
+- **Equal cycles and larger code are refused** (Q393). If a rule is only a step towards another one, both go in one submission. A new rule that no visible program notices is not meant here. The mean is compared with exactly 1, with whole numbers and without a tolerance.
+- **Without costs, a new rule needs a visible improvement** (Q394): fewer cycles, or equal cycles and fewer bytes. Removing or replacing a rule without a visible effect is refused. This is only for the practice run, and its log says that costs were not compared.
+
+**Submissions and waiting:**
+
+- **At most two submissions of each agent are being proved or measured** (Q395). This is a setting, and the 2 is a guess. The whole run measures one change at a time, in the order in which they arrive. Each answer of a tool has a short line such as "submission 12 is measured". A tool shows the result, and can wait for up to two minutes, as `compile` does.
+- **A waiting rule that becomes worthwhile is only proved** (Q399). The agent asks for the measurement if it wants one.
+
+**The practice run on OpenRISC.** It still needs the designer's own message:
+
+- **It does not wait for [intermediate steps](harnesses.md#intermediate-steps)** (Q396), and its prompt does not offer them. The runs on RV32IM and ARM wait for them, as decided.
+- **It starts with the rules of [the first small run](harnesses.md#the-three-small-runs)** (Q397): 44 rules by Haiku without the search, with all 54 required entries. If the check at the start finds a program that fails, it starts from the run of stage 4.
+- **Its numbers** (Q398), which nobody has measured for this harness:
+
+  | | |
+  |---|---|
+  | Budget | 5,000,000 weighted tokens, at most 0.50 dollars at API prices |
+  | Of it for the final report | 500,000 |
+  | Agents at once | 4, and the orchestrator beside them |
+  | Agents in the round | at most 8 |
+  | Limit for each area, with its replacements | 400,000 |
+  | Limit of the orchestrator | 800,000 |
+  | "Accept your best submission or leave it" | at 80% of the limit |
+  | End | after one round, or at the budget |
+  | Settings | areas, no message board, medium effort, two attempts, 60 seconds for each proof |
+
+- **Before it,** three Haiku 5.5 answer questions about each of the two new prompts. **Afterwards,** the coordinator reads the whole log, and GCC's complete tests run once, without an LLM. The hidden half is not used.
+
+**Smaller details** (Q401):
+
+1. If a change switches rules off because better ones exist, this belongs to the change: it is measured without them, and the result names them.
+2. If two agents accept at once, the second one waits for the first, and then its versions are checked.
+3. After a restart, unfinished submissions go on in their old order, and all proofs are made again. The orchestrator gets all news again that it has not reacted to.
+4. Submissions are counted for each agent, so that nobody sees from a number how much others submit. The names of notes are unique for each agent.
+5. A submission is accepted by its author, or by the agent that took it over.
+6. A note has at most 10,000 characters, as a report does. This is a setting.
+7. The new tools of the orchestrator are called `start_agent`, `wait_for_news`, `change_areas`, `decide`, `end_round`, `end_run` and `write_report`.
+8. An agent hears about a changed area, and about an answer of the orchestrator, with the answer to its next call.
+9. Every number without a decision is a required option of the command, as for `vb run selection`. An option `--from` starts from the rules of a stopped optimization.
+10. Texts that both harnesses need move to a shared folder. The prompt of the selection harness stays the same, byte for byte.
+
+**`compile` of the selection harness also shows cycles** (Q400), because the prompt says that the lowest cost in cycles is best. The runs of stage 4 on 31 December start without this. It is needed before the runs whose results count.
 
 ### Attacks on the harness
 

@@ -357,7 +357,7 @@ This harness writes two kinds of rules (decided on 28 December 2026). They diffe
 
 Combining runs before selection. A larger pattern cannot be a `combine` rule, because no operation means "add and shift", only an instruction does. The two help each other: on ARM, both examples together turn `x * 5` into one instruction. So an agent can submit both kinds together, and they are measured together.
 
-[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and no compiler applies them.
+[Decisions](decisions.md#combining-) has more on `combine` rules. The tool can already [test and prove them](rules.md#combine-rules), but no harness takes them, and [only a compiler for tests](instruction-selection.md#combine-rules) applies them.
 
 #### Structure of the optimization harness
 
@@ -374,11 +374,11 @@ It can accept only one submission, so what it accepts is always exactly what was
 
 Subagents do not start subagents (decided on 28 December 2026). If an area is too large, a subagent tells the orchestrator, which divides it. Then one agent knows all areas, and the budget has one owner.
 
-**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
+**Several rounds** (decided on 28 December 2026). When all agents of a round are finished, new ones start, with new areas. [More agents can start during a round](decisions.md#details-of-the-optimization-harness). They know the rules that exist, but neither [notes](#notes) nor experiments of earlier rounds, so they look at the rules with fresh eyes. It ends after a number of rounds that can be set, when the [budget](#budget-rate-limits-and-context) is used up, or when a round improves the programs by less than a limit. Several agents in the same area at once are possible as a setting, but they get in each other's way, and all start from the same rules. A later round starts from better ones.
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Facts are the exception: [they are proved again](decisions.md#facts-and-the-proof-helper). Only proofs may be kept for other runs.
 
-**The orchestrator does not pass on experiments.** Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
+**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
 #### Notes
 
@@ -422,7 +422,7 @@ In `a + (b << 1)`, A applies to the part in parentheses, then B turns it back, t
 
 So before the compiler applies a rule of the LLM, it compares the cost of the whole expression around it, not only of the part that changes (decided on 28 December 2026). Here A would raise the cost from 1 to 2, so it is not applied. Each step then makes the program cheaper again, or smaller at the same cost, so the LLM's rules must end. LLVM's own rules do not follow our costs, so a limit on the number of steps stays as a safety net, and our tests fail if it is reached.
 
-This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules is not built yet, so it can have this from the start. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
+This is in our own fixed C++ templates, which are the same for every ISA, not in LLVM's code. Our pass that applies `combine` rules does not have this yet. `llvm/fixed.patch` does not change, and LLVM's own combining rules run as before, without this comparison.
 
 **The backend must choose by cost too** (decided on 28 December 2026). If several selection rules fit, `Rules.cpp` takes the one that covers most operations. That is only how the code was first written, before instructions had costs. Nothing in LLVM requires it. It is a good guess if all instructions cost the same, because fewer instructions are then cheaper. If the shift-and-add instruction cost 3, it would still use it, although a shift and an addition for 1 each are cheaper. The computed cost would then be 2, and the program would pay 3. So the backend has to find the cheapest way to write the whole expression, with the same code that computes the costs. That is a well-known method for one expression. It is not always the best for a whole function, because a value that is used several times belongs to several expressions. [The order, and what such a value costs](decisions.md#choosing-by-the-cost-of-whole-expressions), is decided.
 
@@ -475,6 +475,8 @@ Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the l
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 
 #### Tools of the optimization harness
+
+[Decisions](decisions.md#details-of-the-optimization-harness) has the details: what the orchestrator may do, when a change is accepted, and the numbers of the practice run.
 
 Those of the selection harness, with these differences:
 
@@ -812,7 +814,15 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 - **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
 - **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried, and about 30 million on Lanai. They were not compared. On Lanai, 154 instructions could not be read as a larger pattern, because they can read a flag without a known value (73), jump, but not to a label (71), or have other reasons.
 
-What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
+**The rules of the search give a working compiler** (measured on 30 and 31 December 2026, main at `50d10126`), on all six fast ISAs. Everything that ran gives the right result: C programs, GCC's tests, random mixes, Embench and TACLeBench. Random inputs found no wrong rule.
+
+- **Some hand-written rules were needed,** because entries were open then: 4 on toymin, 9 on toyshort and 2 on each of the others.
+- **Compared with the hand-written rules,** programs need about as many cycles at `-O2` on four ISAs: 0 to 2% more on RV32IM, toyflags, toyshort and OpenRISC. On toymixed they need 10% more, and on toymin 12%. These are geometric means over 74 programs of Embench and TACLeBench (70 on the big-endian ISAs), with the hand-written rules for 32-bit loads and stores with an offset on both sides. So the rules of the search alone would be worse.
+- **The probable reason** is that these runs did not take rules for loads and stores of 8 and 16 bits with an offset. Runs [take them now](decisions.md#the-search-inside-a-run). Nobody has measured it again.
+- **Five tests of `mc` failed.** One was a mistake of the generator, corrected in [#99](https://github.com/jso8910/verified-backend/pull/99). The other four expect certain hand-written rules or an instruction for leading zeros, and will probably fail for the rules of an LLM too: `distances` and `opposite_branches` on toyshort, `opposite_branches` on RV32IM, `special_operations` on OpenRISC.
+- **`check-rules` ends with an error on five ISAs,** because too few random inputs fit two to four rules for `bfxu` and `bfxs`. They are proved.
+- **Several hundred rules do not make `llc` noticeably slower:** 0.95 to 1.09 times the time, on a busy computer.
+- **The benchmark is only partly representative.** It fits small loops of embedded programs, and says little about other programs.
 
 ### The three small runs
 

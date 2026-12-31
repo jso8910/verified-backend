@@ -120,7 +120,7 @@ scripts/e2e.sh arm7tdmi mc
 cargo run --release -p sim --example arm_factors -- target/tmp/VBArm7tdmi/Embench-{ud,edn}-O{2,s}.elf
 ```
 
-The averages for the table may only use the [visible benchmark programs](testing.md#benchmark-programs), which are not chosen yet. Until then, m = 2 stays in the table.
+The averages for the table may only use the [visible benchmark programs](testing.md#benchmark-programs). The hidden half is chosen since 31 December 2026, and nobody has measured this with the visible programs only. Until then, m = 2 stays in the table.
 
 ### Compared with published numbers
 

@@ -37,7 +37,7 @@ use crate::{
 
 /// Compiles a file of LLVM's assembly language or machine code text, and links
 /// it. `arguments` are for `llc`. Also checks that the program is the same if
-/// LLVM writes it as assembly text first.
+/// LLVM writes it as assembly text first. Reaching the limit of combining steps is an error.
 pub fn compile<'a>(
     tools: &Tools<'a>,
     name: &str,
@@ -49,8 +49,11 @@ pub fn compile<'a>(
     let llc = |kind: &str, extension: &str| {
         let output = tools.path(&format!("{name}.{extension}"));
         let filetype = format!("-filetype={kind}");
+        let limit = tools.fails_at_limit(arguments);
         let own = [&*filetype, "-o", output.to_str().unwrap()];
-        tools.llc(&[&own, arguments].concat(), &input).succeeded();
+        let own = own.into_iter().chain(limit.as_deref());
+        let arguments: Vec<_> = own.chain(arguments.iter().copied()).collect();
+        tools.llc(&arguments, &input).succeeded();
         output
     };
     let object = llc("obj", "o");
@@ -170,7 +173,8 @@ pub fn compile_c(
 
 /// Compiles a C file with Clang. The machine code of our own compiler must have no undefined
 /// values, because rules rely on that, and mark exactly the registers that nobody
-/// reads. An installed Clang has none of our rules.
+/// reads. Reaching the limit of combining steps is an error. An installed Clang has none of
+/// our rules.
 pub fn compile_file(
     tools: &Tools,
     prefix: &str,
@@ -184,6 +188,9 @@ pub fn compile_file(
         set_machine_number(&object, tools.abi.elf.machine);
         return Ok(object);
     }
+    let limit = tools.fails_at_limit(options);
+    let limit = limit.iter().flat_map(|option| ["-mllvm", option]);
+    let options = &options.iter().copied().chain(limit).collect::<Vec<_>>()[..];
     let print = tools.print_stages();
     let print = print.each_ref().map(|option| ["-mllvm", option]).concat();
     let (object, printed) = match compile(&[options, &print].concat()) {
