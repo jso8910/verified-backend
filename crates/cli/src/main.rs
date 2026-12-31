@@ -48,7 +48,7 @@ use cli::{
     unseen::{self, Scope},
     versions, with_model_within,
 };
-use emit::trial::Outcome;
+use emit::trial::{self, Outcome};
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
 use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
@@ -237,6 +237,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             rules,
             rest @ ..,
         ] => {
+            // Before anything can fail.
+            trial::remove_old(Path::new(library)).map_err(Error::msg)?;
             let (source, others, isas) = rule_source(rules, rest)?;
             let ([], &[isa]) = (&others[..], isas) else {
                 bail!("{}", usage());

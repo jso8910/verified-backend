@@ -184,7 +184,12 @@ build trial
 mapfile -t ids < <(cd "$out/trial" && printf '%s\n' *)
 for set in few turned required known; do
     variants library "$set" "$out/trial" "$root/build/$name-trial" "$out/libraries/$set"
-    for id in "${ids[@]}"; do loaded "$id" "$out/libraries/$set/$id.so"; done
+    for id in "${ids[@]}"; do
+        library=$out/libraries/$set/$id.so
+        loaded "$id" "$library"
+        grep -qaF "UNPROVED: nothing has proved these rules" "$library" ||
+            { echo "$library does not say that its rules are unproved" >&2; exit 1; }
+    done
     assembly "$name-trial" "$set" trial "$out/libraries/$set"
 done
 for index in "${!ids[@]}"; do
@@ -199,7 +204,11 @@ for index in "${!ids[@]}"; do
 done
 # A set with a new pseudo-instruction, before and after LLVM is built again.
 variants again all "$out/trial" "$root/build/$name-trial" "$out/libraries/none" | tee "$out/again"
-[[ -s $out/again ]]
+[[ -s $out/again ]] || {
+    echo "no rule of ${isas[*]} needs a new pseudo-instruction, so this run cannot test" \
+        "that LLVM is built again: add another ISA" >&2
+    exit 1
+}
 variants trial all "$out/trial"
 build trial
 # Only the targets with a new pseudo-instruction have changed.
@@ -219,6 +228,10 @@ for set in all few; do compare "$set" later; done
 for set in turned required known all; do
     count=$( (diff -rq "$out/asm/few/final" "$out/asm/$set/final" || true) | wc -l)
     echo "few and $set, both final: $count files differ" >>"$out/result"
+    [[ $count -gt 0 ]] || {
+        echo "few and $set give the same assembly, so the comparison shows nothing about $set" >&2
+        exit 1
+    }
 done
 echo "$all_compared of $all_expected compared, $all_different different" >>"$out/result"
 cat "$out/result"

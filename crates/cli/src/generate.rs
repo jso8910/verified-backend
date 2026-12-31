@@ -62,7 +62,8 @@ pub fn generate_for_trials(
 }
 
 /// Compiles the rules of an ISA as a library for the compiler for trials in LLVM's build
-/// directory `build`, which was built from the targets in `directory`.
+/// directory `build`, which was built from the targets in `directory`. Prints what the
+/// library says about its rules.
 pub fn trial_rules(
     scope: &Scope<'_>,
     [directory, build, library]: [&str; 3],
@@ -75,7 +76,12 @@ pub fn trial_rules(
         let directory = Path::new(directory).join(&model.names.id);
         let target = trial::Target::new(model, machine_number, &rules, &note, &directory);
         let target = target.map_err(Error::msg)?;
-        trial::build(&target, &directory, Path::new(build), Path::new(library)).map_err(Error::msg)
+        let outcome = trial::build(&target, &directory, Path::new(build), Path::new(library));
+        let outcome = outcome.map_err(Error::msg)?;
+        if let trial::Outcome::Library(_) = outcome {
+            eprint!("{note}");
+        }
+        Ok(outcome)
     })
 }
 

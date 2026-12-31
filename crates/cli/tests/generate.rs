@@ -569,18 +569,26 @@ fn a_trial_needs_a_build_that_fits() {
     let library = place.join("rules.so");
     let last = generate("trial/final", &from).unwrap();
     let directory = place.join("target");
-    let trial = || {
+    let trial = |rules: &str| {
         // Relative, although the compiler starts in another folder.
         let places = [&directory, &build, &library]
             .map(|path| path.strip_prefix(env!("CARGO_TARGET_TMPDIR")).unwrap());
         let places = places.map(|path| path.to_str().unwrap());
-        run(&[&["trial-rules"], &places[..], &from, &["toymin"]].concat())
+        let from = [&["--rules", rules], &ALLOW[..]].concat();
+        let output = vb(&[&["trial-rules"], &places[..], &from, &["toymin"]].concat());
+        let messages = String::from_utf8(output.stderr).unwrap();
+        (output.status.success(), messages)
     };
-    let refused = |reason: &str| {
-        let error = trial().unwrap_err();
-        assert!(error.contains(reason), "{error}");
+    // The library of an earlier trial must not stay, or it would pass for the new one.
+    let refused_with = |rules: &str, reason: &str| {
+        fs::write(&library, "an earlier library").unwrap();
+        let (is_done, error) = trial(rules);
+        assert!(!is_done && error.contains(reason), "{error}");
         assert!(!library.exists());
     };
+    let refused = |reason: &str| refused_with(rules, reason);
+    let wrong = write_rules("trial-wrong", "no rule");
+    refused_with(wrong.to_str().unwrap(), "toymin.rules");
     refused("is no target for trials");
 
     let target = generate("trial/target", &[&from[..], &["--for-trials"]].concat()).unwrap();
@@ -593,7 +601,7 @@ fn a_trial_needs_a_build_that_fits() {
     let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
                   [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
                   while [ \"$1\" != -I ]; do shift; done\n\
-                  [ -f \"$5\" ] || exit 3\ncp \"$2/Rules.inc\" \"$4\"\n";
+                  [ -f \"$5\" ] || exit 3\ncat \"$2/Rules.inc\" \"$2/Note.inc\" >\"$4\"\n";
     let describe = |target: &Path| {
         let file = target.join("Rules.cpp").canonicalize().unwrap();
         let entry = serde_json::json!([{
@@ -620,10 +628,18 @@ fn a_trial_needs_a_build_that_fits() {
     refused("cannot compile the rules:\nwrong");
 
     fs::write(&compiler, script).unwrap();
-    trial().unwrap();
-    // The same table as in the final compiler.
+    let (is_done, messages) = trial(rules);
+    assert!(is_done, "{messages}");
+    // The same table as in the final compiler, and what is not proved, as text.
     let read = |path: &Path| fs::read_to_string(path).unwrap();
-    assert_eq!(read(&library), read(&last.join("Rules.inc")));
+    let written = read(&library);
+    let note = written
+        .strip_prefix(&read(&last.join("Rules.inc")))
+        .unwrap();
+    let note = note.strip_prefix("R\"note(").unwrap();
+    let note = note.strip_suffix(")note\"\n").unwrap();
+    assert!(note.contains("HAND-WRITTEN: "), "{note}");
+    assert!(messages.contains(note), "{messages}");
     let left = fs::read_dir(&place).unwrap().count();
     assert_eq!(left, 4, "the build, both targets and the library");
 }

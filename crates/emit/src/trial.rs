@@ -7,6 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ::rules::RuleSet;
@@ -26,6 +27,8 @@ pub struct Target {
     /// `Rules.inc`, as in the final compiler, except for the numbers in the names of
     /// pseudo-instructions.
     table: String,
+    /// What is not proved about the rules. The library says it too.
+    note: String,
     fingerprint: String,
     /// The rules that need a pseudo-instruction which was not described before.
     new: Vec<String>,
@@ -89,6 +92,7 @@ impl Target {
         Ok(Self {
             files,
             table,
+            note: note.into(),
             fingerprint,
             new,
         })
@@ -132,15 +136,27 @@ pub enum Outcome {
     BuildAgain(String),
 }
 
+/// Removes the library of an earlier trial. After a failure, nobody can then take its
+/// rules for the new ones.
+pub fn remove_old(library: &Path) -> Result<(), String> {
+    match fs::remove_file(library) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {error}", library.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Compiles the rules of `target` for the compiler in LLVM's build directory `build`,
-/// which was built from the target in `directory`. Writes the library to `to`, or nothing
-/// if this compiler could not use it.
+/// which was built from the target in `directory`. Writes the library to `to`. If this
+/// compiler could not use it, or after an error, no file is there.
 pub fn build(
     target: &Target,
     directory: &Path,
     build: &Path,
     to: &Path,
 ) -> Result<Outcome, String> {
+    remove_old(to)?;
     let again = |why: String| Ok(Outcome::BuildAgain(why));
     if !directory.join(DESCRIBED).exists() {
         return again(format!("{} is no target for trials", directory.display()));
@@ -180,7 +196,7 @@ pub fn build(
             directory.display()
         ));
     }
-    compile.library(&target.table, directory, to)?;
+    compile.library(&target.table, &target.note, directory, to)?;
     let to = to.canonicalize();
     let to = to.map_err(|error| format!("cannot find the new library: {error}"))?;
     Ok(Outcome::Library(Library(to)))
@@ -229,7 +245,9 @@ impl Compile {
     }
 
     /// With the options of the build, so that both agree on the form of the table.
-    fn library(&self, table: &str, directory: &Path, to: &Path) -> Result<(), String> {
+    fn library(&self, table: &str, note: &str, directory: &Path, to: &Path) -> Result<(), String> {
+        /// Two threads may write the same library.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let explain = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
         // The compiler starts in the folder of the build, not in ours.
         let absolute = |path| std::path::absolute(path).map_err(|error| explain(path, error));
@@ -237,13 +255,16 @@ impl Compile {
             absolute(to)?,
             absolute(&directory.join("Trial/Library.cpp"))?,
         );
-        // Beside the result, so that it appears there at once and complete. A compiler
-        // may still use an old one.
-        let folder = to.with_added_extension(format!("{}.tmp", process::id()));
+        // Beside the result, so that it appears there at once and complete.
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = to.with_added_extension(format!("{}-{number}.tmp", process::id()));
         fs::create_dir_all(&folder).map_err(|error| explain(&folder, error))?;
         let result = (|| {
-            let rules = folder.join("Rules.inc");
-            fs::write(&rules, table).map_err(|error| explain(&rules, error))?;
+            let note = format!("R\"note({note})note\"\n");
+            for (name, text) in [("Rules.inc", table), ("Note.inc", &note)] {
+                let path = folder.join(name);
+                fs::write(&path, text).map_err(|error| explain(&path, error))?;
+            }
             let new = folder.join("rules.so");
             let [program, options @ ..] = &self.command[..] else {
                 return Err("the build has an empty command".into());
@@ -402,6 +423,7 @@ mod tests {
             // An older version of a file, or somebody's own change.
             let changed = folder.join("Rules.h");
             fs::write(&changed, "").unwrap();
+            fs::write(folder.join("a.so"), "an earlier library").unwrap();
             assert!(matches!(
                 build(&again, &folder, &folder, &folder.join("a.so")),
                 Ok(Outcome::BuildAgain(why)) if why.contains("Rules.h")
@@ -412,6 +434,37 @@ mod tests {
             assert!(damaged.err().unwrap().contains("is damaged"));
             fs::remove_dir_all(&folder).unwrap();
         });
+    }
+
+    /// Each keeps its own files, also if both write the same library at the same time.
+    #[test]
+    fn two_threads_do_not_mix_their_rules() {
+        let place = folder("threads");
+        let [directory, results] = ["build", "results"].map(|name| place.join(name));
+        fs::create_dir_all(&directory).unwrap();
+        fs::create_dir_all(&results).unwrap();
+        // In place of the compiler: waits until both have begun, and copies the rules.
+        let script = "echo >>begun; n=0\n\
+                      while [ $(wc -l <begun) -lt 2 ] && [ $n -lt 1000 ]; do\n\
+                      sleep 0.01; n=$((n + 1)); done\n\
+                      cat \"$3/Rules.inc\" >\"$5\"";
+        let compile = Compile {
+            command: ["sh", "-c", script].map(String::from).into(),
+            object: directory.join("Rules.o"),
+            directory,
+        };
+        let to = results.join("rules.so");
+        std::thread::scope(|scope| {
+            let write = |table| compile.library(table, "", &place, &to);
+            let threads = ["a", "b"].map(|table| scope.spawn(move || write(table)));
+            for thread in threads {
+                thread.join().unwrap().unwrap();
+            }
+        });
+        let library = fs::read_to_string(&to).unwrap();
+        assert!(["a", "b"].contains(&&*library), "{library}");
+        assert_eq!(fs::read_dir(&results).unwrap().count(), 1);
+        fs::remove_dir_all(&place).unwrap();
     }
 
     /// The names of classes in old descriptions then stand for other registers.
