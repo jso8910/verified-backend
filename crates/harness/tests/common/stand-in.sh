@@ -74,10 +74,11 @@ clang)
     # As if the program needed every rule. They are after `{"`, each in one table.
     names=$(grep '^constexpr Rule ' "$rules" | grep -o '{"[^"]*"' | tr -d '{"' || true)
     if [ -n "$used" ]; then echo "$names" | sed '/^$/d' >>"$used"; fi
+    # LLVM writes a comment after each label.
     {
-        printf '\t.type\tmain,@function\nmain:\n'
+        printf '\t.type\tmain,@function\nmain: # @main\n'
         for name in $names; do printf '\t%s\n' "$name"; done
-        printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper:\n\t%s\n.Lfunc_end1:\n' "$level"
+        printf '.Lfunc_end0:\n\t.type\thelper,@function\nhelper: # @helper\n\t%s\n.Lfunc_end1:\n' "$level"
     } >"$to"
     ;;
 ld.lld)

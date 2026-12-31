@@ -105,7 +105,7 @@ fn shows_a_program_and_its_functions() {
     assert_eq!(answer.functions, ["main", "helper"]);
 
     let main = function(&run, json!({ "function": "main" }));
-    assert_eq!(main.assembly, "main:\n\tadd\n\tsub");
+    assert_eq!(main.assembly, "main: # @main\n\tadd\n\tsub");
     assert_eq!((&*main.function, main.lines_left_out), ("main", 0));
     for (level, option) in [(None, "-O2"), (Some("-O2"), "-O2"), (Some("-Os"), "-Os")] {
         let mut arguments = json!({ "function": "helper" });
@@ -113,7 +113,7 @@ fn shows_a_program_and_its_functions() {
             arguments["level"] = level.into();
         }
         let helper = function(&run, arguments);
-        assert_eq!(helper.assembly, format!("helper:\n\t{option}"));
+        assert_eq!(helper.assembly, format!("helper: # @helper\n\t{option}"));
     }
     let error = call(&run, json!({ "function": "nothing" })).unwrap_err();
     assert!(error.contains("main, helper"), "{error}");

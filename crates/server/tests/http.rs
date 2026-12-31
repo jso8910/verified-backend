@@ -62,7 +62,10 @@ fn an_agent_compiles_a_program() {
         let compiled = compile(json!({ "program": PROGRAM, "wait": true })).unwrap();
         assert_eq!(compiled["functions"], json!(["main", "helper"]));
         let small = json!({ "program": PROGRAM, "level": "-Os", "function": "helper" });
-        assert_eq!(compile(small).unwrap()["assembly"], "helper:\n\t-Os");
+        assert_eq!(
+            compile(small).unwrap()["assembly"],
+            "helper: # @helper\n\t-Os"
+        );
         assert!(compile(json!({ "program": "nothing" })).is_err());
         assert!(compile(json!({ "program": PROGRAM, "path": "/" })).is_err());
     })
