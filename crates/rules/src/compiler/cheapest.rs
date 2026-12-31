@@ -362,10 +362,10 @@ impl Compiler<'_> {
     /// If the result must be in the register `result`, a copy to it can be necessary.
     ///
     /// If the search takes too many steps or goes too deep, the answer is an estimate: the
-    /// cheapest way with few rewrites inside each other, see [`FEW_REWRITES`]. The instructions
-    /// of the compiler can cost less, because it also knows the best way until the limit. In
-    /// rare cases they cost more: both count steps differently, so one of these searches can
-    /// reach a limit only there.
+    /// cheapest way with few rewrites inside each other, see [`FEW_REWRITES`]. Nothing in the
+    /// answer says that it is one. The instructions of the compiler can cost less, because it
+    /// also knows the best way until the limit. In rare cases they cost more: both count steps
+    /// differently, so one of these searches can reach a limit only there.
     pub fn costs(
         &self,
         is_used: &[bool],

@@ -212,8 +212,8 @@ All programs run in the [simulator](simulator.md), [with interrupts](simulator.m
 - `memory_operands` prefers a rule for a store that loads its offset from a word near the code. The load must not get the memory operand of the store.
 - `remembered_answers` compiles a difference of two averages, `avg(5 & b, 5)` and `avg(a & b, 5)`, in both orders. One rule names a value twice, so it fits only the first average. The search reads the inner 5 only as a register, and must still tell the two apart. The cost and the rules must be those of the work list.
 - `nested_conditions` has rules for two or three additions of constants, with conditions on each of the constants. For constants at the borders of these conditions, the compiler must take the right rule or none, and add the right number.
-- `costs_of_steps` puts each `combine` rule of the test compiler into random programs. The compiler must print the same change of cycles and bytes for the step as the costs of the work list give for the whole program before and after it. The first operation of the pattern is nowhere else in the program. If the rule fits there in several ways, one of the printed changes must be the right one. The programs are single expressions, small enough that the compiler sees them whole. The rule `other_shift` is too deep for that, so it is left out. Programs in which LLVM uses an equal operation or constant again are left to the next test.
-- `real_costs_of_steps` compiles random functions with shared values, memory and several blocks, and long chains, with the `combine` rules that are right. The change that the compiler expects of each step must be the real change of the whole function, whose cost it calculates again from nothing. Only [the condition of a `select`](instruction-selection.md#combine-rules) may make a difference. The functions must also give the right results.
+- `costs_of_steps` puts each `combine` rule of the test compiler into random programs. The compiler must print the same change of cycles and bytes for the step as the costs of the work list give for the whole program before and after it. The first operation of the pattern is nowhere else in the program. If the rule fits there in several ways, one of the printed changes must be the right one. The programs are single expressions, small enough that the compiler sees them whole. The rule `other_shift` is left out, because it makes a large constant twice, which LLVM calculates only once. Programs in which LLVM uses an equal operation or constant again are left to the next test.
+- `real_costs_of_steps` compiles random functions with shared values, memory and several blocks, and long chains, with the `combine` rules that are right. The change that the compiler expects of each step must be the real change of the whole function, whose cost it calculates again from nothing. The compiler cannot see its own mistakes this way, so the test also compares the expected cycles with those of the selected instructions, for the long chains and for fixed examples. Only [the condition of a `select`](instruction-selection.md#combine-rules) may make a difference. The functions must also give the right results.
 
 These rules are not proved, and exist only for these tests. No program uses those with calculations, because LLVM never makes their pattern. LLVM also adds nested constants itself, so no program should use those rules. The one for branches has the same instructions as the rule that it stands before. The one for stores has more instructions than the usual rule, so the compiler tries that one first. Run `scripts/e2e.sh toyshort mc` after a change to `Rules.cpp`, `crates/rules/src/number.rs`, or how branches are turned around.
 
@@ -240,7 +240,7 @@ Five more options are for the [combining rules](instruction-selection.md). `PASS
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option, `PostLegalizer` has [its usual limit](instruction-selection.md#combine-rules), and `PreLegalizer` none. |
-| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
+| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). For `PostLegalizer`, the next line says [what the last of them changed](#the-expression-at-the-limit). |
 | `-test-combines=A,B` | The pass after the legalizer applies only these [`combine` rules](instruction-selection.md#combine-rules), wherever they fit, also if they save nothing. With a seed, this holds only for the random steps. Without the option, it applies those that are not only for tests, where they make the program cheaper. An unknown name is an error. |
 | `-test-compare-combines` | The rules with names apply only where they make the program cheaper, too. |
 | `-test-check-combines` | Prints for each step of a `combine` rule the change of cycles and bytes that the comparison expected, and the real one. `condition` after it means that the step changes an expression that the comparison does not see. It is an internal error if the cost that the pass keeps is not the one of the whole function. |
@@ -261,11 +261,26 @@ Another hidden option, `-test-buffer-errors`, makes printing the machine code fa
 
 **The number of seeds** is 5 for each ISA in the short test, and 100 in the long one ([decided](decisions.md#rules-together)).
 
-**What the seeds change:** on toyshort, each of the seeds 0, 1 and 2 changed the assembly of all 148 files (37 C files at four levels). But the mixes used 55 of the 70 rules, and the normal order already uses 54. So the mixes test other orders of the rules, and hardly any other rules. This is different for `combine` rules (31 December 2026): the 5 seeds apply 11 of 15 there, and only 2 without random steps. The other 4, `difference_for_branch`, `stored_byte`, `saturating_by_0` and `usual_difference`, each fit alone in no program of `tests/c`.
+**What the seeds change:** on toyshort, each of the seeds 0, 1 and 2 changed the assembly of all 148 files (37 C files at four levels). But the mixes used 55 of the 70 rules, and the normal order already uses 54. So the mixes test other orders of the rules, and hardly any other rules. This is different for `combine` rules (31 December 2026): the 5 seeds apply 11 of 16 there, and only 2 without random steps. The other 5, `difference_for_branch`, `stored_byte`, `saturating_by_0`, `shift_apart` and `usual_difference`, each fit alone in no program of `tests/c`.
 
 **Not built yet:** mixes with rewrites that use an operand twice, with operands that can be undefined. They come with the second piece of this work.
 
 The libraries that the programs call are compiled normally.
+
+#### The expression at the limit
+
+If a step was made, the error of the pass after the legalizer has a line of this form, right after the one with the last rules:
+
+```
+The last rule changed: (xor (shl %3 2) 1000).
+```
+
+It is the operation that the last rule replaced, as it was before that step, with the operations of its operands up to 4 levels deep. The words are those of the rule files:
+
+- `(NAME OPERAND...)` is an operation, for example `(load32 (add %1 8))` or `(branch (eq %0 %1) %bb.2)`.
+- A decimal number from -2147483648 to 2147483647 is a constant.
+- `%N` is a value that is not read further, for example an argument, or an operation deeper inside. The same name is the same value. `%bb.N` is the target of a branch.
+- If none of our rules could change the operation, but one of LLVM's did, NAME is LLVM's, for example `G_MERGE_VALUES`. An operand that is no value and no number is `_` there.
 
 ### Lanai programs from another backend
 
@@ -302,7 +317,7 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. No tool knows the visible half yet, because only the secret file has it ([Q402](questions.md)):
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. [A command](#the-list-of-the-visible-half) has written the visible names to [a public list](../tests/visible-half.txt). Only [`vb run optimization`](harnesses.md#starting-an-optimization) reads it:
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
@@ -313,6 +328,27 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
+
+#### The list of the visible half
+
+**State: done.** This command ran once, on 31 December 2026 at 10:08, in a checkout of `main` ([decided](decisions.md#test-programs), Q402 and Q451). The chat "vb-advisor" ran it, with [the designer's permission for this one time](decisions.md#log-of-exceptions). [The list](../tests/visible-half.txt) has 23 groups:
+
+```sh
+cargo run --package cli --example visible-half once
+```
+
+It writes the names of the visible groups to `tests/visible-half.txt`, sorted, one in each line, and prints one line with the commands that commit the file. The code is in [visible-half](../crates/cli/examples/visible-half/write.rs):
+
+1. **Before it opens the secret file,** it checks that `tests/visible-half.txt` does not exist, that `tests/hidden-half.sha256` does, and that the list of all groups gives pairs.
+2. **It opens the secret file once.** The file must have no permissions. The command gives its owner the right to read, opens it, and takes the right away before it reads anything. So no later error or stop leaves the file open.
+3. **It checks** the public hash, and that each half has exactly one group of each pair from today's list. Then it reads the new list with `benchmark::visible`, the function that the optimization harness will use.
+4. **Only then it writes,** first to `tests/visible-half.new`. It never replaces a file.
+
+- **An error says only which check failed,** never a name, a number of groups, the seed, or another part of the secret file. Then nothing is written.
+- **If the command is killed in the moment between giving and taking the right,** its owner can still read the secret file. The next start notices this and stops. Nobody reads the file, and the designer decides what happens.
+- **The pairs are public, so whoever knows the visible half knows the hidden one too.** The list prevents accidents, as the permissions do.
+
+**Nobody runs this command again, also not to see an error.** `cargo test -p cli --test hidden_half` tests it with invented groups. By hand, it runs with `--test-folder FOLDER` instead of `once`, and then it uses only files in this folder.
 
 ### Speed and size
 

@@ -89,6 +89,8 @@ class @ID@@STAGE@CombinerImpl : public Combiner {
   /// See `RuleSelector::combine`.
   mutable SmallVector<const @ID@::Rule *, 0> RandomSteps;
   mutable std::deque<std::string> LastSteps;
+  /// What the last step before the limit changed, for the error.
+  mutable std::string LastExpression;
   mutable @ID@::StepCosts Costs;
 
 public:
@@ -171,10 +173,15 @@ bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
       @ID@::internalError("the @STAGE@ combiner reached its limit of " +
                               Twine(*Limit) +
                               " steps. The last rules were: " +
-                              join(LastSteps, ", "),
+                              join(LastSteps, ", ") + LastExpression,
                           MF.getName());
     return false;
   }
+  // Before the step, which can delete I. If no rule applies, this is written again for the
+  // next operation.
+  if (!@IS_FIRST@ && FailsAtLimit && Limit && Steps + 1 == *Limit)
+    LastExpression =
+        ".\nThe last rule changed: " + @ID@::describeExpression(I, MF.getRegInfo());
   // The step can delete I.
   StringRef Operation =
       MF.getSubtarget().getInstrInfo()->getName(I.getOpcode());

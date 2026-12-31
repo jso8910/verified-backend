@@ -331,6 +331,21 @@ SmallVector<Register, 4> registersIn(const MachineInstr &MI) {
   return Registers;
 }
 
+/// Whether a tree can contain the operation that calculates Reg. If not, its price does not
+/// depend on who else uses Reg: the tree only reads the register.
+bool canBeContained(const MachineRegisterInfo &MRI, Register Reg) {
+  const MachineInstr *Def = Reg.isVirtual() ? MRI.getVRegDef(Reg) : nullptr;
+  if (!Def)
+    return false;
+  switch (Def->getOpcode()) {
+  case TargetOpcode::G_CONSTANT:
+  case TargetOpcode::G_IMPLICIT_DEF:
+    return true;
+  default:
+    return isExpression(*Def);
+  }
+}
+
 /// Calls Do for Reg and each register that only passes on its value to it.
 void eachSource(const MachineRegisterInfo &MRI, ArrayRef<OperationReader> Readers,
                 Register Reg, function_ref<void(Register)> Do) {
@@ -501,9 +516,9 @@ StepCosts::PriceRef StepCosts::priceNow(Register Reg) const {
 //===-- What a change means for the function ------------------------------===//
 
 /// Goes through everything whose tree contains a value of Starts. A tree has MaxDepth
-/// operations below the outermost one, so nothing further up can contain it. Only the
-/// condition of a `select` starts again with this number, which FollowsConditions
-/// respects. Each of Readers sees the function in another way.
+/// operations below the outermost one, and constants below these, so nothing further up can
+/// contain it. Only the condition of a `select` starts again with this number, which
+/// FollowsConditions respects. Each of Readers sees the function in another way.
 StepCosts::Region StepCosts::regionOf(ArrayRef<Register> Starts,
                                       ArrayRef<OperationReader> Readers,
                                       bool FollowsConditions) const {
@@ -523,7 +538,7 @@ StepCosts::Region StepCosts::regionOf(ArrayRef<Register> Starts,
   for (unsigned I = 0; I < Open.size(); ++I) {
     auto [Reg, Level] = Open[I];
     // Later there is a shorter way.
-    if (Levels.lookup(Reg) < Level || Level == MaxDepth)
+    if (Levels.lookup(Reg) < Level || Level == MaxDepth + 1)
       continue;
     for (MachineOperand &Use : MRI.use_nodbg_operands(Reg)) {
       MachineInstr &User = *Use.getParent();
@@ -694,8 +709,13 @@ void StepCosts::update() {
   RuleSelector Selector(MF.front(), MF.front().begin(), DebugLoc());
   const OperationReader Reader(Selector, MRI);
   SmallVector<Register, 16> Starts(Redefined.begin(), Redefined.end());
+  // A new definition can make an expression of a load, which has no entry.
+  for (Register Reg : Redefined)
+    Shared.erase(Reg);
   for (Register Reg : Used)
     eachSource(MRI, Reader, Reg, [&](Register Source) {
+      if (!canBeContained(MRI, Source))
+        return;
       bool Is = Reader.isShared(Source);
       auto [Place, IsNew] = Shared.try_emplace(Source, Is);
       if (IsNew || Place->second != Is)
@@ -774,7 +794,8 @@ StepCosts::compare(MachineInstr &MI, RuleSelector &Selector,
   for (Register Reg : Operands)
     if (!Step.New.contains(Reg) || Reg == Step.Result)
       eachSource(MRI, Views, Reg, [&](Register Source) {
-        if (Views[0].isShared(Source) != Views[1].isShared(Source))
+        if (canBeContained(MRI, Source) &&
+            Views[0].isShared(Source) != Views[1].isShared(Source))
           Starts.push_back(Source);
       });
 

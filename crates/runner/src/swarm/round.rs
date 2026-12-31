@@ -75,7 +75,7 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
             }
         }
         let mut state = swarm.state();
-        let left = swarm.allowed(&state) - swarm.spent_by_all(&state);
+        let left = swarm.left(&state);
         let progress = &state.progress;
         let started = progress.rounds.len();
         let has_ended =

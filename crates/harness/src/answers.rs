@@ -48,6 +48,8 @@ pub struct New<'a> {
     said: Said,
     /// The answer in words, perhaps with an example.
     words: String,
+    /// What gave it, if not this version.
+    prover: Option<Versions>,
 }
 
 impl<'a> New<'a> {
@@ -59,6 +61,7 @@ impl<'a> New<'a> {
             text: marked.text(),
             words: marked.stack_pointer().unwrap_or_else(|| said.word()),
             said,
+            prover: None,
         })
     }
 
@@ -71,11 +74,12 @@ impl<'a> New<'a> {
             text,
             words: words.unwrap_or_else(|| said.word()),
             said,
+            prover: None,
         })
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Answers {
     all: Vec<Answer>,
     /// What gives the answers from here on, see [`Event::Started`].
@@ -85,12 +89,33 @@ pub struct Answers {
     rules: BTreeMap<String, Option<Rule>>,
 }
 
+#[derive(Clone)]
 struct Answer {
     /// Without its name, see [`nameless`].
     rule: Rule,
+    text: String,
     said: Said,
     /// `None` until the log has it.
     logged: Option<Earlier>,
+    /// The run with this log, if it is another one, see [`Answers::of_run`].
+    run: Option<String>,
+}
+
+impl Answer {
+    fn explain(&self, why: Contradiction) -> Contradiction {
+        match &self.logged {
+            Some(logged) => why.against(logged.clone(), self.run.as_deref()),
+            None => why,
+        }
+    }
+}
+
+/// The rule in this text, see [`nameless`].
+fn read_rule(model: &TargetModel, text: &str) -> Option<Rule> {
+    match &RuleSet::parse(model, text).ok()?.rules[..] {
+        [rule] => Some(nameless(rule)),
+        _ => None,
+    }
 }
 
 impl Answers {
@@ -104,6 +129,48 @@ impl Answers {
             });
         }
         answers
+    }
+
+    /// The answers in the log of this run about the rules that it has at its end. An
+    /// optimization compares its own answers with them too, because it need not start with
+    /// these rules, and they are still used (Q317).
+    pub fn of_run(model: &TargetModel, run: &str, lines: &[Line]) -> Result<Self, String> {
+        let rules = rules_after(model, lines)?.into_iter().map(|rule| {
+            let read = read_rule(model, &rule.text);
+            read.ok_or_else(|| format!("cannot read this rule of the run {run}: {}", rule.text))
+        });
+        let rules = rules.collect::<Result<Vec<_>, _>>()?;
+        let mut answers = Self::read(model, lines);
+        answers.all.retain(|answer| rules.contains(&answer.rule));
+        for answer in &mut answers.all {
+            answer.run = Some(run.into());
+        }
+        Ok(answers)
+    }
+
+    /// New answers are compared with these too.
+    pub fn extend(&mut self, others: Self) {
+        self.all.extend(others.all);
+    }
+
+    /// The answers in another log that contradict these ones.
+    pub fn contradictions(&self, model: &TargetModel, log: &Self) -> Vec<Contradiction> {
+        let found = log.all.iter().filter_map(|answer| {
+            self.opposite(&answer.rule, &answer.said)?;
+            let logged = answer.logged.as_ref()?;
+            let named = RuleSet::parse(model, &answer.text).ok()?;
+            let mut why = self.against(&New {
+                rule: named.rules.first()?,
+                text: &answer.text,
+                said: answer.said.clone(),
+                words: answer.said.word(),
+                prover: logged.prover.clone(),
+            })?;
+            let line = logged.line + 1;
+            why.reason += &format!(". The other answer is in line {line} of the log");
+            Some(why)
+        });
+        found.collect()
     }
 
     /// The answers in a new line of the log.
@@ -121,6 +188,9 @@ impl Answers {
     ) {
         if let Event::Started { prover, .. } | Event::Continued { prover, .. } = event {
             self.prover.clone_from(prover);
+        }
+        if let Event::Optimizes(start) = event {
+            self.prover = Some(start.prover.clone());
         }
         let Some(questions) = event.questions() else {
             return;
@@ -141,15 +211,14 @@ impl Answers {
             Some((text, Said::Rule(verdict)))
         });
         for (text, said) in answers.chain(proofs) {
-            let read = |text: &String| match &RuleSet::parse(model, text).ok()?.rules[..] {
-                [rule] => Some(nameless(rule)),
-                _ => None,
-            };
-            let rule = self.rules.entry(text).or_insert_with_key(read).clone();
+            let read = |text: &String| read_rule(model, text);
+            let rule = self.rules.entry(text.clone()).or_insert_with_key(read);
             // Nobody can submit a rule again that this version cannot read.
-            self.all.extend(rule.map(|rule| Answer {
+            self.all.extend(rule.clone().map(|rule| Answer {
                 rule,
+                text,
                 said,
+                run: None,
                 logged: Some(Earlier {
                     line: number,
                     prover: self.prover.clone(),
@@ -162,7 +231,7 @@ impl Answers {
     /// without an answer in time between the two changes nothing. It names the last such line
     /// of the log, if there is one.
     pub fn against(&self, new: &New) -> Option<Contradiction> {
-        let old = self.opposite(new)?;
+        let old = self.opposite(&nameless(new.rule), &new.said)?;
         let (about, question) = match new.said {
             Said::Rule(_) => (About::Rule, "whether it is right"),
             Said::StackPointer(_) => (
@@ -175,23 +244,29 @@ impl Answers {
             old.said.word(),
             new.words
         );
-        let both = contradiction(about, &new.rule.name, new.text, &both);
-        Some(match &old.logged {
-            Some(logged) => both.against(logged.clone()),
-            None => both,
-        })
+        let mut both = contradiction(about, &new.rule.name, new.text, &both);
+        if new.prover.is_some() {
+            both.prover.clone_from(&new.prover);
+        }
+        Some(old.explain(both))
     }
 
-    /// Where the log has an answer that cannot be right if this one is.
-    pub fn line_against(&self, new: &New) -> Option<Earlier> {
-        self.opposite(new)?.logged.clone()
+    /// Adds where a log has an answer that cannot be right if this one is.
+    pub fn explain(&self, new: &New, why: Contradiction) -> Contradiction {
+        match self.opposite(&nameless(new.rule), &new.said) {
+            Some(old) => old.explain(why),
+            None => why,
+        }
     }
 
-    fn opposite(&self, new: &New) -> Option<&Answer> {
-        let rule = nameless(new.rule);
+    /// The last such answer, if possible in the own log.
+    fn opposite(&self, rule: &Rule, said: &Said) -> Option<&Answer> {
         let others = self.all.iter();
-        let others = others.filter(|old| old.rule == rule && old.said.contradicts(&new.said));
-        others.max_by_key(|old| old.logged.as_ref().map(|logged| logged.line))
+        let others = others.filter(|old| old.rule == *rule && old.said.contradicts(said));
+        others.max_by_key(|old| {
+            let line = old.logged.as_ref().map(|logged| logged.line);
+            (line.is_some(), old.run.is_none(), line)
+        })
     }
 
     /// The same as [`Self::against`] for an answer that the log does not have yet. Another
@@ -202,8 +277,10 @@ impl Answers {
         self.rules.insert(new.text.into(), Some(rule.clone()));
         self.all.push(Answer {
             rule,
+            text: new.text.into(),
             said: new.said.clone(),
             logged: None,
+            run: None,
         });
         contradiction
     }

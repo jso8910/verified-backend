@@ -380,6 +380,11 @@ impl<'a> Kept<'a> {
 fn bound(names: &BTreeSet<String>, kind: &str, name: &str) -> Result<(), String> {
     match names.contains(name) {
         true => Ok(()),
+        // An agent that writes `#32` means the number.
+        false if kind == "constant" && name.parse::<u32>().is_ok() => Err(format!(
+            "the pattern has no constant `{name}`. Write the number itself without `#`, as in \
+             `(add $a {name})`. `#` is only for the constants that the pattern names"
+        )),
         false => Err(format!("the pattern has no {kind} `{name}`")),
     }
 }
@@ -884,4 +889,88 @@ fn check_transfer(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
+
+    use super::*;
+    use crate::number::Number;
+
+    /// The answer without anything remembered.
+    fn asked_again(model: &TargetModel, step: &Step) -> Result<Option<String>, String> {
+        let syntax = &model.syntax.forms[step.form].operands;
+        let known = &model.instructions[step.form].operands;
+        let operands = step.operands.iter().zip(known).zip(syntax);
+        let chosen = operands.map(|((operand, known), syntax)| {
+            let Some(Place::Fixed(register)) = operand.register() else {
+                return Ok(None);
+            };
+            let named = known.registers.iter().find(|(_, r)| r == register);
+            named.map(|(value, _)| syntax.encode(*value)).transpose()
+        });
+        let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
+        model::find_lost_access(model, step.form, &chosen)
+    }
+
+    /// An operand with any register, also with one that it cannot name.
+    fn operand(model: &TargetModel, step: (usize, usize), random: &mut StdRng) -> Operand {
+        let registers = &model.instructions[step.0].operands[step.1].registers;
+        let (Some((_, first)), Some((_, last))) = (registers.first(), registers.last()) else {
+            return Operand::Number(Number::Literal(random.random_range(0..9)));
+        };
+        let all = &model.machine.isa.registers;
+        let place = match random.random_range(0..5) {
+            0 => Place::Virtual(["a", "b"][random.random_range(0..2)].into()),
+            // The special ones are often the first and the last.
+            1 => Place::Fixed(*first),
+            2 => Place::Fixed(*last),
+            3 => Place::Fixed(registers[random.random_range(0..registers.len())].1),
+            _ => Place::Fixed(all[random.random_range(0..all.len())]),
+        };
+        let (input, output) = match random.random_range(0..3) {
+            0 => (Some(place), None),
+            1 => (None, Some(place)),
+            _ => (Some(Place::Virtual("a".into())), Some(place)),
+        };
+        Operand::Register { input, output }
+    }
+
+    /// Whatever was asked before, the answer is the one for this instruction with these
+    /// registers. It decides which rules are refused.
+    #[test]
+    fn a_remembered_answer_is_the_right_one() {
+        let mut lost = 0;
+        for (machine, abi) in [
+            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let mut random = StdRng::seed_from_u64(1);
+            let mut steps = vec![];
+            for form in 0..model.syntax.forms.len() {
+                let count = model.instructions[form].operands.len();
+                for _ in 0..10 {
+                    let operands = (0..count).map(|i| operand(&model, (form, i), &mut random));
+                    let operands = operands.collect();
+                    steps.push(Step { form, operands });
+                }
+            }
+            let refusals = Refusals::new(&model);
+            // Each one twice.
+            for step in steps.iter().chain(steps.iter().rev()) {
+                let answer = refusals.lost_access(step);
+                assert_eq!(
+                    answer,
+                    asked_again(&model, step),
+                    "{} {step:?}",
+                    machine.name
+                );
+                lost += usize::from(matches!(answer, Ok(Some(_))));
+            }
+        }
+        assert!(lost > 0, "no instruction loses an access");
+    }
 }

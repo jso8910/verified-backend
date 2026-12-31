@@ -316,9 +316,9 @@ fn select_with<'a>(
 
 /// How many trees each `combine` rule gets.
 const TREES_FOR_STEPS: usize = 40;
-/// The compiler never sees the replacement of this `combine` rule whole, so there is no
-/// tree to compare with.
-const TOO_DEEP: &str = "other_shift";
+/// This `combine` rule makes the same large constant twice. LLVM calculates it once, but the
+/// work list would count it twice. `check_real_costs` has such steps.
+const REUSES_ITS_CONSTANT: &str = "other_shift";
 
 /// A program before and after a step of a `combine` rule.
 struct Step {
@@ -472,7 +472,7 @@ impl Trees {
         }
         // LLVM uses an equal operation or constant again, so it is shared after the step.
         // `check_real_costs` has such programs. Rules have small constants twice, but each
-        // instruction contains these.
+        // instruction contains these. Only that of REUSES_ITS_CONSTANT is too large.
         let programs = || apart.iter().chain([&after]);
         let is_reused = |new: &Tree| {
             let uses = programs().map(|tree| count(tree, |part| part == new));
@@ -611,17 +611,13 @@ pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
     let triple = &model.names.triple;
     let [mut compared, mut cheaper, mut only] = [0; 3];
     let mut wrong = vec![];
-    for rule in test_rules::combines(model) {
+    let combines = test_rules::combines(model).into_iter();
+    for rule in combines.filter(|rule| rule.name != REUSES_ITS_CONSTANT) {
         // Few programs around a deep rule are small enough.
         let steps = (0..100 * TREES_FOR_STEPS).filter_map(|_| trees.step(model, &rule));
         let is_whole = |step: &Step| [&step.before, &step.after].iter().all(|tree| is_seen(tree));
         let steps: Vec<_> = steps.filter(is_whole).take(TREES_FOR_STEPS).collect();
-        let expected = if rule.name == TOO_DEEP {
-            0
-        } else {
-            TREES_FOR_STEPS
-        };
-        assert_eq!(steps.len(), expected, "trees for {}", rule.name);
+        assert_eq!(steps.len(), TREES_FOR_STEPS, "trees for {}", rule.name);
         let pass = [
             format!("-run-pass={triple}-PostLegalizer-combiner"),
             format!("-{triple}postlegalizercombiner-disable-rule=*"),

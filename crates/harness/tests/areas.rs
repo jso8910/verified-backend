@@ -32,6 +32,9 @@ fn areas(model: &TargetModel) -> Vec<Area> {
     all
 }
 
+/// Of every idea that does not change it.
+const NOTE: &str = "why it helps";
+
 fn on(model: &TargetModel) -> Areas {
     Areas::new(model, true, areas(model)).unwrap()
 }
@@ -48,6 +51,7 @@ fn by<'a>(agent: &'a str, area: &'a str, idea: &'a str, edits: &'a [Edit<'a>]) -
         agent,
         area,
         idea,
+        note: NOTE,
         edits,
     }
 }
@@ -62,6 +66,22 @@ fn complete(areas: &Areas, submission: &Submission, needs: &[(&str, &str)]) -> V
     let decisions = areas.check(toy(), submission);
     let decisions = areas.complete(submission, decisions, is_worthwhile);
     decisions.unwrap()
+}
+
+/// The orchestrator answers about one rule. An old one would be removed.
+fn answer(
+    areas: &mut Areas,
+    model: &TargetModel,
+    idea: (&str, &str, &str),
+    part: Part,
+    rule: &Rule,
+    is_allowed: bool,
+) -> bool {
+    let edit = match part {
+        Part::New => Edit::Add(rule),
+        Part::Old => Edit::Remove(rule),
+    };
+    areas.decide(model, idea, (edit, part), is_allowed)
 }
 
 /// If no rule needs another one.
@@ -302,8 +322,22 @@ fn one_decision_for_each_idea() {
         decide(areas, &by("agent", "large", idea, &[Edit::Add(rule)])).remove(0)
     };
 
-    assert!(areas.decide(model, "good", Part::New, &first, true));
-    assert!(areas.decide(model, "good", Part::New, &compare, true));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "good", NOTE),
+        Part::New,
+        &first,
+        true
+    ));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "good", NOTE),
+        Part::New,
+        &compare,
+        true
+    ));
     assert_eq!(one(&areas, "good", &first), ORCHESTRATOR);
     assert_eq!(one(&areas, "good", &second), ORCHESTRATOR);
     assert_eq!(one(&areas, "good", &swapped), ORCHESTRATOR);
@@ -311,14 +345,62 @@ fn one_decision_for_each_idea() {
     assert_eq!(one(&areas, "good", &other), asks(&[Part::New]));
     assert_eq!(one(&areas, "new", &first), asks(&[Part::New]));
 
-    assert!(areas.decide(model, "bad", Part::New, &first, false));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "bad", NOTE),
+        Part::New,
+        &first,
+        false
+    ));
     assert_eq!(one(&areas, "bad", &second), DENIED);
     // The first answer stays.
-    assert!(!areas.decide(model, "bad", Part::New, &second, true));
+    assert!(!answer(
+        &mut areas,
+        model,
+        ("large", "bad", NOTE),
+        Part::New,
+        &second,
+        true
+    ));
     assert_eq!(one(&areas, "bad", &first), DENIED);
 
+    // Another text of the note is another idea after a yes, but not after a no (Q424).
+    let with = |areas: &Areas, idea: &str, note: &str| {
+        let edits = [Edit::Add(&second)];
+        let submission = Submission {
+            note,
+            ..by("agent", "large", idea, &edits)
+        };
+        decide(areas, &submission).remove(0)
+    };
+    assert_eq!(with(&areas, "good", "changed"), asks(&[Part::New]));
+    assert_eq!(with(&areas, "bad", "changed"), DENIED);
+    // The last answer counts: a no to the new text also ends the yes to the old one (Q510).
+    let mut later = Areas::continued(model, areas.state().clone()).unwrap();
+    assert!(answer(
+        &mut later,
+        model,
+        ("large", "good", "changed"),
+        Part::New,
+        &second,
+        false
+    ));
+    assert_eq!(with(&later, "good", "changed"), DENIED);
+    assert_eq!(with(&later, "good", "newest"), DENIED);
+    assert_eq!(with(&later, "good", NOTE), DENIED);
+    // But not the one about another operation.
+    assert_eq!(one(&later, "good", &compare), ORCHESTRATOR);
+
     // The lists come first, also if the orchestrator allowed the idea.
-    areas.decide(model, "good", Part::New, &sum, true);
+    answer(
+        &mut areas,
+        model,
+        ("large", "good", NOTE),
+        Part::New,
+        &sum,
+        true,
+    );
     assert_eq!(one(&areas, "good", &sum), others("sums"));
     let mut lists = self::areas(model);
     lists[0].entries.push("(sub _ _)".into());
@@ -337,6 +419,47 @@ fn one_decision_for_each_idea() {
     assert_eq!((areas.counts().allowed, areas.counts().denied), (3, 1));
 }
 
+/// Q531: a yes or no holds only for the area that the question names, whoever works on it.
+#[test]
+fn an_answer_holds_for_one_area() {
+    let model = toy();
+    let mut areas = on(model);
+    let new = rule(model, "new", "(sub $a $b)");
+    let old = rule(model, "old", "(xor $a $b)");
+    let edits = [Edit::Add(&new), Edit::Remove(&old)];
+    let found =
+        |areas: &Areas, agent: &str, area: &str| decide(areas, &by(agent, area, "idea", &edits));
+    let open = [asks(&[Part::New]), asks(&[Part::Old])];
+    let denied = [ORCHESTRATOR, DENIED];
+    let mut answer = |area: &str, part: Part, rule: &Rule, is_allowed: bool| {
+        assert!(answer(
+            &mut areas,
+            model,
+            (area, "idea", NOTE),
+            part,
+            rule,
+            is_allowed
+        ));
+        areas.clone()
+    };
+    answer("large", Part::New, &new, true);
+    let first = answer("large", Part::Old, &old, false);
+    for agent in ["agent", "heir"] {
+        assert_eq!(found(&first, agent, "large"), denied);
+        assert_eq!(found(&first, agent, "sums"), open);
+    }
+    // The opposite answers in the other area change nothing here.
+    answer("sums", Part::New, &new, false);
+    let mut both = answer("sums", Part::Old, &old, true);
+    assert_eq!(found(&both, "agent", "large"), denied);
+    assert_eq!(found(&both, "agent", "sums"), [DENIED, ORCHESTRATOR]);
+    // The next round asks again, also if an area has the same name.
+    both.end_round();
+    for area in ["large", "sums"] {
+        assert_eq!(found(&both, "agent", area), open);
+    }
+}
+
 #[test]
 fn each_open_part_gets_an_answer() {
     let model = toy();
@@ -352,7 +475,14 @@ fn each_open_part_gets_an_answer() {
     let submission = by("agent", "sums", "idea", &edits);
     assert_eq!(decide(&areas, &submission), [asks(&[Part::Old, Part::New])]);
     for (part, then) in [(Part::New, asks(&[Part::Old])), (Part::Old, ORCHESTRATOR)] {
-        assert!(areas.decide(model, "idea", part, edit.rule(part).unwrap(), true));
+        assert!(answer(
+            &mut areas,
+            model,
+            ("sums", "idea", NOTE),
+            part,
+            edit.rule(part).unwrap(),
+            true
+        ));
         assert_eq!(decide(&areas, &submission), [then]);
     }
 
@@ -363,14 +493,28 @@ fn each_open_part_gets_an_answer() {
     }];
     let submission = by("agent", "sums", "another", &edits);
     assert_eq!(decide(&areas, &submission), [asks(&[Part::Old])]);
-    assert!(areas.decide(model, "another", Part::Old, &theirs, false));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("sums", "another", NOTE),
+        Part::Old,
+        &theirs,
+        false
+    ));
     assert_eq!(decide(&areas, &submission), [DENIED]);
 }
 
 /// Adds a rule that the orchestrator allows, so that it belongs to "author".
 fn add_for_author(areas: &mut Areas, new: &Rule) {
     let model = toy();
-    areas.decide(model, "first idea", Part::New, new, true);
+    answer(
+        areas,
+        model,
+        ("large", "first idea", NOTE),
+        Part::New,
+        new,
+        true,
+    );
     let add = [Edit::Add(new)];
     let submission = by("author", "large", "first idea", &add);
     let decisions = decide(areas, &submission);
@@ -387,7 +531,14 @@ fn an_allowed_idea_does_not_cover_rules_of_others() {
     let mine = rule(model, "mine", "(sub $a 1)");
     let changed = rule(model, "theirs", "(sub $a 2)");
     add_for_author(&mut areas, &theirs);
-    assert!(areas.decide(model, "idea", Part::New, &mine, true));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::New,
+        &mine,
+        true
+    ));
     let one = |areas: &Areas, agent: &str, edit: Edit| {
         decide(areas, &by(agent, "large", "idea", &[edit])).remove(0)
     };
@@ -400,8 +551,22 @@ fn an_allowed_idea_does_not_cover_rules_of_others() {
         }
     }
     // One answer for each old rule, and not for others.
-    assert!(areas.decide(model, "idea", Part::Old, &theirs, true));
-    assert!(!areas.decide(model, "idea", Part::Old, &theirs, false));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::Old,
+        &theirs,
+        true
+    ));
+    assert!(!answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::Old,
+        &theirs,
+        false
+    ));
     let edit = replace(&theirs, &mine);
     assert_eq!(one(&areas, "agent", edit), ORCHESTRATOR);
     assert_eq!(one(&areas, "agent", Edit::Remove(&theirs)), ORCHESTRATOR);
@@ -418,10 +583,96 @@ fn an_allowed_idea_does_not_cover_rules_of_others() {
     assert_eq!(one(&areas, "agent", edit), asks(&[Part::Old]));
 
     // An answer about an old rule allows no new one.
-    assert!(areas.decide(model, "other", Part::Old, &changed, true));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "other", NOTE),
+        Part::Old,
+        &changed,
+        true
+    ));
     let edits = [replace(&changed, &mine)];
     let found = decide(&areas, &by("agent", "large", "other", &edits));
     assert_eq!(found, [asks(&[Part::New])]);
+}
+
+/// Q434: a yes to replacing a rule does not allow removing it, but the other way round. Q516: a
+/// no to removing it does not forbid replacing it, but the other way round.
+#[test]
+fn replacing_and_removing_are_two_questions() {
+    let model = toy();
+    let mut areas = on(model);
+    let old = rule(model, "theirs", "(sub $a $b)");
+    let new = rule(model, "theirs", "(sub $a 2)");
+    add_for_author(&mut areas, &old);
+    let replace = Edit::Replace {
+        old: &old,
+        new: &new,
+    };
+    let remove = Edit::Remove(&old);
+    // What the areas say about replacing and about removing the old rule after these answers.
+    // Each one has the text of its note, and must be the answer to an open question.
+    let after = |answers: &[(Edit, &str, bool)]| {
+        let mut areas = areas.clone();
+        // So that only the old rule is open.
+        let allows = ["one", "two"].map(|note| {
+            areas.decide(
+                model,
+                ("large", "idea", note),
+                (Edit::Add(&new), Part::New),
+                true,
+            )
+        });
+        assert_eq!(allows, [true, true]);
+        for (edit, note, is_allowed) in answers {
+            assert!(areas.decide(
+                model,
+                ("large", "idea", note),
+                (*edit, Part::Old),
+                *is_allowed
+            ));
+        }
+        [replace, remove].map(|edit| {
+            let edits = [edit];
+            let submission = Submission {
+                note: "one",
+                ..by("agent", "large", "idea", &edits)
+            };
+            decide(&areas, &submission).remove(0)
+        })
+    };
+    let ask = || asks(&[Part::Old]);
+    assert_eq!(after(&[]), [ask(), ask()]);
+    let yes = |edit| (edit, "one", true);
+    let no = |edit| (edit, "one", false);
+    // One answer.
+    assert_eq!(after(&[yes(replace)]), [ORCHESTRATOR, ask()]);
+    assert_eq!(after(&[yes(remove)]), [ORCHESTRATOR, ORCHESTRATOR]);
+    assert_eq!(after(&[no(replace)]), [DENIED, DENIED]);
+    assert_eq!(after(&[no(remove)]), [ask(), DENIED]);
+    // A yes and a no, in both orders.
+    let only_replacing = [ORCHESTRATOR, DENIED];
+    assert_eq!(after(&[yes(replace), no(remove)]), only_replacing);
+    assert_eq!(after(&[no(remove), yes(replace)]), only_replacing);
+    // After a yes to removing, only another text of the note is a question again.
+    assert_eq!(
+        after(&[yes(remove), (replace, "two", false)]),
+        [DENIED, DENIED]
+    );
+    // Without a yes of its own, replacing is a question again.
+    assert_eq!(
+        after(&[yes(remove), (remove, "two", false)]),
+        [ask(), DENIED]
+    );
+    let all = [yes(replace), yes(remove), (remove, "two", false)];
+    assert_eq!(after(&all), only_replacing);
+    // After a no to replacing, there is no question that a yes could answer.
+    let mut denied = areas.clone();
+    let idea = ("large", "idea", NOTE);
+    assert!(denied.decide(model, idea, (replace, Part::Old), false));
+    for edit in [replace, remove] {
+        assert!(!denied.decide(model, idea, (edit, Part::Old), true));
+    }
 }
 
 /// Q350: the author replaces the rule while the orchestrator thinks.
@@ -444,10 +695,24 @@ fn a_late_answer_does_not_cover_a_new_version() {
     let submission = by("author", "large", "later", &edits);
     let decisions = decide(&areas, &submission);
     areas.record(model, &submission, &decisions).unwrap();
-    assert!(areas.decide(model, "idea", Part::Old, &first, true));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::Old,
+        &first,
+        true
+    ));
     assert_eq!(remove(&areas, &second), asks(&[Part::Old]));
     // The new version is a question of its own.
-    assert!(areas.decide(model, "idea", Part::Old, &second, false));
+    assert!(answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::Old,
+        &second,
+        false
+    ));
     assert_eq!(remove(&areas, &second), DENIED);
 }
 
@@ -479,7 +744,14 @@ fn an_author_changes_a_rule_under_a_denied_idea() {
     let different = rule(model, "different", "(xor $a $b)");
     add_for_author(&mut areas, &old);
     for denied in [&old, &different] {
-        areas.decide(model, "denied", Part::New, denied, false);
+        answer(
+            &mut areas,
+            model,
+            ("large", "denied", NOTE),
+            Part::New,
+            denied,
+            false,
+        );
     }
     let replace = |new| Edit::Replace { old: &old, new };
     let added = Decision::IfNeeded(Some(Refused::Orchestrator));
@@ -532,7 +804,14 @@ fn a_denied_rule_that_is_needed() {
     let denied = rule(model, "denied", "(sub $a $b)");
     let free = rule(model, "free", "(xor $a $b)");
     let shift = rule(model, "shift", "(shl $a $b)");
-    areas.decide(model, "idea", Part::New, &denied, false);
+    answer(
+        &mut areas,
+        model,
+        ("sums", "idea", NOTE),
+        Part::New,
+        &denied,
+        false,
+    );
     let edits = [&user, &denied, &free, &shift].map(Edit::Add);
     let submission = sums(&edits);
 
@@ -563,7 +842,14 @@ fn changes_before_a_rule_is_recorded() {
     let edits = [&user, &free, &idea].map(Edit::Add);
     let submission = sums(&edits);
     let needs = [("user", "free")];
-    areas.decide(model, "idea", Part::New, &idea, true);
+    answer(
+        &mut areas,
+        model,
+        ("sums", "idea", NOTE),
+        Part::New,
+        &idea,
+        true,
+    );
     let decisions = complete(&areas, &submission, &needs);
     assert_eq!(decisions, [LIST, NEEDED, ORCHESTRATOR]);
 
@@ -581,7 +867,14 @@ fn changes_before_a_rule_is_recorded() {
     }
     areas.change(model, self::areas(model)).unwrap();
     // The orchestrator refuses the needed rule, which stays allowed but counts differently.
-    areas.decide(model, "idea", Part::New, &free, false);
+    answer(
+        &mut areas,
+        model,
+        ("sums", "idea", NOTE),
+        Part::New,
+        &free,
+        false,
+    );
     refuses(&mut areas, &decisions);
     let found = complete(&areas, &submission, &needs);
     assert_eq!(found, [LIST, NEEDED_BUT_DENIED, ORCHESTRATOR]);
@@ -590,7 +883,14 @@ fn changes_before_a_rule_is_recorded() {
     // An old refusal does not count either.
     refuses(&mut areas, &[LIST, DENIED, ORCHESTRATOR]);
 
-    areas.decide(model, "idea", Part::New, &idea, true);
+    answer(
+        &mut areas,
+        model,
+        ("sums", "idea", NOTE),
+        Part::New,
+        &idea,
+        true,
+    );
     areas.record(model, &submission, &decisions).unwrap();
     assert_eq!(areas.counts().needed, 1);
 }
@@ -621,7 +921,14 @@ fn an_author_keeps_the_name() {
     let old = rule(model, "name", "(sub $a $b)");
     let same = rule(model, "name", "(sub $a 1)");
     let different = rule(model, "name", "(xor $a $b)");
-    areas.decide(model, "idea", Part::New, &old, true);
+    answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::New,
+        &old,
+        true,
+    );
     let add = [Edit::Add(&old)];
     let submission = by("author", "large", "idea", &add);
     let decisions = decide(&areas, &submission);
@@ -654,7 +961,14 @@ fn until_the_end_of_the_round() {
     let submission = by("author", "large", "idea", &add);
     let undecided = decide(&areas, &submission);
     assert!(areas.record(model, &submission, &undecided).is_err());
-    areas.decide(model, "idea", Part::New, &old, true);
+    answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::New,
+        &old,
+        true,
+    );
     let decisions = decide(&areas, &submission);
     areas.record(model, &submission, &decisions).unwrap();
 
@@ -707,7 +1021,14 @@ fn an_author_swaps_a_comparison() {
     let mut areas = on(model);
     let less = rule(model, "less", "(lts $a $b)");
     let greater = rule(model, "greater", "(gts $a 1)");
-    areas.decide(model, "idea", Part::New, &less, true);
+    answer(
+        &mut areas,
+        model,
+        ("large", "idea", NOTE),
+        Part::New,
+        &less,
+        true,
+    );
     let add = [Edit::Add(&less)];
     let submission = by("author", "large", "idea", &add);
     let decisions = decide(&areas, &submission);
@@ -791,7 +1112,14 @@ fn rules_that_belong_together() {
         1
     );
     let xor = rule(model, "idea", "(xor $a $b)");
-    areas.decide(model, "idea", Part::New, &xor, true);
+    answer(
+        &mut areas,
+        model,
+        ("sums", "idea", NOTE),
+        Part::New,
+        &xor,
+        true,
+    );
     let found = complete(&areas, &sums(&edits), &needs);
     assert_eq!(found, [ORCHESTRATOR, NEEDED, NEEDED]);
 

@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use programs::measure::LEVELS;
 use prover::{Method, Times};
 use rules::{Rule, test::About};
 use search::{Compared, Found, Versions};
@@ -19,8 +20,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
+    areas::{Area, Decision, Part},
     proved::{Change, NotProved},
-    tools::Call,
+    tools::{Call, Note},
 };
 
 /// The name of the file in the folder of a run.
@@ -49,6 +51,10 @@ pub enum Event {
         #[serde(default)]
         prover: Option<Versions>,
     },
+    /// The first line of an optimization, instead of [`Self::Started`].
+    Optimizes(Box<Optimizes>),
+    /// Only in an optimization.
+    Optimization(OptimizationEvent),
     /// The program started again, and proved all rules again.
     Continued {
         proof_seconds: f64,
@@ -158,10 +164,459 @@ impl Event {
             Self::Continued { questions, .. }
             | Self::ProvedAgain(questions)
             | Self::SearchChecked(SearchChecked { questions, .. })
-            | Self::Answered { questions, .. } => Some(questions),
+            | Self::Answered { questions, .. }
+            | Self::Optimization(OptimizationEvent::Moved { questions, .. }) => Some(questions),
+            Self::Optimizes(start) => Some(&start.questions),
             _ => None,
         }
     }
+}
+
+/// What an optimization starts from. One line has all of it, so that it has started completely
+/// or not at all.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Optimizes {
+    pub isa: String,
+    /// The finished run of the selection harness.
+    pub run: String,
+    /// The stopped optimization of the same run whose accepted rules this one starts with.
+    /// **Then it does not count in comparisons.**
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub proof_seconds: f64,
+    pub question_seconds: f64,
+    pub prover: Versions,
+    /// Everything that can change a measurement, by its name. The optimization does not
+    /// continue with another one.
+    pub versions: BTreeMap<String, String>,
+    pub has_areas: bool,
+    /// The rules of the run, or those of `from`. All of them have the number of this line, which
+    /// no call has.
+    pub rules: Vec<StartRule>,
+    /// The steps that must prove some of them again, as in [`Change`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub steps: BTreeMap<String, String>,
+    /// The programs that every submission is measured with, by group and name. All of them
+    /// passed with these rules. `None` if this optimization measures nothing.
+    #[serde(default)]
+    pub programs: Option<Vec<String>>,
+    /// What each of them needs with these rules, at `-O2` and `-Os`.
+    #[serde(default)]
+    pub numbers: Vec<[ProgramResult; 2]>,
+    /// Why other programs cannot be measured on this ISA.
+    #[serde(default)]
+    pub left_out: Vec<String>,
+    /// What nobody has checked before the start, although it is needed.
+    pub not_checked: Vec<String>,
+    #[serde(flatten)]
+    pub questions: Questions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRule {
+    pub text: String,
+    /// The line in the log of the run where it was submitted or found, or in the log of
+    /// `optimization`.
+    pub line: u64,
+    /// The optimization of the run in which an agent wrote it. `None` if it is a rule of the
+    /// run itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<String>,
+}
+
+/// What happens in an optimization. A submission is known by the line of its call, because
+/// its number is only one of its agent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationEvent {
+    AreasSet {
+        areas: Vec<Area>,
+    },
+    /// The agent with this name works now.
+    Began {
+        agent: String,
+        /// `None` for the orchestrator.
+        area: Option<String>,
+        /// The lines of the submissions that it gets from agents of earlier rounds. They get the
+        /// numbers from 1 on.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ideas: Vec<u64>,
+    },
+    /// The new agent begins, with the area, the notes and the submissions of the old one,
+    /// which keep their numbers.
+    TookOver {
+        old: String,
+        new: String,
+    },
+    /// The process of this agent has stopped. The answers to its calls before this line arrive
+    /// nowhere, so they tell the agent nothing.
+    ProcessStopped {
+        agent: String,
+    },
+    RoundEnded {
+        by: RoundEndedBy,
+    },
+    /// The orchestrator wants an agent for a new area. The runner adds a place for it, also if
+    /// it stopped in between.
+    AgentWanted {
+        area: Area,
+        /// The weighted tokens of all agents of the area together.
+        limit: u64,
+    },
+    /// The orchestrator says that no more agents come.
+    RunEnded {
+        /// For the agent that writes the final report.
+        note: String,
+    },
+    /// This agent writes the final report. Another one can take over from it.
+    ReportBegan {
+        agent: String,
+    },
+    ReportWritten {
+        agent: String,
+        text: String,
+    },
+    NoteWritten {
+        /// Its line has the text.
+        call: u64,
+        agent: String,
+        name: String,
+    },
+    /// The submission has a number, and its checks begin. The call has its rules.
+    Submitted {
+        call: u64,
+        agent: String,
+        number: u64,
+        /// The rules that it replaces or removes, as they were.
+        replaced: Vec<Version>,
+        /// As it was.
+        note: Note,
+    },
+    /// A submission has another state.
+    Moved {
+        submission: u64,
+        to: Progress,
+        #[serde(flatten)]
+        questions: Questions,
+    },
+    /// A proved submission was measured, or nobody can measure it.
+    Measured {
+        submission: u64,
+        result: Measurement,
+    },
+    /// Its agent wants to accept it, but the rules or the areas have changed since its checks.
+    /// So they come again, and the measurement too if the rules have changed. The rules only
+    /// change during a call of `accept`, so an interrupted one leaves nothing to do but this.
+    Renewed {
+        submission: u64,
+        has_new_rules: bool,
+    },
+    /// The answer to this call shows the newest result of a submission, and its agent may not
+    /// know it yet. It only counts together with the line of the answer.
+    Shown {
+        call: u64,
+        submission: u64,
+    },
+    /// The answer to this call says why a submission is not accepted. It only counts together
+    /// with the line of the answer. For an accepted one, there is a change of the rules instead.
+    NotAccepted {
+        call: u64,
+        submission: u64,
+    },
+    /// An agent asks the orchestrator something by itself.
+    Asked {
+        call: u64,
+        agent: String,
+        about: Asked,
+        text: String,
+    },
+    /// The orchestrator answers a question.
+    ///
+    /// Other questions need no answer any more, and no line says so. A question about a rule
+    /// ends with the next [`Self::Moved`] of its submission, and every question ends with the
+    /// round.
+    Decided {
+        question: u64,
+        about: DecidedAbout,
+        is_allowed: bool,
+        /// Only for people.
+        reason: String,
+    },
+    /// The agent got all news up to this line.
+    Heard {
+        agent: String,
+        line: u64,
+        /// Of the questions that this line asked, it only got those up to this one. The others
+        /// did not fit into the same answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
+    },
+}
+
+/// A rule at one moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub name: String,
+    pub number: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundEndedBy {
+    Orchestrator,
+    /// The program that runs the agents.
+    Runner,
+}
+
+/// Which question of the log an answer is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecidedAbout {
+    /// A part of an edit, from [`Progress::Asking`].
+    Rule {
+        submission: u64,
+        edit: usize,
+        part: Part,
+    },
+    /// What an agent asked in this line, which is an [`OptimizationEvent::Asked`].
+    Asked { line: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// The submission was refused because of its area.
+    RefusedIdea {
+        submission: u64,
+    },
+    AreaTooLarge,
+}
+
+/// The state of a submission in the log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// Its checks begin, or begin again. No line has to say so: this follows from the others.
+    Checking,
+    /// It waits for the orchestrator, for these parts of its edits.
+    Asking {
+        parts: Vec<(usize, Part)>,
+    },
+    /// Everything except the proofs is right.
+    Checked {
+        /// Whether both sides of each rule were compared.
+        are_costs_compared: bool,
+        /// Why the areas let each of its edits through. For an accepted submission, the last
+        /// such line counts.
+        #[serde(default)]
+        areas: Vec<Decision>,
+    },
+    Proving,
+    /// This says nothing after the program has started again: then it is proved again.
+    Proved {
+        /// What the agent sees, for each rule.
+        rules: Value,
+    },
+    Refused {
+        refused: BTreeSet<Reason>,
+        /// What the agent sees.
+        why: Vec<String>,
+        rules: Value,
+        /// If the areas refused it.
+        areas: Option<Vec<Decision>>,
+    },
+}
+
+/// What the programs say about a submission.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measurement {
+    Compared(Box<ComparedRules>),
+    /// LLVM could not be built with the new pseudo-instructions of the submission. The line
+    /// `compiler_failed` before this says why.
+    NotBuilt,
+    /// A problem of the tool or of this computer. The line `compiler_failed` before this says
+    /// which one. These are all programs that failed, because a wrong result must not get lost
+    /// if another program has no result.
+    ToolFailed {
+        failures: Vec<ProgramFailure>,
+    },
+}
+
+impl Measurement {
+    /// See [`ComparedRules::wrong_results`].
+    pub fn wrong_results(&self) -> Vec<String> {
+        match self {
+            Self::Compared(compared) => compared.wrong_results(),
+            Self::ToolFailed { failures } => wrong_among(failures),
+            Self::NotBuilt => vec![],
+        }
+    }
+}
+
+fn wrong_among(failures: &[ProgramFailure]) -> Vec<String> {
+    let failures = failures.iter();
+    let wrong = failures.filter(|failure| failure.problem == ProgramProblem::WrongResult);
+    let wrong = wrong.map(|failure| {
+        let rules = match failure.is_new {
+            true => "the submission",
+            false => "the accepted rules",
+        };
+        format!("{} at {} with {rules}", failure.program, failure.level)
+    });
+    wrong.collect()
+}
+
+/// The accepted rules, and the same with the submission, on all programs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComparedRules {
+    /// How often the accepted rules had changed.
+    pub version: u64,
+    pub programs: Vec<ComparedProgram>,
+    pub groups: Vec<ComparedGroup>,
+    /// The geometric means at `-O2` and `-Os`. `None` if a program failed there.
+    pub totals: [Option<MeanRatios>; 2],
+    /// At `-O2`, at `-Os` and together.
+    pub changed: [ChangedFiles; 3],
+    /// Whether one of the two compilers has a register class that the final one would not
+    /// have. See [`CompilerNote::UnneededClasses`].
+    pub has_unneeded_classes: bool,
+    /// The library functions that compile with the accepted rules, and not with the
+    /// submission. `accept` refuses such a submission (Q439).
+    pub broken_functions: Vec<BrokenFunction>,
+    /// Only for people.
+    pub notes: Vec<String>,
+    /// How often a program ran, and how often a stored result was enough.
+    pub ran: usize,
+    pub stored: usize,
+    pub milliseconds: MeasuringTimes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenFunction {
+    pub name: String,
+    /// It can have paths.
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComparedProgram {
+    pub name: String,
+    /// The index in [`ComparedRules::groups`].
+    pub group: Option<usize>,
+    /// At `-O2` and `-Os`, first with the accepted rules and then with the submission.
+    pub levels: [[ProgramResult; 2]; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProgramResult {
+    Numbers {
+        cycles: u64,
+        instructions: u64,
+        /// Of all instructions, with those of the library functions.
+        bytes: u64,
+    },
+    Failed {
+        problem: ProgramProblem,
+        /// Only for people, because it can have paths.
+        why: String,
+    },
+}
+
+/// As [`programs::measure::Problem`], and whose fault it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramProblem {
+    /// The rules do not support something that the program needs.
+    NotBuilt,
+    TooLong,
+    /// All rules are proved, so the tool has a mistake.
+    WrongResult,
+    NoNumbers,
+    /// The compiler crashed or was stopped, or fails for another reason that is not the rules.
+    /// Only in [`Measurement::ToolFailed`].
+    ToolFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComparedGroup {
+    pub name: String,
+    pub is_floating_point: bool,
+    pub levels: [Option<LevelRatios>; 2],
+}
+
+/// New divided by old.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LevelRatios {
+    pub cycles: f64,
+    pub bytes: f64,
+}
+
+/// Over groups. `None` if there is no such group.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MeanRatios {
+    pub integer: Option<LevelRatios>,
+    pub floating_point: Option<LevelRatios>,
+    pub all: Option<LevelRatios>,
+}
+
+/// How many linked files are different with the submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFiles {
+    pub files: usize,
+    /// Of so many.
+    pub compared: usize,
+    pub groups: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeasuringTimes {
+    /// For both sets of rules: the library, and the functions that programs call.
+    pub prepare: u64,
+    /// 0 if the numbers of the accepted rules were known from another submission.
+    pub accepted: u64,
+    pub submission: u64,
+}
+
+impl ComparedRules {
+    /// Each program that did something wrong, with its level and the rules. Such a submission
+    /// can never be accepted.
+    pub fn wrong_results(&self) -> Vec<String> {
+        wrong_among(&self.failures())
+    }
+
+    pub fn failures(&self) -> Vec<ProgramFailure> {
+        let mut failures = vec![];
+        for program in &self.programs {
+            for (level, sides) in LEVELS.iter().zip(&program.levels) {
+                for (is_new, side) in [false, true].into_iter().zip(sides) {
+                    if let ProgramResult::Failed { problem, why } = side {
+                        failures.push(ProgramFailure {
+                            program: program.name.clone(),
+                            level: (*level).to_owned(),
+                            is_new,
+                            problem: *problem,
+                            why: why.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        failures
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramFailure {
+    pub program: String,
+    pub level: String,
+    /// With the submission.
+    pub is_new: bool,
+    pub problem: ProgramProblem,
+    /// Only for people, because it can have paths.
+    pub why: String,
 }
 
 /// Also reads the line of an old log, which has one contradiction and no list.
@@ -335,6 +790,11 @@ impl Contradiction {
         }
     }
 
+    /// Whether both are about the same question and the same text.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.rule, self.only_stack_pointer) == (&other.rule, other.only_stack_pointer)
+    }
+
     /// Which question has two answers.
     pub fn about(&self) -> About {
         match self.only_stack_pointer {
@@ -343,8 +803,9 @@ impl Contradiction {
         }
     }
 
-    /// Says where the first answer is, and which version of the prover gave each one.
-    pub fn against(mut self, earlier: Earlier) -> Self {
+    /// Says where the first answer is, and which version of the prover gave each one. `run`
+    /// has the log with this line, if it is another log.
+    pub fn against(mut self, earlier: Earlier, run: Option<&str>) -> Self {
         let now = self.prover.clone().unwrap_or_else(Versions::current);
         let versions = match &earlier.prover {
             Some(before) if *before == now => {
@@ -360,10 +821,11 @@ impl Contradiction {
             ),
         };
         self.reason += &format!(
-            ". The earlier answer is in line {} of the log. {versions}",
-            earlier.line + 1
+            ". The earlier answer is in line {} of the log{}. {versions}",
+            earlier.line + 1,
+            run.map_or(String::new(), |run| format!(" of the run {run}"))
         );
-        self.earlier = Some(earlier);
+        self.earlier = run.is_none().then_some(earlier);
         self
     }
 }
@@ -447,6 +909,9 @@ pub enum RunnerEvent {
         /// of 1 hour would still have had.
         again: u64,
     },
+    /// The conversation of this agent is too long. It is only asked for a note any more, and
+    /// then another agent takes over, whatever happens to this one.
+    TooLong { agent: String },
     /// The agent gets no more calls, because its conversation is too long. The next agent
     /// for the group gets the note.
     Replaced { agent: String, note: Option<String> },
@@ -476,6 +941,13 @@ pub enum RunnerEvent {
         round: usize,
         group: usize,
         share: f64,
+        text: String,
+    },
+    /// An agent of this place stopped although its work is not done. The next process gets this
+    /// text, once for each place.
+    Reminded {
+        round: usize,
+        group: usize,
         text: String,
     },
     /// Agents start in a run that keeps a part of its budget back.
@@ -609,6 +1081,38 @@ pub enum Reason {
     ToolFailed,
     /// The program was stopped in the middle of the call.
     Stopped,
+    /// A submission names no note of its agent.
+    NoNote,
+    /// The rule is not in the area of the agent.
+    OutsideArea,
+    /// Too many submissions of the agent are not ready yet.
+    TooMany,
+    /// The agent would have too many open questions to the orchestrator.
+    TooManyQuestions,
+    /// It uses something that is planned.
+    NotBuilt,
+    /// The submission is accepted already.
+    AcceptedAlready,
+    /// The submission has no result yet, or nobody can measure it.
+    NotMeasured,
+    /// A program failed in its measurement.
+    ProgramFailed,
+    /// A library function would not compile any more.
+    LostFunction,
+    /// There is no mean to compare.
+    NoMean,
+    /// More cycles.
+    Slower,
+    /// The same cycles, but a larger code.
+    Larger,
+    /// It got worse because of other accepted rules.
+    WorseThanSeen,
+    /// The submission comes from another agent, and this one has not seen its numbers yet.
+    NotSeen,
+    /// No program notices that a rule is removed.
+    NotNoticed,
+    /// A new rule without an improvement.
+    NotBetter,
 }
 
 impl From<&NotProved> for Reason {
@@ -629,9 +1133,16 @@ pub enum Limit {
     CallBytes,
     SubmissionBytes,
     SubmissionRules,
+    RuleSteps,
+    RuleStepsBytes,
     RunInstructions,
     ReportCharacters,
     CallsAtOnce,
+    NoteCharacters,
+    QuestionCharacters,
+    Submissions,
+    OpenQuestions,
+    ShownCharacters,
 }
 
 /// What the prover was asked about rules. No tool may show this.
@@ -668,6 +1179,10 @@ pub struct Proof {
     /// Older logs do not have it.
     #[serde(default)]
     pub solver: Solver,
+    /// Each helper fact of the agent that the solver was asked about, in this order. The rule
+    /// itself is only asked if all of them are proved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<FactTimes>,
     /// What the random inputs showed.
     pub tested: String,
     /// If the rule passed only near its own numbers, a sentence about that. The agent
@@ -681,6 +1196,15 @@ pub struct Proof {
 }
 
 impl Proof {
+    /// The names of the facts that are proved for sure. The rule is only asked if all of them
+    /// are. Otherwise, the last one that was tried may have failed.
+    pub fn proved_facts(&self) -> impl Iterator<Item = &str> {
+        let is_sure = self.solver.bits_milliseconds.is_some()
+            || self.solver.whole_numbers_milliseconds.is_some();
+        let count = self.facts.len() - usize::from(!is_sure && !self.facts.is_empty());
+        self.facts[..count].iter().map(|fact| &*fact.name)
+    }
+
     /// For an attempt that began at `start`, without the solver.
     pub fn since(start: Instant, rule: &Rule, text: &str, tested: String) -> Self {
         Self {
@@ -784,6 +1308,26 @@ impl Solver {
                 prover::Answer::Unknown(open) => Some(open.reason.clone()),
                 _ => None,
             },
+        }
+    }
+}
+
+/// How long the proof of a helper fact took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FactTimes {
+    pub name: String,
+    pub method: Option<Method>,
+    pub bits_milliseconds: Option<u64>,
+    pub whole_numbers_milliseconds: Option<u64>,
+}
+
+impl FactTimes {
+    pub fn new((name, times): &(String, Times)) -> Self {
+        Self {
+            name: name.clone(),
+            method: times.method(),
+            bits_milliseconds: times.bits.map(milliseconds),
+            whole_numbers_milliseconds: times.whole_numbers.map(milliseconds),
         }
     }
 }

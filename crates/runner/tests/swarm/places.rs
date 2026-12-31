@@ -14,6 +14,7 @@ use server::{Prompt, Role, Server, serve};
 use super::*;
 
 mod at_once;
+mod attacks;
 mod before_limit;
 mod reserve;
 mod roles;

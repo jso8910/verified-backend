@@ -24,7 +24,8 @@ class MachineRegisterInfo;
 
 namespace llvm::@ID@ {
 
-/// How many operations deep the trees for rules are. Patterns are smaller.
+/// How many operations deep the trees for rules are. Patterns are smaller. Constants, and
+/// casts between pointer and number, do not count.
 constexpr unsigned MaxDepth = 4;
 
 /// An access by its size: as a rule's operation, and to the stack frame.

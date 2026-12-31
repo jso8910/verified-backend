@@ -174,12 +174,13 @@ impl Work for Swarm<'_, Run<'_>> {
     fn assign(
         &self,
         agent: &str,
-        _: Place,
+        place: Place,
         entries: &Vec<String>,
         note: Option<&str>,
     ) -> Result<Prompt, Stop> {
         self.run.assign(agent, entries).map_err(Stop::Run)?;
-        prompt(self.run, entries, note).map_err(Stop::Everyone)
+        let before = self.state().progress.agents_of(place);
+        prompt(self.run, entries, note, &before).map_err(Stop::Everyone)
     }
 
     fn go_on(&self) -> &str {

@@ -10,7 +10,7 @@ use std::{
 
 use cli::{rule_files::proofs_of, targets, versions, with_model};
 use model::{IdiomOperand, TargetModel};
-use proofs::{Answer, Entry, Method, Origin, ProofFile, rule_hash};
+use proofs::{Answer, Entry, Method, Origin, ProofFile, Way, rule_hash};
 use rules::{
     Rule, RuleSet,
     stack_pointer::StackPointer,
@@ -899,12 +899,12 @@ fn only_valid_stored_proofs_count() {
     let hash_of = |text: &str| {
         let hash = with_model(isa, |model, _| {
             let set = RuleSet::parse(model, text).unwrap();
-            Ok(rule_hash(model, &set.rules[0]).unwrap())
+            Ok(rule_hash(model, &set.rules[0], None).unwrap())
         });
         hash.unwrap()
     };
     let proved = |stack_pointer| Answer::Proved {
-        method: Method::Bits,
+        way: Way::Alone(Method::Bits),
         stack_pointer: Some(stack_pointer),
     };
     let valid = ProofFile {
@@ -913,6 +913,7 @@ fn only_valid_stored_proofs_count() {
             name: "lower".into(),
             hash: hash_of(rule),
             answer: proved(StackPointer::May),
+            steps: None,
             contradicted: false,
             origin: Origin::HandWritten,
         }],

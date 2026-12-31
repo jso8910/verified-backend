@@ -72,6 +72,8 @@ pub struct Budget {
     /// An operation that kept whole numbers from getting a use.
     left_out: RefCell<Option<String>>,
     second: Second,
+    /// No question gets time after this, whatever the limit is.
+    end: Option<Instant>,
     /// Time of each method that is kept for later questions.
     kept: Cell<Duration>,
     /// When bits have no time any more. `None` if that is too late to be a time.
@@ -91,18 +93,30 @@ impl Budget {
             refused: RefCell::default(),
             left_out: RefCell::default(),
             second: whole::check,
+            end: None,
             kept: Cell::default(),
             end_of_bits: Cell::default(),
             whole_since: Cell::default(),
         }
     }
 
+    /// The same, but both methods together have only time until `end`.
+    pub fn until(self, end: Option<Instant>) -> Self {
+        Self { end, ..self }
+    }
+
     /// Another solver gets every question, in place of both methods.
     #[cfg(test)]
     pub fn only(second: Second, limit: Duration) -> Self {
+        Self::with_second(Some(Method::WholeNumbers), second, limit)
+    }
+
+    /// Another solver gets what bits leave open.
+    #[cfg(test)]
+    pub fn with_second(method: Option<Method>, second: Second, limit: Duration) -> Self {
         Self {
             second,
-            ..Self::new(Some(Method::WholeNumbers), limit)
+            ..Self::new(method, limit)
         }
     }
 
@@ -127,12 +141,36 @@ impl Budget {
     /// The reason why there is no answer, with an operation that kept whole numbers
     /// from helping.
     pub fn explain(&self, open: Open) -> Open {
+        self.explain_for(self.method, open)
+    }
+
+    /// The same for a question whose method an agent has chosen. The agent then hears what
+    /// that cannot do too.
+    pub fn explain_choice(&self, method: Option<Method>, open: Open) -> Open {
+        let mut open = self.explain_for(method, open);
+        if method == Some(Method::WholeNumbers) {
+            if self.has_refused() {
+                open.for_agents.clone_from(&open.reason);
+            } else if let Some(left_out) = self.left_out() {
+                open.for_agents = format!("{}. {left_out}", open.for_agents);
+            }
+        }
+        open
+    }
+
+    /// Later answers do not name operations from the questions before.
+    pub fn forget_operations(&self) {
+        self.refused.take();
+        self.left_out.take();
+    }
+
+    fn explain_for(&self, method: Option<Method>, open: Open) -> Open {
         let reason = match &*self.refused.borrow() {
             None => match self.left_out() {
                 Some(left_out) => format!("{}. {left_out}", open.reason),
                 None => open.reason,
             },
-            Some(operation) if self.method == Some(Method::WholeNumbers) => {
+            Some(operation) if method == Some(Method::WholeNumbers) => {
                 format!("whole numbers do not know `{operation}`")
             }
             Some(operation) => {
@@ -152,7 +190,11 @@ impl Budget {
 
     /// The time for the next question to a method that was used for this long.
     fn left(&self, used: Duration) -> Duration {
-        self.limit.saturating_sub(self.kept.get() + used)
+        let left = self.limit.saturating_sub(self.kept.get() + used);
+        let end = self.end;
+        end.map_or(left, |end| {
+            left.min(end.saturating_duration_since(Instant::now()))
+        })
     }
 
     /// Runs `work`, which gets the time that is left for bits, and may call
@@ -186,9 +228,19 @@ impl Budget {
         claim: &Claim,
         optional: &[Optional],
     ) -> Result<Option<Answer>, NoVerdict> {
-        if self.method == Some(Method::Bits) {
-            return Ok(None);
+        match self.method {
+            Some(Method::Bits) => Ok(None),
+            _ => self.chosen_whole_numbers(claim, optional),
         }
+    }
+
+    /// The same if an agent has chosen whole numbers for this question, which counts more
+    /// than the method of the rule.
+    pub fn chosen_whole_numbers(
+        &self,
+        claim: &Claim,
+        optional: &[Optional],
+    ) -> Result<Option<Answer>, NoVerdict> {
         let mut definitions = claim.definitions.to_vec();
         let mut assumptions = claim.assumptions.to_vec();
         for optional in optional {
@@ -222,8 +274,14 @@ impl Budget {
             Err(Refusal::NothingWrong(text)) => return Err(NoVerdict::NothingWrong(text)),
             Err(Refusal::Error(error)) => return Err(NoVerdict::Error(error.to_string())),
         };
-        self.times.borrow_mut().whole_numbers = Some(used + start.elapsed());
-        let end_of_bits = self.end_of_bits.get();
+        let elapsed = start.elapsed();
+        self.times.borrow_mut().whole_numbers = Some(used + elapsed);
+        // If bits still have time, they have it later. Whoever calls this does the same.
+        let end_of_bits = self.end_of_bits.get().and_then(|end| match start < end {
+            true => end.checked_add(elapsed),
+            false => Some(end),
+        });
+        self.end_of_bits.set(end_of_bits);
         self.whole_since
             .set(end_of_bits.map(|end| end.max(Instant::now())));
         Ok(Some(answer))
@@ -377,6 +435,36 @@ mod tests {
             let second = left_for_whole_numbers(&budget);
             assert!(first - second < short / 2, "{first:?}, {second:?}");
         });
+    }
+
+    /// An agent can choose whole numbers for one question, and leave the next to bits.
+    #[test]
+    fn whole_numbers_before_bits_do_not_take_their_time() {
+        const PAUSE: Duration = Duration::from_millis(50);
+        let budget = Budget {
+            second: |_, _| {
+                thread::sleep(PAUSE);
+                Ok(Answer::AlwaysTrue)
+            },
+            ..Budget::new(Some(Method::Bits), Duration::from_secs(60))
+        };
+        let claim = Claim {
+            definitions: &[],
+            assumptions: &[],
+            conclusion: &constant(1, 1),
+            data_endianness: Endianness::Little,
+        };
+        let end = || budget.end_of_bits.get().unwrap();
+        budget.bits(|_| {
+            let before = end();
+            // The method of the rule says bits.
+            assert!(budget.whole_numbers(&claim, &[]).unwrap().is_none());
+            assert_eq!(end(), before);
+            let answer = budget.chosen_whole_numbers(&claim, &[]).unwrap();
+            assert!(matches!(answer, Some(Answer::AlwaysTrue)), "{answer:?}");
+            assert!(end() >= before + PAUSE);
+        });
+        assert!(budget.times().whole_numbers >= Some(PAUSE));
     }
 
     #[test]
