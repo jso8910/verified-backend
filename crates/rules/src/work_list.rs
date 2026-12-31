@@ -1087,14 +1087,14 @@ impl<'a> Review<'a> {
             ));
         }
         match answer.failed.first() {
-            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
             // The first walk stops at values with an entry of their own, so only this one
-            // sees all of it.
-            None if answer.uses_branch => Ok(Some(format!(
+            // sees all of it. Before register allocation, a branch is enough for them.
+            Some(example) if answer.lacks_late_branch => Ok(Some(format!(
                 "it needs a `select` without a rule, and the compiler cannot make a branch here \
                  any more, for example {}",
-                task.text
+                place(example)
             ))),
+            Some(example) => Err(format!("no rule applies, for example {}", place(example))),
             None => Ok(None),
         }
     }

@@ -311,6 +311,9 @@ pub struct Answer {
     pub gave_up: Option<String>,
     /// Whether it needs a branch around a copy.
     pub uses_branch: bool,
+    /// Whether it cannot have such a branch, because registers are allocated already. If
+    /// `failed` has something, this can be the reason.
+    pub lacks_late_branch: bool,
     /// Rules that match, but nobody knows whether they may move the stack pointer. So the
     /// compiler does not use them for that.
     pub unanswered: BTreeSet<usize>,
@@ -1532,8 +1535,15 @@ impl Selector<'_> {
     }
 
     /// The values that the branch needs. The branch itself is another entry of
-    /// the list.
+    /// the list. After register allocation, this is no way.
     fn select_by_branch(&mut self, operands: &[Rc<Tree>], state: State) -> Result<Outcome, String> {
+        if self.mode.is_allocated {
+            self.answer.lacks_late_branch = true;
+            return Ok(Outcome {
+                done: vec![],
+                failed: vec![state],
+            });
+        }
         let Tree::Operation(_, compared) = &*operands[0] else {
             unreachable!("the condition is a comparison");
         };

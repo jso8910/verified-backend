@@ -199,7 +199,7 @@ Instructions for the stack frame get their registers last. If the program uses a
 - **A stored register** counts as one more while new values are in use after its last read ([Q228 and Q248](decisions.md#legalization)). LLVM can give this register to a value of a later access. It then saves the register right after its last read, which takes one place. A rule that reads the register in its last instruction needs no more places than before.
 - **The result's own register** does not make the number smaller, although LLVM can use it before the result is written. In a test, loads with four new values always compiled and stores did not (30 December 2026). The limit is still about new values, so both are open.
 - **If the values cannot be counted**, for example because no rule copies the stack pointer, the entry for what is missing is open. If there is no such entry, the access itself is open. The list also gives up if there are too many different cases of constants, although the rules may work. The reason then says that fewer rewrites or fewer rules can help.
-- **A `select` in an address** needs a rule. Usually, the compiler makes a branch for a `select` without one, but not after register allocation. So the access is open.
+- **A `select` in an address** needs a rule. Usually, the compiler makes a branch for a `select` without one, but not after register allocation. There, the branch is no way, and the access is open if there is no other one.
 
 ### What it does not decide
 

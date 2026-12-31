@@ -1274,9 +1274,12 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
   return ThroughRegister(Left);
 }
 
-/// The values that the branch needs, the branch and a copy.
+/// The values that the branch needs, the branch and a copy. After register allocation, this
+/// is no way: LLVM cannot insert a branch any more.
 RuleSelector::Search::Found RuleSelector::Search::byBranch(Node Choice,
                                                            LeftOut Left) {
+  if (!Selector.MBB.getParent()->getRegInfo().isSSA())
+    return {nullptr, Left};
   Node Condition = Choice->Children[0];
   Way W;
   W.Kind = Way::ByBranch;

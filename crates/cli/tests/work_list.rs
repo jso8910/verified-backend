@@ -555,20 +555,27 @@ fn values_beside_a_result_that_must_differ() {
 /// After register allocation, the compiler cannot make a branch for a `select`.
 #[test]
 fn addresses_that_need_a_branch() {
-    // This rewrite is the only way to load a byte. What it calculates does not matter here.
+    // The first rewrite is the only way to load a byte, until there is another one. That one
+    // costs more. What they calculate does not matter here.
     let rules = without(
         &text("toyshort"),
         &["select load8u", "select load8u_offset"],
     ) + "\n\nrewrite load8u\n (load8u $a)\n \
            (and (load8s (select (eq $a 0) $a 5)) 255)\n";
     with_model("toyshort", |model, _| {
-        let list = list(model, &rules);
-        let mut entries = list.errors();
-        let entry = entries.find(|entry| entry.name == "`load8u` at any distance from `sp`");
+        let far = "`load8u` at any distance from `sp`";
+        let without_other = list(model, &rules);
+        let mut entries = without_other.errors();
+        let entry = entries.find(|entry| entry.name == far);
         let problem = entry.unwrap().problem.as_ref().unwrap();
         let expected = "it needs a `select` without a rule, and the compiler cannot make a \
                         branch here any more";
         assert!(problem.starts_with(expected), "{problem}");
+
+        let changes = "(xor ".repeat(20) + "(load8s $a)" + &*" 1)".repeat(20);
+        let other = format!("\n\nrewrite without_branch\n (load8u $a)\n {changes}\n");
+        let with_other = list(model, &(rules.clone() + &*other));
+        assert!(!errors(&with_other).contains(&far));
         Ok(())
     })
     .unwrap();
