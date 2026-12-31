@@ -124,6 +124,9 @@ pub struct Work<'m> {
     /// While LLVM is being built, nobody tries to measure before this. It does not follow from
     /// the log.
     not_before: Option<Instant>,
+    /// The submissions whose measurement failed without a result, and comes once more. It does
+    /// not follow from the log, so after a restart, it can come twice more.
+    measured_again: BTreeSet<u64>,
 }
 
 #[derive(Clone)]
@@ -358,6 +361,7 @@ impl<'m> Harness<'m> for Improvement<'m> {
             busy: BTreeMap::new(),
             measures: false,
             not_before: None,
+            measured_again: BTreeSet::new(),
         })
     }
 
@@ -2141,7 +2145,8 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    /// Only the log says why. `failures` are all programs that failed.
+    /// Only the log says why. `failures` are all programs that failed. If the rules are not the
+    /// reason, it is measured once more, but not after a wrong result: that never gets lost.
     fn not_measured(
         &self,
         call: u64,
@@ -2156,6 +2161,13 @@ impl<'m> Optimization<'m> {
             | Failed::WrongResult { why, .. } => (Measurement::ToolFailed { failures }, why),
         };
         self.compiler_failed(Some(call), why, None)?;
+        let is_problem = matches!(result, Measurement::ToolFailed { .. });
+        if is_problem && result.wrong_results().is_empty() {
+            let mut state = self.locked()?;
+            if state.own.measured_again.insert(call) {
+                return Ok(());
+            }
+        }
         self.measured(call, result)
     }
 
@@ -2163,6 +2175,7 @@ impl<'m> Optimization<'m> {
     /// lost.
     fn measured(&self, submission: u64, result: Measurement) -> Result<(), String> {
         let mut state = self.locked()?;
+        state.own.measured_again.remove(&submission);
         self.log(&mut state, Happened::Measured { submission, result })?;
         Ok(())
     }

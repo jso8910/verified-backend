@@ -444,8 +444,11 @@ fn a_killed_compiler_gives_no_result() {
     assert_eq!(shown.get("measured"), None);
     let why = shown["not_measured"].as_str().unwrap();
     assert!(why.contains("Your rules are not the reason"), "{why}");
+    // The tool has tried it twice.
     let failures = test.failures();
-    assert!(failures[0].contains("signal: 9"), "{failures:?}");
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    let is_killed = |why: &String| why.contains("signal: 9");
+    assert!(failures.iter().all(is_killed), "{failures:?}");
     assert!(matches!(
         test.results()[..],
         [(_, Measurement::ToolFailed { .. })]
@@ -453,6 +456,25 @@ fn a_killed_compiler_gives_no_result() {
     test.stand_in.remove("killed");
     submit(&run, "a", DOUBLE, json!([])).unwrap();
     assert_eq!(finish(&run, "a", 2)["state"], "measured");
+}
+
+/// Q422: a short problem costs the author nothing, and does not become a result.
+#[test]
+fn a_failed_measurement_comes_once_more() {
+    let test = Test::new("once-more");
+    let run = test.start();
+    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    test.stand_in.write("killed", "");
+    wait_for("the first failure", || {
+        run.work().unwrap();
+        !test.failures().is_empty()
+    });
+    assert_eq!(test.results().len(), 0);
+    assert_eq!(show(&run, "a", 1)["state"], "waits_for_measurement");
+    test.stand_in.remove("killed");
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    assert_eq!((test.failures().len(), test.results().len()), (1, 1));
 }
 
 /// As for `compile`: only what the compiler clearly does not support is about the rules. A
@@ -498,8 +520,11 @@ fn only_a_clear_error_is_about_the_rules() {
         let why = shown["not_measured"].as_str().unwrap();
         assert!(why.contains("Your rules are not the reason"), "{why}");
         assert_eq!(shown.get("failed"), None);
-        assert_eq!(failures.len(), 1, "{failures:?}");
-        assert!(failures[0].contains(reason), "{failures:?}");
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(
+            failures.iter().all(|why| why.contains(reason)),
+            "{failures:?}"
+        );
         let Measurement::ToolFailed { failures } = result else {
             panic!("{result:?}");
         };
@@ -713,8 +738,9 @@ fn a_killed_library_function_gives_no_result() {
     let why = shown["not_measured"].as_str().unwrap();
     assert!(why.contains("Your rules are not the reason"), "{why}");
     let failures = test.failures();
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert!(failures[0].contains("signal: 9"), "{failures:?}");
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    let is_killed = |why: &String| why.contains("signal: 9");
+    assert!(failures.iter().all(is_killed), "{failures:?}");
 
     // The functions of the accepted rules are still there, and those of the others are made.
     test.stand_in.remove("killed-library");

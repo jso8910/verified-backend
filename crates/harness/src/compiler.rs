@@ -242,6 +242,9 @@ struct Work {
     build: Option<Child>,
     /// The rules for which the last build began, and why it failed.
     tried: Option<(Which, Option<String>)>,
+    /// The accepted rules whose build has failed once. It begins once more by itself, because
+    /// their instructions were built before.
+    failed_once: Option<Which>,
     /// Why the last build for the rules of the run failed, until the log and an agent hear
     /// about it.
     unreported: Option<String>,
@@ -460,7 +463,15 @@ impl<'m> Trials<'m> {
             return Ok(None);
         }
         let accepted = |work: &mut Work, notes: &mut Vec<CompilerNote>| {
-            let made = self.make_ready(work, Which::Accepted(version), old.0, notes);
+            let which = Which::Accepted(version);
+            let mut made = self.make_ready(work, which, old.0, notes);
+            if let Err(Failed::Build(why)) = &made
+                && work.failed_once.replace(which) != Some(which)
+            {
+                work.tried = None;
+                work.unreported = Some(why.clone());
+                made = self.make_ready(work, which, old.0, notes);
+            }
             made.map_err(|failed| match failed {
                 Failed::Build(why) => Failed::Tool(why),
                 other => other,
