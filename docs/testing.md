@@ -10,7 +10,7 @@ It checks that a generated target makes correct programs. `vb prove` can prove s
 
 | Command | What it runs | Needs |
 |---|---|---|
-| `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | |
+| `cargo test` | Tests of each crate. Those that need LLVM are skipped and shown as ignored. | Clang |
 | `scripts/e2e.sh ISA model` | Compares the [target model](target-model.md) with the expected one | |
 | `scripts/e2e.sh ISA mc` | Generates all targets, builds LLVM with them, and runs all tests of one ISA, with [short versions](#short-and-complete-versions) of GCC's tests and TACLeBench. [Missing answers about the stack pointer](prover.md#stored-proofs) are asked for, never left out. | A long LLVM build the first time |
 | `scripts/e2e.sh ISA mc-all` | The same with the complete versions, in the background | The same |
@@ -126,7 +126,7 @@ A test is only useful if the expected result does not come from the code that it
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
 
-`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's.
+`scripts/fetch-programs.sh` downloads the last three. The tests fail if a program of the last two is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's. Its `memcpy`, `memmove` and `memset` [have a test of their own](../tests/libc).
 
 In the machine code of all these programs, no instruction may read or make an undefined value, because proved rules rely on that.
 
