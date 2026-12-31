@@ -31,6 +31,17 @@ It is [decided](decisions.md#the-search-inside-a-run) that an open optional entr
 - **(a, recommended)** As today, only those for which the compiler would fail. Nobody knows which of the others can be solved.
 - **(b)** All open ones. This costs more.
 
+## When a finished run turns out to have a contradiction: Q317
+
+**Waits:** nothing yet. It is best built together with [Q308](decisions.md#stored-proofs), before the first full run with an LLM.
+
+At its end, a run writes `ISA.rules` and `ISA.proofs`, so that `vb generate` can use its folder without options (pull request 91, not merged yet). If the run is then continued, or proves its rules again, the prover can contradict its earlier proof of a rule. The run ends for good, but the files stay: they still say `proved`, and `vb generate` accepts them. The reviewer of the pull request showed this with a contradiction injected in a test. No real one has happened. For `vb prove`, it is [decided](decisions.md#stored-proofs) that `wrong` is stored at once in this case, with the word `contradicted`. For the files of a run, nothing is decided.
+
+**Q317: What happens to these files?**
+- **(a, recommended)** The line of the rule is replaced at once, as for `vb prove`: `wrong` and `contradicted`, so `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, it becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines.
+- **(b)** Both files are removed. This is simpler and stricter, because a mistake in the prover could also concern the other rules. But then it can't be seen in the folder which rule it was, only in the log.
+- **(c)** The files stay, and only the evaluation of a run notices it. Then `vb generate` accepts a rule that may be wrong.
+
 ## Additional register classes in the trial compiler: Q315
 
 **Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
@@ -41,4 +52,4 @@ It is [decided](decisions.md#the-search-inside-a-run) that an open optional entr
 - **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
 - **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
 
-The next one is Q317.
+The next one is Q318.
