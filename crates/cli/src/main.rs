@@ -91,8 +91,9 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         let limit = arguments.drain(index..end).nth(1);
         question_limit = seconds(limit.unwrap_or_default())?;
     }
-    // Only these read-only forms can open an unseen target. Keep new commands
-    // in the public dispatcher until their file and output effects are checked.
+    // Only these forms can open an unseen target. They write no files, except `generate`,
+    // which checks its folder. Keep new commands in the public dispatcher until their file
+    // and output effects are checked.
     match arguments[..] {
         ["model", isa] => scope.with_model(isa, question_limit, |model, _| {
             write!(std::io::stdout(), "{model}")?;
@@ -104,6 +105,36 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         ["work-list", isa, file] => print_work_list(scope, isa, file, question_limit, None, false),
         ["work-list", isa, file, "--json"] => {
             print_work_list(scope, isa, file, question_limit, None, true)
+        }
+        ["find-operations", isa, ref options @ ..] => {
+            let (options, has_log) = match options {
+                [options @ .., "--log"] => (options, true),
+                _ => (options, false),
+            };
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{}", usage()),
+            };
+            let write = |line: &str| eprintln!("{line}");
+            let progress = match has_log {
+                true => Progress::new(&write),
+                false => Progress::quiet(),
+            };
+            scope.with_model(isa, question_limit, |model, _| {
+                let found = search::find(model, limit, &progress)
+                    .map_err(|error| anyhow!("{isa}: {error}"))?;
+                write!(std::io::stdout(), "{found}")?;
+                Ok(())
+            })
+        }
+        ["work-list", isa, file, "--seconds", limit] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, false)
+        }
+        ["work-list", isa, file, "--seconds", limit, "--json"] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, true)
         }
         ["prove", isa, file, "--seconds", limit, ref options @ ..] => {
             let limit = seconds(limit)?;
@@ -132,6 +163,14 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 }
             })
         }
+        // For scripts/e2e.sh: whether the target is unseen, and makes the folder for it.
+        ["unseen-folder", folder, _isa] if !scope.is_public() => {
+            scope.prepare_folder(Path::new(folder))
+        }
+        // With rules, it refuses: where those of an unseen ISA and their proofs are is open.
+        ["generate", directory, ref isas @ ..] if are_names(isas) => {
+            generate(scope, directory, None, isas, question_limit)
+        }
         _ => {
             scope
                 .require_public_arguments()
@@ -153,36 +192,6 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 writeln!(std::io::stdout(), "{}", machine.name)?;
             }
             Ok(())
-        }
-        ["find-operations", isa, options @ ..] => {
-            let (options, has_log) = match options {
-                [options @ .., "--log"] => (options, true),
-                _ => (options, false),
-            };
-            let limit = match options {
-                [] => search::LIMIT,
-                ["--seconds", limit] => seconds(limit)?,
-                _ => bail!("{}", usage()),
-            };
-            let write = |line: &str| eprintln!("{line}");
-            let progress = match has_log {
-                true => Progress::new(&write),
-                false => Progress::quiet(),
-            };
-            with_model_within(isa, question_limit, |model, _| {
-                let found = search::find(model, limit, &progress)
-                    .map_err(|error| anyhow!("{isa}: {error}"))?;
-                write!(std::io::stdout(), "{found}")?;
-                Ok(())
-            })
-        }
-        ["work-list", isa, file, "--seconds", limit] => {
-            let limit = Some(seconds(limit)?);
-            print_work_list(scope, isa, file, question_limit, limit, false)
-        }
-        ["work-list", isa, file, "--seconds", limit, "--json"] => {
-            let limit = Some(seconds(limit)?);
-            print_work_list(scope, isa, file, question_limit, limit, true)
         }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
@@ -270,9 +279,6 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                      {directory} --rules ... --for-trials {isa}`, and build LLVM again"
                 ),
             }
-        }
-        ["generate", directory, isas @ ..] if are_names(isas) => {
-            generate(scope, directory, None, isas, question_limit)
         }
         _ => bail!("{}", usage()),
     }

@@ -621,6 +621,49 @@ fn hand_written_rules_need_no_other_build() {
     }
 }
 
+/// The folder for an unseen ISA: a trial for a public one changes nothing there.
+#[test]
+fn a_trial_stays_out_of_a_protected_folder() {
+    let rules = hand_written::rule_file("toymin");
+    let rules = rules.parent().unwrap().to_str().unwrap();
+    let from = [&["--rules", rules], &ALLOW[..]].concat();
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("trial-protected");
+    let _ = fs::remove_dir_all(&place);
+    let protected = place.join("unseen-isa");
+    fs::create_dir_all(&protected).unwrap();
+    let library = protected.join("rules.so");
+    fs::write(&library, "a library").unwrap();
+    let names = [&place, &protected, &library].map(|path| path.to_str().unwrap());
+    let [open, folder, inside] = names;
+    let outside = place.join("rules.so");
+    let outside = outside.to_str().unwrap();
+    // A link with the name of the target, which no argument names.
+    let links = place.join("links");
+    fs::create_dir_all(&links).unwrap();
+    std::os::unix::fs::symlink(&protected, links.join("VBToymin")).unwrap();
+    let links = links.to_str().unwrap();
+    let trials = [
+        [links, open, outside],
+        [open, open, inside],
+        [open, folder, outside],
+        [folder, open, outside],
+    ];
+    let trials = trials.map(|places| [&["trial-rules"], &places[..], &from, &["toymin"]].concat());
+    let targets = [folder, links]
+        .map(|to| [&["generate", to], &from[..], &["--for-trials", "toymin"]].concat());
+    for arguments in trials.into_iter().chain(targets) {
+        let output = vb(&arguments);
+        assert!(!output.status.success(), "{arguments:?}");
+        // The fixed answer, and no reason that another check has found.
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert_eq!(text.trim(), "not passed", "{arguments:?}");
+        let files = fs::read_dir(&protected).unwrap();
+        let files: Vec<_> = files.map(|file| file.unwrap().file_name()).collect();
+        assert_eq!(files, ["rules.so"], "{arguments:?}");
+        assert_eq!(fs::read_to_string(&library).unwrap(), "a library");
+    }
+}
+
 /// Only `scripts/compare-trial.sh` has a real build of LLVM. Here, a script takes the
 /// place of the C++ compiler.
 #[test]
