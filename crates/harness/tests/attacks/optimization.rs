@@ -691,12 +691,15 @@ fn one_agent_does_not_flood_the_orchestrator() {
     assert!(asked.is_err(), "a note has at most 200 characters here");
 }
 
+/// Puts a changed part back into its value.
+type Put = Box<dyn Fn(Value) -> Value>;
+
 /// Each string in it once replaced by `text`.
 fn with_text(value: &Value, text: &str) -> Vec<Value> {
-    let inside = |parts: Vec<(Value, Box<dyn Fn(Value) -> Value>)>| {
+    let inside = |parts: Vec<(Value, Put)>| {
         let all = parts.into_iter().flat_map(|(part, put)| {
             let changed = with_text(&part, text).into_iter();
-            changed.map(move |part| put(part)).collect::<Vec<_>>()
+            changed.map(put).collect::<Vec<_>>()
         });
         all.collect()
     };
