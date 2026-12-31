@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    slice,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -23,9 +24,9 @@ pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
     log::{self, Event, Notes, Reason},
-    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, preview, prove, set_of},
+    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{AllSteps, Harness, Shared, Step, current, fitting},
+    shared::{AllSteps, Harness, Shared, Step, current, fitting, fitting_by},
     tools::{
         self, Answer, Attempt, BuiltInFact, Call, Changed, CheckArguments, EntryDetails, FactList,
         ForOthers, Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId,
@@ -71,6 +72,18 @@ pub struct CheckedRules {
     pub rules: Vec<String>,
     /// How many are not in the list, because it would be too long.
     pub left_out: usize,
+}
+
+impl CheckedRules {
+    /// The list as an agent gets it. In JSON, a comment in a rule cannot end the block that
+    /// it is in.
+    pub fn shown(&self) -> String {
+        Self::show(&self.rules)
+    }
+
+    fn show(rules: &[String]) -> String {
+        serde_json::to_string_pretty(rules).expect("texts can be written as JSON")
+    }
 }
 
 struct Check {
@@ -229,9 +242,20 @@ impl<'m> Run<'m> {
     /// each is there once. They do not count as proved: whoever submits one has it proved
     /// again.
     pub fn checked_rules(&self, agents: &[String]) -> Result<CheckedRules, String> {
+        // The first agent of its entries replaces nobody.
+        if agents.is_empty() {
+            return Ok(CheckedRules::default());
+        }
         let all = self.state()?.own.checked_rules(self.model, agents);
         let count = all.len();
-        let rules = fitting(all.into_iter(), self.settings.checked_characters);
+        // The limit is for the list as it is shown, so it counts what is around each rule too.
+        let length = |rules: &[String]| CheckedRules::show(rules).chars().count();
+        let empty = length(&[]);
+        let rules = fitting_by(
+            all.into_iter(),
+            self.settings.checked_characters.saturating_sub(empty),
+            |rule| length(slice::from_ref(rule)) - empty,
+        );
         Ok(CheckedRules {
             left_out: count - rules.len(),
             rules,
@@ -745,14 +769,14 @@ impl Entries {
     fn checked_rules(&self, model: &TargetModel, agents: &[String]) -> Vec<String> {
         let submitted = self.submissions.values();
         let submitted = submitted.flat_map(|one| RuleSet::split(model, &one.rules));
-        let submitted = submitted.flatten().map(|(_, rule)| without_name(&rule));
+        let submitted = submitted.flatten().map(|(_, rule)| nameless(&rule));
         // Those that need no place in the list.
         let mut known: Vec<Rule> = submitted.collect();
         let checks = self.checks.values().rev();
         let checks = checks.filter(|check| check.has_answer && agents.contains(&check.agent));
         let mut texts = vec![];
         for (text, rule) in checks.flat_map(|check| check.rules.iter().rev()) {
-            let rule = without_name(rule);
+            let rule = nameless(rule);
             if !known.contains(&rule) {
                 known.push(rule);
                 texts.push(text.clone());
@@ -883,13 +907,6 @@ fn proved_in(answer: &Value) -> BTreeSet<&str> {
     let rules = rules.into_iter().flatten();
     let proved = rules.filter(|rule| rule["is_proved"] == true);
     proved.filter_map(|rule| rule["name"].as_str()).collect()
-}
-
-fn without_name(rule: &Rule) -> Rule {
-    Rule {
-        name: String::new(),
-        ..rule.clone()
-    }
 }
 
 impl Submission {

@@ -1383,7 +1383,8 @@ fn an_agent_with_a_long_conversation_leaves_a_note() {
 /// Q416.1 and Q500: also without a note, and also for the agent after the next one.
 #[test]
 fn an_agent_gets_the_checked_rules_of_those_before_it() {
-    let mut test = Test::new("checked_rules", 1);
+    let mut test = Test::new("checked_rules", 2);
+    test.settings.open.group_size = 1;
     test.settings.conversation = Some(Conversation {
         note_at: 800,
         end_at: 900,
@@ -1398,6 +1399,8 @@ fn an_agent_gets_the_checked_rules_of_those_before_it() {
     let quoted = json!(rule).to_string();
     let has_it = |agent: &str| test.arguments(agent, 0).join("\n").contains(&quoted);
     assert_eq!([FIRST, &second, &third].map(has_it), [false, true, true]);
+    // The other group starts later, and replaces nobody.
+    assert!(!has_it("round1-group2-agent1"));
     assert_eq!(test.failures(), [""; 0]);
 }
 

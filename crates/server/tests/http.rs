@@ -13,9 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harness::{Run, Settings, log::Line, tools::Description};
+use harness::{CheckedRules, Run, Settings, log::Line, tools::Description};
 use serde_json::{Value, json};
-use server::{Role, Server, prompt, serve, serve_roles, serve_tools};
+use server::{Role, Server, prompt, prompt_for, serve, serve_roles, serve_tools};
 
 mod attacks;
 mod common;
@@ -660,6 +660,15 @@ fn an_agent_hears_about_its_entries() {
         let (_, list) = third.first_message.split_once("`check`").unwrap();
         assert_eq!(entries(list), json!([rule]));
         assert!(!list.contains("Not shown"));
+        let some = CheckedRules {
+            rules: vec![rule.into()],
+            left_out: 3,
+        };
+        let work = run.work_list().unwrap();
+        let shorter = prompt_for(run.model(), &work, &own, None, &some).unwrap();
+        let (_, list) = shorter.first_message.split_once("`check`").unwrap();
+        assert!(list.contains(" Not shown, because the list would be too long: 3."));
+        assert_eq!(entries(list), json!([rule]));
         let none = prompt(run, &own, None, &["b".into()]).unwrap();
         assert_eq!(none, first);
 

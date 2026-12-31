@@ -122,22 +122,20 @@ pub fn prompt_for(
 }
 
 /// Nothing if there are none.
-fn checked_rules(CheckedRules { rules, left_out }: &CheckedRules) -> Result<String, String> {
-    if rules.is_empty() && *left_out == 0 {
+fn checked_rules(checked: &CheckedRules) -> Result<String, String> {
+    if *checked == CheckedRules::default() {
         return Ok(String::new());
     }
-    let left_out = match left_out {
+    let left_out = match checked.left_out {
         0 => String::new(),
         count => fill(
             include_str!("../../../prompts/selection/checked-rules-left-out.txt"),
             &[("count", &count.to_string())],
         )?,
     };
-    // In JSON, a comment in a rule cannot end the block that it is in.
-    let rules = serde_json::to_string_pretty(rules).map_err(|error| error.to_string())?;
     fill(
         include_str!("../../../prompts/selection/checked-rules.md"),
-        &[("rules", &rules), ("left out", &left_out)],
+        &[("rules", &checked.shown()), ("left out", &left_out)],
     )
 }
 

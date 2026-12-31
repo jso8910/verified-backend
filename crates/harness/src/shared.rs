@@ -87,8 +87,8 @@ pub struct Settings {
     /// How long the earlier submissions can be that `work_list` shows for an entry, and
     /// the new versions of rules that a refusal shows.
     pub shown_characters: usize,
-    /// How long the rules can be that an agent gets because the ones before it have only
-    /// checked them (Q500). The number is a guess.
+    /// How long the list of rules can be that an agent gets because the ones before it have
+    /// only checked them (Q500), as it is shown. The number is a guess.
     pub checked_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
@@ -1367,10 +1367,22 @@ pub(crate) fn current(view: View) -> CurrentRule {
 /// The first of these that have at most this many characters together, as JSON. One that
 /// is too long alone is left out, so that it does not hide the others.
 pub(crate) fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
+    fitting_by(all, most, |one| {
+        let text = serde_json::to_string(one).expect("the log could write it");
+        text.chars().count()
+    })
+}
+
+/// The same with another length for each.
+pub(crate) fn fitting_by<T>(
+    all: impl Iterator<Item = T>,
+    most: usize,
+    length: impl Fn(&T) -> usize,
+) -> Vec<T> {
     let mut left = most;
     let all = all.map(|one| {
-        let text = serde_json::to_string(&one).expect("the log could write it");
-        (one, text.chars().count())
+        let length = length(&one);
+        (one, length)
     });
     let possible = all.filter(|(_, length)| *length <= most);
     let fits = possible.take_while(|(_, length)| {

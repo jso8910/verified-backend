@@ -930,6 +930,7 @@ fn the_next_agent_gets_the_rules_that_were_only_checked() {
     let renamed = named(ADD, "again");
     check_as(&run, "a", &[&renamed]);
     assert_eq!(left(&run, &["a"]).rules, [&renamed, SUB]);
+    let third = SUB.replace("sub", "xor").replace("SUB", "XOR");
     // The rules of others are only for those that replace them.
     let swapped = ADD.replace("ra=$a rb=$b", "ra=$b rb=$a");
     assert_ne!(swapped, ADD);
@@ -952,8 +953,31 @@ fn the_next_agent_gets_the_rules_that_were_only_checked() {
     let run = resume(model("toymin"), &folder);
     assert_eq!(left(&run, &["a", "b"]), expected);
     drop(run);
-    let length = json!(swapped).to_string().chars().count();
-    for (most, count) in [(length, 1), (length - 1, 0)] {
+    // The limit is for the list as it is shown, with what is around the rules.
+    let two = CheckedRules {
+        rules: vec![swapped.clone(), third.clone()],
+        left_out: 0,
+    };
+    let one = CheckedRules {
+        rules: vec![swapped.clone()],
+        left_out: 1,
+    };
+    let length = |list: &CheckedRules| list.shown().chars().count();
+    let run = resume(model("toymin"), &folder);
+    check_as(&run, "a", &[&third]);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["a", "b"]), two);
+    drop(run);
+    let none = CheckedRules {
+        rules: vec![],
+        left_out: 2,
+    };
+    for (most, expected) in [
+        (length(&two), &two),
+        (length(&two) - 1, &one),
+        (length(&one), &one),
+        (length(&one) - 1, &none),
+    ] {
         let short = Settings {
             checked_characters: most,
             ..settings()
@@ -961,7 +985,8 @@ fn the_next_agent_gets_the_rules_that_were_only_checked() {
         let rules = folder.join("rules");
         let run = Run::resume(model("toymin"), &folder, RUN, &rules, short).unwrap();
         let some = left(&run, &["a", "b"]);
-        assert_eq!((some.rules.len(), some.left_out), (count, 1 - count));
+        assert_eq!(some, *expected, "{most}");
+        assert!(length(&some) <= most.max("[]".len()));
     }
 }
 
