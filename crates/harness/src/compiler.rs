@@ -893,7 +893,7 @@ fn not_compiled(program: &str, errors: &str) -> Failed {
 }
 
 /// `failed` are the functions of the library that do not compile, with the errors.
-fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
+pub fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
     let reasons = failed.iter().map(|(name, errors)| {
         let errors = unsupported(errors)?;
         Some(format!("{name}: {errors}"))

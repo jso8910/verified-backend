@@ -13,6 +13,8 @@
 # hold-measured  as hold-program, but for the programs of a measurement
 # measuring exists if one has waited
 # killed    the compiler of a measurement is killed
+# killed-INDEX-LEVEL  the same, only for this program of a list
+# crashed   the compiler of a measurement crashes after it has written this text
 # program   what the linker makes
 # with/NAME  the same if the program has the rule NAME. The first one counts, in the order of
 #           the rules. With `-INDEX-LEVEL` after the name, only for this program of a list.
@@ -70,7 +72,13 @@ clang)
                 touch "$place/measuring"
                 sleep 0.02
             done
-            if [ -e "$place/killed" ]; then kill -KILL $$; fi
+            which=$(basename "$to" | sed -E 's/^([0-9]+-O.).*/\1/')
+            if [ -e "$place/killed" ] || [ -e "$place/killed-$which" ]; then kill -KILL $$; fi
+            if [ -e "$place/crashed" ]; then
+                cat "$place/crashed" >&2
+                ulimit -c 0
+                kill -SEGV $$
+            fi
             ;;
         esac
         while [ -e "$place/hold-program" ]; do
