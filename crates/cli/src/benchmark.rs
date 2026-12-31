@@ -175,6 +175,101 @@ pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
     Ok(pairs)
 }
 
+/// The programs that can be measured of the groups in `names`, which has the visible half of
+/// the benchmark: one name of a group in each line, and comments with `#`. `list` has all
+/// groups. Programs that are too short or too long are left out, and so are groups that have no
+/// others.
+///
+/// **No error says which groups are missing,** because those are the hidden ones. If a name is
+/// wrong, that is no secret.
+pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
+    let mut groups = read(list)?;
+    let pairs = pairs(&groups)?;
+    let lines = names.lines().map(str::trim_end);
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let mut chosen = HashSet::new();
+    for line in lines {
+        if !pairs.iter().flatten().any(|name| *name == line) {
+            return Err(format!(
+                "no group of the benchmark that counts is named: {line}"
+            ));
+        }
+        if !chosen.insert(line) {
+            return Err(format!("listed twice: {line}"));
+        }
+    }
+    let is_chosen = |name: &&&str| chosen.contains(**name);
+    let wrong = pairs.iter();
+    let wrong = wrong.filter(|pair| pair.iter().filter(is_chosen).count() != 1);
+    match wrong.count() {
+        0 => {}
+        wrong => {
+            return Err(format!(
+                "one group of each pair is visible, but this is not so for {wrong} of {} pairs",
+                pairs.len()
+            ));
+        }
+    }
+    groups.retain_mut(|group| {
+        group.programs.retain(|program| {
+            let Instructions {
+                smallest, largest, ..
+            } = program.instructions;
+            smallest >= TOO_SHORT && largest <= TOO_LONG
+        });
+        chosen.contains(group.name) && !group.programs.is_empty()
+    });
+    Ok(groups)
+}
+
+#[test]
+fn only_the_visible_groups_are_measured() {
+    let list = "\
+        integer: a\n  Embench a 10000 20000 15000\n  Embench short 9999 20000 15000\n  \
+        Embench long 10000 200000001 15000\n\
+        integer: b, too\n  TACLeBench b 10000 200000000 16000\n\
+        integer: c\n  Embench c 10000 200000001 15000\n\
+        floating point: d\n  Embench d 10000 200000001 15000\n\
+        integer: tiny\n  Embench tiny 1 2 1\n";
+    let found = |names: &str| {
+        let groups = visible(list, names)?;
+        let names = groups.iter().map(|group| {
+            let programs = group.programs.iter().map(|program| program.name);
+            (group.name, programs.collect::<Vec<_>>())
+        });
+        Ok::<_, String>(names.collect::<Vec<_>>())
+    };
+    assert_eq!(found("# x\n\nd\na\n"), Ok(vec![("a", vec!["a"])]));
+    assert_eq!(found("b, too\nc\n"), Ok(vec![("b, too", vec!["b"])]));
+    let pairs = |wrong| {
+        let text = "one group of each pair is visible, but this is not so for";
+        Err(format!("{text} {wrong} of 2 pairs"))
+    };
+    // Missing groups, and a list that has both halves.
+    assert_eq!(found(""), pairs(2));
+    assert_eq!(found("a\n"), pairs(1));
+    assert_eq!(found("a\nb, too\nc\n"), pairs(1));
+    assert_eq!(found("a\nb, too\nc\nd\n"), pairs(2));
+    assert_eq!(found("a\nc\na\n"), Err("listed twice: a".into()));
+    for wrong in ["e", "tiny", "Embench a", " a"] {
+        let error = format!("no group of the benchmark that counts is named: {wrong}");
+        assert_eq!(found(&format!("a\nc\n{wrong}\n")), Err(error));
+    }
+}
+
+/// Two programs of a group can have the same name, but only in different suites.
+#[test]
+fn a_program_is_known_by_its_suite_and_name() {
+    let is_right = read(LIST).unwrap().iter().all(|group| {
+        let programs = group.programs.iter();
+        let names: HashSet<_> = programs
+            .map(|program| (program.suite, program.name))
+            .collect();
+        names.len() == group.programs.len()
+    });
+    assert!(is_right);
+}
+
 #[test]
 fn the_list_is_right() {
     let groups = read(LIST).unwrap();

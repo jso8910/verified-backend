@@ -285,7 +285,7 @@ pub fn replace(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// An error about a file.
-fn at(path: &Path, error: impl Display) -> String {
+pub fn at(path: &Path, error: impl Display) -> String {
     format!("{}: {error}", path.display())
 }
 

@@ -1,0 +1,217 @@
+use std::path::PathBuf;
+
+use super::*;
+
+#[allow(dead_code, reason = "the tests of the harness need more of it")]
+#[path = "../../../harness/tests/common/mod.rs"]
+mod common;
+#[allow(dead_code, reason = "the tests of the harness need more of it")]
+#[path = "../../../harness/tests/common/compiler.rs"]
+mod compiler;
+#[path = "../../../harness/tests/common/finished.rs"]
+mod finished;
+#[path = "../../../../tests/hand_written.rs"]
+mod hand_written;
+
+/// Every value is another one, so none can be in the wrong place.
+const ALL: &str = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --effort xhigh \
+                   --budget 1000 --report-reserve 11 --round-budget 12 --area-limit 13 \
+                   --orchestrator-limit 14 --rounds 15 --agents 16 --agents-per-round 17 \
+                   --message-at 80 --attempts 18 --stuck-seconds 19 --stop-seconds 20 --seconds 60";
+
+fn parse(place: &str, more: &str) -> Result<Options, String> {
+    let text = format!("{ALL} {more}");
+    Options::parse(place, &text.split_whitespace().collect::<Vec<_>>())
+}
+
+fn error(place: &str, more: &str) -> String {
+    parse(place, more).err().expect("the options are wrong")
+}
+
+#[test]
+fn each_option_becomes_its_setting() {
+    let options = parse("r/faster", "").unwrap();
+    assert_eq!((&*options.run, &*options.name), ("r", "faster"));
+    assert!(!options.is_continued && options.from.is_none());
+    let settings = &options.settings;
+    assert_eq!((settings.budget, settings.entry_limit), (1000.0, 13.0));
+    assert_eq!((settings.agents, settings.attempts), (16, 18));
+    let times = [
+        settings.stuck_after,
+        settings.stop_time,
+        options.harness.proof_limit,
+    ];
+    assert_eq!(times.map(|time| time.as_secs()), [19, 20, 60]);
+    let numbers = Numbers {
+        budget: Budget {
+            whole: 1000.0,
+            reserve: 11.0,
+            for_a_round: 12.0,
+        },
+        raise_budget_to: None,
+        rounds: 15,
+        agents_in_a_round: 17,
+        orchestrator_limit: 14.0,
+        before_limit_share: 0.8,
+    };
+    assert_eq!(options.numbers, numbers);
+    assert_eq!((options.unfinished, options.note_characters), (2, 10_000));
+
+    let more = "--continue --raise-budget-to 2000 --unfinished 3 --note-characters 21";
+    let options = parse("r/faster", more).unwrap();
+    assert!(options.is_continued);
+    assert_eq!(options.numbers.raise_budget_to, Some(2000.0));
+    assert_eq!((options.unfinished, options.note_characters), (3, 21));
+    let options = parse("r/next", "--from r/faster").unwrap();
+    assert_eq!(options.from.as_deref(), Some("faster"));
+}
+
+#[test]
+fn wrong_options_are_refused() {
+    for (place, more, expected) in [
+        (
+            "faster",
+            "",
+            "an optimization is named <run>/<name>, and not faster",
+        ),
+        (
+            "r/a",
+            "--from b",
+            "an optimization is named <run>/<name>, and not b",
+        ),
+        ("r/a", "--from s/b", "the same run r, and not of s"),
+        ("r/a", "--from r/b --continue", "exclude each other"),
+        ("r/a", "--raise-budget-to 9", "requires --continue"),
+        ("r/a", "--group-size 3", "there is no option --group-size"),
+        (
+            "r/a",
+            "--unfinished 0",
+            "--unfinished must be a whole number above 0",
+        ),
+    ] {
+        let error = error(place, more);
+        assert!(error.contains(expected), "{error}");
+    }
+    let with = |old: &str, new: &str| {
+        assert!(ALL.contains(old));
+        let text = ALL.replace(old, new);
+        let options = Options::parse("r/a", &text.split_whitespace().collect::<Vec<_>>());
+        options.err().expect("the options are wrong")
+    };
+    let error = with("--message-at 80", "--message-at 100");
+    assert_eq!(error, "--message-at must be below 100, and not 100");
+    let error = with("--budget 1000", "--budget 22");
+    assert!(error.contains("--budget is too small"), "{error}");
+    // No number has a default that nobody decided.
+    let words: Vec<_> = ALL.split_whitespace().collect();
+    for option in words.chunks(2) {
+        let error = with(&option.join(" "), "");
+        assert_eq!(error, format!("{} is missing", option[0]));
+    }
+}
+
+#[test]
+fn does_not_start_without_the_visible_half() {
+    let folder = common::folder("visible-half");
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("visible-half.txt");
+    let error = |path: &Path| visible_programs(path).err().expect("the list is wrong");
+    let missing = error(&path);
+    assert!(
+        missing.starts_with(&path.display().to_string()),
+        "{missing}"
+    );
+    assert!(missing.contains("no optimization starts"), "{missing}");
+    // One that is there, but not complete.
+    fs::write(&path, "# nothing\n").unwrap();
+    let empty = error(&path);
+    assert!(
+        empty.contains("one group of each pair is visible"),
+        "{empty}"
+    );
+}
+
+fn no_programs() -> List {
+    List {
+        groups: vec![],
+        others: vec![],
+    }
+}
+
+/// A program with one file.
+fn program(name: &str, file: PathBuf, expected: &str) -> measure::Program {
+    measure::Program {
+        name: name.into(),
+        files: vec![file],
+        clang: vec![],
+        linker: vec![],
+        expected: Ok(expected.into()),
+        options: sim::Options::steps(1000),
+    }
+}
+
+#[test]
+fn another_program_is_another_version() {
+    let folder = common::folder("versions");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("a.c");
+    fs::write(&file, "1").unwrap();
+    let version = |name: &str, expected: &str| {
+        let list = List {
+            others: vec![program(name, file.clone(), expected)],
+            ..no_programs()
+        };
+        version_of_programs(&list).unwrap()
+    };
+    let before = version("a", "x");
+    assert_eq!(before, version("a", "x"));
+    assert_ne!(before, version("b", "x"));
+    assert_ne!(before, version("a", "y"));
+    assert_ne!(before, version_of_programs(&no_programs()).unwrap());
+    fs::write(&file, "2").unwrap();
+    assert_ne!(before, version("a", "x"));
+}
+
+#[test]
+fn starts_and_continues_up_to_the_agents() {
+    let model = common::model("toymin");
+    let logs = common::folder("optimization");
+    let rules = logs.join("rules");
+    finished::finish(model, &logs, "r", harness::Settings::new(common::LIMIT));
+    let stand_in = compiler::StandIn::new(model, &logs.join("stand-in"));
+    let open = |place: &str, more: &str| {
+        let measuring = Measuring {
+            compiler: stand_in.compiler.clone(),
+            list: no_programs(),
+        };
+        parse(place, more)
+            .unwrap()
+            .open(model, &logs, &rules, measuring)
+    };
+    let refused = |place, more| open(place, more).err().expect("it cannot start");
+    refused("r/a", "--continue");
+    drop(open("r/a", "").unwrap());
+    refused("r/a", "");
+    let run = open("r/a", "--continue").unwrap();
+    // Another process works on it.
+    refused("r/a", "--continue");
+    let error = parse("r/a", "").unwrap().let_agents_work(&run).unwrap_err();
+    assert!(error.contains("not built yet"), "{error}");
+    drop(run);
+    drop(open("r/b", "--from r/a").unwrap());
+    let first = |name: &str| {
+        let log = fs::read_to_string(logs.join("r").join(name).join("log.jsonl")).unwrap();
+        log.lines().next().unwrap().to_owned()
+    };
+    assert!(first("b").contains(r#""from":"a""#));
+    assert!(!first("a").contains(r#""from""#));
+
+    // A log that another version of the simulator wrote.
+    let log = logs.join("r/a/log.jsonl");
+    let version = &measured_versions(model, &no_programs()).unwrap()["the simulator"];
+    let text = fs::read_to_string(&log).unwrap();
+    assert!(text.contains(version));
+    fs::write(&log, text.replace(version, "another")).unwrap();
+    let error = refused("r/a", "--continue");
+    assert!(error.contains("the simulator"), "{error}");
+}

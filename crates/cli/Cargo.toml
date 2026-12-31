@@ -32,7 +32,11 @@ runner.workspace = true
 search.workspace = true
 serde_json.workspace = true
 server.workspace = true
+source-hash.workspace = true
 toy-isas.workspace = true
+
+[build-dependencies]
+source-hash.workspace = true
 
 [dev-dependencies]
 isa-testing.workspace = true

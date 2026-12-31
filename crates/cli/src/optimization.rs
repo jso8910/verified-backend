@@ -1,0 +1,345 @@
+//! `vb run optimization`: agents look for better rules than those of a finished run. It calls
+//! a real LLM.
+//!
+//! **The agents are not built yet.** So far, the command checks everything, starts or continues
+//! the optimization, and then stops with an error.
+use std::{collections::BTreeMap, fs, path::Path, process};
+
+use cli::{
+    benchmark::{self, Group},
+    targets, versions,
+};
+use harness::{Compiler, Measuring, Optimization, default_folder, log_of};
+use model::TargetModel;
+use programs::{
+    PROGRAMS, Tools, at,
+    measure::{self, List, Named, named},
+    stem,
+    suites::{Suite, lists::Target},
+};
+use runner::{Budget, Open, Settings};
+use source_hash::Hash;
+
+use super::run::{COMMAND, RULES, agent_settings, no_more, positive, raised_budget, seconds, take};
+
+/// The visible half of the benchmark. [`benchmark::visible`] explains the format, which is
+/// still open (Q402 and Q451).
+pub const VISIBLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/visible-half.txt");
+
+/// Q395 and Q401.6. Both are settings.
+const UNFINISHED: usize = 2;
+const NOTE_CHARACTERS: usize = 10_000;
+
+pub fn usage() -> String {
+    format!(
+        "       vb {COMMAND} optimization <isa> <run>/<name>\n           \
+         [--from <run>/<stopped optimization> | --continue [--raise-budget-to N]]\n           \
+         --claude <program> --claude-version <version> --model <name> --effort <{efforts}>\n           \
+         --budget <weighted tokens> --report-reserve <weighted tokens>\n           \
+         --round-budget <weighted tokens that a new round needs>\n           \
+         --area-limit <weighted tokens> --orchestrator-limit <weighted tokens>\n           \
+         --rounds <number> --agents <number at once> --agents-per-round <number>\n           \
+         --message-at <percent of its limit when an agent hears that it must finish>\n           \
+         --attempts <number> --stuck-seconds <time> --stop-seconds <time>\n           \
+         --seconds <limit for each way to prove a rule>\n           \
+         [--unfinished <submissions of one agent, usually {UNFINISHED}>]\n           \
+         [--note-characters <number, usually {NOTE_CHARACTERS}>]\n           \
+         The agents are not built yet. Only the designer may use --raise-budget-to.",
+        efforts = runner::Effort::NAMES.join("|"),
+    )
+}
+
+/// Each option is needed, except for those with brackets in [`usage`], for the same reason as
+/// for a run of the selection harness.
+pub struct Options {
+    run: String,
+    name: String,
+    is_continued: bool,
+    /// A stopped optimization of the same run. This one starts with the rules that it accepted.
+    from: Option<String>,
+    /// Its limit of an entry is the one of an area.
+    #[allow(dead_code, reason = "the agents are not built yet")]
+    settings: Settings,
+    harness: harness::Settings,
+    unfinished: usize,
+    note_characters: usize,
+    #[allow(dead_code, reason = "the agents are not built yet")]
+    numbers: Numbers,
+}
+
+/// What only the runner needs.
+#[derive(Clone, Debug, PartialEq)]
+struct Numbers {
+    budget: Budget,
+    raise_budget_to: Option<f64>,
+    rounds: usize,
+    agents_in_a_round: usize,
+    orchestrator_limit: f64,
+    /// Between 0 and 1.
+    before_limit_share: f64,
+}
+
+impl Options {
+    /// `place` is `RUN/NAME`.
+    pub fn parse(place: &str, arguments: &[&str]) -> Result<Self, String> {
+        let (run, name) = parts(place)?;
+        let mut values = super::run::named(arguments, &["--continue"])?;
+        let is_continued = values.remove("--continue").is_some();
+        let from = match values.remove("--from").map(parts).transpose()? {
+            // The log says where it started.
+            Some(_) if is_continued => {
+                return Err("--from and --continue exclude each other".into());
+            }
+            Some((other, _)) if other != run => {
+                return Err(format!(
+                    "--from needs an optimization of the same run {run}, and not of {other}"
+                ));
+            }
+            from => from.map(|(_, name)| name.to_owned()),
+        };
+        let raise_budget_to = raised_budget(&mut values, is_continued)?;
+        // Only the selection harness has groups of entries.
+        let settings = agent_settings(&mut values, "--area-limit", Open { group_size: 1 })?;
+        let mut tokens = |name| {
+            let number = positive::<u64>(name, take(&mut values, name)?)?;
+            Ok::<_, String>(number as f64)
+        };
+        let budget = Budget {
+            whole: settings.budget,
+            reserve: tokens("--report-reserve")?,
+            for_a_round: tokens("--round-budget")?,
+        };
+        let orchestrator_limit = tokens("--orchestrator-limit")?;
+        if budget.reserve + budget.for_a_round > budget.whole {
+            return Err("--budget is too small for --report-reserve and --round-budget".into());
+        }
+        let percent = "--message-at";
+        let share: u8 = positive(percent, take(&mut values, percent)?)?;
+        if share >= 100 {
+            return Err(format!("{percent} must be below 100, and not {share}"));
+        }
+        let mut number = |name| positive(name, take(&mut values, name)?);
+        let numbers = Numbers {
+            budget,
+            raise_budget_to,
+            rounds: number("--rounds")?,
+            agents_in_a_round: number("--agents-per-round")?,
+            orchestrator_limit,
+            before_limit_share: f64::from(share) / 100.0,
+        };
+        let limit = seconds("--seconds", take(&mut values, "--seconds")?)?;
+        let mut usual = |name, usual| {
+            let value = values.remove(name);
+            value.map_or(Ok(usual), |value| positive(name, value))
+        };
+        let unfinished = usual("--unfinished", UNFINISHED)?;
+        let note_characters = usual("--note-characters", NOTE_CHARACTERS)?;
+        no_more(&values)?;
+        Ok(Self {
+            run: run.into(),
+            name: name.into(),
+            is_continued,
+            from,
+            settings,
+            harness: harness::Settings::new(limit),
+            unfinished,
+            note_characters,
+            numbers,
+        })
+    }
+
+    /// Starts or continues the optimization. `visible` has the visible half of the benchmark,
+    /// and the number is that of the ELF files for this target.
+    pub fn run(
+        &self,
+        model: &TargetModel,
+        machine_number: u16,
+        visible: &[Group],
+    ) -> Result<String, String> {
+        let logs = default_folder()?;
+        // Before the programs, which take a while.
+        log_of(&logs, &self.run)?;
+        // No run can have a point in its name, so this build is never that of a run.
+        let build = format!("{}.{}", self.run, self.name);
+        let compiler = Compiler::of_run(&logs, &build, machine_number)?;
+        let folder = format!("{}.programs-{}", self.name, process::id());
+        let folder = logs.join(&self.run).join(folder);
+        let list = programs_of(model, visible, &folder);
+        let removed = fs::remove_dir_all(&folder);
+        let (list, left_out) = list?;
+        removed.map_err(|error| at(&folder, error))?;
+        for why in left_out {
+            eprintln!("not measured: {why}");
+        }
+        let run = self.open(model, &logs, Path::new(RULES), Measuring { compiler, list })?;
+        self.let_agents_work(&run)
+    }
+
+    /// Checks everything, and starts or continues without any agent. `finished` is the folder
+    /// with the files of all runs.
+    fn open<'m>(
+        &self,
+        model: &'m TargetModel<'m>,
+        logs: &Path,
+        finished: &Path,
+        measuring: Measuring,
+    ) -> Result<Optimization<'m>, String> {
+        let options = harness::Options {
+            versions: measured_versions(model, &measuring.list)?,
+            has_areas: true,
+            unfinished: self.unfinished,
+            note_characters: self.note_characters,
+            measuring: Some(measuring),
+        };
+        let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
+        match &self.from {
+            _ if self.is_continued => {
+                Optimization::resume(model, logs, (run, name), finished, settings, options)
+            }
+            Some(from) => {
+                let names = (run, &**from, name);
+                Optimization::start_after(model, logs, names, finished, settings, options)
+            }
+            None => Optimization::start(model, logs, (run, name), finished, settings, options),
+        }
+    }
+
+    fn let_agents_work(&self, _: &Optimization) -> Result<String, String> {
+        Err(format!(
+            "{}/{} is ready, but the agents of an optimization are not built yet",
+            self.run, self.name
+        ))
+    }
+}
+
+fn parts(place: &str) -> Result<(&str, &str), String> {
+    let parts = place.split_once('/');
+    parts.ok_or_else(|| format!("an optimization is named <run>/<name>, and not {place}"))
+}
+
+/// The groups of the benchmark that agents may see. `path` is [`VISIBLE`], except in tests.
+pub fn visible_programs(path: &Path) -> Result<Vec<Group<'static>>, String> {
+    let explain = |error: String| {
+        format!(
+            "{}: {error}. Without the list of the visible half of the benchmark, no optimization \
+             starts",
+            path.display()
+        )
+    };
+    let names = fs::read_to_string(path).map_err(|error| explain(error.to_string()))?;
+    benchmark::visible(benchmark::LIST, &names).map_err(explain)
+}
+
+/// The visible programs in their groups, and all of `tests/c`. Also why some of them cannot be
+/// measured on this ISA. `folder` is only for the programs that must print the same as on this
+/// machine, and has their names.
+fn programs_of(
+    model: &TargetModel,
+    visible: &[Group],
+    folder: &Path,
+) -> Result<(List, Vec<String>), String> {
+    let own = programs::programs()?;
+    let grouped = visible.iter().flat_map(|group| &group.programs);
+    let grouped = grouped.map(|program| (program.suite, program.name));
+    let own = own.iter().map(|file| (Suite::C.name(), stem(file)));
+    let names: Vec<_> = grouped.chain(own).collect();
+    let isas: Vec<_> = targets().into_iter().map(|(isa, _)| isa.name).collect();
+    let target = Target {
+        isa: &model.machine.name,
+        isas: &isas,
+        machine: model.machine,
+        abi: model.abi,
+    };
+    // Nothing is compiled for the target.
+    let tools = Tools::new(Default::default(), String::new(), folder.to_owned())?;
+    let mut found = named(&names, &target, &tools)?.into_iter();
+    let mut left_out = vec![];
+    let mut next = |count: usize| {
+        let mut programs = vec![];
+        for named in found.by_ref().take(count) {
+            match named {
+                Named::Program(program) => programs.push(program),
+                Named::LeftOut(why) => left_out.push(why),
+            }
+        }
+        programs
+    };
+    let groups = visible.iter().map(|group| measure::Group {
+        name: group.name.into(),
+        arithmetic: group.arithmetic,
+        programs: next(group.programs.len()),
+    });
+    let mut groups: Vec<_> = groups.collect();
+    // Without any program, a group has no mean.
+    groups.retain(|group| !group.programs.is_empty());
+    let others = next(usize::MAX);
+    Ok((List { groups, others }, left_out))
+}
+
+/// Everything that can change a measurement, by its name. An optimization never continues with
+/// another version. **Which source code counts is open** (Q454).
+fn measured_versions(model: &TargetModel, list: &List) -> Result<BTreeMap<String, String>, String> {
+    let of = |parts: &[&str]| {
+        let mut hash = Hash::default();
+        parts.iter().for_each(|part| hash.add(part.as_bytes()));
+        hash.text()
+    };
+    let isa = versions(model).map_err(|error| error.to_string())?;
+    let debug_assertions = if cfg!(debug_assertions) {
+        "with"
+    } else {
+        "without"
+    };
+    let all = [
+        (
+            "the generated compiler",
+            // How the harness compiles the library functions is in one of its files.
+            of(&[
+                env!("VB_GENERATOR"),
+                include_str!("../../harness/src/compiler.rs"),
+            ]),
+        ),
+        (
+            "LLVM",
+            of(&[
+                include_str!("../../../llvm/revision"),
+                include_str!("../../../llvm/fixed.patch"),
+                include_str!("../../../scripts/patch-llvm.sh"),
+                include_str!("../../../scripts/build-llvm.sh"),
+            ]),
+        ),
+        (
+            "the simulator",
+            of(&[env!("VB_SIMULATOR"), debug_assertions]),
+        ),
+        ("the ISA with its costs", of(&[&isa.isa, &isa.abi])),
+        ("the programs", version_of_programs(list)?),
+    ];
+    let all = all.map(|(what, version)| (what.to_owned(), version));
+    Ok(all.into())
+}
+
+/// Our own folders count as a whole, because they also have headers and lists. Of what is
+/// downloaded, the revisions and the C files count.
+fn version_of_programs(list: &List) -> Result<String, String> {
+    let tests = Path::new(PROGRAMS).parent().expect("it is in tests/");
+    let folders = ["c", "libc", "embench", "tacle-bench", "device-libraries"];
+    let ours = source_hash::hash(tests, &folders.map(Into::into));
+    let mut hash = Hash::default();
+    hash.add(ours.map_err(|error| at(tests, error))?.as_bytes());
+    hash.add(include_bytes!("../../../scripts/fetch-programs.sh"));
+    let grouped = list.groups.iter().flat_map(|group| &group.programs);
+    for program in grouped.chain(&list.others) {
+        hash.add(program.name.as_bytes());
+        for file in &program.files {
+            hash.add(&fs::read(file).map_err(|error| at(file, error))?);
+        }
+        let expected = program.expected.as_ref().map_err(Clone::clone)?;
+        hash.add(expected);
+    }
+    Ok(hash.text())
+}
+
+#[cfg(test)]
+#[path = "optimization/tests.rs"]
+mod tests;

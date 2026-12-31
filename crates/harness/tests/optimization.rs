@@ -26,6 +26,8 @@ use serde_json::{Value, json};
 mod accepting;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "common/finished.rs"]
+mod finished;
 #[path = "optimization/from.rs"]
 mod from;
 #[path = "../../../tests/hand_written.rs"]
@@ -34,7 +36,8 @@ mod hand_written;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use common::{LIMIT, folder, model, versions};
+use common::{LIMIT, folder, model};
+use finished::finish;
 use times::time_in;
 
 const RUN: &str = "run";
@@ -85,23 +88,7 @@ fn finished_run() -> &'static Path {
         let _only = only_start();
         let model = model("toymin");
         let folder = folder("optimization-base");
-        let run = Run::start(model, &folder, RUN, settings()).unwrap();
-        let list = run.work_list().unwrap();
-        let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
-        run.assign("a", &entries).unwrap();
-        let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
-        // The others are only for tests of the compiler.
-        let rules = RuleSet::split(model, &text).unwrap();
-        let rules = rules
-            .iter()
-            .take_while(|(_, rule)| rule.name != "select_masked");
-        let rules: Vec<_> = rules.map(|(text, _)| text.as_str()).collect();
-        let arguments = json!({ "rules": rules.join("\n\n") });
-        let answer = run.call_json("a", "submit_rule", &arguments).unwrap();
-        let answer = serde_json::to_value(answer).unwrap();
-        assert_eq!(answer["is_done"], true, "{answer}");
-        let missing = run.finish(&folder.join("rules"), &versions(model));
-        assert_eq!(missing, Ok(vec![]));
+        finish(model, &folder, RUN, settings());
         folder
     })
 }
