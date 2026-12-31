@@ -214,11 +214,11 @@ pub enum OptimizationEvent {
         /// `None` for the orchestrator.
         area: Option<String>,
     },
-    /// The new agent begins, with the area, notes and submissions of the old one.
+    /// The new agent begins, with the area, the notes and the submissions of the old one,
+    /// which keep their numbers.
     TookOver {
         old: String,
         new: String,
-        submissions: Vec<Renumbered>,
     },
     RoundEnded,
     NoteWritten {
@@ -263,14 +263,6 @@ pub enum OptimizationEvent {
         agent: String,
         line: u64,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Renumbered {
-    /// The line of its call.
-    pub submission: u64,
-    pub old: u64,
-    pub new: u64,
 }
 
 /// A rule at one moment.
