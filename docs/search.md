@@ -1,6 +1,6 @@
 # Search for rules
 
-**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences. For ARM, [one kind of pattern is not searched in time](#sequences-of-two).
+**State: finding out what an ISA can do in one or two instructions is built,** in `crates/search`, and so are [larger patterns](#larger-patterns) for one instruction. `vb run search` takes all proved rules in [a run](harnesses.md#the-search-runs-first), also those for larger patterns. Not built: longer sequences.
 
 ## What it does
 
@@ -116,11 +116,11 @@ This is the number of ways to fill the operands of the first instruction, times 
 
 The search meets fewer: nobody knows the flags before the first instruction, so it cannot be one with a condition. For ARM, at most 44,678 ways are left for a first instruction, and 1.8 trillion pairs. Their results fit into 60 MB, by calculation.
 
-**On ARM, one kind of pattern is not searched in time.** On 30 December 2026, every shape ran in a process of its own, on a server with 8 threads. A complete search in one process has not run yet.
+**On ARM, the complete search takes about 47 minutes.** It ran once in one process on 31 December 2026, on a server with 8 threads, in a debug build, with 60 seconds for each proof and 600 for each pattern. It needed at most 0.8 GB, and no shape reached the time limit for its pairs.
 
-- All 17 shapes ended, each with less than 1 GB. Before, the search needed more than the 4 GB that a process gets here, for pairs that agree with the 16 inputs only by chance.
-- **The 30 patterns for values from three registers without a constant (`Value 3 0`) are not searched for sequences.** They reached the limit of 30 minutes. Nearly all of the time went into the order of the candidates, not into the solver. So nothing is known about sequences for them, and the result names them.
-- For `mul` by a constant, 30 candidates with one instruction and 7 with two are undecided. The 30 multiply by 2^k - 1 with `RSB` or `RSBS` and a shift. ARM's register 15 is read in another way than the others, and Z3 does not see early enough that `$a` cannot be there. They are asked one after the other, so this takes about half an hour.
+- The search for pairs took 23 minutes. The longest part, 9 minutes, is for the 30 patterns with a value from three registers without a constant (`Value 3 0`): 9.8 billion runs, and 3.9 million pairs that agree.
+- Single instructions took 11 minutes, nearly all of them for `mul` by a constant.
+- **For `mul` by a constant, the [time for one pattern](#decisions) is not enough.** 389 candidates are undecided. Nine took 60 seconds each, and soon after them no proof started any more. These nine multiply by 2^k - 1 with `RSB` and a shift. ARM's register 15 is read in another way than the others, and Z3 does not see early enough that `$a` cannot be there. Without this limit, an earlier version found 27 more rules for `mul`, in 42 minutes for this pattern alone. Everything else is decided.
 
 No solver and no random tester can look at each. So pairs are sorted out by results:
 
@@ -203,7 +203,7 @@ Measured on 30 December 2026 in a release build, with 60 seconds for each proof.
 | toymixed | 161 s | 1.0 GB | 18 | 527 | 242 | 0 |
 | Lanai | 268 s | 2.3 GB | 50 | 341 | 380 | 0 |
 | OpenRISC | 532 s | 1.0 GB | 12 | 168 | 213 | 8 |
-| ARM | [Not measured in one run](#sequences-of-two) | | | | | |
+| ARM, [on a server, in a debug build](#sequences-of-two) | 2,835 s | 0.8 GB | 2,105 | 454 | 301 | 389 |
 
 OpenRISC's undecided ones are all for `mul` by a constant, such as `MULI` with `c - 1` and then `ADD`. They take nearly all of its time. The one of toymin is for a symbol, and its reason is that two relocations with the same operator do different things.
 
