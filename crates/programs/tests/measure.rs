@@ -4,6 +4,7 @@ use std::{
     fs,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use isa_abi::Abi;
@@ -12,7 +13,7 @@ use programs::{
     Arithmetic, Tools,
     measure::{
         Changed, Comparison, Cost, Group, LEVELS, List, Measure, Program, Ratios, Results, Rules,
-        Run, Totals,
+        Run, SAVE_EVERY, Totals,
     },
     unseen,
 };
@@ -77,6 +78,24 @@ fn only_a_changed_file_runs_again() {
     *other.last_mut().unwrap() ^= 1;
     assert_eq!(run(&other, 10_000), first);
     assert_eq!(run(&other, 10_000), stored(&first));
+    // A run without interrupts must not hide a mistake that only shows with them, and one
+    // that records nothing cannot say which instructions ran.
+    let usual = Options::steps(10_000);
+    for options in [
+        Options {
+            has_interrupts: true,
+            ..usual
+        },
+        Options {
+            records_executed: true,
+            ..usual
+        },
+    ] {
+        let run = || measure.run(&file, options, Some(&output));
+        let first = run();
+        assert!(!first.was_stored, "{options:?}");
+        assert_eq!(run(), stored(&first));
+    }
 }
 
 #[test]
@@ -489,6 +508,99 @@ fn failures_come_first_and_leave_no_mean() {
     }
 }
 
+/// Otherwise there would be a ratio that is infinite or no number.
+#[test]
+fn a_program_without_a_size_or_cycles_fails() {
+    let place = Place::new("zero");
+    let list = List {
+        groups: vec![group("g", Arithmetic::Integer, &["p"])],
+        others: vec![],
+    };
+    let rules = |name, bytes| place.rules(name, &[("p", [(10, bytes), (10, 100)])], (10, 100));
+    let (good, empty) = (rules("good", 100), rules("empty", 0));
+    let failed = |compared: Comparison, which| {
+        let start = format!("with the {which} rules, p at -O2: the size or the cycles are 0");
+        assert_eq!(compared.failures, [start]);
+        assert_eq!(compared.groups[0].levels[0], None);
+        assert!(compared.totals[0].is_none() && compared.totals[1].is_some());
+        let report = compared.to_string();
+        assert!(
+            !report.contains("inf") && !report.contains("NaN"),
+            "{report}"
+        );
+    };
+    failed(compare(&list, &empty, &good), "old");
+    failed(compare(&list, &good, &empty), "new");
+
+    // An ISA on which nothing needs any time.
+    let (mut machine, abi) = rv32im();
+    for table in &mut machine.costs {
+        for (_, cost) in &mut table.rows {
+            *cost = isa_spec::cost::Cost::from(0);
+        }
+    }
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let compared = measure.compare(&list, &good, &good, vec![]).unwrap();
+    assert_eq!(
+        (compared.failures.len(), compared.totals),
+        (4, [None, None])
+    );
+}
+
+#[test]
+fn c_files_can_have_the_same_name() {
+    let place = Place::new("same-names");
+    let rules = place.rules("rules", &[], (10, 100));
+    for level in LEVELS {
+        for (folder, cycles) in [("a", 10), ("b", 20)] {
+            let folder = place.0.join("rules/made").join(level).join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("x"), invented((cycles, 100))).unwrap();
+        }
+    }
+    let mut program = program("p");
+    program.files = ["a/x.c", "b/x.c"].map(PathBuf::from).to_vec();
+    let outcomes = with(|measure| measure.programs(&[&program], &rules));
+    for (outcome, level) in outcomes[0].iter().zip(LEVELS) {
+        let object = |number| fs::read(rules.tools.path(&format!("0{level}-{number}-x.o")));
+        assert_eq!(object(0).unwrap(), invented((10, 100)));
+        assert_eq!(object(1).unwrap(), invented((20, 100)));
+        // The linker takes the last one.
+        assert_eq!(outcome.as_ref().unwrap().numbers().unwrap().1.cycles, 20);
+    }
+}
+
+/// New rules that change what a program prints must never only look faster or slower.
+#[test]
+fn another_output_is_a_failure() {
+    let place = Place::new("output");
+    let made = [("p", [(10, 100); 2])];
+    let rules = ["old", "new"].map(|name| place.rules(name, &made, (10, 100)));
+    let (good, output) = (linked(), printed().unwrap());
+    let mut bad = good.clone();
+    let start = &output[..5];
+    let text = good.windows(start.len()).position(|part| part == start);
+    // Not the first letter, which Clang made a constant in the code.
+    bad[text.unwrap() + 1] ^= 1;
+    for level in LEVELS {
+        for (rules, file) in [("old", &good), ("new", &bad)] {
+            fs::write(place.0.join(rules).join("made").join(level).join("p"), file).unwrap();
+        }
+    }
+    let mut list = List::default();
+    list.others = vec![Program {
+        expected: Ok(output),
+        ..program("p")
+    }];
+    let compared = compare(&list, &rules[0], &rules[1]);
+    assert_eq!(compared.totals, [None, None]);
+    assert_eq!(compared.failures.len(), 2);
+    for (failure, level) in compared.failures.iter().zip(LEVELS) {
+        let start = format!("with the new rules, p at {level}: wrong output");
+        assert!(failure.starts_with(&start), "{failure}");
+    }
+}
+
 /// Two folders with the same rules, as if a change did nothing.
 #[test]
 fn the_same_rules_change_nothing() {
@@ -660,11 +772,18 @@ fn results_survive_in_a_file() {
     assert_eq!(compare(&measure).1, totals);
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 
-    // A folder that disappears costs no numbers, but the report says so.
-    let measure = Measure::new(&machine, &abi).unwrap();
-    let (measure, _) = measure
-        .with_file(&place.0.join("missing/stored.txt"))
-        .unwrap();
+    // A folder that is not there is an error before anything runs.
+    let folder = place.0.join("missing");
+    let start = || {
+        let measure = Measure::new(&machine, &abi).unwrap();
+        measure.with_file(&folder.join("stored.txt"))
+    };
+    let error = start().err().unwrap();
+    assert!(error.ends_with("its folder does not exist"), "{error}");
+    // One that disappears later costs no numbers, but the report says so.
+    fs::create_dir(&folder).unwrap();
+    let (measure, _) = start().unwrap();
+    fs::remove_dir(&folder).unwrap();
     let compared = measure.compare(&list(), &old, &new, vec![]).unwrap();
     assert_eq!(compared.totals, totals);
     assert!(
@@ -696,4 +815,76 @@ fn a_protected_folder_has_a_warning_in_the_file() {
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.starts_with(&format!("# {warning}\n")));
     assert_eq!(Results::read(&file), Ok(measure.results()));
+}
+
+/// Results of runs with these limits.
+fn results(limits: std::ops::Range<u64>) -> Results {
+    with(|measure| {
+        for steps in limits {
+            let run = measure.run(&invented((3, 4)), Options::steps(steps), None);
+            assert!(run.cost.is_ok());
+        }
+        measure.results()
+    })
+}
+
+/// Without a call of `save`, as if the program crashed.
+#[test]
+fn results_are_saved_while_programs_run() {
+    let place = Place::new("crash");
+    let path = place.0.join("stored.txt");
+    let (machine, abi) = rv32im();
+    let start = || Measure::new(&machine, &abi).unwrap().with_file(&path);
+    let run = |measure: &Measure, steps| {
+        let run = measure.run(&linked(), Options::steps(steps), None);
+        assert!(run.cost.is_ok() && !run.was_stored);
+    };
+    let (measure, _) = start().unwrap();
+    run(&measure, 1000);
+    // Not each time, because that writes the whole file.
+    assert!(!path.exists());
+    let measure = measure.saving_every(Duration::ZERO);
+    run(&measure, 1001);
+    let (saved, problem) = start().unwrap();
+    assert_eq!((problem, saved.results()), (None, measure.results()));
+    assert!(saved.results() != Results::default());
+    assert!(SAVE_EVERY <= Duration::from_secs(60));
+}
+
+/// Another name of the old file keeps its content, so nothing was written into it.
+#[test]
+fn the_old_file_stays_complete_until_the_new_one_is_there() {
+    let place = Place::new("whole");
+    let [file, old] = ["stored.txt", "old.txt"].map(|name| place.0.join(name));
+    let (few, more) = (results(1000..1002), results(1000..1010));
+    few.write(&file).unwrap();
+    fs::hard_link(&file, &old).unwrap();
+    more.write(&file).unwrap();
+    assert_eq!(Results::read(&old), Ok(few));
+    assert_eq!(Results::read(&file), Ok(more.clone()));
+    // Nothing stays behind if it cannot be replaced.
+    let folder = place.0.join("folder.txt");
+    fs::create_dir(&folder).unwrap();
+    assert!(more.write(&folder).is_err());
+    let count = fs::read_dir(&place.0).unwrap().count();
+    assert_eq!(count, ["bin", "folder.txt", "old.txt", "stored.txt"].len());
+}
+
+#[test]
+fn two_threads_can_write_the_same_file() {
+    let place = Place::new("threads");
+    let file = place.0.join("stored.txt");
+    let both = [results(1000..1100), results(2000..2100)];
+    std::thread::scope(|scope| {
+        for own in &both {
+            scope.spawn(|| {
+                for _ in 0..100 {
+                    own.write(&file).unwrap();
+                    let found = Results::read(&file).unwrap();
+                    assert!(both.contains(&found));
+                }
+            });
+        }
+    });
+    assert_eq!(fs::read_dir(&place.0).unwrap().count(), 2);
 }

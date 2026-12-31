@@ -2,7 +2,7 @@
 use std::{fmt::Write as _, fs, io, path::Path};
 
 use super::{Cost, Results, Stored, hash_of};
-use crate::{at, unseen};
+use crate::{at, replace, unseen};
 
 impl Results {
     /// Reads what [`Self::write`] wrote. A file that does not exist has no results. Any other
@@ -18,11 +18,8 @@ impl Results {
     /// Writes only hashes and numbers: no names of programs, groups or files. A crash leaves
     /// the old file or the new one, and never a part.
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let extension = path.extension().unwrap_or_default().to_string_lossy();
-        // The same ending, for the warning about an unseen ISA.
-        let new = path.with_extension(format!("{}.{extension}", std::process::id()));
-        unseen::write(&new, &self.text())?;
-        fs::rename(&new, path).map_err(|error| at(path, error))
+        let text = unseen::with_warning(path, self.text())?;
+        replace(path, &text).map_err(|error| at(path, error))
     }
 
     /// A line for each result, and then the hash of these lines.
