@@ -619,7 +619,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
 
-**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules. The errors about the limit of combining steps are invented there. `check_limits` and `check_expression` in `crates/cli/tests/mc/combines.rs` check that the harness understands those of the real compiler.
+**How to test.** `cargo test -p harness --test optimization measuring`, without LLVM: a stand-in for the linker takes a small program that depends on the rules. For the limit of combining steps, it writes what Clang wrote in a real run. `check_limits`, `check_library` and `check_expression` in `crates/cli/tests/mc/combines.rs` check that the harness understands those of the real compiler.
 
 ##### Accepting a submission
 

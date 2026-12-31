@@ -977,13 +977,21 @@ pub fn unsupported(errors: &str) -> Option<String> {
     (!is_crash && !lines.is_empty() && lines.iter().all(is_clear)).then(|| shown(&lines))
 }
 
+/// How Clang's last line begins after an internal error. It ends without a signal then.
+const CLANG_CRASHED: &str = "clang: error: clang frontend command failed with exit code 70";
+
 /// Where the compiler reached its limit of combining steps, and the last rules. Only the exact
 /// error of `Combiner.cpp` and `InternalError.cpp` counts, and only from a crash: everything
-/// else that sounds like it stays a problem of the tool. Other names cannot look like it,
-/// because each step must have the right form. With a limit of 0 steps, which only tests set,
+/// else that sounds like it stays a problem of the tool. Clang says in its last line that it
+/// crashed, and llc ends with a signal. Other names cannot look like it, because each step must
+/// have the right form. With a limit of 0 steps, which only tests set,
 /// there is no last rule, so that does not count.
 pub fn step_limit(errors: &str) -> Option<String> {
-    let (_, errors) = errors.split_once(" crashed, ")?;
+    let of_clang = errors.lines().last()?.starts_with(CLANG_CRASHED);
+    let (_, errors) = match of_clang {
+        true => ("", errors),
+        false => errors.split_once(" crashed, ")?,
+    };
     let (_, error) = errors.split_once("internal check failed in function '")?;
     let (error, rest) = error.split_once('\n')?;
     let rest = rest.strip_prefix("The last rule changed: ")?;
@@ -1358,6 +1366,38 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// What Clang wrote in a real run, only with other paths.
+    const CLANG_AT_THE_LIMIT: &str = include_str!("../tests/common/clang-at-the-limit.txt");
+
+    #[test]
+    fn clang_reaches_the_limit_without_a_signal() {
+        let shown = step_limit(CLANG_AT_THE_LIMIT).unwrap();
+        for part in [
+            "`main`",
+            "1 steps",
+            "G_OR by LLVM's rule 25",
+            "`(or 0 %22)`",
+        ] {
+            assert!(shown.contains(part), "{shown}");
+        }
+        assert!(!shown.contains("/build"), "{shown}");
+        for (old, new) in [
+            ("exit code 70", "exit code 1"),
+            ("clang: error: clang frontend", "clang frontend"),
+            ("(use -v to see invocation)\n", "\nand more"),
+            ("internal check failed", "check failed"),
+            ("reached its limit of 1 steps", "has no more memory"),
+            ("LLVM's rule 25", "LLVM's rule x"),
+            ("(or 0 %22)", "(or 0 /home/me)"),
+            ("This is a bug", "This is no bug"),
+        ] {
+            assert!(CLANG_AT_THE_LIMIT.contains(old), "{old}");
+            let other = CLANG_AT_THE_LIMIT.replace(old, new);
+            assert_eq!(step_limit(&other), None, "{new}");
+        }
+        assert_eq!(unsupported(CLANG_AT_THE_LIMIT), None);
     }
 
     #[test]
