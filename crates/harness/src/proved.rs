@@ -678,11 +678,13 @@ impl<'m> Rules<'m> {
             let ProvedRule(marked, decision) = rule;
             let name = &marked.rule.name;
             let explain = |error| format!("the proof of `{name}` cannot be stored: {error}");
-            let answer = proofs::Answer::new(&Ok(decision.clone()));
+            let answer = proofs::Answer::new(&Ok(decision.clone()), None);
             Ok(Entry {
                 name: name.clone(),
-                hash: rule_hash(self.model, &marked.unmarked()).map_err(explain)?,
+                hash: rule_hash(self.model, &marked.unmarked(), None).map_err(explain)?,
                 answer: answer.map_err(explain)?,
+                // No tool of a run takes steps yet.
+                steps: None,
                 // A contradicted run writes no files any more. Files from before stay as they
                 // are, see `docs/harnesses.md`, "The file with the proofs".
                 contradicted: false,
@@ -1191,7 +1193,7 @@ mod tests {
         };
         let (again, questions) = rules.prove_again(LIMIT).unwrap();
         assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
-        let new = proofs::Answer::new(&Ok(proved(model, ADD).1)).unwrap();
+        let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
         assert_ne!(stored(&rules), new);
     }

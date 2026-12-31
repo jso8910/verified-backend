@@ -5,6 +5,7 @@
 //! that an answer of the prover depends on, and which hash covers it. In doubt, a
 //! rule counts as not proved.
 mod file;
+mod steps;
 mod versions;
 
 use std::{
@@ -23,8 +24,9 @@ use rules::{
 };
 use source_hash::Hash;
 
-pub use file::{Answer, Entry, Origin, ProofFile};
+pub use file::{Answer, Entry, Origin, ProofFile, Way};
 pub use prover::Method;
+pub use steps::Steps;
 pub use versions::Versions;
 
 /// What `vb generate` accepts besides proved rules of a run.
@@ -55,9 +57,13 @@ pub fn contradiction_in(decision: &Result<Decision, String>) -> Option<&str> {
     }
 }
 
-/// The hash of a rule. It is made from the rule in memory, which is what a proof is
-/// about, and not from the text of a file.
-pub fn rule_hash(model: &TargetModel, rule: &Rule) -> Result<String, String> {
+/// The hash of a rule and the steps of its proof, if it has some. It is made from the rule in
+/// memory, which is what a proof is about, and not from the text of a file.
+pub fn rule_hash(
+    model: &TargetModel,
+    rule: &Rule,
+    steps: Option<&Steps>,
+) -> Result<String, String> {
     let text = rule.text(model);
     // So two different rules never have the same text. This also refuses a rule whose
     // answer about the stack pointer is known before anybody has asked, because that
@@ -69,12 +75,15 @@ pub fn rule_hash(model: &TargetModel, rule: &Rule) -> Result<String, String> {
             rule.name
         ));
     }
-    Ok(hash_of(&text))
+    Ok(hash_of(&text, steps))
 }
 
-fn hash_of(text: &str) -> String {
+fn hash_of(rule: &str, steps: Option<&Steps>) -> String {
     let mut hash = Hash::default();
-    hash.add(text.as_bytes());
+    hash.add(rule.as_bytes());
+    if let Some(Steps(lines)) = steps {
+        hash.add(lines.as_bytes());
+    }
     hash.text()
 }
 
@@ -125,7 +134,7 @@ pub fn store_contradictions(
     let mut missing = vec![];
     for (rule, about) in all {
         // Only for its check, which does not depend on the name.
-        rule_hash(model, rule)?;
+        rule_hash(model, rule, None)?;
         let mut is_there = false;
         for entry in &mut file.entries {
             let name = entry.name.clone();
@@ -133,7 +142,7 @@ pub fn store_contradictions(
                 name,
                 ..rule.clone()
             };
-            if entry.hash != hash_of(&renamed.text(model)) {
+            if entry.hash != hash_of(&renamed.text(model), entry.steps.as_ref()) {
                 continue;
             }
             is_there = true;
@@ -165,6 +174,16 @@ impl ProofFile {
         }
     }
 
+    /// The entry of exactly this rule, whatever its answer is.
+    fn entry(&self, model: &TargetModel, rule: &Rule) -> Result<Option<&Entry>, String> {
+        let mut entries = self.entries.iter();
+        let Some(entry) = entries.find(|entry| entry.name == rule.name) else {
+            return Ok(None);
+        };
+        let hash = rule_hash(model, rule, entry.steps.as_ref())?;
+        Ok((entry.hash == hash).then_some(entry))
+    }
+
     /// The entry of a rule, if the rule is proved, and otherwise the reason why not.
     fn proof(
         &self,
@@ -178,8 +197,14 @@ impl ProofFile {
         let mut entries = self.entries.iter();
         let entry = entries.find(|entry| entry.name == rule.name);
         let entry = entry.ok_or("the file has no entry for the rule")?;
-        if entry.hash != rule_hash(model, rule)? {
-            return Err("the rule has changed since its proof".into());
+        if entry.hash != rule_hash(model, rule, entry.steps.as_ref())? {
+            return Err(match entry.steps {
+                None => "the rule has changed since its proof".into(),
+                Some(_) => "the rule or its steps have changed since its proof".into(),
+            });
+        }
+        if let Some(steps) = &entry.steps {
+            steps.proof(model, rule)?;
         }
         match entry.answer {
             Answer::Proved { stack_pointer, .. } => {
@@ -198,9 +223,7 @@ impl ProofFile {
     /// Whether the file says that exactly this rule comes from a run. That does not depend
     /// on the prover.
     fn is_from_run(&self, model: &TargetModel, rule: &Rule) -> Result<bool, String> {
-        let hash = rule_hash(model, rule)?;
-        let mut entries = self.entries.iter();
-        let entry = entries.find(|entry| entry.name == rule.name && entry.hash == hash);
+        let entry = self.entry(model, rule)?;
         Ok(entry.is_some_and(|entry| entry.origin != Origin::HandWritten))
     }
 
@@ -310,6 +333,10 @@ pub struct Task<'t> {
 /// where only the rules with a contradiction have a new answer. So nothing hides it if the
 /// run stops before its end. That needs an old file which is not out of date. Without one,
 /// no answer counts, and the next run asks about every rule again.
+///
+/// A rule that was proved in steps is proved again with the same ones. It is an error if they
+/// are not for the rule any more, or if there is no proof this time. The old file then stays,
+/// so that nobody loses the steps.
 pub fn prove(
     model: &TargetModel,
     versions: Versions,
@@ -317,7 +344,10 @@ pub fn prove(
     save_now: impl FnMut(&ProofFile) -> Result<(), String>,
     report: impl FnMut(Proved),
 ) -> Result<ProofFile, String> {
-    let ask = |rule: &Rule| prover::decide_each(model, rule, None, task.limit);
+    let ask = |rule: &Rule, steps: Option<&Steps>| match steps {
+        None => prover::decide_each(model, rule, None, task.limit),
+        Some(steps) => steps.repeat(model, rule, true, task.limit),
+    };
     prove_with(model, versions, task, ask, save_now, report)
 }
 
@@ -326,7 +356,7 @@ fn prove_with(
     model: &TargetModel,
     versions: Versions,
     task: Task,
-    ask: impl Fn(&Rule) -> Result<Decision, String>,
+    ask: impl Fn(&Rule, Option<&Steps>) -> Result<Decision, String>,
     mut save_now: impl FnMut(&ProofFile) -> Result<(), String>,
     mut report: impl FnMut(Proved),
 ) -> Result<ProofFile, String> {
@@ -339,11 +369,25 @@ fn prove_with(
     } = task;
     let mut rules = vec![];
     for rule in &set.rules {
-        let hash = rule_hash(model, rule)?;
-        let mut known = old.iter().flat_map(|old| &old.entries);
-        let known = known.find(|entry| entry.name == rule.name && entry.hash == hash);
+        let known = old.map_or(Ok(None), |old| old.entry(model, rule))?;
+        if known.is_none() {
+            let mut entries = old.iter().flat_map(|old| &old.entries);
+            if entries.any(|entry| entry.name == rule.name && entry.steps.is_some()) {
+                return Err(format!(
+                    "{}: it was proved in steps, and the rule or its steps have changed since \
+                     then. The file with the proofs stays as it was",
+                    rule.name
+                ));
+            }
+        }
+        let steps = known.and_then(|known| known.steps.as_ref());
+        // Before the first proof, too.
+        let steps = steps.map(|steps| steps.proof(model, rule).map(|_| steps));
+        let steps = steps.transpose();
+        let steps = steps.map_err(|error| format!("{}: {error}", rule.name))?;
+        let hash = rule_hash(model, rule, steps)?;
         let origin = known.map_or(origin, |known| &known.origin);
-        rules.push((rule, hash, known, origin));
+        rules.push((rule, hash, known, steps, origin));
     }
     // Before the proofs, which can take long.
     old.map_or(Ok(()), ProofFile::check_one_run)?;
@@ -352,7 +396,7 @@ fn prove_with(
     let mut entries = vec![];
     let is_current = old.is_some_and(|old| old.versions == versions);
     let mut saved = old.filter(|_| is_current).cloned();
-    for (rule, hash, known, origin) in rules {
+    for (rule, hash, known, steps, origin) in rules {
         if let Some(known) = known
             && old.is_some_and(|old| old.proof(model, &versions, rule).is_ok())
             && known.answer.is_complete(is_open(model, rule)?)
@@ -367,10 +411,10 @@ fn prove_with(
             entries.push(known.clone());
             continue;
         }
-        let decision = ask(rule);
+        let decision = ask(rule, steps);
         let failed = |error| format!("{}: {error}", rule.name);
-        let answer = Answer::in_one_way(&decision).map_err(failed)?;
-        let ways = Answer::check_ways(&decision).map_err(failed);
+        let answer = Answer::in_one_way(&decision, steps).map_err(failed)?;
+        let ways = Answer::check_ways(&decision, steps).map_err(failed);
         // Otherwise, a rule of a run that ended for good could be used again.
         let current = known.filter(|known| is_current || known.stays_contradicted());
         let stored = current.map(|known| known.answer);
@@ -380,6 +424,7 @@ fn prove_with(
             name: rule.name.clone(),
             hash,
             answer: Answer::kept(stored, answer),
+            steps: steps.cloned(),
             contradicted: is_contradiction || current.is_some_and(|known| known.contradicted),
             origin: origin.clone(),
         };
@@ -400,6 +445,15 @@ fn prove_with(
         result?;
         // Only now, because this rule may have a contradiction too.
         ways?;
+        if steps.is_some() && !matches!(entry.answer, Answer::Proved { .. }) && !entry.contradicted
+        {
+            return Err(format!(
+                "{}: it was proved in steps, and this time there is no proof: the answer is \
+                 `{}`. The file with the proofs stays as it was",
+                rule.name,
+                entry.answer.word()
+            ));
+        }
         entries.push(entry);
     }
     Ok(ProofFile { versions, entries })
@@ -480,7 +534,10 @@ select last
             origin: &Origin::HandWritten,
             limit: Duration::ZERO,
         };
-        let ask = |rule: &Rule| match given.iter().find(|(name, _)| *name == rule.name) {
+        let ask = |rule: &Rule, _: Option<&Steps>| match given
+            .iter()
+            .find(|(name, _)| *name == rule.name)
+        {
             Some((_, given)) => given(),
             None => {
                 let is_open = is_open(&model, rule).unwrap();
@@ -545,7 +602,7 @@ select last
     }
 
     const NOT_SP: Answer = Answer::Proved {
-        method: Method::Bits,
+        way: Way::Alone(Method::Bits),
         stack_pointer: Some(StackPointer::MustNot),
     };
 
@@ -724,7 +781,7 @@ select last
             name: other.name.clone() + "_again",
             hash: {
                 other.name += "_again";
-                rule_hash(&model, &other).unwrap()
+                rule_hash(&model, &other, None).unwrap()
             },
             ..proved.entries[0].clone()
         });
