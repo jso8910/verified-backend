@@ -377,7 +377,7 @@ mod tests {
 
     /// Keeps the question for whole numbers, and answers it. New names get their numbers in
     /// the order in which they come, because one question goes on where the last one stopped.
-    /// Such a name is a value with 89 bits.
+    /// For toymin, they have 89 bits, as in no other value. If that changes, the test fails.
     fn keep(claim: &Claim, limit: Duration) -> Result<Answer, Refusal> {
         let text = format!(
             "{:?} {:?} {:?}",
