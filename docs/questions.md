@@ -6,4 +6,4 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-No question is open. The next one is Q518.
+No question is open. The next one is Q521.
