@@ -109,4 +109,26 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
    - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
    - **(b)** No second search. A set of rules that works today could then stop working.
 
-The next one is Q412.
+## Circles of rewrites without a rule, and growing constants: Q412, Q413
+
+**Waits:** merging the search by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (#112) and its C++ version (C1, branch `costs-3`), probably from the morning of 31 December. The second review of #112 found both, with examples that it ran. The coordinator read the examples and the code, but did not run them again.
+
+**Q412: May an operation in a circle of rewrites use the last resort of another operation in the same circle?** Decided is that each one takes its own (Q386). But then one more correct rewrite can remove the only way. In the example, `set` turns `a < b` into `a < b ? 1 : 0`, `unset` turns it back, and there are rules for `>=` and `xor`, but none for branches:
+
+| Expression | only `unset` | `set` and `unset` |
+|---|---|---|
+| `a < b` | costs 3 | costs 3 |
+| `a < b ? 1 : 0` | costs 3 | no way |
+
+With rules for branches, there is a way, but it can be dearer: in a random example, 24 instead of 18. The author found no such circle in the hand-written rules. The rules of an LLM can have one.
+
+- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. How to build it, and how much time it costs, is not known yet. The author of #112 looks into both.
+- **(b)** No, as now, and the documentation says so.
+
+**Q413: How does the limit of steps count constants that grow?** This is only about the tool, when it looks at all constants at once. If a rewrite names the same constant twice and follows itself, the expression of the constant doubles each time. In the review, 14 such rewrites inside each other took 23 s, and 20 did not end within 60 s. The limit of steps does not notice it, although Q367 wants a clear error. The search on main has the same growth, but is faster (2 s for 14).
+
+- **(a, recommended)** Each operation in a new constant counts as a step too. Then the entry stays undecided with a clear message, as with other long searches. The limit itself stays the same.
+- **(b)** A limit of its own for the size of a constant. That is one more number to choose.
+- **(c)** Leave it. Such rules are unlikely, and the time limit of the tool that asks ends the search.
+
+The next one is Q414.
