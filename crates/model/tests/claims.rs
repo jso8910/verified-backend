@@ -2,7 +2,7 @@
 //! runs of the real instructions.
 mod common;
 
-use std::{cell::Cell, collections::HashMap, thread, time::Duration};
+use std::{cell::Cell, collections::HashMap, slice, thread, time::Duration};
 
 use common::{Before, Checker, Step, TestState, form_index, toys::*};
 use isa_abi::Abi;
@@ -630,6 +630,47 @@ fn a_fact_relates_products() {
     ] {
         let actual = prove(&semantics, &[&sequence], assumptions, &conclusion);
         assert_eq!(actual, verdict);
+    }
+}
+
+/// Two values count as equal only if the solver has shown it. Without time, it shows nothing.
+/// The other solver gets the question then, so it must still be the right one.
+#[test]
+fn values_that_nobody_compared_are_not_equal() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let semantics = Semantics::new(&model);
+    let mut sequence = semantics.sequence();
+    let [a, b, c] = [1, 2, 3].map(|number| value(&mut sequence, &x(number)));
+    let by = |divisor: &Expr| unsigned_divide(a.clone(), divisor.clone());
+    let sum = |last: &Expr| add(a.clone(), last.clone());
+    for (unknown, left, right) in [
+        // Two quotients with names, and one of them is unknown too
+        (a.clone(), by(&b), by(&c)),
+        (by(&b), by(&b), by(&c)),
+        // Unknown values that are no products
+        (sum(&b), sum(&b), sum(&c)),
+    ] {
+        for (right, is_right) in [(&right, false), (&left, true)] {
+            let help = Help {
+                unknown: slice::from_ref(&unknown),
+                ..Help::default()
+            };
+            let conclusion = equal(left.clone(), right.clone());
+            let verdict = semantics.prove_with(
+                &[&sequence],
+                &[],
+                help,
+                &conclusion,
+                Duration::ZERO,
+                &|claim, _| Ok(Some(claim.check(LIMIT).unwrap())),
+            );
+            let verdict = verdict.unwrap();
+            match is_right {
+                true => assert_eq!(verdict, Verdict::Proved, "{conclusion:?}"),
+                false => assert!(is_refuted(&verdict), "{conclusion:?}: {verdict:?}"),
+            }
+        }
     }
 }
 
