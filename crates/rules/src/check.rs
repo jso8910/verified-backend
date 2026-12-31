@@ -197,7 +197,9 @@ fn check_combine(model: &TargetModel, pattern: &Node, replacement: &Node) -> Res
     };
     let wanted = accesses(pattern);
     // `check_nesting` refuses a store inside of another operation.
-    if wanted.0 > 0 && !matches!(root(pattern), Some(Operation::Load { .. })) {
+    // Also a load in the address of another one is inside of an operation.
+    let outermost = usize::from(matches!(root(pattern), Some(Operation::Load { .. })));
+    if wanted.0 > outermost {
         return Err(
             "a load must be the outermost operation of the pattern of a `combine` rule, because \
              the program can store something between the load and the operations around it"

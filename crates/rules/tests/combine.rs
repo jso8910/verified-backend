@@ -134,6 +134,52 @@ fn solve_one(text: &str, limit: Duration) -> (Result<Answer, String>, Times) {
     })
 }
 
+/// The check only counts the loads and stores. That the replacement has the same one, with its
+/// width and address, is for the random tester and the prover.
+#[test]
+fn another_access_is_wrong() {
+    toymin().with(|model| {
+        for rule in [
+            // The address is aligned. So in one of these two, depending on the byte order, the
+            // value and the behavior are right, and only the access is wrong.
+            "(load8u (and $a -4))\n (and (load32 (and $a -4)) 255)",
+            "(load8u (and $a -4))\n (shru (load32 (and $a -4)) 24)",
+            // Wider and narrower loads.
+            "(load8u $a)\n (and (load32 $a) 255)",
+            "(load8u $a)\n (shru (load32 $a) 24)",
+            "(load8u $a)\n (and (load16u $a) 255)",
+            "(load8u $a)\n (shru (load16u $a) 8)",
+            "(load16u $a)\n (load8u $a)",
+            "(load32 $a)\n (load16u $a)",
+            "(load32 $a)\n (load8u $a)",
+            // Another address, also if the program loads from it only sometimes.
+            "(load32 $a)\n (load32 (add $a 4))",
+            "(load8u $a)\n (load8u (add $a 1))",
+            "(load8u $a)\n (load8u (and $a -2))",
+            // The value does not depend on the load.
+            "(load8u (sub $a $a))\n (load8u (add (sub $a $a) 1))",
+            // Stores.
+            "(store32 $a $b)\n (store16 $a $b)",
+            "(store32 $a $b)\n (store8 $a $b)",
+            "(store16 $a $b)\n (store8 $a $b)",
+            "(store8 $a $b)\n (store16 $a $b)",
+            "(store8 $a $b)\n (store32 $a $b)",
+            "(store32 $a $b)\n (store32 (add $a 4) $b)",
+            "(store8 $a $b)\n (store8 (add $a 1) $b)",
+        ] {
+            for rule in kinds(model, &format!("combine rule\n {rule}")) {
+                let Both { tested, proved, .. } = same_answers(model, &rule, LIMIT);
+                let text = rule[0].text(model);
+                assert!(matches!(proved, Ok(Answer::Wrong(_))), "{text}: {proved:?}");
+                assert!(
+                    matches!(tested, Err(Failure::Example(_))),
+                    "{text}: {tested:?}"
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn a_timeout_is_no_answer() {
     let (answer, times) = solve_one(SUM_OF_POWERS, Duration::from_millis(100));
@@ -192,6 +238,16 @@ fn the_check_says_what_is_not_allowed() {
         ("(store32 $a (load32 $a))\n (store32 $a (load32 $a))", load),
         (
             "(branch (eq (load32 $a) 0) @l)\n (branch (eq (load32 $a) 0) @l)",
+            load,
+        ),
+        // Also in the address of another load.
+        ("(load32 (load32 $a))\n (load32 (load32 $a))", load),
+        (
+            "(load32 (add (load32 $a) (load32 $b)))\n (load32 (add (load32 $b) (load32 $a)))",
+            load,
+        ),
+        (
+            "(load32 (and (load8u $a) 255))\n (load32 (load8u $a))",
             load,
         ),
         // More than one access, another one, or none.
