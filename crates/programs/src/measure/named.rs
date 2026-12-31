@@ -21,7 +21,8 @@ pub enum Named {
 /// in `tests/benchmark.txt`, or `C` and a program in `tests/c`.
 ///
 /// Compiles and runs those that must print the same as on this machine. `tools` is only for
-/// the files of that.
+/// the files of that. They stay in its folder, and their names have those of the programs.
+/// Two calls at the same time need two folders, otherwise they disturb each other.
 ///
 /// A name that nothing has is an error. **There is on purpose no way to get all programs:** a
 /// caller that does not know which ones are visible must not measure any, because half of

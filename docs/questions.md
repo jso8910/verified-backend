@@ -126,7 +126,7 @@ It is a small change in `isa-spec`, and Lanai's rules are proved again. It shoul
 
 With rules for branches, there is a way, but it can be dearer: in a random example, 24 instead of 18. The author found no such circle in the hand-written rules. The rules of an LLM can have one.
 
-- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. How to build it, and how much time it costs, is not known yet. The author of #112 looks into both.
+- **(a, recommended, also by the reviewer)** Yes, the cheapest last resort that the circle reaches. So a correct rewrite can never remove the only way. The author of #112 expects about 60 lines in the tool, the same in the compiler, and at most one more pass over the rules for each operation that no rule can write. This is an estimate, and nobody has tried it.
 - **(b)** No, as now, and the documentation says so.
 
 **Q413: How does the limit of steps count constants that grow?** This is only about the tool, when it looks at all constants at once. If a rewrite names the same constant twice and follows itself, the expression of the constant doubles each time. In the review, 14 such rewrites inside each other took 23 s, and 20 did not end within 60 s. The limit of steps does not notice it, although Q367 wants a clear error. The search on main has the same growth, but is faster (2 s for 14).
@@ -173,4 +173,50 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 - **(a, recommended)** Only the notes of the agents that it follows. Two agents in one area should have independent ideas, and other notes would mix them. The table then says this.
 - **(b)** All notes about the area, as the table says.
 
-The next one is Q418.
+## Two limits of the search by cost: Q418, Q419
+
+**Waits:** merging #112 and `costs-3`, like Q412. Both come from the author of #112.
+
+**Q418: May the search stop at a depth of nested operations?** It calls itself for each operation inside another one. In a thread with 2 MB of stack, 220 nested operations work, and 240 crash the program (measured by the author, in the tool). A rewrite that makes long expressions could reach this. The finished compiler has the same structure, and its depth is not measured yet.
+
+- **(a, recommended, also by the author)** Yes. The search counts the depth, and stops like at the limit of steps (Q367): the entry stays undecided in the tool, and the compiler takes the best way so far. In the tool, the search runs in a thread with a fixed stack, so that the limit always fits. You get the number with a measurement before it is merged.
+- **(b)** The search is written again without calling itself. That needs no limit, but it is a large change of code that was just reviewed.
+- **(c)** Leave it. The program can crash with such rules.
+
+**Q419: What happens if a cost does not fit into 32 bits?** Now the whole work list fails with an error. Q367 names only the limit of steps.
+
+- **(a, recommended, also by the author)** Only this entry is undecided. The error says nothing about the others.
+- **(b)** The whole list fails, as now.
+
+## Addresses that a rule cannot reach: Q420
+
+**Waits:** measuring Lanai's rules of stage 4 on programs, and every later run on Lanai. Nothing else.
+
+**Q420: Must a rule for the address of a symbol work for every 32-bit address?** In stage 4, the search chose one `SLI` for this on Lanai. It only reaches the lowest 2 MB, and the memory of our test programs is above that, so they do not link. The proof assumes that the address fits, because the linker reports an error otherwise (docs/prover.md). So no program can be wrong, but the required entry counts as covered by a rule that is useless here. The hand-written rules use two instructions, which reach every address. LLVM's own backend for Lanai does the same in its usual setting, and uses `SLI` only for small data and the "small" code model (read in its source code).
+
+- **(a, recommended)** Yes. The proof of such a rule also has to show that every 32-bit address fits. Then `SLI` is refused with this reason, and the search finds the two instructions. Targets of branches and calls stay as they are. Nothing that is accepted now becomes wrong, but some rules are refused.
+- **(b)** The ISA's description says where programs and data are, and the proof uses this. That allows `SLI` for small devices with less than 2 MB. It is more work, and can follow later.
+- **(c)** Leave it, and put the memory of the tests on Lanai into the lowest 2 MB. Larger programs would still not link.
+
+**And the finished run on Lanai?** I recommend not to repeat it: with (a), only this one rule is replaced, by a new search without an LLM, and the documents say so.
+
+## The limit for a question to the orchestrator: Q421
+
+**Waits:** nothing yet. It is needed before the first optimization run, and is easy to add.
+
+**Q421: How long may a question of an agent to the orchestrator be?** A report and a note have at most 10,000 characters (decided). For `ask_orchestrator` nothing is decided, so only the limit of 128 KiB for a whole call applies. The orchestrator gets the whole text, so one long question could use much of its budget. The review of C6 part 2 found this, and sent a question with 100,000 characters.
+
+- **(a, recommended, also by the reviewer)** 10,000 characters, as a report. It is a setting too.
+- **(b)** Shorter, such as 2,000 characters. That saves tokens, but a rule with its reasons may not fit.
+
+## A measurement that fails because of the tool: Q422
+
+**Waits:** nothing now. C6 part 3 is built with (a) until there is an answer, and (b) is a small change.
+
+**Q422: What happens to a proved submission if its measurement fails, but not because of its rules?** Examples: Clang reaches its time limit or is killed, or the build with the accepted rules fails. This never counts as a result. How often it happens is not known.
+
+- **(a)** The agent hears that its rules are not the reason, and the log has the cause. `compile` does this today (Q266). The agent can submit the same change again, which costs a new proof and tokens.
+- **(b, recommended, also by the author)** As (a), but the tool first tries once more by itself. Programs that already passed come from the stored results, so little is repeated. A short overload of the computer then costs no tokens.
+- **(c)** As (a), and the submission is measured again when a stopped optimization continues.
+
+The next one is Q423.

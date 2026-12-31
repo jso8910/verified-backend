@@ -92,8 +92,9 @@ struct Stored {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Results(BTreeMap<String, Stored>);
 
-/// After this time, the next new result also saves the file. So a crash loses at most about a
-/// minute of results, besides the programs that were running.
+/// After this time, the next new result also saves the file. So a crash loses only the results
+/// since the last save, and the programs that were running. A result that comes earlier than
+/// this waits for the next one, which can take as long as the longest program.
 pub const SAVE_EVERY: Duration = Duration::from_secs(30);
 
 /// The file of [`Measure::with_file`].
@@ -159,7 +160,8 @@ impl<'a> Measure<'a> {
     /// single programs, and these must not exist anywhere before the last run (Q284). **Not
     /// calling it is not enough:**
     /// - The folders of [`Rules::tools`] keep object files and linked files, and their names
-    ///   have those of the programs. They must be deleted, also after an error or a panic.
+    ///   have those of the programs. So does the folder that [`named`] gets, with the programs
+    ///   that it runs on this machine. They must be deleted, also after an error or a panic.
     /// - [`Comparison`], also with `{:?}`, has the names, the ratios and the errors of single
     ///   programs, the numbers of changed files and groups, the counts of runs, and the time.
     ///   Only the means over all, integer and floating-point groups may be shown.

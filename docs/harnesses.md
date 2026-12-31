@@ -524,7 +524,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 - **The accepted rules are measured once** for each version and build, and only in the memory of one program. Results of linked files are [stored](#measuring-a-change) in `measured.txt` beside the log.
 - **The author sees** the failures first, then the means, every program with both numbers, and how many linked files changed. The log has whole numbers for each program and level, and the version of the accepted rules.
 - **If a program gives a wrong result,** the tool has a mistake, because all rules are proved. The submission can never be accepted, the breakdown names it before everything else, and the run goes on. After `compile`, a run stops instead.
-- **If the tool or the computer fails,** for example because Clang reaches its time limit, that is no result. The author hears that the rules are not the reason, and the log has the cause. **Open (Q422):** whether the tool then tries again by itself. Today it does not, and the author can submit the change again.
+- **If the tool or the computer fails,** for example because Clang reaches its time limit, that is no result. The author hears that the rules are not the reason, and the log has the cause. Whether the tool then tries again by itself is [an open question](questions.md) (Q422). Today it does not, and the author can submit the change again.
 - **After a restart,** a measurement that was not finished begins again, and one that was finished still counts.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to a wrong number, and later to slower code. The caller must name the version of everything that can change a measurement.
@@ -595,7 +595,7 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 - **A linked file that ran before does not run again.** The key of a stored result is a hash of the whole linked file, the source code of the simulator and all that it uses, whether debug assertions are on, the machine with its costs, the ABI, and all limits. The program's own object file is not enough, because a function of the library can change too.
 - Only a run with the right status and output is stored. If the expected output is another one later, the program runs again.
 - **Results can be kept in a file,** one for each run of the harness, with only hashes and numbers. It is replaced as a whole, after each set of rules and also between programs if the last time was more than 30 seconds ago. If it is not complete, nothing in it is used, the caller gets the reason, and everything runs again. Only one `Measure` may have the file at a time: with two, the last one that saves wins, and the results of the other are lost. If its folder does not exist, that is an error before anything runs.
-- **A measurement of the hidden half needs more care, and that is not built.** The numbers of its single programs [must not exist](decisions.md#test-programs) before the last run, so it must not use a file with results. That is not enough. The folders of `Tools` keep object files and linked files with the names of the programs, so they must be deleted at the end, also after an error or a panic. `Comparison` and its report have names, ratios and errors of single programs, and counts of files, groups and runs, and the time. Only the geometric means over all, integer and floating-point groups may be shown.
+- **A measurement of the hidden half needs more care, and that is not built.** The numbers of its single programs [must not exist](decisions.md#test-programs) before the last run, so it must not use a file with results. That is not enough. The folders of `Tools` keep object files, linked files and programs for this machine, with the names of the programs, so they must be deleted at the end, also after an error or a panic. `Comparison` and its report have names, ratios and errors of single programs, and counts of files, groups and runs, and the time. Only the geometric means over all, integer and floating-point groups may be shown.
 - A geometric mean that should be exactly 1 can be slightly above it, because it is calculated with logarithms. The code that will accept changes has to take care of that.
 
 **What is trusted.** No proof depends on it. A mistake here can lead to slower code, or to a wrong number in a result. The numbers depend on the simulator, the tables of costs, Clang and the linker. The hash at the end of the file finds damage, and is no protection against somebody who changes the file on purpose.
@@ -1065,10 +1065,21 @@ Where hand-written rules exist, the lengths are nearly always the same. On OpenR
 - **No agent used `compile`.**
 - **Only a few rules were wrong or badly written:** of 14 refused submissions, two had a wrong rule, and four an error in the format. Four used a name that was taken, one had a rule for an entry of nobody, and three were not decided.
 
+**Programs compiled with these rules** (4:00, without an LLM). These are geometric means over Embench and TACLeBench at `-O2`, compared with the hand-written rules. Below 1 is better:
+
+| ISA | Programs | Cycles | Instructions | Size |
+|---|---|---|---|---|
+| RV32IM | 74 | 1.010 | 1.050 | 1.011 |
+| OpenRISC | 70 | 0.950 | 0.959 | 1.008 |
+| Lanai | none linked | | | |
+
+- **On RV32IM and OpenRISC, no program gave a wrong result,** also not GCC's tests, the C tests and the libraries for small devices. At `-Os`, the means are nearly the same. One test of the tool failed on RV32IM, `opposite_branches`, because it expects the hand-written rules.
+- **On Lanai, programs do not link.** The search chose `SLI` for the address of a symbol, and this instruction only reaches the lowest 2 MB. The memory of our test programs is above that. The rule is proved, because [the proof assumes that an address fits](prover.md#what-a-proof-assumes), and the linker reports an error otherwise. So no program is wrong, but the compiler cannot be used with this memory. What to do is [an open question](questions.md) (Q420).
+
 **What this does not show:**
 
 - Each run happened once, and the times depend on other work on the computer.
-- Nothing was compiled with these rules, so they say nothing about the speed or size of programs. The benchmark for that is [only partly representative](decisions.md#test-programs): it is good for small loops.
+- The benchmark is [only partly representative](decisions.md#test-programs): it is good for small loops.
 - The search tries only one and two instructions, so longer rules come only from agents.
 
 ## Experiment: areas or a message board
