@@ -250,7 +250,7 @@ pub fn check(model: &TargetModel, tools: &Tools) {
     );
 
     let source = fs::read_to_string(&input).unwrap();
-    let library = run::library(tools, "unread-", &[]);
+    let library = run::library(tools);
     for level in ["-O2", "-O0"] {
         let print = tools.print_stages();
         let printed = tools.llc(&[level, "-o", "-", &print[0], &print[1], &print[2]], &input);

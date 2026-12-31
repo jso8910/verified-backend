@@ -2,13 +2,15 @@
 use std::{
     collections::BTreeMap,
     fs,
+    path::Path,
     process::Command,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use cli::{targets, with_model};
+use cli::{rule_files::proofs_of, targets, versions, with_model};
 use model::{IdiomOperand, TargetModel};
+use proofs::{Answer, Entry, Method, Origin, ProofFile, rule_hash};
 use rules::{
     Rule, RuleSet,
     stack_pointer::StackPointer,
@@ -862,6 +864,81 @@ fn print_list(isa: &str, file: &str, options: &[&str]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
     let output = command.args(["work-list", isa, file]).args(options);
     String::from_utf8(output.output().unwrap().stdout).unwrap()
+}
+
+/// The list believes a valid stored proof, and asks the prover about all other rules. The
+/// stored answers here are wrong on purpose, so the list shows which one it took.
+#[test]
+fn only_valid_stored_proofs_count() {
+    let isa = "arm7tdmi";
+    // See `a_rule_must_be_safe_for_the_stack_pointer`.
+    let rule = "select lower\n (add $a #c)\n if c < 0\n CMP_R rn=$a rm=$a\n \
+                SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq\n";
+    let changed = rule.replace("c < 0", "c < -1");
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stored.rules");
+    let proofs = proofs_of(&file);
+    let _ = fs::remove_file(&proofs);
+    let print = |text: &str| {
+        fs::write(&file, text).unwrap();
+        print_list(isa, file.to_str().unwrap(), &["--json"])
+    };
+    let is_covered = |printed: &str| {
+        let list: serde_json::Value = serde_json::from_str(printed).unwrap();
+        let mut entries = list["entries"].as_array().unwrap().iter();
+        let entry = entries.find(|entry| entry["name"] == "adding -8 to `sp`");
+        entry.unwrap()["state"] == "covered"
+    };
+    let [asked, asked_changed] = [rule, &changed].map(print);
+    assert!(!is_covered(&asked) && !is_covered(&asked_changed));
+
+    let valid = with_model(isa, |model, _| {
+        let set = RuleSet::parse(model, rule).unwrap();
+        Ok(ProofFile {
+            versions: versions(model)?,
+            entries: vec![Entry {
+                name: "lower".into(),
+                hash: rule_hash(model, &set.rules[0]).unwrap(),
+                answer: Answer::Proved {
+                    method: Method::Bits,
+                    stack_pointer: Some(StackPointer::May),
+                },
+                contradicted: false,
+                origin: Origin::HandWritten,
+            }],
+        })
+    });
+    let valid = valid.unwrap();
+    valid.save(&proofs).unwrap();
+    assert!(is_covered(&print(rule)));
+    // Another rule with the same name.
+    assert_eq!(print(&changed), asked_changed);
+
+    let with = |change: &dyn Fn(&mut ProofFile)| {
+        let mut file = valid.clone();
+        change(&mut file);
+        file.save(&proofs).unwrap();
+        print(rule)
+    };
+    let hash = || "0".repeat(64);
+    assert_eq!(with(&|file| file.versions.prover = hash()), asked);
+    assert_eq!(with(&|file| file.versions.isa = hash()), asked);
+    assert_eq!(with(&|file| file.entries.clear()), asked);
+    for answer in [
+        Answer::Wrong,
+        Answer::Unknown,
+        // The rule is proved, but the time ran out for the second question.
+        Answer::Proved {
+            method: Method::Bits,
+            stack_pointer: Some(StackPointer::Unknown),
+        },
+    ] {
+        assert_eq!(with(&|file| file.entries[0].answer = answer), asked);
+    }
+    // A damaged file is as good as none.
+    valid.save(&proofs).unwrap();
+    let text = fs::read_to_string(&proofs).unwrap();
+    fs::write(&proofs, text.trim_end()).unwrap();
+    assert_eq!(print(rule), asked);
 }
 
 /// Rules can cover every entry although the generator refuses them, because one of

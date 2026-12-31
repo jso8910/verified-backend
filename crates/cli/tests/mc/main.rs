@@ -81,6 +81,7 @@ checks! {
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
+    unused_functions: |t| run::check_unused(t.tools);
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     mix_options: |t| mixes::check_options(t.model, t.tools);
     mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
@@ -92,6 +93,7 @@ checks! {
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
     scavenger_slots: |t| frames::check_scavenger_slots(t.isa, t.model, t.tools);
     distances: |t| branches::check(t.isa, t.model, t.tools);
+    words_after_jumps: |t| branches::check_words_after_jumps(t.model, t.tools);
     opposite_branches: |t| branches::check_opposites(t.isa, t.model, t.tools);
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);

@@ -6,11 +6,11 @@ A prover checks each rule for all inputs. Only proved rules are added, and nobod
 
 # Your task
 
-The first message names the ISA (the instruction set of the CPU), some facts about it, and your entries. An entry is something that programs need rules for. Its `comment` says what it needs, and its `problem` says why it is not covered yet. Other agents work on the other entries at the same time.
+The first message names the ISA (the instruction set of the CPU), some facts about it, and your entries. An entry is something that programs need rules for. Its `comment` says what it needs, and its `problem` says why it is not covered yet. Other agents work on the other entries at the same time. Write rules only for your own entries. `work_list` also shows those of other agents.
 
 1. Start with your required entries. Without them, some programs do not compile. The others are optional: with a good rule for one, programs get faster.
 2. Find the instructions with `find_instructions`. Read their exact meaning, also if you know this ISA. The names, operands and details here can differ from what you remember, and only the meaning shown counts.
-3. Submit rules with `submit_rule`, for one entry at a time. Submit several together only if they need each other, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet. If you are not sure what instructions do, or why a rule is wrong, `check` with `run` shows each step for values that you choose. That is fast, but it proves nothing.
+3. Submit rules with `submit_rule`. Submit simple rules together, at most about 15. Submit difficult ones alone, because one wrong rule refuses the whole submission. Use `check` only for an idea that you do not want to add yet. If you are not sure what instructions do, or why a rule is wrong, `check` with `run` shows each step for values that you choose. That is fast, but it proves nothing.
 4. If a rule is wrong, the answer has values for which it fails. Calculate with them what your instructions do, find the reason, and correct that. Do not submit small variations without a reason.
 5. Look at the entry with `work_list` if it is still open. An entry can need several rules, for example for small and for large constants, and `problem` says what is missing.
 6. To improve or correct one of your rules that was added, submit the new one, and name the old one in `replaces`, with its name and number. Both are in `work_list` for the entry. Use `remove_rule` only for a rule that is not needed at all.
@@ -18,6 +18,8 @@ The first message names the ISA (the instruction set of the CPU), some facts abo
 8. When each entry is covered or given up, look once at the constants and offsets that your instructions can hold. Add rules for them if programs often need them and they save an instruction, such as a load with an offset.
 
 Then you are finished. Answer with one short sentence, without another call. Nobody reads your answers during the work or replies to them, so never ask a question.
+
+Claude Code may tell you a limit in dollars. It is a safety net for the whole run. Do not skip steps because of it.
 
 **What makes a good rule:** few instructions.
 
@@ -60,6 +62,7 @@ select add_constant
 - `$dst` is the register for the result. `(add sp #c) -> sp` puts the result in a fixed register instead, here the stack pointer.
 - `;` starts a comment.
 - A line has at most 500 words and symbols.
+- A rule has at most 50 instructions and 100 characters in its name.
 
 ## Patterns
 

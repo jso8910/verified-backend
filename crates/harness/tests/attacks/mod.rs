@@ -355,6 +355,30 @@ fn the_deepest_rules_do_no_harm() {
     assert_eq!(finished(model, &run, &folder).len(), deep.len());
 }
 
+/// One submission must not keep the tool busy before the solver starts, where no time limit
+/// ends the work.
+#[test]
+fn a_rule_with_many_instructions_is_refused() {
+    let model = model("toymin");
+    let folder = folder("many-instructions");
+    let run = start_alone(model, &folder);
+    let copies = |count: usize| {
+        let copy = |index| format!("  MOV rd=$t{} ra=$t{index}\n", index + 1);
+        let copies: String = (0..count - 1).map(copy).collect();
+        let last = format!("  MOV rd=$dst ra=$t{}\n", count - 1);
+        format!("select copies\n  (copy $t0)\n{copies}{last}")
+    };
+    let error = "copies: the rule has 800 instructions, and at most 50 are allowed";
+    for tool in ["submit_rule", "check"] {
+        let answer = run.call_json("a", tool, &json!({ "rules": copies(800) }));
+        let answer = serde_json::to_string(&answer).unwrap();
+        assert!(answer.contains(error), "{tool}: {answer}");
+    }
+    assert_refused(&run, &copies(800));
+    assert!(submit(&run, "a", &[&copies(50)]).is_done);
+    assert_eq!(finished(model, &run, &folder), ["copies"]);
+}
+
 #[test]
 fn names_with_instructions_or_control_characters() {
     let model = model("toymin");
@@ -514,9 +538,12 @@ fn no_answer_is_much_longer_than_its_call() {
     let sizes = |label: &str, agent: &str, tool: &str, arguments: Value| {
         let call = arguments.to_string().len();
         let answer = run.call_json(agent, tool, &arguments);
-        let answer = serde_json::to_string(&answer).unwrap().len();
-        assert!(answer < 40_000 + 4 * call, "{label}: {call} -> {answer}");
+        let answer = serde_json::to_string(&answer).unwrap();
+        let length = answer.len();
+        assert!(length < 40_000 + 4 * call, "{label}: {call} -> {length}");
+        answer
     };
+    let is_too_long = |answer: &str| answer.contains("characters, and at most 100 are allowed");
     // A rule with a long text, which the answers can repeat.
     let comment = ADD.replacen('\n', &format!("\n  ; {}\n", "x".repeat(20_000)), 1);
     let first = add(&run, "a", &[&comment]);
@@ -564,10 +591,14 @@ fn no_answer_is_much_longer_than_its_call() {
         }
     };
     let all_long = |i| long(&format!("l{i}"), 1_000);
-    for (label, name) in [
-        ("short names", &short as &dyn Fn(usize) -> String),
-        ("one long name", &first_is_long),
-        ("long names", &all_long),
+    // The longest names that are allowed.
+    let longest = |start: String| long(&start, 100 - start.len());
+    let all_longest = |i| longest(format!("m{i}_"));
+    for (label, name, is_refused) in [
+        ("short names", &short as &dyn Fn(usize) -> String, false),
+        ("the longest names", &all_longest, false),
+        ("one long name", &first_is_long, true),
+        ("long names", &all_long, true),
     ] {
         // `b` has no entries.
         for (agent, kind, body) in [
@@ -577,7 +608,8 @@ fn no_answer_is_much_longer_than_its_call() {
         ] {
             let rules = copies(20, name, body);
             let label = format!("{label}, {kind}, {agent}");
-            sizes(&label, agent, "submit_rule", json!({ "rules": rules }));
+            let answer = sizes(&label, agent, "submit_rule", json!({ "rules": rules }));
+            assert_eq!(is_too_long(&answer), is_refused, "{label}: {answer}");
         }
     }
     let rewrites = |name: &dyn Fn(usize) -> String| {
@@ -591,15 +623,20 @@ fn no_answer_is_much_longer_than_its_call() {
         });
         rules.collect::<String>()
     };
-    sizes(
-        "cycles",
-        "a",
-        "submit_rule",
-        json!({ "rules": rewrites(&|i| long(&format!("c{i}"), 1_000)) }),
-    );
-    let through = "\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))";
-    let through = format!("rewrite {}{through}", long("r", 15_000));
-    sizes("rewrite", "a", "submit_rule", json!({ "rules": through }));
+    let through = |name| format!("rewrite {name}\n  (xor $a $b)\n  (sub (or $a $b) (and $a $b))");
+    for (label, rules, is_refused) in [
+        ("cycles", rewrites(&|i| longest(format!("c{i}_"))), false),
+        (
+            "cycles, long names",
+            rewrites(&|i| long(&format!("c{i}"), 1_000)),
+            true,
+        ),
+        ("rewrite", through(longest("r".into())), false),
+        ("rewrite, long name", through(long("r", 15_000)), true),
+    ] {
+        let answer = sizes(label, "a", "submit_rule", json!({ "rules": rules }));
+        assert_eq!(is_too_long(&answer), is_refused, "{label}: {answer}");
+    }
     // The rules of an entry, and the newest attempts that have a limit of their own.
     for name in ["`copy`", "`xor`", "`add`"] {
         let details = entry(&run, name);

@@ -1,6 +1,6 @@
 # Work list
 
-**State: the list, [the catalogue](#the-catalogue) of operations and [the search for single instructions](#what-one-instruction-can-do) are built.** The list is in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. The search is in [`crates/search`](search.md). The design is [decided](decisions.md#legalization), except for phase 3.
+**State: the list, [the catalogue](#the-catalogue) of operations and [the search for instructions](#what-one-instruction-can-do) are built.** The list is in `crates/rules`: `work_list.rs`, `compiler.rs` and `paths.rs`. The search is in [`crates/search`](search.md). The design is [decided](decisions.md#legalization), except for phase 3.
 
 ## What it does
 
@@ -106,6 +106,8 @@ An entry has one of four states:
 
 ### How it is decided
 
+**Whether a result may be in the stack pointer** comes from the [stored proofs](prover.md#stored-proofs) beside the rule file (decided on 30 December 2026, [Q269](decisions.md#the-search-inside-a-run)). `vb work-list` takes an answer only if the proof is valid, as for `vb generate`. It asks the solver about each rule that has changed, or has no proof or no answer there. If the first line is out of date, or the file is missing or damaged, it asks about every rule. `cli::rule_files::mark` does this.
+
 `compiler.rs` follows the generated compiler, `RuleSelector` in `Rules.cpp`, step by step: the order of the rules, swapped operands, rewrites, registers, and what happens if no rule applies. A constant is not a number there but [any number](rules.md). Where a rule applies only to some, both cases are followed, and Z3 says whether there are any numbers of each kind. So a covered entry is covered for every constant and offset. If Z3 has no answer [in time](target-model.md#how-it-works), this is an error for the entry or for the whole list, and never an answer. While one list is made, each condition is built once and each question is asked once. A question without an answer is asked again.
 
 For every rewrite that LLVM can lead to, the list also checks the program that the rewrite is for, also with constants as operands. The matcher stops trying rules once it takes a rewrite. The list rejects a broken rewrite even if the compiler can still find another way.
@@ -118,13 +120,13 @@ If a rule changes an operand in the middle of a pseudo-instruction, the operand 
 
 ### What one instruction can do
 
-`vb work-list ISA FILE --seconds LIMIT` first [searches](search.md) for an instruction that does the same as each entry. `LIMIT` is for each proof. Without it, nothing is searched. The list tells four cases apart:
+`vb work-list ISA FILE --seconds LIMIT` first [searches](search.md) for one or two instructions that do the same as each entry. `LIMIT` is for each proof. Without it, nothing is searched. The list tells four cases apart:
 
 | Case | Meaning |
 |---|---|
-| Found | At least one instruction does the same, and this is proved. The list names all that the search kept. For `a constant`, it is enough that the instruction can hold some constants. |
-| Nothing fits | The search compared every instruction, and found none that does the same for any registers. **This is only about single instructions:** a sequence can still do it. |
-| Undecided | The prover did not decide in time about some instructions, and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
+| Found | At least one instruction or sequence of two does the same, and this is proved. The list names all that the search kept, a sequence as `FF1 + ADDI`. For `a constant`, it is enough that the instructions can hold some constants. |
+| Nothing fits | None of the sequences of one and two instructions that the search tried does the same for any registers. **A longer one, or one with other constants, can still exist.** |
+| Undecided | The prover did not decide in time about some instructions, or some candidates were left out [without being compared](search.md#sequences-of-two), and no other one fits. This is not a "no". It is only about the search: rules can still cover the entry. |
 | Not searched | There was no limit |
 
 The list names every instruction that was not decided, also at entries that are covered or that another instruction can do.
@@ -209,6 +211,7 @@ The list decides only whether something is missing, not whether a rule is correc
 
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
 - `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
+- `only_valid_stored_proofs_count` in the same file stores wrong answers on purpose. The list must take the one with a valid proof, and none of a changed rule, an old version, another answer than "proved", or a damaged file.
 - `values_at_the_same_time` in the same file has rules that need exactly three and exactly four new values, in one rule and in a chain. A one-off test compiled 120 functions for toyshort with each: every one with three, but with four most of those with stores failed (30 December 2026). The compiler also compiled all of them with ARM's hand-written rules, which need up to three.
 - `values_after_the_last_read_of_a_stored_register` has stores that need exactly three and exactly four places. `addresses_that_need_a_branch` has a `select` in an address. One-off tests compiled 40 functions for toyshort that only store at far addresses (30 December 2026):
   - Rules for `store32` that need four places stopped the compiler in 9 functions with three values in use across the last read, in 9 if the reading instruction writes one of them, and in 4 if one is made later.
