@@ -196,6 +196,30 @@ fn the_programs_keep_their_groups() {
     assert_eq!(names(&list.others), own);
 }
 
+#[test]
+fn a_name_that_a_group_has_twice_gets_its_suite() {
+    let instructions = benchmark::Instructions {
+        smallest: 1,
+        largest: 1,
+        mean: 1,
+    };
+    let programs = [("X", "same"), ("X", "other"), ("Y", "same")];
+    let programs = programs.map(|(suite, name)| benchmark::Program {
+        suite,
+        name,
+        instructions,
+    });
+    let mut group = Group {
+        name: "g",
+        arithmetic: Arithmetic::Integer,
+        programs: programs.into(),
+    };
+    assert_eq!(names_in(&group), ["same (X)", "other", "same (Y)"]);
+    // Two groups are not one.
+    group.programs.pop();
+    assert_eq!(names_in(&group), ["same", "other"]);
+}
+
 /// A program with one file.
 fn program(name: &str, file: PathBuf, expected: &str) -> measure::Program {
     measure::Program {

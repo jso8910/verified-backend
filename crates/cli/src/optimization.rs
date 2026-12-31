@@ -326,11 +326,17 @@ fn programs_of(
     let tools = Tools::new(Default::default(), String::new(), folder.to_owned())?;
     let mut found = named(&names, &target, &tools)?.into_iter();
     let mut left_out = vec![];
-    let mut next = |count: usize| {
+    // With the names for the log, or as they are.
+    let mut next = |count: usize, names: &[String]| {
         let mut programs = vec![];
-        for named in found.by_ref().take(count) {
+        for (index, named) in found.by_ref().take(count).enumerate() {
             match named {
-                Named::Program(program) => programs.push(program),
+                Named::Program(mut program) => {
+                    if let Some(name) = names.get(index) {
+                        program.name.clone_from(name);
+                    }
+                    programs.push(program);
+                }
                 Named::LeftOut(why) => left_out.push(why),
             }
         }
@@ -339,13 +345,29 @@ fn programs_of(
     let groups = visible.iter().map(|group| measure::Group {
         name: group.name.into(),
         arithmetic: group.arithmetic,
-        programs: next(group.programs.len()),
+        programs: next(group.programs.len(), &names_in(group)),
     });
     let mut groups: Vec<_> = groups.collect();
     // Without any program, a group has no mean.
     groups.retain(|group| !group.programs.is_empty());
-    let others = next(usize::MAX);
+    let others = next(usize::MAX, &[]);
     Ok((List { groups, others }, left_out))
+}
+
+/// The name of each program in this group for the log and the report. If the group has a name
+/// twice, it gets its suite (Q464). Whether one of them can be measured does not matter, so
+/// that each ISA has the same names.
+fn names_in(group: &Group) -> Vec<String> {
+    let programs = group.programs.iter();
+    let names = programs.map(|program| {
+        let same = group.programs.iter();
+        let same = same.filter(|other| other.name == program.name);
+        match same.count() {
+            1 => program.name.to_owned(),
+            _ => format!("{} ({})", program.name, program.suite),
+        }
+    });
+    names.collect()
 }
 
 /// LLVM is built from what is in the folder now, but the log has the version from when this

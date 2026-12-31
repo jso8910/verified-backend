@@ -1817,7 +1817,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 **Names and the report:**
 
-- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026). Not built.
+- **If a group has two programs with the same name, the name gets its suite,** as in `NAME (Embench)` (Q464, 31 December 2026).
 - **How the report counts** (Q481, option b, 31 December 2026). Built on the branch `run-optimization`, except for the second point:
   - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
   - Waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator. Not built: the branch includes this time.
