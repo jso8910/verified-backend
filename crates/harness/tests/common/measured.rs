@@ -80,5 +80,10 @@ pub fn measuring(model: &TargetModel, folder: &Path) -> (StandIn, Measuring) {
         others: vec![program("third")],
     };
     let compiler = stand_in.compiler.clone();
-    (stand_in, Measuring { compiler, list })
+    let measuring = Measuring {
+        compiler,
+        list,
+        left_out: vec!["fourth: too large".into()],
+    };
+    (stand_in, measuring)
 }

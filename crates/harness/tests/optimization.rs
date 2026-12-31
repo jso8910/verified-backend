@@ -29,6 +29,8 @@ mod attacks;
 mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
+#[path = "optimization/from.rs"]
+mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
 #[path = "optimization/leading.rs"]
@@ -37,7 +39,9 @@ mod leading;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
+use base::{
+    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
 

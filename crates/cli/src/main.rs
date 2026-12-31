@@ -69,6 +69,7 @@ use rules::{
 use search::Progress;
 use server::optimization::{StartingRules, all_prompts};
 
+mod optimization;
 mod run;
 use run::Options;
 
@@ -249,6 +250,16 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 Ok(())
             })
         }
+        [run::COMMAND, "optimization", isa, name, options @ ..] => {
+            let options = optimization::Options::parse(name, options)
+                .map_err(|error| anyhow!("{error}\n{}", usage()))?;
+            let visible = || optimization::visible_programs(Path::new(optimization::VISIBLE));
+            with_model_within(isa, question_limit, |model, number| {
+                let report = options.run(model, number, visible).map_err(Error::msg)?;
+                write!(std::io::stdout(), "{report}")?;
+                Ok(())
+            })
+        }
         ["breakdown", run, options @ ..] => {
             let hand_written = match options {
                 [] => None,
@@ -350,7 +361,12 @@ fn rule_source<'a>(
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}\n{}", run::usage(), breakdown::usage())
+    format!(
+        "{USAGE}\n{}\n{}\n{}",
+        run::usage(),
+        optimization::usage(),
+        breakdown::usage()
+    )
 }
 
 fn seconds(limit: &str) -> Result<Duration> {

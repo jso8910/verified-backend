@@ -262,6 +262,15 @@ pub enum NotAgain {
     Wrong(Vec<Contradiction>),
 }
 
+impl NotAgain {
+    pub fn contradictions(&self) -> &[Contradiction] {
+        match self {
+            Self::Unproved(_) => &[],
+            Self::Wrong(all) => all,
+        }
+    }
+}
+
 /// What the designer hears if random inputs and the solver contradict each other about
 /// the rule with this text.
 pub fn contradiction(about: About, name: &str, rule: &str, both: &str) -> Contradiction {
@@ -376,11 +385,12 @@ pub fn unproved(name: &str, text: &str, why: NotProved) -> NotAgain {
 /// has one of them.
 fn unproved_again(answers: &Answers, rule: &Rule, text: &str, why: NotProved) -> NotAgain {
     let result = Err::<(), _>(why.clone());
-    let new = New::rule(rule, text, &result);
-    let proof = new.and_then(|new| answers.line_against(&new));
-    match (unproved(&rule.name, text, why), proof) {
-        (NotAgain::Wrong(all), Some(proof)) => {
-            let all = all.into_iter().map(|why| why.against(proof.clone()));
+    match (
+        unproved(&rule.name, text, why),
+        New::rule(rule, text, &result),
+    ) {
+        (NotAgain::Wrong(all), Some(new)) => {
+            let all = all.into_iter().map(|why| answers.explain(&new, why));
             NotAgain::Wrong(all.collect())
         }
         (why, _) => why,

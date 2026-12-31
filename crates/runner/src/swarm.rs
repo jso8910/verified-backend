@@ -53,6 +53,9 @@ pub trait Record: Sync {
 
     /// Why the run has stopped, if a compiled program gave a wrong result.
     fn wrong_program(&self) -> Option<String>;
+
+    /// See `Shared::with_not_told` in the crate `harness`.
+    fn with_not_told(&self, reason: &str) -> Option<String>;
 }
 
 impl Record for Run<'_> {
@@ -67,6 +70,10 @@ impl Record for Run<'_> {
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
     }
+
+    fn with_not_told(&self, reason: &str) -> Option<String> {
+        self.with_not_told(reason)
+    }
 }
 
 impl Record for Optimization<'_> {
@@ -80,6 +87,10 @@ impl Record for Optimization<'_> {
 
     fn wrong_program(&self) -> Option<String> {
         self.wrong_program()
+    }
+
+    fn with_not_told(&self, reason: &str) -> Option<String> {
+        self.with_not_told(reason)
     }
 }
 

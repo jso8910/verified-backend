@@ -425,6 +425,10 @@ fn open_again<R: Record>(
     if run.wrong_program().is_some() {
         return Err(reason);
     }
+    // Perhaps its log does not have the contradiction, so opening it again could work.
+    if let Some(reason) = run.with_not_told(&reason) {
+        return Err(reason);
+    }
     // Its log must be closed before it is opened again.
     drop(run);
     let run = resume()?;
