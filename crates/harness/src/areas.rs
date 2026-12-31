@@ -6,9 +6,10 @@
 //! For each submission, the caller
 //! 1. calls [`Areas::check`] right after the format,
 //! 2. calls [`Areas::complete`] when it knows the costs, and asks the orchestrator about each
-//!    [`Decision::Ask`]. After [`Areas::decide`], it starts again with 1.
+//!    open part of a [`Decision::Ask`]. After each [`Areas::decide`], it starts again with 1,
+//!    because one answer can settle several parts.
 //! 3. calls [`Areas::record`] once, when the areas refused the submission or when its rules
-//!    were accepted.
+//!    are accepted. After an error, it starts again with 1.
 //!
 //! The decisions are in "Areas of the optimization harness" in docs/decisions.md.
 use std::{
@@ -37,7 +38,7 @@ pub struct Area {
 pub struct State {
     is_on: bool,
     areas: Vec<Area>,
-    /// What the orchestrator said, for each idea and [`outermost`] operation.
+    /// What the orchestrator said, for each idea and [`question`].
     decided: BTreeMap<String, BTreeMap<String, bool>>,
     /// The agent that wrote a rule of this round, by its name, if it fitted no list.
     authors: BTreeMap<String, String>,
@@ -57,6 +58,8 @@ pub struct Counts {
     pub appeals: u64,
     /// Accepted rules that were in scope only because another one needed them.
     pub needed: u64,
+    /// Those of `needed` whose idea the orchestrator had refused (Q344).
+    pub needed_but_denied: u64,
 }
 
 pub struct Areas {
@@ -66,25 +69,35 @@ pub struct Areas {
 }
 
 /// One part of a submission.
+///
+/// The authors are stored by the names of their rules, and nothing here knows the accepted
+/// rules. So the caller must make sure that an old rule is the accepted one with its name,
+/// and that no new one has the name of another accepted rule.
 #[derive(Clone, Copy, Debug)]
 pub enum Edit<'a> {
     Add(&'a Rule),
-    Replace { old: &'a Rule, new: &'a Rule },
+    /// Both can have the same name.
+    Replace {
+        old: &'a Rule,
+        new: &'a Rule,
+    },
     Remove(&'a Rule),
 }
 
-impl<'a> Edit<'a> {
-    fn removed(self) -> Option<&'a Rule> {
-        match self {
-            Self::Add(_) => None,
-            Self::Replace { old, .. } | Self::Remove(old) => Some(old),
-        }
-    }
+/// Which rule of an [`Edit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Part {
+    /// The one that is replaced or removed.
+    Old,
+    New,
+}
 
-    fn added(self) -> Option<&'a Rule> {
-        match self {
-            Self::Add(new) | Self::Replace { new, .. } => Some(new),
-            Self::Remove(_) => None,
+impl<'a> Edit<'a> {
+    pub fn rule(self, part: Part) -> Option<&'a Rule> {
+        match (self, part) {
+            (Self::Replace { old, .. } | Self::Remove(old), Part::Old) => Some(old),
+            (Self::Add(new) | Self::Replace { new, .. }, Part::New) => Some(new),
+            (Self::Add(_), Part::Old) | (Self::Remove(_), Part::New) => None,
         }
     }
 }
@@ -104,8 +117,8 @@ pub struct Submission<'a> {
 pub enum Decision {
     InScope(Allowed),
     Refused(Refused),
-    /// The orchestrator decides.
-    Ask,
+    /// The orchestrator decides about each of these rules of the edit.
+    Ask(Vec<Part>),
     /// In scope if a rule in scope needs it. Otherwise refused, or a question for the
     /// orchestrator.
     IfNeeded(Option<Refused>),
@@ -119,6 +132,8 @@ pub enum Allowed {
     /// It fits no list, and the agent wrote it in this round.
     Author,
     Needed,
+    /// The orchestrator refused its idea, but a rule in scope needs it (Q344).
+    NeededButDenied,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,7 +173,7 @@ impl Decision {
         match self {
             Self::InScope(_) => Some(Heard::InScope),
             Self::Refused(_) => Some(Heard::Outside),
-            Self::Ask | Self::IfNeeded(_) => None,
+            Self::Ask(_) | Self::IfNeeded(_) => None,
         }
     }
 }
@@ -168,6 +183,31 @@ fn outermost(rule: &Rule) -> Option<&'static str> {
     match &rule.pattern {
         Node::Operation(operation, _) => Some(operation.name().min(operation.swapped().name())),
         _ => None,
+    }
+}
+
+/// What the orchestrator's answer about a rule holds for, besides the idea. Whether an answer
+/// about a new rule also holds for an old one is decided only here (Q350 is open).
+fn question(_part: Part, rule: &Rule) -> Option<&'static str> {
+    outermost(rule)
+}
+
+/// Whether [`Areas::complete`] can make `decision` out of `checked`, a result of
+/// [`Areas::check`].
+fn can_follow(checked: &Decision, decision: &Decision) -> bool {
+    match (checked, decision) {
+        (Decision::IfNeeded(Some(why)), Decision::Refused(refused)) => why == refused,
+        (Decision::IfNeeded(None), Decision::Ask(_)) => true,
+        (Decision::IfNeeded(why), Decision::InScope(allowed)) => *allowed == if_needed(why),
+        _ => checked == decision,
+    }
+}
+
+/// For a rule that is [`Decision::IfNeeded`], once a rule in scope needs it.
+fn if_needed(refused: &Option<Refused>) -> Allowed {
+    match refused {
+        Some(Refused::Orchestrator) => Allowed::NeededButDenied,
+        Some(Refused::OtherArea(_)) | None => Allowed::Needed,
     }
 }
 
@@ -247,38 +287,26 @@ impl Areas {
     }
 
     fn check_edit(&self, submission: &Submission, edit: Edit) -> Decision {
+        let check = |part, rule| self.check_rule(submission, edit, part, rule);
         match edit {
-            Edit::Remove(old) => self.check_rule(submission, old),
+            Edit::Remove(old) => check(Part::Old, old),
             // Only an added rule can be in scope because another one needs it.
-            Edit::Add(new) => match self.check_rule(submission, new) {
+            Edit::Add(new) => match check(Part::New, new) {
                 Decision::Refused(why) => Decision::IfNeeded(Some(why)),
-                Decision::Ask => Decision::IfNeeded(None),
+                Decision::Ask(_) => Decision::IfNeeded(None),
                 decision => decision,
             },
-            Edit::Replace { old, new } => {
-                let of_old = self.check_rule(submission, old);
-                let mut of_new = self.check_rule(submission, new);
-                // An author needs the orchestrator for a new version of a rule that fits no
-                // list only if its outermost operation is another (Q342).
-                if of_new == Decision::Ask
-                    && of_old == Decision::InScope(Allowed::Author)
-                    && outermost(old) == outermost(new)
-                {
-                    of_new = of_old.clone();
-                }
-                match (of_old, of_new) {
-                    (Decision::Refused(why), _) | (_, Decision::Refused(why)) => {
-                        Decision::Refused(why)
-                    }
-                    (Decision::Ask, _) => Decision::Ask,
-                    (_, of_new) => of_new,
-                }
-            }
+            Edit::Replace { old, new } => match (check(Part::Old, old), check(Part::New, new)) {
+                (Decision::Refused(why), _) | (_, Decision::Refused(why)) => Decision::Refused(why),
+                (Decision::Ask(old), Decision::Ask(new)) => Decision::Ask([old, new].concat()),
+                (Decision::Ask(open), _) | (_, Decision::Ask(open)) => Decision::Ask(open),
+                (_, of_new) => of_new,
+            },
         }
     }
 
     /// The lists come first, so a change of them always counts.
-    fn check_rule(&self, submission: &Submission, rule: &Rule) -> Decision {
+    fn check_rule(&self, submission: &Submission, edit: Edit, part: Part, rule: &Rule) -> Decision {
         if !self.state.is_on {
             return Decision::InScope(Allowed::AreasAreOff);
         }
@@ -289,30 +317,47 @@ impl Areas {
             };
         }
         let decided = self.state.decided.get(submission.idea);
-        let decided = outermost(rule).and_then(|operation| decided?.get(operation));
-        match (decided, self.state.authors.get(&rule.name)) {
+        let decided = question(part, rule).and_then(|question| decided?.get(question));
+        // Whether an answer or the author comes first is decided only here (Q351 is open).
+        match (decided, self.is_by_author(submission.agent, edit, part)) {
             (Some(true), _) => Decision::InScope(Allowed::Orchestrator),
             (Some(false), _) => Decision::Refused(Refused::Orchestrator),
-            (None, Some(author)) if author == submission.agent => {
-                Decision::InScope(Allowed::Author)
-            }
+            (None, true) => Decision::InScope(Allowed::Author),
             // Also if another agent wrote the rule in this round (Q341).
-            (None, _) => Decision::Ask,
+            (None, false) => Decision::Ask(vec![part]),
         }
+    }
+
+    /// Whether the agent wrote the old rule, and may do this without a question (Q342).
+    fn is_by_author(&self, agent: &str, edit: Edit, part: Part) -> bool {
+        let Some(old) = edit.rule(Part::Old) else {
+            return false;
+        };
+        let author = self.state.authors.get(&old.name);
+        author.is_some_and(|author| author == agent)
+            && self.area_of(&old.pattern).is_none()
+            && match edit.rule(part) {
+                Some(rule) => outermost(rule) == outermost(old),
+                None => false,
+            }
     }
 
     /// Decides about each [`Decision::IfNeeded`] of [`Self::check`]. `is_worthwhile` says
     /// whether a rule of the submission is worthwhile together with these new rules of it.
     ///
     /// A rule stays `IfNeeded` only if one needs it that the orchestrator has not decided
-    /// about. Then there is always an [`Decision::Ask`] too.
+    /// about. Then there is always a [`Decision::Ask`] too.
     pub fn complete<E>(
         &self,
         submission: &Submission,
         mut decisions: Vec<Decision>,
         mut is_worthwhile: impl FnMut(&Rule, &[&Rule]) -> Result<bool, E>,
     ) -> Result<Vec<Decision>, E> {
-        let new: Vec<_> = submission.edits.iter().map(|edit| edit.added()).collect();
+        let new: Vec<_> = submission
+            .edits
+            .iter()
+            .map(|edit| edit.rule(Part::New))
+            .collect();
         let all: Vec<_> = new.iter().copied().flatten().collect();
         let mut needs = |other: usize, rule: usize| {
             let (Some(other), Some(rule)) = (new[other], new[rule]) else {
@@ -336,22 +381,24 @@ impl Areas {
 
         let in_scope = having(&decisions, |d| matches!(d, Decision::InScope(_)));
         for rule in having(&decisions, |d| matches!(d, Decision::IfNeeded(_))) {
-            if is_needed(rule, &in_scope)? {
-                decisions[rule] = Decision::InScope(Allowed::Needed);
+            if is_needed(rule, &in_scope)?
+                && let Decision::IfNeeded(why) = &decisions[rule]
+            {
+                decisions[rule] = Decision::InScope(if_needed(why));
             }
         }
         // The orchestrator can still allow these. If one of them needs another one, only the
         // first is a question. A rule never waits for one that waits already, so rules that
         // need each other do not all wait.
         let open = having(&decisions, |d| {
-            matches!(d, Decision::Ask | Decision::IfNeeded(None))
+            matches!(d, Decision::Ask(_) | Decision::IfNeeded(None))
         });
         let mut asked = open.clone();
         for rule in having(&decisions, |d| *d == Decision::IfNeeded(None)) {
             if is_needed(rule, &asked)? {
                 asked.retain(|other| *other != rule);
             } else {
-                decisions[rule] = Decision::Ask;
+                decisions[rule] = Decision::Ask(vec![Part::New]);
             }
         }
         for rule in having(&decisions, |d| matches!(d, Decision::IfNeeded(Some(_)))) {
@@ -364,17 +411,18 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a rule of an idea. It holds for all versions with the
-    /// same outermost operation until the end of the round. False if there is one already.
-    pub fn decide(&mut self, idea: &str, rule: &Rule, is_allowed: bool) -> bool {
-        let Some(operation) = outermost(rule) else {
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. It holds for
+    /// all versions with the same outermost operation until the end of the round. False if
+    /// there is one already.
+    pub fn decide(&mut self, idea: &str, part: Part, rule: &Rule, is_allowed: bool) -> bool {
+        let Some(question) = question(part, rule) else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
-        if decided.contains_key(operation) {
+        if decided.contains_key(question) {
             return false;
         }
-        decided.insert(operation.into(), is_allowed);
+        decided.insert(question.into(), is_allowed);
         match is_allowed {
             true => self.state.counts.allowed += 1,
             false => self.state.counts.denied += 1,
@@ -390,8 +438,13 @@ impl Areas {
         is_first
     }
 
-    /// Once for each submission: when the areas refused it, or when its rules were accepted.
-    /// Not if it fails for another reason. An error if something is undecided.
+    /// Once for each submission: when the areas refused it, or when its rules are accepted.
+    /// Not if it fails for another reason.
+    ///
+    /// An error if something is undecided, or if the areas, answers or authors changed since
+    /// [`Self::check`], for example during a long proof. Then nothing is recorded. So the
+    /// caller must accept the rules only after this, and let nothing change in between. It
+    /// must also start again if the costs changed, because they are not looked at here.
     pub fn record(
         &mut self,
         submission: &Submission,
@@ -403,6 +456,11 @@ impl Areas {
         if !self.state.is_on {
             return Ok(());
         }
+        let checked = self.check(submission);
+        let mut both = checked.iter().zip(decisions);
+        if !both.all(|(checked, decision)| can_follow(checked, decision)) {
+            return Err("the areas have changed, so check the submission again".into());
+        }
         let is_refused = |decision: &Decision| matches!(decision, Decision::Refused(_));
         if decisions.iter().any(is_refused) {
             self.state.counts.refused += 1;
@@ -411,12 +469,23 @@ impl Areas {
         if decisions.iter().any(|decision| decision.heard().is_none()) {
             return Err("nobody has decided about a rule yet".into());
         }
-        let is_needed = |decision: &&Decision| **decision == Decision::InScope(Allowed::Needed);
-        self.state.counts.needed += decisions.iter().filter(is_needed).count() as u64;
-        for old in submission.edits.iter().filter_map(|edit| edit.removed()) {
+        let count = |allowed| {
+            let is_it = |decision: &&Decision| **decision == Decision::InScope(allowed);
+            decisions.iter().filter(is_it).count() as u64
+        };
+        let denied = count(Allowed::NeededButDenied);
+        self.state.counts.needed += count(Allowed::Needed) + denied;
+        self.state.counts.needed_but_denied += denied;
+        let rules = |part| {
+            submission
+                .edits
+                .iter()
+                .filter_map(move |edit| edit.rule(part))
+        };
+        for old in rules(Part::Old) {
             self.state.authors.remove(&old.name);
         }
-        for new in submission.edits.iter().filter_map(|edit| edit.added()) {
+        for new in rules(Part::New) {
             if self.area_of(&new.pattern).is_none() {
                 let agent = submission.agent.into();
                 self.state.authors.insert(new.name.clone(), agent);
