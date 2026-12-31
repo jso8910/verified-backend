@@ -482,6 +482,8 @@ The tool does this by itself, so the search profits too. If somebody chose bits 
 
 An LLM can also submit [intermediate steps](#harnesses-for-the-llm), each proved separately, and from its first submission on.
 
+**Checking that no case is missing gets at most half of the limit** (Q302, 30 December 2026, passed on by vb-advisor). An agent can split a proof into cases with these steps. This check and the rule share one limit, and what the check does not use goes to the rule. If it needs more than half, the rule is "unknown", even a correct one. With the whole limit, a wrong rule could be "unknown" instead of "wrong". A limit of its own would let a rule take longer than `--seconds` says.
+
 If all fail, reject the rule and record it as unproved, which is different from wrong. Never accept a rule on partial testing. Avoid relying on long overnight runs.
 **A second test has a higher limit** (30 December 2026, Q215, passed on by vb-advisor): `prints_an_answer_for_every_rule` gives 5 seconds instead of 1. This holds only for this one test.
 
@@ -1325,6 +1327,8 @@ If one reason is frequent, the prompt or an error message is probably unclear th
 ### The breakdown of a run
 
 Decided on 30 December 2026, passed on by vb-advisor (Q294). Being built (branch `evaluation`). `vb breakdown RUN` turns the log of a run into the breakdown for `docs/runs/`. [What it evaluates](next-steps.md#what-to-evaluate) is in the next steps.
+
+**The harness writes the state of each entry of the work list to the log** when it takes the rules of the search (Q303, 30 December 2026, passed on by vb-advisor). So the breakdown only reads the log. If it calculated the states itself, it could take long, and differ from what the run saw.
 
 - **It is a command of its own** that prints Markdown. Somebody reads it before it goes into git.
 - **Difficulty** is the number of instructions in the shortest known rule for an entry, also if this rule is only for some constants. The report says so.
