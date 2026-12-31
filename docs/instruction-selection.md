@@ -46,7 +46,7 @@ GlobalISel runs in the mode in which it does not stop at an operation that it ca
 
 ### Applying rules
 
-`InstructionSelector.cpp` builds a small tree for each operation, with the operations that calculate its operands. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
+For each operation, `Operations.cpp` builds a small tree with the operations that calculate its operands, and `InstructionSelector.cpp` asks for it. `Rules.cpp` compares it with the patterns in `Rules.inc`, and inserts the instructions of the first rule that fits.
 
 - **Order.** If several rules fit, the compiler takes the first one in this order ([decision](decisions.md#rules-that-change-less)). The generator sorts the rules, and each criterion counts only if all before it are equal:
   1. most operations, constants and symbols of the program, then most fixed values and registers
