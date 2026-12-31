@@ -234,7 +234,11 @@ fn shared_files_are_made_once() {
 
 /// Runs programs of the target.
 enum Machine {
-    Simulator,
+    Simulator {
+        /// Whether it compares its two versions after every instruction, which takes
+        /// about 10 times as long.
+        compares_versions: bool,
+    },
     /// QEMU knows the ISA from its own source, not from ours.
     Qemu(Qemu),
 }
@@ -308,14 +312,20 @@ impl Machine {
         interrupts: bool,
     ) -> Result<Exit, String> {
         match self {
-            Self::Simulator => {
+            Self::Simulator { compares_versions } => {
                 let mut options = match is_large {
                     true => LARGE,
                     false => Options::steps(USUAL_STEPS),
                 };
                 options.records_executed = tools.installed_clang.is_some();
                 options.has_interrupts = interrupts;
-                let run = |simulator| load(simulator, program).run_with(options);
+                let run = |simulator| {
+                    let program = load(simulator, program);
+                    match compares_versions {
+                        true => program.run_both(options),
+                        false => program.run_with(options),
+                    }
+                };
                 let exit = match (run(&tools.simulator), &tools.installed_clang) {
                     (Err(failure), Some(clang))
                         if failure.reason == Reason::Undefined(UNDEFINED_SHIFT.into()) =>
@@ -532,21 +542,27 @@ type Forms = BTreeSet<usize>;
 /// and the seconds that the simulator needs, to a file for
 /// `scripts/compare-quality.sh`. Returns the forms that ran in the simulator, if
 /// the installed Clang compiled them.
+///
+/// The simulator compares its versions for our own C programs, and with the variable
+/// `VB_COMPARE_VERSIONS` for all.
 pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests: &[Test]) -> Forms {
-    let machines = [Some(Machine::Simulator), qemu(isa).map(Machine::Qemu)];
+    let simulator = Machine::Simulator {
+        compares_versions: kind == "C" || std::env::var_os("VB_COMPARE_VERSIONS").is_some(),
+    };
+    let machines = [Some(simulator), qemu(isa).map(Machine::Qemu)];
     let mut problems = vec![];
     let forms = Mutex::new(Forms::new());
     for machine in machines.into_iter().flatten() {
         // Left-out programs may have undefined behavior, so they can work in one
         // machine by accident. Only the simulator decides.
         let tests: Vec<_> = match &machine {
-            Machine::Simulator => tests.iter().collect(),
+            Machine::Simulator { .. } => tests.iter().collect(),
             Machine::Qemu(_) => tests.iter().filter(|t| t.excuse.is_none()).collect(),
         };
         let library = machine.library(isa, tools);
         // The simulator's programs stay, so that others can run them again.
         let (place, prefix) = match &machine {
-            Machine::Simulator => ("the simulator", kind.to_owned()),
+            Machine::Simulator { .. } => ("the simulator", kind.to_owned()),
             Machine::Qemu(qemu) => (qemu.command, format!("{kind}-qemu")),
         };
         let found = in_parallel(&tests, |test| {
@@ -572,11 +588,11 @@ pub fn run_all(isa: &str, model: &TargetModel, tools: &Tools, kind: &str, tests:
             let interrupts = tools.installed_clang.is_none();
             run(interrupts).map_err(|error| Failure {
                 error,
-                without_interrupts: (interrupts && matches!(machine, Machine::Simulator))
+                without_interrupts: (interrupts && matches!(machine, Machine::Simulator { .. }))
                     .then(|| run(false).map(|_| ())),
             })
         });
-        if let Machine::Simulator = machine {
+        if let Machine::Simulator { .. } = machine {
             let quality = tests.iter().zip(&found).filter_map(|(test, result)| {
                 let (steps, size, cycles, seconds) = result.as_ref().ok()?;
                 let name = &test.name;
