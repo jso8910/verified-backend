@@ -1,7 +1,10 @@
 //! Compares the work list's copy of the compiler, `crates/rules/src/compiler.rs`,
 //! with the compiler. Random operations and constants must get the same rules in
 //! both, or none in both. The searches for the cheapest way must agree too.
-use std::{collections::BTreeSet, rc::Rc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use ::rules::{
     compiler::{Case, Compiler, Free, Register, Tree, everything},
@@ -13,7 +16,7 @@ use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 
 use crate::{
-    expressions::{self, costs, expected_costs, is_constant, is_seen, reused},
+    expressions::{self, Printed, costs, expected_costs, is_constant, is_seen, numbers, reused},
     rules::{self, RuleNumbers},
     test_rules,
     tools::{Run, Tools},
@@ -21,6 +24,10 @@ use crate::{
 
 const ADD: Operation = Operation::Binary(Binary::Add);
 const TREES: usize = 400;
+/// Limits of steps that some larger expressions reach.
+const STEPS: [usize; 3] = [10, 30, 100];
+/// The same for operations inside each other.
+const DEPTHS: [usize; 3] = [3, 5, 8];
 /// How many of these there are more, see [`Trees::shared`].
 const SHARED: usize = 200;
 /// How many registers the operations share.
@@ -414,29 +421,38 @@ pub fn check_remembered(isa: &str, model: &TargetModel, tools: &Tools) {
     let number = |number| Rc::new(Tree::constant(Number::Literal(number)).unwrap());
     let [a, b] = [0, 1].map(|index| Rc::new(Tree::Value(Register::Virtual(index))));
     let c = number(5);
-    let term = |first| {
-        let masked = binary(Binary::And, first, &b);
-        let average = binary(Binary::AverageFloorUnsigned, &masked, &c);
-        binary(Binary::ShiftLeft, &average, &number(3))
-    };
-    // Only the first one is an average of `c & b` and `c`.
-    let terms = [&c, &a].map(term);
-    let trees = [[0, 1], [1, 0]].map(|order| {
-        let [left, right] = order.map(|index| &terms[index]);
-        (*binary(Binary::And, &binary(Binary::Sub, left, right), &b)).clone()
-    });
+    // The compiler reads `c` as a constant at one place, and only its register inside `c & b`,
+    // which is before or after it.
+    let mut trees = vec![];
+    for is_first in [false, true] {
+        let term = |first| {
+            let masked = binary(Binary::And, first, &b);
+            let [x, y] = match is_first {
+                true => [&c, &masked],
+                false => [&masked, &c],
+            };
+            let average = binary(Binary::AverageFloorUnsigned, x, y);
+            binary(Binary::ShiftLeft, &average, &number(3))
+        };
+        // Only the first one is an average of `c & b` and `c`.
+        let terms = [&c, &a].map(term);
+        for [left, right] in [[0, 1], [1, 0]] {
+            let difference = binary(Binary::Sub, &terms[left], &terms[right]);
+            trees.push((*binary(Binary::And, &difference, &b)).clone());
+        }
+    }
     let (set, _) = test_rules::all_rules(model);
     let compiler = Compiler::new(model, &set).unwrap();
     for (index, tree) in trees.iter().enumerate() {
         let run = select(model, tools, "remembered.mir", [tree].into_iter());
-        let (found, _) = costs(&run.errors)["f0"];
+        let found = costs(&run.errors)["f0"].way;
         let tree = Rc::new(tree.clone());
         let expected = expected_costs(&compiler, &cheapest(&compiler, &tree, &reused(&tree)));
-        assert_eq!(found, expected, "order {index}");
+        assert_eq!(found, expected, "tree {index}");
         // One shift shows that the rewrite was used, which has no instructions of its own.
         for rule in ["test_average", "test_average_twice", "shl_constant"] {
             let count = found.split(' ').filter(|name| *name == rule).count();
-            assert_eq!(count, 1, "order {index}: {found}");
+            assert_eq!(count, 1, "tree {index}: {found}");
         }
     }
 }
@@ -526,23 +542,19 @@ pub fn check_limits(isa: &str, model: &TargetModel, tools: &Tools) {
         let (missing, run) = run(&larger, number);
         assert!(missing.is_empty(), "with {number} {limit}: {missing:?}");
         let costs = costs(&run.errors);
-        let again = costs.values().filter(|(found, _)| found.is_empty()).count();
+        let again = costs.values().filter(|found| found.way.is_empty()).count();
         println!(
             "with {number} {limit}, {again} of {} expressions need a search for one operation alone",
             larger.len()
         );
         assert!(again > 0, "no expression reaches the limit");
         // A cheaper way than the cheapest one would have a wrong cost.
-        let cost = |found: &str| {
-            found
-                .split(' ')
-                .take(4)
-                .map(|n| n.parse().unwrap())
-                .collect()
-        };
         let (mut dearer, mut most) = (0, 1.0_f64);
-        for (function, (found, _)) in costs.iter().filter(|(_, (found, _))| !found.is_empty()) {
-            let [found, best]: [Vec<u32>; 2] = [found, cheapest[function].0].map(cost);
+        for (function, found) in &costs {
+            let Some(found) = numbers(found.way) else {
+                continue;
+            };
+            let best = numbers(cheapest[function].way).unwrap();
             assert!(
                 best <= found,
                 "with {number} {limit}, {function}: {best:?} {found:?}"
@@ -553,6 +565,59 @@ pub fn check_limits(isa: &str, model: &TargetModel, tools: &Tools) {
         println!(
             "with {number} {limit}, {dearer} others are not the cheapest, at most {most:.1} times the cycles"
         );
+    }
+    check_few_rewrites(model, tools, &compiler, &larger);
+}
+
+/// After the limit of steps or of depth, the compiler searches again with few rewrites inside
+/// each other. Each of these searches must agree with the work list, and the cheapest way must
+/// win. With the real rules, no way is cheaper than without a limit.
+fn check_few_rewrites(model: &TargetModel, tools: &Tools, compiler: &Compiler, trees: &[Tree]) {
+    let triple = &model.names.triple;
+    let run = |options: &[Option<String>]| {
+        let options: Vec<_> = options.iter().flatten().map(String::as_str).collect();
+        select_with(model, tools, "few-rewrites.mir", trees.iter(), &options).errors
+    };
+    let all = expressions::all_options(triple).map(|option| run(&[option]));
+    let all = all.each_ref().map(|errors| costs(errors));
+    for (index, tree) in trees.iter().enumerate().filter(|(_, tree)| is_seen(tree)) {
+        let tree = Rc::new(tree.clone());
+        let expected = expressions::all_expected(compiler, &tree, &reused(&tree));
+        let found = all.each_ref().map(|costs| costs[&*format!("f{index}")].way);
+        assert_eq!(found, expected, "f{index}: {tree:?}");
+    }
+    let print = |limit: &str, limited: &HashMap<&str, Printed>, over: usize| {
+        let again = limited.values().filter(|found| found.again.is_some());
+        println!(
+            "with {limit}, {over} of {} expressions reach the limit, and for {} the second \
+             search or a later one wins",
+            trees.len(),
+            again.count()
+        );
+    };
+    for most in STEPS {
+        let limited = run(&[Some(format!("-{triple}-test-cost-steps={most}"))]);
+        let limited = costs(&limited);
+        for (function, found) in &limited {
+            let all = all.each_ref().map(|costs| costs[function]);
+            assert!(!expressions::check_limited_steps(most, *found, all));
+        }
+        let over = limited.values().filter(|found| found.steps > most).count();
+        print(&format!("{most} steps"), &limited, over);
+    }
+    for most in DEPTHS {
+        let limit = format!("-{triple}-test-cost-depth={most}");
+        let limited = expressions::all_options(triple).map(|few| run(&[Some(limit.clone()), few]));
+        let limited = limited.each_ref().map(|errors| costs(errors));
+        for function in limited[0].keys() {
+            let all = all.each_ref().map(|costs| costs[function]);
+            let found = limited.each_ref().map(|costs| costs[function]);
+            let is_over = found.map(|search| search.is_too_deep);
+            let is_cheaper = expressions::check_limited(found[0], all, is_over);
+            assert!(!is_cheaper, "with a depth of {most}: {found:?}\n{all:?}");
+        }
+        let over = limited[0].values().filter(|found| found.is_too_deep);
+        print(&format!("a depth of {most}"), &limited[0], over.count());
     }
 }
 
@@ -678,12 +743,13 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
         }
         compared += 1;
         let name = format!("f{index}");
-        let (found, steps) = &costs[&*name];
-        most_steps = most_steps.max(*steps);
+        let found = &costs[&*name];
+        most_steps = most_steps.max(found.steps);
         let expected = expected_costs(&compiler, way);
-        if **found != *expected {
+        if found.way != expected {
             wrong.push(format!(
-                "{name}: {tree:?}\n  compiler: {found:?}\n  work list: {expected:?}"
+                "{name}: {tree:?}\n  compiler: {:?}\n  work list: {expected:?}",
+                found.way
             ));
         }
     }

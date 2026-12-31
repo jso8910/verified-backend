@@ -15,7 +15,7 @@ mod cheapest;
 mod used;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
     panic,
     rc::Rc,
@@ -32,7 +32,7 @@ use model::{
 };
 
 pub use crate::paths::{Path, everything};
-pub use cheapest::{Case, MAX_DEPTH, NoCosts};
+pub use cheapest::{Case, FEW_REWRITES, MAX_DEPTH, MAX_STEPS, NoCosts};
 use cheapest::{Chosen, Program, Search, Searched};
 pub use used::Used;
 
@@ -251,6 +251,8 @@ pub struct Compiler<'a> {
     conditions: RefCell<HashMap<Asked, Condition>>,
     /// For a test: [`Compiler::why_hidden`] asks the solver even if an example is enough.
     asks_everything: bool,
+    /// See [`Compiler::set_limits`].
+    limits: Cell<[usize; 2]>,
 }
 
 /// Everything that a condition on constants depends on.
@@ -679,6 +681,11 @@ impl<'a> Compiler<'a> {
         self.asks_everything = true;
     }
 
+    /// For tests: how many steps a search may have, and how many rewrites inside each other.
+    pub fn set_limits(&self, steps: usize, rewrites: usize) {
+        self.limits.set([steps, rewrites]);
+    }
+
     pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
         let is_passing = |rule: &&Rule| {
             let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
@@ -696,6 +703,7 @@ impl<'a> Compiler<'a> {
             solver: Solver::new(model),
             conditions: RefCell::default(),
             asks_everything: false,
+            limits: Cell::new([MAX_STEPS, MAX_REWRITES]),
         })
     }
 
@@ -703,6 +711,13 @@ impl<'a> Compiler<'a> {
     /// take a list of the rules in use have one item for each of these.
     pub fn rules(&self) -> impl Iterator<Item = &'a Rule> {
         self.rules.iter().map(|prepared| prepared.rule)
+    }
+
+    /// The same rules in the order of their file, which decides between two that cost the same.
+    pub fn rules_of_file(&self) -> Vec<&'a Rule> {
+        let mut rules: Vec<_> = self.rules.iter().collect();
+        rules.sort_by_key(|prepared| prepared.position);
+        rules.into_iter().map(|prepared| prepared.rule).collect()
     }
 
     /// Allocatable registers, in the ABI's order. Of those that all rules treat
@@ -885,6 +900,7 @@ impl<'a> Compiler<'a> {
                     Free::New { .. } => vec![],
                     Free::Only(registers, _) => registers.clone(),
                 },
+                self.limits.get(),
             ),
         }
     }

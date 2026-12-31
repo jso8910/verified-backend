@@ -9,7 +9,7 @@ use isa_spec::{
     machine::Machine,
 };
 use rules::{
-    compiler::{Case, Compiler, Register, Tree},
+    compiler::{Case, Compiler, FEW_REWRITES, MAX_REWRITES, MAX_STEPS, Register, Tree, everything},
     number::Number,
     operation::{Comparison, OPERATIONS, Operation},
 };
@@ -25,8 +25,11 @@ const REGISTER: &str = "$REGISTER";
 pub type InstructionCosts = Vec<(String, u16)>;
 
 /// A question to the search of the work list, for the one of the compiler: the costs, the
-/// rules, a function, and what the compiler must print about it.
-pub type Asked = (InstructionCosts, String, String, String);
+/// rules, a function, and what the compiler must print about it, see [`all_expected`].
+pub type Asked = (InstructionCosts, String, String, Expected);
+
+/// The answer of a search without a limit of steps, and those of the searches after this limit.
+pub type Expected = [String; 1 + FEW_REWRITES.len()];
 
 /// All instructions cost 1, except for these.
 pub fn set_costs(machine: &mut Machine, costs: &InstructionCosts) {
@@ -301,25 +304,61 @@ fn predicate(comparison: Comparison) -> &'static str {
     }
 }
 
-/// What the search of the compiler prints about each function, and its steps: the cycles,
-/// additional registers, bytes and changed flags, and the rules in the order of their
-/// instructions. Nothing if there is no way. The root comes first, because LLVM selects
-/// from the end.
-pub fn costs(errors: &str) -> HashMap<&str, (&str, usize)> {
+/// What the search of the compiler prints about a function.
+#[derive(Clone, Copy, Debug)]
+pub struct Printed<'a> {
+    /// The cycles, additional registers, bytes and changed flags, and the rules in the order of
+    /// their instructions. Nothing if there is no way.
+    pub way: &'a str,
+    /// Those of the first search.
+    pub steps: usize,
+    /// Whether the first search reached the limit of depth.
+    pub is_too_deep: bool,
+    /// If a search after a limit found this way: which one of [`FEW_REWRITES`].
+    pub again: Option<usize>,
+}
+
+/// The four numbers of a way, in the order in which they are compared.
+pub fn numbers(way: &str) -> Option<[u32; 4]> {
+    let numbers: Vec<_> = way.split(' ').map_while(|n| n.parse().ok()).collect();
+    numbers.try_into().ok()
+}
+
+/// What the search of the compiler prints about each function. The root comes first, because
+/// LLVM selects from the end.
+pub fn costs(errors: &str) -> HashMap<&str, Printed<'_>> {
     let mut all = HashMap::new();
     for line in errors.lines() {
-        // At the limit of depth, it says so first.
-        let line = line.strip_prefix("too deep ").unwrap_or(line);
-        let Some(line) = line.strip_prefix("costs ") else {
+        let deep = line.strip_prefix("too deep ");
+        let Some(line) = deep.unwrap_or(line).strip_prefix("costs ") else {
             continue;
         };
-        let (start, found) = line.split_once(':').unwrap();
+        let (start, way) = line.split_once(':').unwrap();
         let start: Vec<_> = start.split(' ').collect();
-        let [function, "in", steps, "steps"] = start[..] else {
-            panic!("{line}");
+        let (function, steps, again) = match start[..] {
+            [function, "in", steps, "steps"] => (function, steps, None),
+            [
+                function,
+                "in",
+                steps,
+                "steps",
+                "and",
+                "with",
+                few,
+                "rewrites",
+            ] => {
+                let few: usize = few.parse().unwrap();
+                let place = FEW_REWRITES.iter().position(|known| *known == few);
+                (function, steps, Some(place.unwrap()))
+            }
+            _ => panic!("{line}"),
         };
-        let steps = steps.parse().unwrap();
-        all.entry(function).or_insert((found.trim_start(), steps));
+        all.entry(function).or_insert(Printed {
+            way: way.trim_start(),
+            steps: steps.parse().unwrap(),
+            is_too_deep: deep.is_some(),
+            again,
+        });
     }
     all
 }
@@ -337,4 +376,85 @@ pub fn expected_costs(compiler: &Compiler, case: &Case) -> String {
         .map(|rule| rule.map_or("P_SELECT", |rule| names[rule]));
     let all: Vec<_> = numbers.iter().map(|n| &**n).chain(rules).collect();
     all.join(" ")
+}
+
+/// The options for each answer of [`Expected`]: the usual one, and then only so many rewrites
+/// inside each other.
+pub fn all_options(triple: &str) -> [Option<String>; 1 + FEW_REWRITES.len()] {
+    let [a, b, c] = FEW_REWRITES.map(|most| Some(format!("-{triple}-test-cost-rewrites={most}")));
+    [None, a, b, c]
+}
+
+/// The answers of the work list for an expression without unknown constants.
+pub fn all_expected(compiler: &Compiler, tree: &Rc<Tree>, shared: &[Rc<Tree>]) -> Expected {
+    let is_used = vec![true; compiler.rules().count()];
+    let [a, b, c] = FEW_REWRITES;
+    let all = [MAX_REWRITES, a, b, c].map(|most| {
+        compiler.set_limits(MAX_STEPS, most);
+        let cases = compiler.costs(&is_used, tree, shared, None, everything(0));
+        let [case] = &cases.unwrap()[..] else {
+            panic!("no constant is unknown");
+        };
+        expected_costs(compiler, case)
+    });
+    compiler.set_limits(MAX_STEPS, MAX_REWRITES);
+    all
+}
+
+/// Checks the answer of the compiler with a limit of `most` steps. `all` are its answers with
+/// [`all_options`] and the usual limit. See [`check_limited`].
+pub fn check_limited_steps(
+    most: usize,
+    limited: Printed,
+    all: [Printed; 1 + FEW_REWRITES.len()],
+) -> bool {
+    let is_over = all.map(|search| search.steps > most);
+    assert_eq!(
+        limited.steps > most,
+        is_over[0],
+        "with {most} steps: {limited:?}\n{all:?}"
+    );
+    check_limited(limited, all, is_over)
+}
+
+/// Checks the answer of the compiler with a limit. `all` are the answers without this limit of
+/// the first search and of those with few rewrites, and `is_over` says which of these four
+/// searches reach it. If the first one does not, the answer must be the same after the same
+/// steps. Otherwise, it must be the cheapest one of all searches: those that end have their
+/// usual answer, and the others at most a cheaper one than these.
+///
+/// Returns whether the answer costs less than the one without a limit. This is only possible
+/// if a rule for an operation costs more than its last resort: a search that ends early does
+/// not know yet that there is such a rule, and that the last resort may not be used.
+pub fn check_limited(
+    limited: Printed,
+    all: [Printed; 1 + FEW_REWRITES.len()],
+    is_over: [bool; 1 + FEW_REWRITES.len()],
+) -> bool {
+    let what = format!("{limited:?}\n{all:?}\n{is_over:?}");
+    let [usual, few @ ..] = all;
+    let [is_over, few_over @ ..] = is_over;
+    if !is_over {
+        assert_eq!(
+            (limited.way, limited.steps),
+            (usual.way, usual.steps),
+            "{what}"
+        );
+        assert_eq!(limited.again, None, "{what}");
+        return false;
+    }
+    if let Some(index) = limited.again
+        && !few_over[index]
+    {
+        assert_eq!(limited.way, few[index].way, "{what}");
+    }
+    let found = numbers(limited.way);
+    let ended = few.iter().zip(few_over).filter(|(_, is_over)| !is_over);
+    for best in ended.filter_map(|(other, _)| numbers(other.way)) {
+        assert!(found.is_some_and(|found| found <= best), "{what}");
+    }
+    found.is_some_and(|found| {
+        let usual = numbers(usual.way).expect("a way that the complete search finds too");
+        found < usual
+    })
 }

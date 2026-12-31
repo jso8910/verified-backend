@@ -1,6 +1,6 @@
 //! Asks the generated compiler what `crates/rules/tests/cheapest` asked the work list, with
 //! the same rules and costs. `scripts/compare-costs.sh` runs it. Also compiles expressions
-//! that reach a limit although each of their operations has a way, see [`LIMITS`].
+//! that reach a limit, see [`LIMITS`].
 //!
 //!     compare-costs target CASES TARGET       writes a target for trials that knows the
 //!                                             pseudo-instructions of all rules
@@ -11,7 +11,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
@@ -35,10 +35,14 @@ const NUMBER: u16 = 0xbeef;
 /// Compilers that run at the same time.
 const THREADS: usize = 6;
 
-/// Right rules to add to the hand-written ones of toymin, and an expression that reaches a
-/// limit with them: 20 rewrites inside each other, and 1,000,000 steps. The compiler must
-/// select its operations one by one then.
-const LIMITS: [(&str, &str); 2] = [
+/// So many steps are allowed to compare the searches at a limit.
+const FEW_STEPS: [usize; 3] = [5, 20, 80];
+
+/// Right rules to add to the hand-written ones of toymin, an expression that reaches a
+/// limit with them, and the way that the compiler must find. If there is none, it must select
+/// the operations one by one. The limits are 20 rewrites inside each other, 1,000,000 steps
+/// twice, and 200 operations inside each other.
+const LIMITS: [(&str, &str, &str); 4] = [
     (
         // Up to seven for one operation.
         "
@@ -82,6 +86,7 @@ rewrite select_ltu
     %9:gpr(s32) = G_SMIN %8, %4
     $REGISTER = COPY %9(s32)
 ",
+        "",
     ),
     (
         // These only change the constant, to about a million others.
@@ -103,15 +108,54 @@ rewrite times_257
     %6:gpr(s32) = G_ADD %4, %5
     $REGISTER = COPY %6(s32)
 ",
+        "6 0 24 0 xor_constant shl_constant shrs_constant shl_constant shrs_constant add",
+    ),
+    (
+        // These follow each other in many orders. The rule for `add` comes after them, because
+        // a rewrite costs nothing itself.
+        "
+rewrite sub_add
+  (sub $a $b)
+  (add (add $a (xor $b -1)) 1)
+
+rewrite add_sub
+  (add $a $b)
+  (sub $a (sub 0 $b))
+
+",
+        "    %0:gpr(s32) = COPY $REGISTER
+    %1:gpr(s32) = COPY $REGISTER
+    %2:gpr(s32) = G_ADD %0, %1
+    $REGISTER = COPY %2(s32)
+",
+        "1 0 4 0 add",
+    ),
+    (
+        // Every rewrite puts 20 more operations around the first operand.
+        "
+rewrite deeper
+  (sub $a $b)
+  (sub (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor (xor $a 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) 1) $b)
+
+",
+        "    %0:gpr(s32) = COPY $REGISTER
+    %1:gpr(s32) = COPY $REGISTER
+    %2:gpr(s32) = G_SUB %0, %1
+    $REGISTER = COPY %2(s32)
+",
+        "1 0 4 0 sub",
     ),
 ];
 
-/// The rules and the expression of each of [`LIMITS`].
-fn limits() -> Result<Vec<(Rules, String)>> {
+/// The rules, the expression and the way of each of [`LIMITS`].
+fn limits() -> Result<Vec<(Rules, String, &'static str)>> {
     let usual = fs::read_to_string(hand_written::rule_file("toymin"))?;
     let all = LIMITS.iter();
     Ok(all
-        .map(|(rules, function)| ((vec![], format!("{rules}\n{usual}")), (*function).into()))
+        .map(|(rules, function, way)| {
+            let rules = (vec![], format!("{rules}\n{usual}"));
+            (rules, (*function).into(), *way)
+        })
         .collect())
 }
 
@@ -119,7 +163,9 @@ fn limits() -> Result<Vec<(Rules, String)>> {
 type Rules = (expressions::InstructionCosts, String);
 
 /// The functions and the expected answers for the same rules.
-fn read(file: &str) -> Result<Vec<(Rules, Vec<(String, String)>)>> {
+type Questions = (Rules, Vec<(String, expressions::Expected)>);
+
+fn read(file: &str) -> Result<Vec<Questions>> {
     let mut all = BTreeMap::<Rules, Vec<_>>::new();
     for line in fs::read_to_string(file)?.lines() {
         let (costs, rules, function, expected): expressions::Asked = serde_json::from_str(line)?;
@@ -155,74 +201,119 @@ fn target(rules: &Rules, directory: &Path) -> Result<(Target, String, String)> {
     Ok((target, model.names.triple.clone(), register))
 }
 
-/// Selects the instructions of functions with these rules. Returns the file with the
-/// functions, the result and the errors.
-fn select(
-    name: &str,
-    rules: &Rules,
-    functions: impl Iterator<Item = String>,
-    [directory, llvm, out]: [&Path; 3],
-) -> Result<(String, String, String)> {
-    let (target, triple, register) = target(rules, directory)?;
-    let out = out.join(name);
-    fs::create_dir_all(&out)?;
-    let library = out.join("rules.so");
-    let library = match build(&target, directory, llvm, &library).map_err(Error::msg)? {
-        Outcome::Library(library) => library,
-        Outcome::BuildAgain(why) => bail!("{why}"),
-    };
-    let input = out.join("functions.mir");
-    fs::write(&input, expressions::module(functions, &register))?;
-    let mut command = limited(&llvm.join("bin/llc"), SECONDS);
-    command.args(expressions::options(&triple));
-    command.arg(format!("-mtriple={triple}"));
-    command.arg(format!("-{triple}-rules={}", library.path().display()));
-    command.args(["-o", "-"]).arg(&input);
-    let run = output_of(&mut command, SECONDS).map_err(Error::msg)?;
-    let errors = String::from_utf8(run.stderr)?;
-    let input = input.display().to_string();
-    ensure!(run.status.success(), "{input}: {errors}");
-    Ok((input, String::from_utf8(run.stdout)?, errors))
+/// Functions, and a compiler with the rules for them.
+struct Trial<'a> {
+    llvm: &'a Path,
+    library: PathBuf,
+    triple: String,
+    input: PathBuf,
 }
 
-/// Gives a text for each answer of the compiler that is not the expected one, and the most
-/// steps.
-fn compare(
-    index: usize,
-    (rules, functions): &(Rules, Vec<(String, String)>),
-    places: [&Path; 3],
-) -> Result<(Vec<String>, usize)> {
+impl<'a> Trial<'a> {
+    fn new(
+        name: &str,
+        rules: &Rules,
+        functions: impl Iterator<Item = String>,
+        [directory, llvm, out]: [&'a Path; 3],
+    ) -> Result<Self> {
+        let (target, triple, register) = target(rules, directory)?;
+        let out = out.join(name);
+        fs::create_dir_all(&out)?;
+        let library = out.join("rules.so");
+        let library = match build(&target, directory, llvm, &library).map_err(Error::msg)? {
+            Outcome::Library(library) => library.path().to_owned(),
+            Outcome::BuildAgain(why) => bail!("{why}"),
+        };
+        let input = out.join("functions.mir");
+        fs::write(&input, expressions::module(functions, &register))?;
+        Ok(Self {
+            llvm,
+            library,
+            triple,
+            input,
+        })
+    }
+
+    /// Selects the instructions. Returns the result and what the search prints.
+    fn select(&self, option: Option<String>) -> Result<(String, String)> {
+        let triple = &self.triple;
+        let mut command = limited(&self.llvm.join("bin/llc"), SECONDS);
+        command.args(expressions::options(triple)).args(option);
+        command.arg(format!("-mtriple={triple}"));
+        command.arg(format!("-{triple}-rules={}", self.library.display()));
+        command.args(["-o", "-"]).arg(&self.input);
+        let run = output_of(&mut command, SECONDS).map_err(Error::msg)?;
+        let errors = String::from_utf8(run.stderr)?;
+        ensure!(run.status.success(), "{}: {errors}", self.input.display());
+        Ok((String::from_utf8(run.stdout)?, errors))
+    }
+}
+
+/// What came out for one set of rules.
+#[derive(Default)]
+struct Compared {
+    /// A text for each answer of the compiler that is not the expected one.
+    wrong: Vec<String>,
+    /// The most steps.
+    steps: usize,
+    /// For each of [`FEW_STEPS`]: how many expressions reach this limit, and for how many of
+    /// them the first search does not win, or the way is cheaper than without the limit.
+    limited: [[usize; 3]; FEW_STEPS.len()],
+}
+
+fn compare(index: usize, (rules, functions): &Questions, places: [&Path; 3]) -> Result<Compared> {
     let bodies = functions.iter().map(|(function, _)| function.clone());
-    let (input, _, errors) = select(&index.to_string(), rules, bodies, places)?;
-    let costs = expressions::costs(&errors);
-    let mut wrong = vec![];
-    let mut most = 0;
+    let trial = Trial::new(&index.to_string(), rules, bodies, places)?;
+    let input = trial.input.display();
+    let all = expressions::all_options(&trial.triple).map(|option| trial.select(option));
+    let all: Vec<_> = all.into_iter().collect::<Result<_>>()?;
+    let all: Vec<_> = all.iter().map(|(_, e)| expressions::costs(e)).collect();
+    let mut compared = Compared::default();
+    let mut answers = vec![];
     for (place, (function, expected)) in functions.iter().enumerate() {
         let name = format!("f{place}");
-        let answer = costs.get(&*name);
-        let (found, steps) = answer.with_context(|| format!("{input}: no answer for {name}"))?;
-        most = most.max(*steps);
-        if found != expected {
-            wrong.push(format!(
-                "{input}, {name}\ncompiler: {found}\nwork list: {expected}\n{function}\n{:?}\n{}",
-                rules.0, rules.1
-            ));
+        let found = all.iter().map(|costs| costs.get(&*name).copied());
+        let found: Option<Vec<_>> = found.collect();
+        let found = found.with_context(|| format!("{input}: no answer for {name}"))?;
+        compared.steps = compared.steps.max(found[0].steps);
+        for (search, (found, expected)) in found.iter().zip(expected).enumerate() {
+            if found.way != expected {
+                compared.wrong.push(format!(
+                    "{input}, {name}, search {search}\ncompiler: {}\nwork list: {expected}\n\
+                     {function}\n{:?}\n{}",
+                    found.way, rules.0, rules.1
+                ));
+            }
+        }
+        answers.push(<[_; 4]>::try_from(found).expect("one for each search"));
+    }
+    for (most, count) in FEW_STEPS.into_iter().zip(&mut compared.limited) {
+        let option = format!("-{}-test-cost-steps={most}", trial.triple);
+        let (_, errors) = trial.select(Some(option))?;
+        let limited = expressions::costs(&errors);
+        for (place, all) in answers.iter().enumerate() {
+            let found = limited.get(&*format!("f{place}")).context("no answer")?;
+            let is_cheaper = expressions::check_limited_steps(most, *found, *all);
+            count[0] += usize::from(found.steps > most);
+            count[1] += usize::from(found.again.is_some());
+            count[2] += usize::from(is_cheaper);
         }
     }
-    Ok((wrong, most))
+    Ok(compared)
 }
 
-/// The compiler must find no way for the whole expressions of [`LIMITS`], and still select
-/// all of their operations.
+/// The compiler must find the ways of [`LIMITS`], and always select everything.
 fn check_limits(places: [&Path; 3]) -> Result<()> {
-    for (index, (rules, function)) in limits()?.iter().enumerate() {
+    for (index, (rules, function, way)) in limits()?.iter().enumerate() {
         let name = format!("limit{index}");
-        let (input, output, errors) = select(&name, rules, [function.clone()].into_iter(), places)?;
+        let trial = Trial::new(&name, rules, [function.clone()].into_iter(), places)?;
+        let input = trial.input.display();
+        let (output, errors) = trial.select(None)?;
         let found = expressions::costs(&errors);
-        let (found, steps) = found.get("f0").context("no answer")?;
-        ensure!(found.is_empty(), "{input} reaches no limit: {found}");
+        let found = found.get("f0").context("no answer")?;
+        ensure!(found.way == *way, "{input}: {found:?}");
         ensure!(!output.contains(" G_"), "{input} is not selected: {output}");
-        println!("{input} has no way in {steps} steps, but its operations have one");
+        println!("{input} is selected at a limit: {found:?}");
     }
     Ok(())
 }
@@ -236,7 +327,7 @@ fn main() -> Result<()> {
         ["target", cases, directory] => {
             // Each one keeps the pseudo-instructions of those before it.
             let sets = read(cases)?.into_iter().map(|(rules, _)| rules);
-            for rules in sets.chain(limits()?.into_iter().map(|(rules, _)| rules)) {
+            for rules in sets.chain(limits()?.into_iter().map(|(rules, ..)| rules)) {
                 let (target, ..) = target(&rules, Path::new(directory))?;
                 emit::write(Path::new(directory), &target.files)?;
             }
@@ -262,8 +353,21 @@ fn main() -> Result<()> {
                 all.flatten().collect::<Result<Vec<_>>>()
             })?;
             let functions: usize = sets.iter().map(|(_, functions)| functions.len()).sum();
-            let steps = all.iter().map(|(_, steps)| steps).max();
-            let wrong: Vec<_> = all.iter().flat_map(|(wrong, _)| wrong).collect();
+            let steps = all.iter().map(|compared| compared.steps).max();
+            let wrong: Vec<_> = all.iter().flat_map(|compared| &compared.wrong).collect();
+            for (index, most) in FEW_STEPS.iter().enumerate() {
+                let sum = |which: usize| -> usize {
+                    let counts = all.iter().map(|compared| compared.limited[index][which]);
+                    counts.sum()
+                };
+                println!(
+                    "with {most} steps, {} expressions reach the limit, for {} the second search \
+                     or a later one wins, and {} are cheaper than without this limit",
+                    sum(0),
+                    sum(1),
+                    sum(2)
+                );
+            }
             for text in &wrong {
                 println!("{text}\n");
             }

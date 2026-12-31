@@ -222,8 +222,8 @@ The normal compiler always takes [the cheapest way](instruction-selection.md#app
 | Option, after `-TRIPLE` | What it does |
 |---|---|
 | `-test-seed=N` | Picks at random among the rules that fit. |
-| `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. |
-| `-test-cost-steps=N` | The search for the cheapest instructions of an expression has at most N steps. |
+| `-test-costs` | Prints the cost, the steps and the rules of each expression that the compiler looks for. If a search after a limit has found them, also how many rewrites it allowed. The steps are those of the first search. |
+| `-test-cost-steps=N` | Each search for the cheapest instructions of an expression has at most N steps. |
 | `-test-cost-rewrites=N` | The search follows at most N rewrites inside each other. |
 | `-test-cost-depth=N` | The search looks at no more than N operations inside each other. |
 | `-test-cost-steps-error` | Reaching this limit is an internal error. Tests that run programs or functions use this, so they fail at the usual limit. |

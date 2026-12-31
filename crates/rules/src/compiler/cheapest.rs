@@ -8,8 +8,8 @@ use std::{cmp::Reverse, collections::HashMap, ops::Range, rc::Rc};
 use isa_spec::isa_specification::ArchitecturalRegister;
 
 use super::{
-    ADD, Action, Compiler, Constants, Endless, Free, MAX_REWRITES, Match, Mode, Node, Operation,
-    Outcome, Prepared, Register, Selector, State, Tree, Used, copy_of, equal, root_of, with_offset,
+    ADD, Action, Compiler, Constants, Endless, Free, Match, Mode, Node, Operation, Outcome,
+    Prepared, Register, Selector, State, Tree, Used, copy_of, equal, root_of, with_offset,
 };
 use crate::{
     cost::{Cost, RuleCost},
@@ -17,8 +17,13 @@ use crate::{
     paths::{Kept, Path},
 };
 
-/// So many steps are allowed for one expression, see [`Selector::count_steps`].
-const MAX_STEPS: usize = 1_000_000;
+/// So many steps are allowed for one expression, see [`Selector::count_steps`]. The compiler
+/// has the same number.
+pub const MAX_STEPS: usize = 1_000_000;
+
+/// After [`MAX_STEPS`] or at [`MAX_DEPTH`], [`Compiler::costs`] searches again with at most so
+/// many rewrites inside each other, each time with new steps. The compiler has the same numbers.
+pub const FEW_REWRITES: [usize; 3] = [1, 2, 4];
 
 /// The search does not look at more operations inside each other. It calls itself for each of
 /// them, and [`with_enough_stack`](super::with_enough_stack) has enough for so many.
@@ -63,6 +68,8 @@ pub(super) struct Search {
     depth: usize,
     /// How many steps are allowed.
     pub(super) most_steps: usize,
+    /// How many rewrites inside each other are allowed.
+    pub(super) most_rewrites: usize,
     /// Why it has no answer, if it gave up.
     pub(super) gave_up: Option<String>,
 }
@@ -252,12 +259,14 @@ impl Search {
         program: Program,
         has_unknown: bool,
         free: Vec<ArchitecturalRegister>,
+        [most_steps, most_rewrites]: [usize; 2],
     ) -> Self {
         Self {
             program,
             has_unknown,
             free,
-            most_steps: MAX_STEPS,
+            most_steps,
+            most_rewrites,
             ..Self::default()
         }
     }
@@ -273,13 +282,18 @@ impl Search {
             saves_registers,
             takes_any: self.takes_any,
             named: self.named,
-            most_steps: self.most_steps,
             ..Self::new(
                 std::mem::take(&mut self.program),
                 self.has_unknown,
                 std::mem::take(&mut self.free),
+                [self.most_steps, self.most_rewrites],
             )
         };
+    }
+
+    /// Whether it took too many steps, or looked at too many operations inside each other.
+    fn is_over(&self) -> bool {
+        self.steps > self.most_steps || self.depth > MAX_DEPTH
     }
 
     pub(super) fn open_count(&self) -> usize {
@@ -346,6 +360,12 @@ impl Compiler<'_> {
     /// cover them. These must be the same nodes, not equal ones.
     ///
     /// If the result must be in the register `result`, a copy to it can be necessary.
+    ///
+    /// If the search takes too many steps or goes too deep, the answer is an estimate: the
+    /// cheapest way with few rewrites inside each other, see [`FEW_REWRITES`]. The instructions
+    /// of the compiler can cost less, because it also knows the best way until the limit. In
+    /// rare cases they cost more: both count steps differently, so one of these searches can
+    /// reach a limit only there.
     pub fn costs(
         &self,
         is_used: &[bool],
@@ -357,26 +377,78 @@ impl Compiler<'_> {
         let free = Free::New {
             is_allocated: false,
         };
-        let mut selector = self.selector(is_used, tree, shared, &free);
-        let outcome = selector.run(tree, result, path.brief());
-        let outcome = outcome.map_err(|error| match selector.search.gave_up.take() {
-            Some(error) => NoCosts::Undecided(error),
-            None => NoCosts::Failed(error),
-        })?;
-        let done = outcome.done.into_iter().map(|state| Case {
+        let new_case = |state: State, cost| Case {
             path: state.path,
-            cost: Some(state.searched.cost),
-            used: match tree.has_unknown() {
+            cost,
+            used: match tree.has_unknown() || cost.is_none() {
                 true => Used::default(),
                 false => state.used,
             },
-        });
-        let failed = outcome.failed.into_iter().map(|state| Case {
-            path: state.path,
+        };
+        let path = path.brief();
+        let mut selector = self.selector(is_used, tree, shared, &free);
+        let error = match selector.run(tree, result, path.clone()) {
+            Ok(outcome) => {
+                let done = outcome.done.into_iter().map(|state| {
+                    let cost = state.searched.cost;
+                    new_case(state, Some(cost))
+                });
+                let failed = outcome
+                    .failed
+                    .into_iter()
+                    .map(|state| new_case(state, None));
+                return Ok(done.chain(failed).collect());
+            }
+            Err(error) => error,
+        };
+        let search = &mut selector.search;
+        let Some(gave_up) = search.gave_up.take() else {
+            return Err(NoCosts::Failed(error));
+        };
+        // Not for a constant or a cost that is too large.
+        if !search.is_over() {
+            return Err(NoCosts::Undecided(gave_up));
+        }
+        let most_rewrites = search.most_rewrites;
+        let mut best = vec![Case {
+            path,
             cost: None,
             used: Used::default(),
-        });
-        Ok(done.chain(failed).collect())
+        }];
+        for rewrites in FEW_REWRITES.into_iter().filter(|few| *few < most_rewrites) {
+            let mut selector = self.selector(is_used, tree, shared, &free);
+            selector.search.most_rewrites = rewrites;
+            // All cases together are one search, so they share its steps.
+            let cases = best.iter().map(|known| {
+                let state = State::new(known.path.clone(), vec![]);
+                let outcome = selector.select_root(tree, result, state)?;
+                let old = |path| Case {
+                    path,
+                    ..known.clone()
+                };
+                let done = outcome.done.into_iter().map(|state| {
+                    let cost = state.searched.cost;
+                    match known.cost.is_some_and(|known| known <= cost) {
+                        true => old(state.path),
+                        false => new_case(state, Some(cost)),
+                    }
+                });
+                let failed = outcome.failed.into_iter().map(|state| old(state.path));
+                Ok(done.chain(failed).collect::<Vec<_>>())
+            });
+            let cases: Result<Vec<_>, String> = cases.collect();
+            match cases {
+                Ok(cases) => best = cases.concat(),
+                // What it has found until its limit is not known here, so it does not count.
+                Err(_) if selector.search.gave_up.is_some() => {}
+                Err(error) => return Err(NoCosts::Failed(error)),
+            }
+        }
+        // For a case without a way, there can still be one with more rewrites.
+        match best.iter().all(|case| case.cost.is_some()) {
+            true => Ok(best),
+            false => Err(NoCosts::Undecided(gave_up)),
+        }
     }
 }
 
@@ -795,7 +867,7 @@ impl Selector<'_> {
         let search = &mut self.search;
         let known = search.remembered.get(question)?;
         let rewrites = depth + known.rewrites;
-        if question.rewrites.is_none() && rewrites > MAX_REWRITES {
+        if question.rewrites.is_none() && rewrites > search.most_rewrites {
             return None;
         }
         // If one of these ways leads back to an open operation, it is only not cheaper than the
@@ -1229,7 +1301,7 @@ impl Selector<'_> {
         let Action::Rewrite(replacement) = &self.compiler.rules[index].rule.action else {
             unreachable!("only rewrites are followed");
         };
-        if self.rewrites.len() >= MAX_REWRITES {
+        if self.rewrites.len() >= self.search.most_rewrites {
             let chain = self.rewrites.iter().map(|rewrite| rewrite.index);
             let names = chain.chain([index]);
             let names = names.map(|index| self.compiler.rules[index].rule.name.clone());

@@ -2,7 +2,7 @@
 # Asks a generated compiler all questions of `cargo test -p rules --test cheapest` about the
 # cheapest way, and compares its answers with those of the work list. The rules there are
 # mostly wrong, and each set has other costs, so this compares only the two searches.
-# Also compiles two expressions that reach a limit of the search.
+# Also compiles four expressions that reach a limit of the search.
 #
 #   scripts/compare-costs.sh OUT      needs one LLVM build for toymin
 #
