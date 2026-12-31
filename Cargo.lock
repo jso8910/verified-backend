@@ -136,6 +136,7 @@ dependencies = [
  "isa-testing",
  "model",
  "object",
+ "programs",
  "proofs",
  "prover",
  "rand",
@@ -742,6 +743,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "programs"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "sim",
 ]
 
 [[package]]

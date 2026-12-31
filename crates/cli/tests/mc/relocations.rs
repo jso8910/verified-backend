@@ -326,7 +326,7 @@ pub fn check(model: &TargetModel, machine_number: u16, tools: &Tools) {
     }
 
     link(&good, elf.flags).succeeded();
-    let result = ElfFile::read(&linked);
+    let result = ElfFile::read(&linked).unwrap();
     assert_eq!(result.flags, elf.flags);
     let mut expected = good.text.clone();
     for place in &good.places {
