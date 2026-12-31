@@ -1,0 +1,355 @@
+//! Compares two sets of rules on a list of programs.
+use std::{
+    collections::BTreeSet,
+    fmt,
+    time::{Duration, Instant},
+};
+
+use super::{
+    Arithmetic, Measure,
+    list::{LEVELS, Outcome, Program, Rules},
+};
+
+/// Programs that do nearly the same thing. Together they count once in the means.
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub name: String,
+    pub arithmetic: Arithmetic,
+    pub programs: Vec<Program>,
+}
+
+/// What the caller wants to measure. Nothing here knows of any other program.
+#[derive(Clone, Debug, Default)]
+pub struct List {
+    pub groups: Vec<Group>,
+    /// Without a group, such as `tests/c`. They are shown, and count in no mean.
+    pub others: Vec<Program>,
+}
+
+/// New divided by old, so below 1 is better.
+///
+/// A geometric mean is calculated with logarithms. If it should be exactly 1, it can be
+/// slightly more or less.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ratios {
+    pub cycles: f64,
+    pub size: f64,
+}
+
+/// The geometric means over groups at one level. A kind without groups has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Totals {
+    pub integer: Option<Ratios>,
+    pub floating_point: Option<Ratios>,
+    pub all: Option<Ratios>,
+}
+
+/// One program with both sets of rules, at each of the [`LEVELS`].
+#[derive(Clone, Debug)]
+pub struct Compared {
+    pub name: String,
+    /// The index in [`Comparison::groups`].
+    pub group: Option<usize>,
+    pub old: [Outcome; 2],
+    pub new: [Outcome; 2],
+}
+
+#[derive(Clone, Debug)]
+pub struct GroupMeans {
+    pub name: String,
+    pub arithmetic: Arithmetic,
+    /// For each level, the mean over its programs. None if one of them failed.
+    pub levels: [Option<Ratios>; 2],
+}
+
+/// How many linked files are different with the new rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub files: usize,
+    /// How many could be compared: both sets of rules made a linked file.
+    pub compared: usize,
+    /// How many groups have a file that changed.
+    pub groups: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Comparison {
+    /// What the caller wants to say about the numbers.
+    pub notes: Vec<String>,
+    /// Each names the program and the level.
+    pub failures: Vec<String>,
+    pub programs: Vec<Compared>,
+    pub groups: Vec<GroupMeans>,
+    /// For each level. None if any program failed there, also one without a group.
+    pub totals: [Option<Totals>; 2],
+    pub changed: [Changed; 2],
+    /// Both levels together.
+    pub changed_together: Changed,
+    /// How often a program ran, and how often a stored result was enough.
+    pub ran: usize,
+    pub stored: usize,
+    pub time: Duration,
+}
+
+impl Compared {
+    /// None if one of the two failed.
+    pub fn ratios(&self, level: usize) -> Option<Ratios> {
+        let numbers = |outcome: &Outcome| outcome.as_ref().ok()?.numbers().ok();
+        let (old_size, old) = numbers(&self.old[level])?;
+        let (new_size, new) = numbers(&self.new[level])?;
+        Some(Ratios {
+            cycles: new.cycles as f64 / old.cycles as f64,
+            size: new_size as f64 / old_size as f64,
+        })
+    }
+
+    /// None if there are not two linked files.
+    fn has_changed(&self, level: usize) -> Option<bool> {
+        let [old, new] = [&self.old, &self.new].map(|set| set[level].as_ref().ok());
+        Some(old?.hash != new?.hash)
+    }
+}
+
+impl Measure<'_> {
+    /// Measures all programs of the list with both sets of rules. `notes` are for the report,
+    /// such as that the compiler for trials can differ from the final one.
+    ///
+    /// Fails if a group has no programs, or if two groups have the same name.
+    pub fn compare(
+        &self,
+        list: &List,
+        old: &Rules,
+        new: &Rules,
+        notes: Vec<String>,
+    ) -> Result<Comparison, String> {
+        let mut names = BTreeSet::new();
+        for group in &list.groups {
+            if group.programs.is_empty() {
+                return Err(format!("the group {} has no programs", group.name));
+            }
+            if !names.insert(&group.name) {
+                return Err(format!("there are two groups {}", group.name));
+            }
+        }
+        let grouped = list.groups.iter().enumerate();
+        let grouped = grouped.flat_map(|(index, group)| {
+            let programs = group.programs.iter();
+            programs.map(move |program| (Some(index), program))
+        });
+        let others = list.others.iter().map(|program| (None, program));
+        let (groups, programs): (Vec<_>, Vec<_>) = grouped.chain(others).unzip();
+
+        let start = Instant::now();
+        // One after the other, so that a file that both sets make runs only once.
+        let [old, new] = [old, new].map(|rules| self.programs(&programs, rules));
+        let time = start.elapsed();
+        let compared = programs.iter().zip(groups).zip(old.into_iter().zip(new));
+        let compared = compared.map(|((program, group), (old, new))| Compared {
+            name: program.name.clone(),
+            group,
+            old,
+            new,
+        });
+        Ok(Comparison::new(
+            &list.groups,
+            compared.collect(),
+            notes,
+            time,
+        ))
+    }
+}
+
+impl Comparison {
+    fn new(groups: &[Group], programs: Vec<Compared>, notes: Vec<String>, time: Duration) -> Self {
+        let mut failures = vec![];
+        let (mut ran, mut stored) = (0, 0);
+        for program in &programs {
+            for (rules, outcomes) in [("old", &program.old), ("new", &program.new)] {
+                for outcome in outcomes {
+                    let failure = match outcome {
+                        Ok(linked) => {
+                            match linked.run.was_stored {
+                                true => stored += 1,
+                                false => ran += 1,
+                            }
+                            linked.numbers().err()
+                        }
+                        Err(error) => Some(&**error),
+                    };
+                    let with = |error| format!("with the {rules} rules, {error}");
+                    failures.extend(failure.map(with));
+                }
+            }
+        }
+        let groups: Vec<_> = groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| GroupMeans {
+                name: group.name.clone(),
+                arithmetic: group.arithmetic,
+                levels: [0, 1].map(|level| {
+                    let own = programs.iter().filter(|p| p.group == Some(index));
+                    mean(own.map(|program| program.ratios(level)))
+                }),
+            })
+            .collect();
+        let totals = [0, 1].map(|level| {
+            let is_complete = programs.iter().all(|p| p.ratios(level).is_some());
+            let mean_of = |kind: Option<Arithmetic>| {
+                let wanted = groups
+                    .iter()
+                    .filter(|group| kind.is_none_or(|kind| group.arithmetic == kind));
+                mean(wanted.map(|group| group.levels[level]))
+            };
+            is_complete.then(|| Totals {
+                integer: mean_of(Some(Arithmetic::Integer)),
+                floating_point: mean_of(Some(Arithmetic::FloatingPoint)),
+                all: mean_of(None),
+            })
+        });
+        Self {
+            notes,
+            failures,
+            changed: [0, 1].map(|level| Changed::at(&programs, &[level])),
+            changed_together: Changed::at(&programs, &[0, 1]),
+            programs,
+            groups,
+            totals,
+            ran,
+            stored,
+            time,
+        }
+    }
+}
+
+impl Changed {
+    fn at(programs: &[Compared], levels: &[usize]) -> Self {
+        let mut changed = Self::default();
+        let mut groups = BTreeSet::new();
+        for program in programs {
+            for has_changed in levels.iter().filter_map(|&l| program.has_changed(l)) {
+                changed.compared += 1;
+                if has_changed {
+                    changed.files += 1;
+                    groups.extend(program.group);
+                }
+            }
+        }
+        changed.groups = groups.len();
+        changed
+    }
+}
+
+/// The geometric mean. None if there is nothing, or if one of them is missing.
+fn mean(ratios: impl Iterator<Item = Option<Ratios>>) -> Option<Ratios> {
+    let ratios = ratios.collect::<Option<Vec<_>>>()?;
+    if ratios.is_empty() {
+        return None;
+    }
+    let mean = |number: fn(&Ratios) -> f64| {
+        let sum: f64 = ratios.iter().map(|ratios| number(ratios).ln()).sum();
+        (sum / ratios.len() as f64).exp()
+    };
+    Some(Ratios {
+        cycles: mean(|ratios| ratios.cycles),
+        size: mean(|ratios| ratios.size),
+    })
+}
+
+/// The report, with the failures first and then the means that decide.
+impl fmt::Display for Comparison {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.failures.is_empty() {
+            writeln!(f, "FAILED:")?;
+            for failure in &self.failures {
+                writeln!(f, "- {}", failure.trim_end())?;
+            }
+            for (level, totals) in LEVELS.iter().zip(&self.totals) {
+                if totals.is_none() {
+                    writeln!(f, "There is no total at {level}, because a program failed.")?;
+                }
+            }
+            writeln!(f)?;
+        }
+        for note in &self.notes {
+            writeln!(f, "Note: {note}")?;
+        }
+        writeln!(f, "New divided by old, so below 1 is better:")?;
+        let [speed, size] = LEVELS;
+        writeln!(
+            f,
+            "{:>12} {:>12} {:>12} {:>12}",
+            format!("cycles {speed}"),
+            format!("bytes {size}"),
+            format!("cycles {size}"),
+            format!("bytes {speed}"),
+        )?;
+        let kinds: [(&str, fn(&Totals) -> Option<Ratios>); 3] = [
+            ("geometric mean, integer groups", |t| t.integer),
+            ("geometric mean, floating-point groups", |t| {
+                t.floating_point
+            }),
+            ("geometric mean, all groups", |t| t.all),
+        ];
+        for (name, total) in kinds {
+            let totals = self.totals.each_ref();
+            line(
+                f,
+                name,
+                totals.map(|totals| totals.as_ref().and_then(total)),
+            )?;
+        }
+        for (index, group) in self.groups.iter().enumerate() {
+            line(f, &format!("group {}", group.name), group.levels)?;
+            for program in self.programs.iter().filter(|p| p.group == Some(index)) {
+                line(
+                    f,
+                    &format!("  {}", program.name),
+                    [0, 1].map(|l| program.ratios(l)),
+                )?;
+            }
+        }
+        let others = self.programs.iter().filter(|p| p.group.is_none());
+        for program in others {
+            let name = format!("{}, in no mean", program.name);
+            line(f, &name, [0, 1].map(|level| program.ratios(level)))?;
+        }
+        let rows = [
+            (LEVELS[0], self.changed[0]),
+            (LEVELS[1], self.changed[1]),
+            ("both levels", self.changed_together),
+        ];
+        let groups = self.groups.len();
+        for (level, changed) in rows {
+            let Changed {
+                files,
+                compared,
+                groups: own,
+            } = changed;
+            writeln!(
+                f,
+                "Changed files, {level}: {files} of {compared}, in {own} of {groups} groups"
+            )?;
+        }
+        let (ran, stored) = (self.ran, self.stored);
+        let seconds = self.time.as_secs_f64();
+        writeln!(f, "{ran} runs, {stored} stored results, {seconds:.1} s")
+    }
+}
+
+/// The numbers that decide come first: the speed at the first level, and the size at the
+/// second.
+fn line(f: &mut fmt::Formatter<'_>, name: &str, levels: [Option<Ratios>; 2]) -> fmt::Result {
+    let [speed, size] = levels;
+    let numbers = [
+        speed.map(|ratios| ratios.cycles),
+        size.map(|ratios| ratios.size),
+        size.map(|ratios| ratios.cycles),
+        speed.map(|ratios| ratios.size),
+    ];
+    for number in numbers {
+        let text = number.map_or_else(|| "none".to_owned(), |number| format!("{number:.4}"));
+        write!(f, "{text:>12} ")?;
+    }
+    writeln!(f, " {name}")
+}

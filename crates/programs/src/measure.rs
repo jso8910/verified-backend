@@ -10,6 +10,12 @@ use source_hash::Hash;
 
 use crate::check;
 
+mod compare;
+mod list;
+
+pub use compare::{Changed, Compared, Comparison, Group, GroupMeans, List, Ratios, Totals};
+pub use list::{LEVELS, Linked, Outcome, Program, Rules};
+
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arithmetic {
