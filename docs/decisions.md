@@ -284,7 +284,10 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
 - **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
 - **If the prover contradicts itself about the stack pointer inside a run, the run ends for good,** and the designer hears about it (30 December 2026, Q308, passed on by vb-advisor). This can happen if a run continues and proves its rules again. The log says which version of the prover gave each answer. Not built. It comes before the first full run with an LLM.
   - **"Not supported" and later "yes" is no contradiction** (30 December 2026, Q319, passed on by vb-advisor). Only a "no" with an example that the prover found counts. The log gets a field for this, and an older log without it ends the run, to be safe. Not built.
+  - **"Wrong" and later "proved" for the same rule also ends the run for good,** even if the run does not have the rule any more (30 December 2026, Q355, passed on by vb-advisor). The run compares every new answer with all earlier ones in its log about the same rule. Not built.
+  - **The word `contradicted` stays in the files of a run,** also with another version of the prover (30 December 2026, Q356, passed on by vb-advisor). For other files, it still goes away as described below (Q246). The evaluation of a run refuses a log with a contradiction. Not built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Not built. It is built together with Q308.
+  - **If the file does not have the rule,** the message says so. If it has the same rule under another name, that one is marked too (30 December 2026, Q357, passed on by vb-advisor). Not built.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
 ### Random inputs and the prover
@@ -957,6 +960,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 21:17 | The agent for unknown values in proofs (#96) | A search for a file of Z3 by its name went over the whole disk, and did not leave out the protected folders, nor the folder for the hidden half of the benchmark, which had not been chosen yet. It says that the search printed one path, in another project, and nothing from these folders. | No |
 | 30 December 2026, reported at 22:05 | The agent for combine rules | Listed the files of git with a filter, and forgot to leave out the protected folders. It saw the paths of three files below a folder with tests, opened none, and told the coordinator at once. | No |
 | 30 December 2026, 22:21 | The coordinator | Searched the code for a git command, and left out the protected folders, but not the file `crates/cli/tests/unseen.rs`. It saw one line of this file, with this git command and no detail of the ISA. Its searches leave out this file too from now on. | No |
+| 30 December 2026, reported at 23:19 | The agent for the tool `compile` (#101) | A search printed lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that the lines had no details of the ISA. | No |
 
 ## Stand-in rules †
 
@@ -1262,6 +1266,7 @@ Decided on 29 December 2026. Not built.
   - **Details** (30 December 2026, Q314, passed on by vb-advisor):
     - If required entries have no rule yet, it compiles anyway, and shows the compiler's error with the function that needs the missing rule. If the generator refuses the whole set, the answer says why.
     - LLVM is built for a run when it starts, after the search, so that an agent seldom waits for it. Such a build may take two hours, without the time that it waits for a place. This number is a guess. After a failure, it is only tried again with other rules. When the run has ended for good, the build is deleted, and the generated files and rules stay.
+    - When `vb mcp selection` ends, its build of LLVM is deleted too, because no command continues such a run. The generated files and rules stay (chosen by Claude, 30 December 2026, [a small detail](#small-details-that-the-coordinator-may-settle)).
     - The size and the number of executed instructions are those of the whole program. The lists of rules and functions cover only the program's own file, not our C library and the functions for division and floating-point numbers.
     - If the assembly has more than 100,000 characters, the answer shows the beginning, and says how many lines are missing.
     - **If a compiled program gives a wrong result, the run stops** and names the program, because all of its rules are proved, so the tool has a mistake. It can continue later. The right result is that of the same program on the computer that runs the tool. If the compiler only stops with an internal error, the agent hears that its rules are not the reason, the log marks it, and the run goes on.
@@ -1315,16 +1320,20 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
   - **The solver's times for all proofs of the pattern are added up** (30 December 2026, Q320, passed on by vb-advisor). Waiting between them does not count. The proof that runs when the time is over goes on until its own limit, and no new one starts.
   - **Random inputs still sort out the wrong candidates afterwards,** and only the rest is listed as undecided (Q345, 30 December 2026, passed on by vb-advisor).
   - **Both questions about a candidate count:** whether the rule is right, and whether its result may be in the stack pointer. Those that look for a constant for a group of instructions do not, because they prove no rule (Q346, the same day).
+  - **The options are `--pattern-seconds N` and `--larger-rules take | leave-out | N`,** the second for the limit of Q321 (30 December 2026, Q354, passed on by vb-advisor). Both belong to `vb run search` and `vb run selection`. `vb find-operations` and `vb work-list` have no such option, and always use 600 seconds.
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
 - **The work list skips a question to the solver if an example already gives the answer** (30 December 2026, Q313, passed on by vb-advisor). This is about the warning that a rule is never used. If example constants of the rule fit no earlier rule, it is used, and the solver is not asked. The same answers come about 13 times faster on `toymixed`. A test still asks all questions for the hand-written rules of all eight ISAs, so that the comparison between the solver and our own code goes on there. Built, not merged.
+- **The warning that a rule is never used only comes if the work list stays as good without the rule** (30 December 2026, Q348, passed on by vb-advisor). This is the check that `remove_rule` already does. Its time is measured first. Not built.
 - **`vb work-list` reads stored proofs** that are valid, instead of asking the solver whether a result may be in the stack pointer (Q269). Built.
 
 **A stochastic search is tried once** (30 December 2026, an idea of the designer, plan approved, passed on by vb-advisor). It changes a sequence at random and keeps what gets better, as [STOKE](attribution.md) does. It is no part of the tool.
 
 1. After the run with only the search, an agent tries it on exactly the entries that are left open, required and optional, with fixed seeds and a time limit, and without an LLM. It also tries to make a few existing sequences cheaper, and starts from the one that works (30 December 2026, passed on by vb-advisor).
 2. The designer then decides from the numbers whether it goes into the search, into `search_sequence`, only into phase C, or nowhere.
+
+**The result of this trial: it is not built now, and never goes into the normal search** (30 December 2026, Q353, passed on by vb-advisor). The branch stays. In phase C, one longer run with several seeds shows whether it is useful for making known rules cheaper. Then the designer decides again.
 
 No run with an LLM waits for it, and it starts only when a writer's place is free. If it gets into the tool, it is off by default, and reports show three results separately: only the search, the search with it, and with an LLM. If it finds nothing, that never counts as "nothing fits".
 
@@ -1380,6 +1389,8 @@ Decided on 29 December 2026, after the designer had read the prompt and let 3 Ha
 - **Ideas are welcome, even if nothing is broken.** The prompt says this separately, and so does the description of the kind `general` in `report_problem`.
 - **`select` is preferred** if the instructions can be written directly. `rewrite` is for an operation that the CPU has no instruction for, but that others can express. One example has a calculated constant.
 - **LLVM's own names,** and the three operations that LLVM never makes (`abds`, `abdu`, `clmul`), are not in the prompt. What only that column said moves elsewhere. The documentation keeps them.
+- **Each name is written only once in a rule,** also `$dst` (30 December 2026, Q347, passed on by vb-advisor). The prompt says so, because four of six refusals in [the small runs](harnesses.md#the-three-small-runs) had this reason.
+- **The limit in dollars that Claude Code gets stays as it is,** and so does its text (30 December 2026, Q349, passed on by vb-advisor). The designer looks at it again after stage 4.
 - **The questions are repeated after changes to the prompt,** and `vb prove` checks the rules in the answers. Three Haiku 5.5 are enough after smaller changes. Opus joins only after large ones, because it is almost the whole cost: 0.17 of 0.19 dollars.
 - **The prompt stays complete, and there is no tool for looking up documentation.** After the first small test, not before, it is decided whether the entries for stack frames and for addresses need a short example beside them, from another ISA.
 
@@ -1482,7 +1493,9 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
+  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Not built.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
+  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Not built.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
@@ -1495,6 +1508,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - Once accepted, the added rule belongs to the area that its operation belongs to. Its author can no longer change it alone.
   - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor). This holds even if the orchestrator refused the idea of this rule before, and the report counts these cases (Q344, the same day).
 - A rule that the orchestrator allowed counts as inside the area, so it can also bring a needed rule with it (Q330.2, the same day).
+  - This also holds for an author's rule that was accepted only because another rule needed it (30 December 2026, Q352, passed on by vb-advisor). The server checks the need each time.
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 
 **These restrictions are a trial, and not final.** They may turn out to be too complicated, or make the results worse.
@@ -1720,6 +1734,14 @@ Decided on 29 December 2026. This is the only exception to the rule in [AGENTS.m
 - **Four things always need the designer's own message to the coordinator:** starting a run with a real LLM, a larger budget, deleting something that cannot be restored, and anything about the unseen test ISA.
 - **Open questions** go to [questions](questions.md) as before, and are pushed at once. Each says what waits for the answer, and from when. That chat watches the file and asks the designer. It gets no progress reports.
 - **If work will soon need an answer that is not there yet,** the coordinator sends that chat one short message: the number of the question, what needs it, and when. If possible, this is about 15 minutes ahead, before the part starts. All questions that are needed soon go into one message, and each is asked for only once. The answer contains all approved answers that wait at that time. (Passed on by that chat, 29 December 2026.)
+
+### Small details that the coordinator may settle
+
+Decided on 30 December 2026, the designer's own message. An exception to the first rule in [AGENTS.md](../AGENTS.md#one-exception-small-details), which has the five conditions. All of them must hold, and in doubt the coordinator asks.
+
+- Subagents still ask the coordinator.
+- Each detail stands beside the decisions that it belongs to, marked as "chosen by Claude" with its date.
+- Once a day, the designer gets a list of them with one line for each, and can change any of them.
 
 ## Open
 

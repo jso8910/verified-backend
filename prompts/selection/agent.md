@@ -74,6 +74,7 @@ select add_constant
 - The first line after it is the pattern: the operation that the rule carries out.
 - `if CONDITION` may follow on the next line. The rule applies only if the condition is not 0. It can use the constants of the pattern, but no registers.
 - `$dst` is the register for the result. `(add sp #c) -> sp` puts the result in a fixed register instead, here the stack pointer.
+- Each name is written only once, also `$dst`. Use a new name for each value in between, even if you do not need the old one any more.
 - `;` starts a comment.
 - A line has at most 500 words and symbols.
 - A rule has at most 50 instructions and 100 characters in its name.
