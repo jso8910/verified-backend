@@ -337,7 +337,7 @@ scripts/heavy.sh cargo run --package cli --bin vb -- compare-compilers rv32im \
 ```
 
 - **The table has only geometric means over the groups,** of cycles and bytes at `-O2` and `-Os`, divided by those of the mature compiler. It never has a number of one program.
-- **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. `--clang OPTION` adds an option to all versions, also for the library functions.
+- **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. If our compiler reaches a time limit, there is no table. `--clang OPTION` adds an option to all versions, also for the library functions.
 - **The measuring code is that of [the optimization harness](harnesses.md#measuring-a-change),** with the same programs, library, limits and simulator. Rules without a valid proof are allowed here, as in the tests.
 
 | ISA | Mature compiler | Linker |

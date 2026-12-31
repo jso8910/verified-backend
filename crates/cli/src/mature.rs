@@ -96,7 +96,10 @@ impl Mature {
         }
         let version = String::from_utf8_lossy(&output.stdout);
         let version = version.lines().next().unwrap_or("unknown version");
-        let options = self.options.join(" ");
+        let options = match self.options {
+            [] => "no other options".into(),
+            options => options.join(" "),
+        };
         Ok(format!("{version}, target {}, {options}", self.target))
     }
 
