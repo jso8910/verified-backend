@@ -83,10 +83,12 @@ fn each_option_becomes_its_setting() {
     assert_eq!(options.numbers, numbers);
     assert_eq!((options.unfinished, options.note_characters), (2, 10_000));
     assert_eq!(options.question_characters, 10_000);
+    assert_eq!(options.open_questions, 5);
     assert_eq!(options.harness.proofs_at_once.get(), 16);
 
     let more = "--continue --raise-budget-to 2000 --unfinished 3 --note-characters 21 \
-                --question-characters 22 --proofs-at-once 23";
+                --question-characters 22 --proofs-at-once 23 \
+                --open-questions 24";
     let options = parse("r/faster", more).unwrap();
     assert!(options.is_continued);
     assert_eq!(options.numbers.raise_budget_to, Some(2000.0));
@@ -94,6 +96,7 @@ fn each_option_becomes_its_setting() {
     assert_eq!(optimizing.raise_budget_to, Some(2000.0));
     assert_eq!((options.unfinished, options.note_characters), (3, 21));
     assert_eq!(options.question_characters, 22);
+    assert_eq!(options.open_questions, 24);
     assert_eq!(options.harness.proofs_at_once.get(), 23);
     let options = parse("r/next", "--from r/faster").unwrap();
     assert_eq!(options.from.as_deref(), Some("faster"));

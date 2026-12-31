@@ -256,6 +256,7 @@ impl<'m> Run<'m> {
         let rules = fitting_by(
             all.into_iter(),
             self.settings.checked_characters.saturating_sub(empty),
+            &mut 0,
             |rule| length(slice::from_ref(rule)) - empty,
         );
         Ok(CheckedRules {

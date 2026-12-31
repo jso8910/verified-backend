@@ -70,7 +70,7 @@ Use it for operations that have rules already, where other operations are better
 
 ### without switching off
 
-- `switch off`: you switch off one of LLVM's own rules for combining operations, if it makes programs worse.
+- `switch off`: you switch off one of LLVM's own rules for combining operations, if it undoes your rule or makes programs worse.
 
 ### which frame rules
 

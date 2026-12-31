@@ -487,7 +487,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.
-- **An answer of the orchestrator** about a new rule holds for one idea and one outermost operation until the end of the round, also if it is "no". `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. This is also so if the author changes the rule before the answer comes.
+- **An answer of the orchestrator** about a new rule holds for one idea and one outermost operation until the end of the round, also if it is "no". A yes only holds for the text of the note that the orchestrator saw, so after a change of the note, the next rule that needs an answer asks again (Q424). The last answer counts: a no holds for every text of the note, and ends an earlier yes, also for the text of that yes (Q510). `ltu` and `gtu` count as the same. An answer about somebody else's old rule holds for one idea and this version of the rule (Q350), until the rule is changed or the round ends. The question says whether the rule would be replaced or removed (`wants_to`), and a yes to replacing does not allow removing (Q434). A new rule with another outermost operation counts as removing the old one (Q509). This is also so if the author changes the rule before the answer comes.
 - **A question for the orchestrator** names the rules of a change that are open: the old one, the new one or both. Each gets its own answer, and the submission is checked again after each.
 - **A rule whose idea the orchestrator refused** is still allowed if a rule in scope needs it (Q344). `needed` in the counts includes these rules, and `needed_but_denied` counts them alone.
 - **What agents hear** is a type of its own with two values. The reason is only for the log. `entries` gives all entries without names and descriptions, and `owner` says whether a pattern is in the agent's own area, in another one or in none.
@@ -520,7 +520,14 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 5. Measure it, [as below](#measuring-a-submission).
 6. If its author wants it, [accept it](#accepting-a-submission).
 
-`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
+`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). Whatever leaves the common queue, for example to wait for the orchestrator, gets in at the end again. After a restart, the common queue is made again in the order in which the submissions arrived.
+
+**What the orchestrator gets at once** is limited, so that no agent can fill its context (Q425). Both numbers are settings:
+
+- **At most 5 questions of an agent are open at a time** (`open_questions`). Each part of a submission that needs an answer is one. A submission that would need more is refused after its checks, with the reason `too_many_questions`, and the agent splits it. This also holds for one that is proved or measured already, if a change of the areas or rules leads to a new question, so its author must submit it again (a known limit). `ask_orchestrator` gets an error, and the log has the limit `open_questions`. If no orchestrator works any more, both say instead that nobody can answer (Q468), and the open ones stay for the report.
+- **All news of one answer have at most 100,000 characters together,** as in `work_list` (`shown_characters`). The rest comes with the next call, and `has_more` says so. `heard` in the log then names the last question that arrived, because one line can ask several.
+- **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
+- **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
 
 ##### Starting an optimization
 
@@ -528,7 +535,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **What it does:**
 
-1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters` and `--question-characters` have the decided values if they are not given.
+1. It reads the options. Every number that the designer has not decided is a required option. `--unfinished`, `--note-characters`, `--question-characters`, `--open-questions` and `--proofs-at-once` have the decided values if they are not given.
 2. It reads the visible half of the benchmark, `tests/visible-half.txt`. Each line is the name of a group, as in `tests/benchmark.txt`, and `#` starts a comment. **Without this file, the command stops.** It checks that exactly one group of each pair is there. If not, the error says only how many pairs are wrong, because the missing names are the hidden ones. For a wrong line, it has only the number of the line. **It cannot see that the file has the hidden half instead of the visible one,** because that also has one group of each pair. Only the command that writes the file can exclude this (Q402).
 3. It takes the programs in these groups that are neither too short nor too long, and all of `tests/c`. It leaves out those that cannot work on this ISA, prints why, and writes it into the first line of the log.
 4. It proves all rules of `RUN` again, and builds a compiler with them. It refuses to start if a required entry is open, or if a program fails at `-O2` or `-Os`. The error names all of them.
@@ -648,7 +655,7 @@ The client, its version and the usage of the account are checked first. Once age
 | `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
 | `run_ended` | The orchestrator has ended the run, with its last note. |
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
-| `heard` | An agent has got its news up to this line. |
+| `heard` | An agent has got its news up to this line, or up to this question of the line. |
 
 All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
 
@@ -695,9 +702,9 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
-- `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). How often the benchmark uses a rule is not known yet, and the answer says so.
+- `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). Comments are only shown to the author of an accepted rule, and to an agent that has taken over from it (Q433). Everybody else gets the rule as the tool writes it, also in other answers. The file with the rules keeps the comments. How often the benchmark uses a rule is not known yet, and the answer says so.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it, and none about a submission with this rule (Q449): the agent submits the others alone, and can ask about them. Its text has a limit, 10,000 characters in a real run ([decided](decisions.md#more-details-of-the-optimization-harness), Q421).
 
 The orchestrator has:
 

@@ -39,12 +39,23 @@ pub struct State {
     is_on: bool,
     areas: Vec<Area>,
     /// What the orchestrator said, for each idea and [`question`].
-    decided: BTreeMap<String, BTreeMap<String, bool>>,
+    decided: BTreeMap<String, BTreeMap<String, Answers>>,
     /// The agent that wrote a rule of this round, by its name, if it fitted no list.
     authors: BTreeMap<String, String>,
     /// The ideas with an appeal.
     appeals: BTreeSet<String>,
     counts: Counts,
+}
+
+/// What the orchestrator said about one [`question`] of an idea.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Answers {
+    /// The texts of the note for which it said yes. A changed note is another idea (Q424).
+    /// For an old rule, `true` if it may also be removed, and not only replaced (Q434).
+    allowed: BTreeMap<String, bool>,
+    /// The last answer counts, so a no ends every earlier yes (Q510). It holds for every text
+    /// of the note, and for replacing and removing.
+    is_denied: bool,
 }
 
 /// What the areas cost, for the report of a run.
@@ -101,6 +112,16 @@ impl<'a> Edit<'a> {
             (Self::Add(_), Part::Old) | (Self::Remove(_), Part::New) => None,
         }
     }
+
+    /// Whether this part is an old rule, and nothing is left of what it was for. So a new rule
+    /// with another outermost operation does not count as a new version of it (Q509).
+    pub fn removes(self, part: Part) -> bool {
+        match (self, part) {
+            (Self::Add(_), _) | (_, Part::New) => false,
+            (Self::Replace { old, new }, Part::Old) => outermost(old) != outermost(new),
+            (Self::Remove(_), Part::Old) => true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,6 +131,8 @@ pub struct Submission<'a> {
     pub area: &'a str,
     /// Names one idea in the whole run, so two agents must not use the same text.
     pub idea: &'a str,
+    /// The text of the note that explains the idea, as it was when this was submitted.
+    pub note: &'a str,
     pub edits: &'a [Edit<'a>],
 }
 
@@ -214,6 +237,16 @@ fn if_needed(refused: &Option<Refused>) -> Allowed {
     match refused {
         Some(Refused::Orchestrator) => Allowed::NeededButDenied,
         Some(Refused::OtherArea(_)) | None => Allowed::Needed,
+    }
+}
+
+impl Answers {
+    /// `None` if the orchestrator must be asked.
+    fn about(&self, note: &str, (edit, part): (Edit, Part)) -> Option<bool> {
+        match self.allowed.get(note) {
+            Some(may_remove) if *may_remove || !edit.removes(part) => Some(true),
+            _ => self.is_denied.then_some(false),
+        }
     }
 }
 
@@ -336,6 +369,7 @@ impl Areas {
         }
         let decided = self.state.decided.get(submission.idea);
         let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
+        let decided = decided.and_then(|answers| answers.about(submission.note, (edit, part)));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -344,6 +378,20 @@ impl Areas {
             // Also if another agent wrote the rule in this round (Q341).
             (false, None) => Decision::Ask(vec![part]),
         }
+    }
+
+    /// The names of the rules that the orchestrator itself has refused, also if the list of
+    /// another area refuses the same edit. There is no appeal against that (Q449).
+    pub fn denied(&self, model: &TargetModel, submission: &Submission) -> BTreeSet<String> {
+        let parts = submission.edits.iter().flat_map(|edit| {
+            let rules = [Part::Old, Part::New].map(|part| Some((*edit, part, edit.rule(part)?)));
+            rules.into_iter().flatten()
+        });
+        let denied = parts.filter(|(edit, part, rule)| {
+            let decision = self.check_rule(model, submission, *edit, *part, rule);
+            decision == Decision::Refused(Refused::Orchestrator)
+        });
+        denied.map(|(_, _, rule)| rule.name.clone()).collect()
     }
 
     /// Whether the agent wrote the old rule, and may do this without a question (Q342).
@@ -429,29 +477,38 @@ impl Areas {
         Ok(decisions)
     }
 
-    /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
+    /// The orchestrator's answer about a part of a [`Decision::Ask`] in this edit. For a
     /// new rule, it holds for all versions with the same outermost operation until the end of
-    /// the round. For an old one, only for that version of it, until it changes. False if there is one
-    /// already.
+    /// the round. For an old one, only for that version of it, until it changes. A yes only
+    /// holds for this text of the note, and one to replacing an old rule does not allow
+    /// removing it. A no holds for all of these, and ends an earlier yes. False if there is an answer already, or no such rule.
     pub fn decide(
         &mut self,
         model: &TargetModel,
-        idea: &str,
-        part: Part,
-        rule: &Rule,
+        (idea, note): (&str, &str),
+        (edit, part): (Edit, Part),
         is_allowed: bool,
     ) -> bool {
-        let Some(question) = question(model, part, rule) else {
+        let question = edit.rule(part).and_then(|rule| question(model, part, rule));
+        let Some(question) = question else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
-        if decided.contains_key(&question) {
+        let answers = decided.entry(question).or_default();
+        if answers.about(note, (edit, part)).is_some() {
             return false;
         }
-        decided.insert(question, is_allowed);
         match is_allowed {
-            true => self.state.counts.allowed += 1,
-            false => self.state.counts.denied += 1,
+            true => {
+                // The new one allows at least as much, or there would have been no question.
+                answers.allowed.insert(note.into(), edit.removes(part));
+                self.state.counts.allowed += 1;
+            }
+            false => {
+                answers.is_denied = true;
+                answers.allowed.clear();
+                self.state.counts.denied += 1;
+            }
         }
         true
     }

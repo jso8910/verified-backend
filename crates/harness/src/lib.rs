@@ -55,8 +55,8 @@ pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use measuring::Measuring;
 pub use optimization::{
-    Idea, Job, Leading, News, OpenQuestion, Optimization, Options, Subject, Wanted, Worker,
-    folder_in, lines_in,
+    Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
+    Worker, folder_in, lines_in,
 };
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};

@@ -346,6 +346,10 @@ pub enum OptimizationEvent {
     Heard {
         agent: String,
         line: u64,
+        /// Of the questions that this line asked, it only got those up to this one. The others
+        /// did not fit into the same answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
     },
 }
 
@@ -1083,6 +1087,8 @@ pub enum Reason {
     OutsideArea,
     /// Too many submissions of the agent are not ready yet.
     TooMany,
+    /// The agent would have too many open questions to the orchestrator.
+    TooManyQuestions,
     /// It uses something that is planned.
     NotBuilt,
     /// The submission is accepted already.
@@ -1135,6 +1141,8 @@ pub enum Limit {
     NoteCharacters,
     QuestionCharacters,
     Submissions,
+    OpenQuestions,
+    ShownCharacters,
 }
 
 /// What the prover was asked about rules. No tool may show this.

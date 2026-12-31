@@ -390,8 +390,10 @@ mod tests {
                 let system: String = system.split("```").step_by(2).collect();
                 let named: BTreeSet<_> = quoted(&system).intersection(&all).copied().collect();
                 assert_eq!(named, own, "{role:?}");
+                // The second one is a field of a question to the orchestrator.
+                let others = ["strict_alignment", "wants_to"];
                 let unknown = quoted(&system).into_iter().find(|word| {
-                    word.contains('_') && *word != "strict_alignment" && !all.contains(word)
+                    word.contains('_') && !others.contains(word) && !all.contains(word)
                 });
                 assert_eq!(unknown, None, "{role:?}");
             }

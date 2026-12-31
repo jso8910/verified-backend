@@ -1620,23 +1620,23 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
 | Everything else | The orchestrator reads the rule and the [note](harnesses.md#notes) of the idea, and decides |
 
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
-  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Not built.
+  - **Its yes holds only for the text of the note that it saw** (Q424, 31 December 2026, passed on by vb-advisor). After a change of the note, the next rule that needs an answer asks again. The prompt then says that results belong in another note. Built, but no run uses it yet.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
-  - **Not if the orchestrator itself has refused one of the rules of this submission** (Q449, 31 December 2026, passed on by vb-advisor). The answer says why. The agent submits the other rules alone, and can ask about them. Not built.
+  - **Not if the orchestrator itself has refused one of the rules of this submission** (Q449, 31 December 2026, passed on by vb-advisor). The answer says why. The agent submits the other rules alone, and can ask about them. Built, but no run uses it yet.
 - **For a rule, the agent only hears "in scope" or "outside of your area":** no reason of the orchestrator, no name of another area, and not whether somebody tried it. The lists themselves [are visible](#areas-of-the-optimization-harness). The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
   - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Built, but no run uses it yet.
-  - **The question says whether the agent wants to replace or to remove the old rule,** and a yes to a replacement does not allow a removal (Q434, 31 December 2026, passed on by vb-advisor). Not built.
+  - **The question says whether the agent wants to replace or to remove the old rule,** and a yes to a replacement does not allow a removal (Q434, 31 December 2026, passed on by vb-advisor). Built, but no run uses it yet.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
   - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Built, but no run uses it yet.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
 
-**Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost, and [its share of the cycles](#harnesses-for-the-llm) (Q432). **Others get the rule without its comments** (Q433, 31 December 2026, passed on by vb-advisor), because a comment would be a way to tell all agents something without a message board. The author and the final rule file keep them. Not built. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
+**Accepted rules of other agents stay visible,** because they are in the compiler that everybody measures with. Visible are only the rule and its cost, and [its share of the cycles](#harnesses-for-the-llm) (Q432). **Others get the rule without its comments** (Q433, 31 December 2026, passed on by vb-advisor), because a comment would be a way to tell all agents something without a message board. The author and the final rule file keep them. Built, but no run uses it yet. Hidden are its author, notes, measurements, failed versions, facts, and rules that wait or are pending.
 
 **Rules that belong together.** A submission may contain a new rule outside of the agent's area if a rule inside of it needs that rule. The server checks this without an LLM: with the other rules of the submission but without this one, the rule inside the area is not worthwhile, and with it, it is.
 
@@ -1726,7 +1726,7 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 **Submissions and waiting:**
 
 - **At most two submissions of each agent are being proved or measured** (Q395). This is a setting, and the 2 is a guess. The whole run measures one change at a time, in the order in which they arrive. Each answer of a tool has a short line such as "submission 12 is measured". A tool shows the result, and can wait for up to two minutes, as `compile` does.
-  - **Submissions that the orchestrator releases wait in a queue of their own agent** (Q426, 31 December 2026, passed on by vb-advisor). At most two of each agent are in the common queue, also for the checks before the proof, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. The order of the common queue stays as it is. Not built.
+  - **Submissions that the orchestrator releases wait in a queue of their own agent** (Q426, 31 December 2026, passed on by vb-advisor). At most two of each agent are in the common queue, also for the checks before the proof, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. The order of the common queue stays as it is. Built, but no run uses it yet.
 - **A waiting rule that becomes worthwhile is only proved** (Q399). The agent asks for the measurement if it wants one.
 
 **The practice run on OpenRISC.** It still needs the designer's own message:
@@ -1881,7 +1881,7 @@ Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), bec
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 
-Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. The first one is built, and a run cannot start without this setting:
+Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. Both are built, and a run cannot start without them:
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 is a proposal without a measurement, and the practice run should show whether it fits. A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.

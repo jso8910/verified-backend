@@ -58,10 +58,11 @@ const LLVM: [(&str, &str); 5] = [
     ),
 ];
 
-/// Q395, Q401.6 and Q421. All are settings.
+/// Q395, Q401.6, Q421 and Q425. All are settings.
 const UNFINISHED: usize = 2;
 const NOTE_CHARACTERS: usize = 10_000;
 const QUESTION_CHARACTERS: usize = 10_000;
+const OPEN_QUESTIONS: usize = 5;
 
 pub fn usage() -> String {
     format!(
@@ -78,6 +79,7 @@ pub fn usage() -> String {
          [--unfinished <submissions of one agent, usually {UNFINISHED}>]\n           \
          [--note-characters <number, usually {NOTE_CHARACTERS}>]\n           \
          [--question-characters <number, usually {QUESTION_CHARACTERS}>]\n           \
+         [--open-questions <of one agent to the orchestrator, usually {OPEN_QUESTIONS}>]\n           \
          {PROOFS_AT_ONCE}\n           \
          Only the designer may use --raise-budget-to.",
         efforts = runner::Effort::NAMES.join("|"),
@@ -98,6 +100,7 @@ pub struct Options {
     unfinished: usize,
     note_characters: usize,
     question_characters: usize,
+    open_questions: usize,
     numbers: Numbers,
 }
 
@@ -171,6 +174,7 @@ impl Options {
         let unfinished = usual("--unfinished", UNFINISHED)?;
         let note_characters = usual("--note-characters", NOTE_CHARACTERS)?;
         let question_characters = usual("--question-characters", QUESTION_CHARACTERS)?;
+        let open_questions = usual("--open-questions", OPEN_QUESTIONS)?;
         no_more(&values)?;
         Ok(Self {
             run: run.into(),
@@ -182,6 +186,7 @@ impl Options {
             unfinished,
             note_characters,
             question_characters,
+            open_questions,
             numbers,
         })
     }
@@ -257,6 +262,7 @@ impl Options {
             unfinished: self.unfinished,
             note_characters: self.note_characters,
             question_characters: self.question_characters,
+            open_questions: self.open_questions,
             measuring: Some(measuring),
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());

@@ -1479,30 +1479,43 @@ pub(crate) fn current(view: View) -> CurrentRule {
 /// The first of these that have at most this many characters together, as JSON. One that
 /// is too long alone is left out, so that it does not hide the others.
 pub(crate) fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
-    fitting_by(all, most, |one| {
-        let text = serde_json::to_string(one).expect("the log could write it");
-        text.chars().count()
-    })
+    fitting_beside(all, most, &mut 0)
+}
+
+/// The same for one of several lists that have at most this many characters together. `used`
+/// counts them.
+pub(crate) fn fitting_beside<T: Serialize>(
+    all: impl Iterator<Item = T>,
+    most: usize,
+    used: &mut usize,
+) -> Vec<T> {
+    fitting_by(all, most, used, shown_length)
 }
 
 /// The same with another length for each.
 pub(crate) fn fitting_by<T>(
     all: impl Iterator<Item = T>,
     most: usize,
+    used: &mut usize,
     length: impl Fn(&T) -> usize,
 ) -> Vec<T> {
-    let mut left = most;
     let all = all.map(|one| {
         let length = length(&one);
         (one, length)
     });
     let possible = all.filter(|(_, length)| *length <= most);
     let fits = possible.take_while(|(_, length)| {
-        let rest = left.checked_sub(*length);
-        left = rest.unwrap_or(0);
-        rest.is_some()
+        let is_in = *used + length <= most;
+        *used += if is_in { *length } else { 0 };
+        is_in
     });
     fits.map(|(one, _)| one).collect()
+}
+
+/// How many characters an agent gets for this.
+pub(crate) fn shown_length(shown: &impl Serialize) -> usize {
+    let text = serde_json::to_string(shown).expect("the log could write it");
+    text.chars().count()
 }
 
 /// Refuses a text for an agent. `what` has its name and its unit.
