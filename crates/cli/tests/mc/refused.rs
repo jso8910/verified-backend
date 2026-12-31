@@ -4,7 +4,7 @@ use std::{
     fmt::Write as _,
     fs,
     io::{Read, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -360,8 +360,11 @@ const REFUSED: &[Refused] = &[
 /// Compiles with a result of an earlier run in place, and returns whether any
 /// output is there afterwards.
 fn compile(tools: &Tools, options: &[&str], file: &Path) -> (Run, bool) {
-    // Other tests run at the same time, so each file has a result of its own.
-    let output = file.with_extension("o");
+    // Other tests run at the same time, also with a `refused.s` that becomes `refused.o`, so
+    // the result has the whole name of its file.
+    let mut output = file.to_path_buf().into_os_string();
+    output.push(".o");
+    let output = PathBuf::from(output);
     fs::write(&output, "an older result").unwrap();
     let fixed = [
         "-c",
