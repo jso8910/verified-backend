@@ -361,6 +361,21 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes, a setting, and 16 without it.
 - **(b)** No limit. On a large computer, whoever starts a run must think of it.
 
+## More fixed numbers in the search: Q476 and Q477
+
+The change for Q318 is built on the branch `search-numbers`, and not merged. It waits for the run on ARM, so that all four runs of stage 4 have the same search. On seven ISAs the search takes between 6% less and 12% more time (one measurement each, on the server with other jobs beside it). ARM is not measured yet.
+
+**Q476: May a test accept a right pair that the search leaves out, if the search names its pattern as not compared?** The test `leaves_out_only_wrong_pairs` draws random pairs of a pattern and a sequence, and expects that each one that the search leaves out is wrong. With the new numbers it draws other pairs, and fails for a right one on `toymin`: `store16` with a constant whose lower 16 bits are 0. Of the constants that the search tries, only 0 fits, and the only input for it has an odd address, for which the result is not defined. So nothing was compared. The author found with a test that the search leaves out this pair without the change too, and that it names the pattern as not compared. No wrong rule gets through: this is only about right rules that are missed.
+
+- **(a, recommended)** Yes, but only if no input to which the pair applies has a defined result, and only if the search names the pattern. The docs then list this reason too. This loosens the test, so I ask.
+- **(b)** No. The search tries such pairs with more registers. It would find a few more rules, but its time must be measured again on all ISAs.
+- **(c)** The test starts from other random numbers. This only hides the gap, so I advise against it.
+
+**Q477: Should a run also take the new rules that are only for one constant?** Q318 was about Lanai's `sext8`, which is now found. But the search also finds 114 new rules on Lanai and 102 on OpenRISC, and none on the other five ISAs. Nearly all are for one constant, such as a multiplication by one power of two as one shift. A run takes every rule that the search proves. Nobody measured what about 100 more rules do to the time of the checks or to the compiler.
+
+- **(a, recommended)** Yes. They are proved, and one shift can be faster than a multiplication or a division. First, the size and the build time of the compiler with and without them are measured on Lanai.
+- **(b)** No. The search uses the new numbers only for patterns without a constant of their own, such as `sext8`.
+
 ## Time limit of a repeated search: Q441
 
 **Waits:** nothing. It did not happen in the complete search on ARM, whose slowest shape needed 9 of the 30 minutes.
@@ -605,4 +620,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q476.
+The next one is Q478.
