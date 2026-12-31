@@ -247,6 +247,9 @@ pub struct SubmissionDetails {
     /// Why it is not measured, although it is proved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_measured: Option<&'static str>,
+    /// Then also the programs with a wrong result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<MeasuredChange>,
     /// A [`super::RuleResult`] for each rule that has one.

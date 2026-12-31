@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    Arithmetic, Failure, Measure, Problem,
+    Arithmetic, Failure, Linked, Measure,
     list::{LEVELS, Outcome, Program, Rules},
 };
 
@@ -124,19 +124,17 @@ pub struct Measured {
 }
 
 impl Measured {
-    pub fn failures(&self) -> impl Iterator<Item = &Failure> {
-        let outcomes = self.outcomes.iter().flatten();
-        outcomes.filter_map(|outcome| match outcome {
-            Ok(linked) => linked.numbers().err(),
-            Err(failure) => Some(failure),
+    /// Each with the name of its program and its level. If one is [`Problem::Stopped`], this
+    /// is no result.
+    pub fn failures(&self) -> impl Iterator<Item = (&str, &'static str, &Failure)> {
+        let programs = self.programs.iter().zip(&self.outcomes);
+        programs.flat_map(|((_, name), outcomes)| {
+            let levels = LEVELS.into_iter().zip(outcomes);
+            levels.filter_map(|(level, outcome)| {
+                let failure = outcome.as_ref().and_then(Linked::numbers).err()?;
+                Some((&**name, level, failure))
+            })
         })
-    }
-
-    /// Why this is no result, if real time stopped a part of it.
-    pub fn stopped(&self) -> Option<&str> {
-        let mut failures = self.failures();
-        let found = failures.find(|failure| failure.problem == Problem::Stopped);
-        found.map(|failure| &*failure.text)
     }
 
     /// The same for another comparison: it needed no more time, and no program ran again.

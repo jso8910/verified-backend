@@ -518,7 +518,7 @@ fn each_failure_has_its_kind() {
     let rules = place.rules("old", &OLD, (10, 100));
     let change: [(Problem, fn(&mut Program)); 6] = [
         (Problem::NotBuilt, |p| p.clang.push("-fail".into())),
-        (Problem::NotBuilt, |p| p.linker.push("-fail".into())),
+        (Problem::NotLinked, |p| p.linker.push("-fail".into())),
         (Problem::Stopped, |p| p.linker.push("-killed".into())),
         (Problem::TooLong, |p| p.options = Options::steps(5)),
         (Problem::WrongResult, |p| p.expected = Ok(b"text".to_vec())),
@@ -531,10 +531,14 @@ fn each_failure_has_its_kind() {
         let failures: Vec<_> = measured.failures().collect();
         assert_eq!(failures.len(), 2, "{failures:?}");
         assert!(
-            failures.iter().all(|f| f.problem == problem),
+            failures.iter().all(|(_, _, f)| f.problem == problem),
             "{failures:?}"
         );
-        assert_eq!(measured.stopped().is_some(), problem == Problem::Stopped);
+        let name = &*list.others[0].name;
+        let places = failures
+            .iter()
+            .map(|(program, level, _)| (*program, *level));
+        assert!(places.eq(LEVELS.map(|level| (name, level))));
     }
 }
 

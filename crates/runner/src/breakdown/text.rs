@@ -868,7 +868,8 @@ impl<'a> Text<'a> {
         if let Some((line, why)) = failures.first() {
             let why = self.quote(*line, why);
             self.say(&format!(
-                "- `compile` failed {} times without a mistake of an agent. The first time: {why}",
+                "- `compile` or a measurement failed {} times without a mistake of an agent. The \
+                 first time: {why}",
                 failures.len()
             ));
         }

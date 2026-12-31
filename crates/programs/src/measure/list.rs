@@ -104,11 +104,11 @@ pub(super) fn built(
     level: &str,
     rules: &Rules,
 ) -> Result<(String, usize, Vec<u8>), Failure> {
-    let failed = |what: &'static str| {
+    let failed = |problem: Problem, what: &'static str| {
         move |error: String| {
             let problem = match is_from_outside(&error) {
                 true => Problem::Stopped,
-                false => Problem::NotBuilt,
+                false => problem,
             };
             Failure::new(problem, format!("{what}{error}"))
         }
@@ -121,13 +121,16 @@ pub(super) fn built(
     for (number, file) in program.files.iter().enumerate() {
         let prefix = format!("{prefix}{number}-");
         let compiled = compile_file(&rules.tools, &prefix, file, Output::Object, &options);
-        objects.push(compiled.map_err(failed("Clang: "))?.0);
+        objects.push(compiled.map_err(failed(Problem::NotBuilt, "Clang: "))?.0);
     }
     let options: Vec<_> = program.linker.iter().map(|option| &**option).collect();
     let name = format!("{prefix}linked");
     let path = link(&rules.tools, &name, &objects, &rules.library, &options);
-    let path = path.map_err(failed("linker: "))?;
-    let file = fs::read(&path).map_err(|error| failed("")(at(&path, error)))?;
-    let size = ElfFile::read(&path).map_err(failed(""))?.text.len();
+    let path = path.map_err(failed(Problem::NotLinked, "linker: "))?;
+    let file = fs::read(&path).map_err(|error| failed(Problem::NotBuilt, "")(at(&path, error)))?;
+    let size = ElfFile::read(&path)
+        .map_err(failed(Problem::NotBuilt, ""))?
+        .text
+        .len();
     Ok((hash_of(&[&file]), size, file))
 }

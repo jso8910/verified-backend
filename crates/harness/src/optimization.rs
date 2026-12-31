@@ -25,7 +25,7 @@ use crate::{
     compiler::{Failed, Trials, WAIT},
     log::{
         Asked, Event, Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened,
-        Optimizes, Progress, Questions, Reason, StartRule, Version,
+        Optimizes, ProgramFailure, ProgramProblem, Progress, Questions, Reason, StartRule, Version,
     },
     measuring::{self, Measurer, Measuring},
     proved::{
@@ -901,9 +901,18 @@ impl<'m> Optimization<'m> {
         let result = result.filter(|_| !state.own.is_proved_before(call));
         let not_measured = result.and_then(|measured| match measured {
             Measurement::NotBuilt => Some(text("pseudo-instruction not built")),
-            Measurement::ToolFailed => Some(text("not measured")),
+            Measurement::ToolFailed { .. } => Some(text("not measured")),
             Measurement::Compared(_) => None,
         });
+        // The author hears of a wrong result also if another program has none.
+        let failed = match result {
+            Some(Measurement::ToolFailed { failures }) => {
+                let failures = failures.iter();
+                let wrong = failures.filter(|f| f.problem == ProgramProblem::WrongResult);
+                wrong.map(measuring::shown_failure).collect()
+            }
+            _ => vec![],
+        };
         let measured = match result {
             Some(Measurement::Compared(compared)) => Some(measuring::shown(compared)),
             _ => None,
@@ -913,6 +922,7 @@ impl<'m> Optimization<'m> {
             state: state.own.shown(call),
             refused,
             not_measured,
+            failed,
             measured,
             results,
             costs: costs.collect(),
@@ -1250,7 +1260,7 @@ impl<'m> Optimization<'m> {
             // It asked no question, and the submission stays proved.
             return done.unwrap_or_else(|_| {
                 let why = Failed::Tool("the measurement crashed".into());
-                self.not_measured(*call, why)
+                self.not_measured(*call, why, vec![])
             });
         }
         let mut state = self.locked()?;
@@ -1537,7 +1547,7 @@ impl<'m> Optimization<'m> {
         };
         let after = match after {
             Ok(after) => set_of(&after),
-            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+            Err(why) => return self.not_measured(call, Failed::Tool(why), vec![]),
         };
         let parts = self.trials.as_ref().zip(self.harness.measurer.as_ref());
         let (trials, measurer) = parts.ok_or("this optimization cannot measure")?;
@@ -1554,12 +1564,12 @@ impl<'m> Optimization<'m> {
                 self.compiler_failed(Some(call), why, None)?;
                 return self.measure_later();
             }
-            Err(failed) => return self.not_measured(call, failed),
+            Err(failed) => return self.not_measured(call, failed, vec![]),
         };
         self.reach(Step::Prepared);
         let compared = match measurer.compare(&sides, version, prepare) {
             Ok(compared) => compared,
-            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+            Err(none) => return self.not_measured(call, Failed::Tool(none.why), none.failures),
         };
         drop(sides);
         self.reach(Step::Measured);
@@ -1572,14 +1582,19 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    /// Only the log says why.
-    fn not_measured(&self, call: u64, failed: Failed) -> Result<(), String> {
+    /// Only the log says why. `failures` are all programs that failed.
+    fn not_measured(
+        &self,
+        call: u64,
+        failed: Failed,
+        failures: Vec<ProgramFailure>,
+    ) -> Result<(), String> {
         let (result, why) = match failed {
             Failed::Build(why) => (Measurement::NotBuilt, why),
             Failed::Agent(why)
             | Failed::Tool(why)
             | Failed::BuildAgain(why)
-            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed, why),
+            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed { failures }, why),
         };
         self.compiler_failed(Some(call), why, None)?;
         self.measured(call, result)
@@ -2217,7 +2232,9 @@ impl Submission {
             (Progress::Proved { .. }, _) if !measures => Some(SubmissionState::Proved),
             (Progress::Proved { .. }, Some(measured)) => Some(match measured {
                 Measurement::Compared(_) => SubmissionState::Measured,
-                Measurement::NotBuilt | Measurement::ToolFailed => SubmissionState::NotMeasured,
+                Measurement::NotBuilt | Measurement::ToolFailed { .. } => {
+                    SubmissionState::NotMeasured
+                }
             }),
             _ => None,
         }
