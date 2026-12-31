@@ -77,4 +77,15 @@ Nothing waits for these before the practice run. The orchestrator is built with 
 - **(a, recommended)** At most the part that was kept back, also together with an agent that replaces it after a crash. It is built like this now.
 - **(b)** Everything that is left of the budget. The report could then be more thorough, but a report rarely needs that much, and nobody would notice an agent that goes on for too long.
 
-The next one is Q409.
+## Flags of Lanai's conditional instructions: Q409
+
+**Q409: What happens to the flags if the condition of a Lanai instruction is false?** **Waits:** nothing. Lanai's instructions with two registers can have a condition, such as `and.f.eq`. LLVM's description, which has the text of the manual (`LanaiInstrFormats.td`, "Register Register"), says that the result is written "iff condition DDDI is true", and that `F` decides whether the instruction changes the flags. It does not say what holds for the flags if the condition is false. Our specification lets them change anyway (`rr` in `definitions.rs` of `isa-lanai`). That was the author's reading, and nobody asked you.
+
+The coordinator noticed it on 31 December, because a new program fails if Google's own compiler for Lanai compiles it. That code is wrong with both readings, but in different cases, so it does not show which one is right. No hand-written rule and no rule from the search uses such an instruction to set flags, so no result so far depends on it.
+- **(a, recommended)** The flags are unknown then, with [the effect for unknown values](decisions.md#an-unknown-value-and-a-load-that-is-thrown-away). A proof then holds for both readings. No rule can use these flags after a false condition, which probably costs nothing.
+- **(b)** They change anyway, as now. If this is wrong, a rule could be proved and still give a wrong program on a real CPU.
+- **(c)** They stay as they were, as on ARM. The same risk, if this is wrong.
+
+It is a small change in `isa-spec`, and Lanai's rules are proved again. It should come before a run on Lanai whose results count.
+
+The next one is Q410.

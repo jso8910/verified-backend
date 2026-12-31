@@ -147,7 +147,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q402 to Q404](questions.md). Two are about the visible half of the benchmark, and one about names of tools. The practice run of phase C and the comparison of the next compiler versions wait for the first two.
+Open: [Q402 to Q409](questions.md). The practice run of phase C waits for Q402 (the visible half) and Q405 (the prompts), and the comparison of the next compiler versions for Q403. The others are about names of tools, limits and the budget, and the last one about flags on Lanai.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1309,6 +1309,7 @@ Committed directly to main:
   - **Finished on 31 December 2026:** `mc` passed on the other five ISAs too, on the same code.
 - 31 December 2026, 1:25: [#119](https://github.com/jso8910/verified-backend/pull/119), `3ed56e0`, contains #101, #107, #111 and #113. Agents can compile sample programs, a run ends for good if two answers of the prover contradict each other, and the proofs of one pattern in the search have one limit together. Tested on `e22bcd0`: the complete `cargo test` on the server (863 tests), the tests of the runner here, and all proofs again.
 - 31 December 2026, 1:34: [#120](https://github.com/jso8910/verified-backend/pull/120), `7d7752a`, contains #90, #102, #104, #108, #109 and #114. Areas for the optimization harness, a place in the compiler where `combine` rules will be applied, and ten programs of real devices with all lengths. Tested on `c08ddd1`: the complete `cargo test` (893 tests), all proofs again (638 proved, 0 wrong, 1 unknown), and `mc` on `toyshort`, `arm7tdmi` and `rv32im`. The other five ISAs run on main.
+  - **On main, 31 December 2026:** `mc` passed on `or1k`, `toymin`, `toyflags` and `toymixed`. On `lanai`, one test failed, and not because of our compiler: Google's own backend compiles `memmove` wrongly, which the new program `memory_functions` notices. The test lists it as a known mistake now. The coordinator first gave a wrong reason for it, which a test on the server showed. The right one led to [Q409](questions.md).
 - 31 December 2026, 1:37: [#121](https://github.com/jso8910/verified-backend/pull/121), `04f2b31`, contains #100 and #117. Agents see the costs of instructions and rules, conditions on constants inside operands work in the compiler, and two sets of rules can be compared on a list of programs. Tested on `86f6b7d`: the tests of `emit`, `programs`, `harness`, `server` and `runner`, those of `cli` that it can affect, and `mc toyshort`. For the other seven ISAs, the generated compiler is the same as before.
 
 ## 6. Problems
