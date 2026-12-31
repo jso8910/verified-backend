@@ -766,13 +766,13 @@ impl<'m> Rules<'m> {
 
     /// Proves all rules again, several at the same time. Returns the same rules with the new
     /// answers, and what the log says about the proofs, both in the order of the rules.
-    pub fn prove_again(&self, limit: Duration) -> Result<(Self, Questions), NotAgain> {
+    pub fn prove_again(&self, settings: &Settings) -> Result<(Self, Questions), NotAgain> {
         let ask = |Accepted { rule, .. }: &Accepted<'m>| {
             let marked = rule.marked();
-            let proved = prove_again(limit, marked);
+            let proved = prove_again(settings.proof_limit, marked);
             proved.map_err(|why| unproved(&marked.rule.name, &marked.text, why))
         };
-        let proved = try_in_parallel(NonZero::<usize>::MAX, &self.rules, ask, is_wrong)?;
+        let proved = try_in_parallel(settings.proofs_at_once, &self.rules, ask, is_wrong)?;
         let mut again = self.clone();
         let mut questions = Questions::default();
         for (accepted, (rule, proof)) in again.rules.iter_mut().zip(proved) {
@@ -1386,7 +1386,7 @@ pub(crate) mod tests {
             let entries = rules.entries(|_| Ok(Origin::HandWritten)).unwrap();
             entries[0].answer.clone()
         };
-        let (again, questions) = rules.prove_again(LIMIT).unwrap();
+        let (again, questions) = rules.prove_again(&settings(LIMIT)).unwrap();
         assert_eq!(questions.proofs[0].solver.method, Some(Method::Bits));
         let new = proofs::Answer::new(&Ok(proved(model, ADD).1), None).unwrap();
         assert_eq!(stored(&again), new);
@@ -1646,7 +1646,7 @@ pub(crate) mod tests {
 
         let mut rules = Rules::new(model);
         let prove_again = |rules: &Rules, limit| {
-            let proved = rules.prove_again(limit);
+            let proved = rules.prove_again(&settings(limit));
             proved.map(|(rules, questions)| (rules.text(), questions.proofs.len()))
         };
         assert_eq!(prove_again(&rules, LIMIT), Ok(("\n".into(), 0)));
@@ -1707,7 +1707,7 @@ pub(crate) mod tests {
         assert!(asked.eq(&names));
         assert_eq!(of(questions), names);
         let (rules, questions) = rules
-            .prove_again(LIMIT)
+            .prove_again(&settings(LIMIT))
             .unwrap_or_else(|why| panic!("{why:?}"));
         assert_eq!(rules.text(), texts.join("\n\n") + "\n");
         assert_eq!(of(questions), names);
@@ -1764,7 +1764,7 @@ pub(crate) mod tests {
             prove_with(&marked(model, text), |_| proved()).0.unwrap()
         });
         rules.replace(0, &[], added.collect()).unwrap();
-        let why = rules.prove_again(Duration::ZERO).err().unwrap();
+        let why = rules.prove_again(&settings(Duration::ZERO)).err().unwrap();
         assert!(matches!(why, NotAgain::Wrong(why) if is_named(&why)));
     }
 

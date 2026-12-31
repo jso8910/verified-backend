@@ -96,9 +96,9 @@ pub struct Settings {
     pub report_characters: usize,
     /// For each agent.
     pub calls_at_once: usize,
-    /// How many rules are proved at once when a run starts or continues. It is never more than
+    /// How many rules are proved at once when a run starts, continues or ends. It is never more than
     /// one for each processor. Each needs 50 to 70 MB, and without enough memory, a right rule
-    /// can be refused (Q440).
+    /// can be refused (Q440, Q501).
     pub proofs_at_once: NonZero<usize>,
 }
 
@@ -1195,7 +1195,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ) -> Result<Vec<String>, String> {
         let isa = &self.model.machine.name;
         let rules = self.state()?.rules.clone();
-        let proved = rules.prove_again(self.settings.proof_limit);
+        let proved = rules.prove_again(&self.settings);
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
         let folder = files_of(folder, isa, &self.name);
