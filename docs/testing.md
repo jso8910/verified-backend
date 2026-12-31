@@ -184,7 +184,9 @@ The tests compile and run these programs too, and print the lists with the reaso
 
 ### Short and complete versions
 
-On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18:
+On all eight ISAs together, GCC's tests take about 80 minutes and TACLeBench about 70. So `mc` runs [short versions](decisions.md#order-of-the-work-and-long-tests), which should take less than 30 minutes each. From the measured times of the single programs, both need about 18. The [applications](../tests/applications) follow the same rule, and none of them counts as large. Their short version needs about 8 minutes on all eight ISAs together, and the complete one about 21. This is calculated from the time in the simulator, without compiling and QEMU. Which applications the short version should have is not decided yet.
+
+The rule:
 
 - **At `-O2`, all programs run on every ISA,** except for the large ones: [three of GCC's tests](../tests/gcc-torture/large.txt) and [eight of TACLeBench](../tests/tacle-bench/large.txt).
 - **At `-O0`, `-O1` and `-Os`, each program runs on only one of the ISAs,** and so do the large ones at `-O2`. A fixed rule chooses it from the numbers of the program, the level and the ISA, so together they cover every program at every level. `is_in_short` in `crates/cli/tests/mc/suites.rs` is this rule, and `cargo test` checks it.
