@@ -6,49 +6,37 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## An answer about the stack pointer that was only "not supported": Q319
+## The areas of the optimization harness: Q327 to Q332
 
-**Waits:** the end of a run after a contradiction ([Q308](decisions.md#stored-proofs)), which is being built now. It is needed before the three small runs.
+**Waits:** the module for [the areas](decisions.md#areas-of-the-optimization-harness) (part C7 of step 6), from now on. Its plan is written, and one agent can build it. No run needs it yet. The facts come from the decisions and the code of main, read on 30 December 2026.
 
-For each rule, the prover is also asked whether its result may be in the stack pointer. If the prover does not support a question, it answers "no", to be safe. The log of a run then says "no" as well, and not why. Claude checked this in the code (`for_stack_pointer` in `crates/prover`). If the run is continued with a newer version of the tool, which supports more, the same rule could get "yes".
+**Q327: May the module be built beside phase B?** You named [four parts of phase C](decisions.md#harnesses-for-the-llm) that may start early (Q280), and this is not one of them.
+- **(a, recommended)** Yes, with a place for a writer that phase B does not need. Nothing in phase B depends on it.
+- **(b)** Only after phase B.
 
-**Q319: Is "not supported" and then "yes" a contradiction that ends the run for good?**
-- **(a)** Yes. This is simple, and needs nothing new in the log. But a run that cost money could then end although the prover made no mistake. The agent that builds this recommends it.
-- **(b, recommended)** No. Only an answer "no" with an example that the prover found counts. The log gets a new field for this. If an older log does not have it, the run ends, to be safe.
+**Q328: What may stand in an entry, besides operations, `_` and `#_`?** You decided on "the notation of our rules" (Q287), which also has numbers, registers such as `sp`, and symbols.
+- **(a, recommended)** Nothing else, and the server refuses it with a clear error. In a rule, a number such as `24` fits `#_`, and a symbol fits only `_`.
+- **(b)** Also numbers and registers, such as `(xor _ -1)` or `(load32 (add sp #_))`. This is finer. But the rule `(mul $a #c)` with `if c == 3` would not fit `(mul _ 3)`, although it means the same.
 
-## How the 10 minutes for a pattern are counted: Q320
+**Q329: Does a rule for `(gtu $b $a)` fit the entry `(ltu _ _)`?** Both mean the same, "b > a" and "a < b", and the compiler already uses one rule for both. You decided that swapped operands fit "where the order does not matter", but here it matters.
+- **(a, recommended)** Yes. Otherwise the same rule could belong to two areas, depending on how it is written.
+- **(b)** No.
 
-**Waits:** [the limit itself](decisions.md#the-search-inside-a-run) (Q311), which is being built now. Without an answer, the small runs could start without this limit: it would have changed nothing in the runs with only the search.
+**Q330: [Rules that belong together](decisions.md#areas-of-the-optimization-harness).** An agent may add a rule outside of its area if a rule inside of it needs it.
+- **Q330.1: The added rule fits no list. Who owns it?** You decided that it "belongs to the area that its operation belongs to", but here there is none.
+  - **(a, recommended)** It is allowed without the orchestrator, and belongs to its author until the end of the round, as in Q288.
+  - **(b)** The orchestrator is asked first.
+- **Q330.2: May a rule that the orchestrator allowed also bring such a rule with it?**
+  - **(a, recommended)** Yes, it counts as inside the area. Otherwise agents for larger patterns could rarely use this.
+  - **(b)** No, only rules that fit the agent's own list.
 
-**Q320.1: Which time counts?**
-- **(a, recommended)** The times of the solver for all proofs of the pattern, added up. The numbers in Q311 were counted like this. Waiting between proofs does not count. But a busy computer still makes each proof slower, as with the limit for one rule.
-- **(b)** The time that passes from the first proof to the last. Then other work of the search counts too.
-- **(c)** Processor time. It should depend least on how busy the computer is. But the limit for one rule works differently, and nobody has checked how well this can be measured for the solver.
+**Q331: How does a single rule move to another agent?** [The harness](harnesses.md#structure-of-the-optimization-harness) says that the orchestrator "moves a rule to another agent if needed". Your later decision only says that it changes the lists.
+- **(a, recommended)** Only through the lists, so that each rule has one clear owner. If an agent crashes, its rules that fit no list go to the agent that takes over its area.
+- **(b)** Also single rules by name, which then count before the lists.
 
-**Q320.2: What happens to the proof that runs when the 10 minutes end?**
-- **(a, recommended)** It goes on until its own limit, and no new one starts. So a pattern can take up to one limit longer, 60 seconds by default.
-- **(b)** It is stopped.
+**Q332: How do agents for larger patterns get an area?** Some agents always work on these, but an entry has at most two operations. If another area has `(add _ _)`, every larger pattern that begins with `add` belongs to that one, unless a more specific entry fits.
+- **(a, recommended)** Such an area may have an empty list, and its agent asks the orchestrator for each idea. The instructions of the orchestrator warn about general entries such as `(add _ _)`. This costs tokens, which the report counts anyway.
+- **(b)** Entries may be deeper than two operations. This changes Q287.
+- **(c)** An entry can also name a smallest number of operations. This is a new form.
 
-## Many larger patterns on an ISA: Q321
-
-**Waits:** the run with only the search on ARM, and any later run there. The other ISAs do not need it.
-
-It is [decided](decisions.md#the-search-inside-a-run) that a run takes the rules for larger patterns, and that you are asked again for ARM, because it has [2,106 of them](search.md#larger-patterns-and-sequences). The other seven ISAs have 9 to 50 (from the reports of their runs with only the search). The tool must not know any ISA by its name, so it needs a rule for this. Whether ARM takes them is a later question, when the search there is measured.
-
-**Q321: What does a run do if there are very many?**
-- **(a, recommended)** Above a limit, which is a setting (200 at first), it stops after the search, says how many there are, and waits for an option that says "take them" or "leave them out". So nothing happens silently.
-- **(b)** Above the limit, it takes only those that cover an entry which would be open otherwise. Then no option is needed, but useful rules are left out.
-- **(c)** It always takes all of them, on ARM too.
-
-## Proofs that depend on the memory in use: Q322
-
-**Waits:** nothing yet. It should be answered before runs whose results count, because two equal runs could otherwise get different rules by chance.
-
-As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits. Claude checked this in the source of our version of Z3 (`MEMLIMIT` in `qfbv_tactic.cpp`). So a rule can be proved when it is alone, and get no answer in time beside other proofs. The agent that found this showed it with one rule of a test: 19 milliseconds alone, and no answer in 60 seconds beside a thread that holds memory, in 8 of 8 runs (Claude has not repeated this). **It never makes a wrong rule look proved.** A run proves several rules at once in one process, so it probably happens there too. The [three tries](decisions.md#the-search-inside-a-run) for each rule help only partly. Nobody knows yet how many real rules this concerns.
-
-**Q322: What do we do about it?**
-- **(a, recommended)** Leave it for now, and say it in the documentation of the prover. An agent measures how many answers change for our hand-written rules and those of the search when memory is held. If any does, Claude asks again, with numbers for b and c.
-- **(b)** Each rule is proved in a process of its own. Then the memory of other proofs does not matter. The extra time is not measured.
-- **(c)** We give Z3 a fixed order of its steps, without this limit. Other proofs could get slower. This is not measured either.
-
-The next one is Q323.
+The next one is Q333.

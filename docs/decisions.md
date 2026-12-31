@@ -283,6 +283,7 @@ Decided on 29 December 2026. [Built](prover.md#stored-proofs), but the repositor
 - **Every `wrong` and every `not-sp` is stored at once,** also if it contradicts nothing (30 December 2026, Q265, passed on by vb-advisor). Otherwise it is lost if the program is killed, and nobody notices the contradiction if the rule is proved later. Not built.
 - **If the evaluator finds nothing wrong for the solver's own example,** `vb prove` stores this like any other contradiction (30 December 2026, Q245, passed on by vb-advisor). If only the question about the stack pointer has it, the file says that the rule writes the stack pointer, and the proof stays.
 - **If the prover contradicts itself about the stack pointer inside a run, the run ends for good,** and the designer hears about it (30 December 2026, Q308, passed on by vb-advisor). This can happen if a run continues and proves its rules again. The log says which version of the prover gave each answer. Not built. It comes before the first full run with an LLM.
+  - **"Not supported" and later "yes" is no contradiction** (30 December 2026, Q319, passed on by vb-advisor). Only a "no" with an example that the prover found counts. The log gets a field for this, and an older log without it ends the run, to be safe. Not built.
 - **If a finished run's proof is contradicted later,** the line of the rule in the run's `ISA.proofs` is replaced at once, with `wrong` and `contradicted` (30 December 2026, Q317, passed on by vb-advisor). So `vb generate` refuses the rule. If only the answer about the stack pointer is contradicted, the line becomes `not-sp` and `contradicted`, and the proof stays. The other rules keep their lines. This can happen if the run is continued or proves its rules again. Not built. It is built together with Q308.
 - **Answers about an unseen ISA are not stored** (30 December 2026, Q235, the designer's own message). `vb prove` only prints them, until a run needs more.
 
@@ -471,6 +472,8 @@ The default timeout must be generous enough that ordinary rules do not hit it. C
 2. Split the proof into cases.
 3. Run other solvers beside Z3.
 4. Test every input, when there are few enough for that to be complete.
+
+**Whether a proof ends in time can depend on the memory in use** (30 December 2026, Q322, passed on by vb-advisor): [the prover's page](prover.md#answers-and-records) says why. This stays as it is for now. It is measured how many answers change for the hand-written rules and those of the search when memory is held. If any does, the designer is asked again, with numbers for a process for each rule and for a fixed order of Z3's steps.
 
 Other solvers are added when the first rule needs one: Bitwuzla first, then cvc5 (28 December 2026). Until then, a timeout goes from splitting into cases to testing every input.
 
@@ -806,6 +809,25 @@ Decided on 29 December 2026.
   - **Light** are B3a, B3b, B4, B5, B6, B8, B10, B11 and the rest of B2: `cargo test` of the crates that changed and those that use them, a run with the scripted client, and one review with medium effort. `mc` runs only if the script finds that a generated compiler changed. Small findings of a review go on a list for later, and do not hold up the merge.
   - **Three points stay strict in the light parts too, with deliberate mistakes:** the budget and its limits, that the hidden half of the benchmark and the unseen ISA stay secret, and that a run keeps its log and can go on after a stop.
   - B7, the attacks on the harness, stays as planned.
+- **A shorter way to [the three small runs](next-steps.md#stages)** (30 December 2026, passed on by vb-advisor). The designer's words: "I want to get as much done as possible by the third (but not compromising quality)".
+  - The run with Haiku without the search is prepared first, alone. The other two use `toymin`, and do not wait for ARM.
+  - None of the three waits for `compile`. This is an exception to Q266 for these three runs only.
+  - Changes to the harness get one review, and only the tests of the crates that they affect. Missing additional tests can come later. Rules without a proof still never get in, and the budget limits must work.
+  - The prover, the rule check and the generated compiler keep their tests and reviews. Each run needs the designer's own message.
+  - **What the three runs are** (Q323, 30 December 2026, the designer's own message: "Q323 a. Start run 1 as soon as everything it needs is merged. Start runs 2 and 3 as soon as #97 is merged too."): their ISAs, entries and budgets are in [the stages](next-steps.md#stages). This allows each of them once.
+- **Tests that fit the change** (30 December 2026, passed on by vb-advisor). The designer's words: "we are running too many unnecessary tests. it's like a bureaucracy", and "also we don't need to run complete tests on everything! incremental tests are often fine". So a joined version does not always need the complete `cargo test` before the merge. How this is done is chosen by Claude:
+
+  | What changed | Before the merge |
+  |---|---|
+  | Harness, server, runner, prompts | The tests of these crates, and those of `cli` that call them. No `mc` |
+  | The search | The tests of `search` and `harness`, and `cargo test -p cli --test search`. No `mc` |
+  | `emit` or its templates | The tests of `emit`, `cargo test -p cli --test generate`, and `mc` as far as the change can affect it |
+  | Prover, rule check, random tester, `isa-spec`, or what many crates use | The complete `cargo test`, and everything that checks the prover |
+  | Only tests or documentation | The changed tests |
+
+  - In doubt, the larger row counts. Some tests read files such as [rules](rules.md) and those in `prompts/`, so the dependencies of the crates are not enough.
+  - The complete `cargo test` runs on main once a day, and at the end of each phase. If it fails, that comes first.
+  - A branch tests only the crates that it concerns, and `mc` on one ISA if a generated compiler changes. The rest runs once, on the joined version.
 - **What the first small test with a real LLM needs goes first** (the same): the prover's corrections with the check of the stack pointer, those of [the 19 points](progress.md#a-review-of-main) that can give a wrong program, the first missing test, B2, B4 and B5. The rest of phase A goes on beside it, and nothing of it is dropped. The designer starts this test, and hears as soon as it could start, with a proposed budget.
 - **A faster simulator** (29 December 2026, Q182, passed on by vb-advisor). Each simulated instruction can get about 7 times faster, measured on a trial version. Not built.
   - **Part A comes first,** before everything that [the first small test](#order-of-the-work-and-long-tests) does not need: the first state is kept for all calls of single functions, and the machine is checked once. All results and cycles stay the same.
@@ -1263,14 +1285,17 @@ Decided on 29 December 2026. Not built.
 Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built.
 
 - **A run takes every rule that the search finds and proves, also for larger patterns** (changed on 30 December 2026, Q310, passed on by vb-advisor). Until then, larger patterns were only counted. The change is not built. The reason: with them, five of six ISAs have rules for all required entries, and an LLM is not paid for rules that are found already. **On ARM, the designer is asked again** before a run takes them: there are [2,106 of them](search.md#larger-patterns-and-sequences), and checking many rules together is slow. All of them are proved a second time. A rule that is not proved in time, or that the check of `vb generate` refuses, is left out and named, and the run goes on. The search has proved each rule once already, so a second proof that takes too long gets two more tries, with twice and four times the limit, as when a run continues. Only then the rule is left out (Q274, 30 December 2026). The reason: a busy computer must not change which rules a run gets. A crash or another error of the tool gets two more tries too (Q279, 30 December 2026). So a rare crash does not change the rules either, and one that always comes back does not block the run. If the second proof says that a rule is wrong, the run ends for good (Q274). If a run with so many rules is too slow, the designer is asked again.
+  - **If there are very many, the run stops after the search** (30 December 2026, Q321, passed on by vb-advisor). The limit is a setting, 200 at first. The run says how many there are, and waits for an option: take them, or leave them out. Not built.
 - **`vb run search ISA RUN`** is the run with only the search. It ends for good, and writes its rules and a report, which is also in `report.txt` beside the log. `--continue` goes on after a stop. `--seconds` is the limit of the solver for one rule, in the search and in the proofs, for now 60 without the option (Q274). A later run with agents searches again itself.
 - **An open optional entry gets an agent** if an instruction does the same only for certain numbers, if the solver did not decide about one in time, or if a found rule was left out. A larger pattern is not enough.
   - "Only for certain numbers" also holds for a sequence of two instructions (30 December 2026, Q316.2, passed on by vb-advisor, as the next three points).
   - If the time of the search was over, the entry gets an agent, because that never means "nothing fits". If only some candidates could not be compared, it gets none (Q316.3). Not built.
   - **The three small runs are an exception:** agents get the open required entries, and the optional ones for which nothing fits, named with `--entries`. Exactly there, an LLM could find something longer. The rule above is looked at again after these runs (Q316.1).
+  - **An optional entry also gets an agent if the time was over for only one of its forms,** and the report names that form (Q326, 30 December 2026, passed on by vb-advisor). Not built: the tool looks only at the first form.
   - Without the search, only the optional entries get an agent for which the compiler would fail, as before (Q316.4).
 - **In a field with more than 5 bits, the search also tries all numbers from -31 to 31,** on every ISA, because they can be distances or sizes (30 December 2026, Q318, passed on by vb-advisor). So Lanai's `sext8` can be found, which needs a shift by -24. The time is measured on all ISAs first. If a search takes more than a quarter longer, the designer is asked again. Not built.
 - **All proofs of one pattern together get 10 minutes,** as a setting (30 December 2026, Q311, passed on by vb-advisor). What this stops is listed as undecided. In [the run with only the search](harnesses.md#the-run-with-only-the-search), it would have changed nothing. Not built.
+  - **The solver's times for all proofs of the pattern are added up** (30 December 2026, Q320, passed on by vb-advisor). Waiting between them does not count. The proof that runs when the time is over goes on until its own limit, and no new one starts.
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
