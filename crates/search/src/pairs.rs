@@ -107,6 +107,51 @@ pub fn samples(shape: Shape) -> Vec<Sample> {
 /// that agree by chance, and the prover needs up to two seconds for each.
 const ENOUGH: usize = 128;
 
+const SECOND: u64 = 16;
+const MEMBER: u64 = 16;
+const LEVELS: usize = 11;
+static ALL: [AtomicUsize; 128] = [const { AtomicUsize::new(0) }; 128];
+static LEFT: [[AtomicUsize; 128]; LEVELS] = [const { [const { AtomicUsize::new(0) }; 128] }; LEVELS];
+static MATCHES: AtomicUsize = AtomicUsize::new(0);
+static GROUPS: AtomicUsize = AtomicUsize::new(0);
+fn mixed(a: u64, b: u64) -> u64 {
+    let x = (a.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ b).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ x >> 30).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ x >> 31
+}
+fn note(level: usize, same: Patterns) {
+    for bit in (0..128).filter(|bit| same >> bit & 1 == 1) {
+        LEFT[level][bit].fetch_add(1, Ordering::Relaxed);
+    }
+}
+/// Other registers: special values in any combination, small ones, random ones.
+fn new_samples(samples: &[Sample]) -> Vec<Vec<Sample>> {
+    let one = |round: u64, index: u64| {
+        let mut registers = [0; REGISTERS.len()];
+        for place in 0..registers.len() {
+            let random = mixed(round << 32 | index, place as u64);
+            let special = SAMPLES[(random >> 8) as usize % 16][(random >> 16) as usize % 4];
+            registers[place] = match random % 8 {
+                0..3 => special,
+                3 => (random >> 32) as u32 % 40,
+                4 if place > 0 => registers[place - 1],
+                4 | 5 => (random >> 32) as u32 >> (random >> 27 & 31),
+                _ => (random >> 32) as u32,
+            };
+        }
+        registers
+    };
+    let round = |round: u64| {
+        let all = samples.iter().enumerate();
+        all.map(|(index, sample)| Sample {
+            registers: one(round, index as u64),
+            constants: vec![],
+            symbol: sample.symbol,
+        }).collect()
+    };
+    (0..256).map(round).collect()
+}
+
 /// The same constants again, each time with other registers. What is in an operand
 /// depends only on the constants and on the place of the sample, so [`Filled`] and
 /// [`Ready::applies`] stay the same.
@@ -1049,6 +1094,9 @@ fn one_shape(
             }
             let start = Instant::now();
             for choice in 0..second.count() {
+                if mixed(index as u64, choice) % SECOND != 0 {
+                    continue;
+                }
                 if is_over() {
                     return;
                 }
@@ -1098,6 +1146,14 @@ fn one_shape(
                     state.not_compared |= walk.not_compared;
                     for (group, same) in walk.found {
                         let members = tree.groups[group].1.iter();
+                        for bit in (0..patterns.len()).filter(|bit| same >> bit & 1 == 1) {
+                            ALL[bit].fetch_add(members.len(), Ordering::Relaxed);
+                        }
+                        MATCHES.fetch_add(members.len(), Ordering::Relaxed);
+                        GROUPS.fetch_add(1, Ordering::Relaxed);
+                        let members = members.filter(|m| {
+                            mixed(mixed(m.form.into(), m.choice), choice) % MEMBER == 0
+                        });
                         state.found.extend(members.map(|member| Match {
                             second: (index as u32, choice),
                             first: (member.form, member.choice),
@@ -1240,10 +1296,17 @@ fn compare_again(
     mut found: Vec<Match>,
     is_over: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Match>, String> {
-    if shape.constants == 0 || found.is_empty() {
+    if found.is_empty() {
         return Ok(found);
     }
-    let rounds = more_samples(samples);
+    let rounds = match shape.constants {
+        0 => new_samples(samples),
+        _ => more_samples(samples),
+    };
+    eprintln!(
+        "MEASURE 1 in {SECOND} second ways: {} matches in {} groups; 1 in {MEMBER} of them compared again: {}",
+        MATCHES.load(Ordering::Relaxed), GROUPS.load(Ordering::Relaxed), found.len()
+    );
     let calculate = |all: &mut Vec<_>, round: usize| {
         let wanted = rounds[round].iter();
         let wanted = wanted.map(|sample| Wanted::new(model, patterns, sample));
@@ -1283,7 +1346,7 @@ fn compare_again(
                 let mut count = |compared: Patterns| {
                     let bits = (0..patterns.len()).filter(|bit| compared >> bit & 1 == 1);
                     bits.for_each(|bit| counts[bit] += 1);
-                    let bits = (0..patterns.len()).filter(|bit| counts[*bit] < ENOUGH);
+                    let bits = (0..patterns.len()).filter(|bit| counts[*bit] < 4096);
                     bits.fold(0, |all, bit| all | 1 << bit)
                 };
                 // The patterns that need more inputs.
@@ -1291,7 +1354,11 @@ fn compare_again(
                 for sample in &applies {
                     open = count(first_wanted[*sample].compared);
                 }
-                for (samples, wanted) in rounds.iter().zip(wanted.values()) {
+                note(0, same);
+                for (round, (samples, wanted)) in rounds.iter().zip(wanted.values()).enumerate() {
+                    if round.is_power_of_two() {
+                        note(1 + round.trailing_zeros() as usize, same);
+                    }
                     if same & open == 0 {
                         break;
                     }
@@ -1324,6 +1391,7 @@ fn compare_again(
                         }
                     }
                 }
+                note(LEVELS - 1, same);
                 Ok::<_, String>(Match { same, ..*found })
             };
             all.push(again());
@@ -1332,6 +1400,32 @@ fn compare_again(
     let kept = in_parallel(parts.len(), Vec::new, compare);
     let mut kept = kept.into_iter().flatten().collect::<Result<Vec<_>, _>>()?;
     kept.retain(|found| found.same != 0);
+    let more = |level: usize| match level {
+        0 => 0,
+        l if l == LEVELS - 1 => rounds.len() * samples.len(),
+        l => (1 << (l - 1)) * samples.len(),
+    };
+    eprintln!("MEASURE more inputs: {:?}", (0..LEVELS).map(more).collect::<Vec<_>>());
+    for (bit, (_, pattern)) in patterns.iter().enumerate() {
+        let left: Vec<_> = LEFT.iter().map(|l| l[bit].load(Ordering::Relaxed)).collect();
+        let says = first_wanted.iter().filter(|w| w.compared >> bit & 1 == 1).count();
+        eprintln!(
+            "MEASURE {:45} {says:2} of {} say something, {:10} matches, left {left:?}",
+            pattern.node.text(model), samples.len(), ALL[bit].load(Ordering::Relaxed)
+        );
+    }
+    let mut shown = vec![0; patterns.len()];
+    for found in &kept {
+        for bit in 0..patterns.len() {
+            if found.same >> bit & 1 == 1 && shown[bit] < 6 {
+                shown[bit] += 1;
+                let steps = [(&firsts[found.first.0 as usize], found.first.1), (&seconds[found.second.0 as usize], found.second.1)];
+                if let Ok(Some(rule)) = rule(model, &patterns[bit].1.node, steps) {
+                    eprintln!("MEASURE left: {}", rule.text(model).replace('\n', " "));
+                }
+            }
+        }
+    }
     Ok(kept)
 }
 
