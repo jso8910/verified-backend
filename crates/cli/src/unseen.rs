@@ -106,13 +106,11 @@ impl Scope<'_> {
         Ok(text)
     }
 
-    /// Call this before a command writes files into a folder. Those about an unseen ISA must
-    /// be in `target/unseen-isa`, which gets a file with the warning. Does nothing for a
-    /// public one: `run` has refused the folders that only an unseen ISA may use.
+    /// Call this before a command writes files into a folder, or deletes some there, with
+    /// exactly that folder: a link inside a folder can lead somewhere else. Files about an
+    /// unseen ISA must be in `target/unseen-isa`, which gets a file with the warning. Those
+    /// about a public one must not be in a protected folder.
     pub fn prepare_folder(&self, folder: &Path) -> Result<()> {
-        if self.is_public() {
-            return Ok(());
-        }
         let folder = path::absolute(folder)?;
         // The link `target` can lead to a folder with another name, but `unseen-isa` must
         // stay in the path, because searches leave out this name.
@@ -125,6 +123,12 @@ impl Scope<'_> {
         let existing = existing.context("there is no such folder")?;
         let rest = folder.strip_prefix(existing).expect("an ancestor");
         let resolved = existing.canonicalize()?.join(rest);
+        if self.is_public() {
+            if is_in_protected_folder(&folder) || is_in_protected_folder(&resolved) {
+                bail!(Protected);
+            }
+            return Ok(());
+        }
         let goes_up = parts.contains(&Component::ParentDir);
         if !is_inside || goes_up || !is_in_protected_folder(&resolved) {
             bail!("files about an unseen ISA must be in target/{FOLDER}");
@@ -133,7 +137,11 @@ impl Scope<'_> {
         let top = top.last().expect("the folder is in the path");
         fs::create_dir_all(top)?;
         let lines = self.warnings().map(|warning| format!("> {warning}\n"));
-        fs::write(top.join(TOP_FILE), lines.collect::<String>())?;
+        let top_file = top.join(TOP_FILE);
+        if top_file.is_symlink() {
+            bail!("{TOP_FILE} in {FOLDER} is a link");
+        }
+        fs::write(top_file, lines.collect::<String>())?;
         Ok(())
     }
 
@@ -176,7 +184,9 @@ pub fn require_public(isa: &str) -> Result<()> {
 fn comment(path: &Path) -> Result<&'static str> {
     match path.extension().and_then(OsStr::to_str) {
         Some("c" | "cpp" | "h" | "inc" | "def" | "td") => Ok("//"),
-        Some("txt" | "cmake" | "mir" | "yaml" | "s" | "problems" | "quality") => Ok("#"),
+        Some("txt" | "cmake" | "mir" | "yaml" | "s" | "problems" | "quality" | "skipped") => {
+            Ok("#")
+        }
         Some("ll") => Ok(";"),
         _ => bail!(
             "{}: no warning is possible in this kind of file",
@@ -186,11 +196,15 @@ fn comment(path: &Path) -> Result<&'static str> {
 }
 
 /// Where the tests of a generated compiler write their files. For a public ISA this is
-/// `temporary`, Cargo's folder `target/tmp`. `scripts/e2e.sh` has made the folder for an
-/// unseen one.
+/// `temporary`, Cargo's folder `target/tmp`. For an unseen one, it is the folder that
+/// `scripts/e2e.sh` has made in this repository, also if `CARGO_TARGET_DIR` is another one.
 pub fn folder_for_tests(isa: &str, temporary: &Path) -> PathBuf {
     match registry().iter().any(|target| target.name == isa) {
-        true => temporary.with_file_name(FOLDER).join("tests"),
+        true => {
+            let repository = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2);
+            let target = repository.expect("crates/cli").join("target");
+            target.join(FOLDER).join("tests")
+        }
         false => temporary.to_owned(),
     }
 }

@@ -11,12 +11,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
+    io::Write,
     os::unix::{
         ffi::OsStringExt,
         fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -67,13 +69,14 @@ fn main() -> ExitCode {
             files_of_tests();
             searches();
             commands_without_protected_output();
+            warnings_of_cargo();
             e2e();
             tracked_files();
             match check_tracked(&repository(), unseen::WARNING_NAMES) {
                 Ok(0) => {}
-                Ok(count) => println!(
-                    "NOT CHECKED: Git leaves out {count} files for the unseen ISA in this \
-                     sparse checkout, so nothing checked their warnings."
+                Ok(_) => println!(
+                    "NOT CHECKED: Git leaves out files for the unseen ISA in this sparse \
+                     checkout, so nothing checked their warnings."
                 ),
                 Err(problem) => panic!("files for the unseen ISA: {problem}"),
             }
@@ -111,6 +114,19 @@ fn stub(program: &str, arguments: &[OsString]) -> ExitCode {
     // Like a compiler that crashes.
     let file = std::env::temp_dir().join(format!("{program}-{REGISTER}"));
     fs::write(file, ADD).unwrap();
+    // Like ccache, which Ninja starts. It writes the preprocessed code into a folder of its
+    // own, whatever TMPDIR is, and the result into the cache.
+    if program == "ninja" && is_unseen(&std::env::temp_dir()) {
+        let root = PathBuf::from(std::env::var_os("VB_ROOT").unwrap());
+        let folder = std::env::var_os("CCACHE_TEMPDIR").map(PathBuf::from);
+        let mut folders = vec![folder.unwrap_or_else(|| root.clone())];
+        if std::env::var_os("CCACHE_READONLY").is_none() {
+            folders.push(root);
+        }
+        for folder in folders {
+            fs::write(folder.join(format!("ccache-{REGISTER}")), ADD).unwrap();
+        }
+    }
     match std::env::var(BROKEN_STEP)
         .unwrap_or_default()
         .split_once(':')
@@ -132,6 +148,17 @@ fn dispatch(scope: &Scope<'_>, args: &[&str]) -> anyhow::Result<()> {
             fs::rename(new, file)?;
             std::thread::sleep(Duration::from_secs(60));
             Ok(())
+        }
+        ["--fixture-command", "folder-for-tests", isa] => {
+            let folder = unseen::folder_for_tests(isa, Path::new("/elsewhere/tmp"));
+            let expected = repository().canonicalize()?.join("target/unseen-isa/tests");
+            anyhow::ensure!(folder == expected, "another folder");
+            Ok(())
+        }
+        // One file of a target, whose kind the name says.
+        ["--fixture-command", "write-target", _isa, folder, file] => {
+            let files = emit::Files::from([(file.to_string(), "text\n".to_owned())]);
+            cli::generate::write(scope, Path::new(folder), files)
         }
         ["--fixture-command", "solve-wrong", isa, file] => {
             scope.with_model(isa, model::QUESTION_LIMIT, |model, _| {
@@ -432,14 +459,26 @@ fn git_attributes() {
     assert!(!files.is_empty(), "git does not list the made-up files");
     // Files that somebody adds later, in any folder.
     files.extend(["unseen-isa/new", "new/unseen-isa/deep/new.rs"]);
-    for file in files {
-        let answer = git(&repository(), &["check-attr", "-z", "binary", "--", file]);
-        let value = answer.split_terminator('\0').nth(2);
-        assert!(
-            value == Some("set"),
-            "a protected file is not binary for Git"
-        );
-    }
+    // Not as arguments: everybody can see those of a running program.
+    let mut command = Command::new("git");
+    command.args(["check-attr", "--stdin", "-z", "binary"]);
+    command.current_dir(repository());
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut command = command.spawn().unwrap();
+    let mut input = command.stdin.take().unwrap();
+    let names = files.join("\0") + "\0";
+    // While Git answers, so that neither waits for the other.
+    let writer = thread::spawn(move || input.write_all(names.as_bytes()));
+    let output = command.wait_with_output().unwrap();
+    let is_written = writer.join().unwrap().is_ok();
+    assert!(output.status.success() && is_written, "git check-attr");
+    // For each file: its name, the attribute and the value.
+    let answer: Vec<_> = output.stdout.split(|byte| *byte == 0).collect();
+    let values = answer.chunks_exact(3).map(|answer| answer[2]);
+    assert!(
+        values.len() == files.len() && values.into_iter().all(|value| value == b"set"),
+        "a protected file is not binary for Git"
+    );
 }
 
 fn normal_searches() {
@@ -844,7 +883,79 @@ fn generated_files() {
     let public = ["generate", &path("quiet"), "toymin"];
     status(run(&public), false, "a public ISA in the protected folder");
     assert!(files_in(&scratch) == written, "a public ISA changed files");
+    let path = path("kinds");
+    let write = |file| run(&["write-target", NAME, &path, file]);
+    status(write("a.cpp"), true, "a known kind of file");
+    let before = files_in(&folder);
+    status(write("a.new"), false, "no warning is possible in this file");
+    assert!(
+        files_in(&folder) == before,
+        "it wrote a file without a warning"
+    );
+    links_in_generated_files(&scratch);
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// `generate` deletes what does not belong into the folder of a target, so it must not
+/// follow a link there, also for a public ISA.
+fn links_in_generated_files(scratch: &Path) {
+    let outside = scratch.join("outside");
+    let kept = outside.join("kept");
+    fs::create_dir(&outside).unwrap();
+    fs::write(&kept, "kept").unwrap();
+    let is_same = || files_in(&outside) == [&*kept] && fs::read(&kept).unwrap() == b"kept";
+    let protected = scratch.join("target/unseen-isa");
+    let public = scratch.join("public");
+    for (isa, folder) in [(NAME, protected.join("links")), ("toymin", public)] {
+        let is_public = isa != NAME;
+        let generate = || run(&["generate", folder.to_str().unwrap(), isa]);
+        let passed = |passed, check| {
+            let output = generate();
+            match is_public {
+                true => assert!(output.status.success() == passed, "{check}"),
+                false => status(output, passed, check),
+            }
+        };
+        passed(true, "a folder without links");
+        let files = files_in(&folder);
+        let target = fs::read_dir(&folder).unwrap().next().unwrap();
+        let target = target.unwrap().path();
+
+        // A link in the place of a file, of a folder, and of something else.
+        let (file, part) = (target.join("CMakeLists.txt"), target.join("MCTargetDesc"));
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir_all(&part).unwrap();
+        symlink(&kept, &file).unwrap();
+        symlink(&outside, &part).unwrap();
+        symlink(&outside, target.join("more")).unwrap();
+        passed(true, "links inside the folder of a target");
+        assert!(is_same(), "it followed a link inside the folder");
+        let has_link = files.iter().any(|file| file.is_symlink()) || part.is_symlink();
+        assert!(files_in(&folder) == files && !has_link, "the links stay");
+
+        fs::remove_dir_all(&target).unwrap();
+        symlink(&outside, &target).unwrap();
+        passed(false, "the folder of a target is a link");
+        assert!(is_same(), "it followed the link to the folder");
+        fs::remove_file(&target).unwrap();
+        if is_public {
+            // No files of a public ISA between the protected ones, also not in a new folder.
+            for inside in ["", "links"] {
+                symlink(protected.join(inside), &target).unwrap();
+                let before = files_in(&protected);
+                status(generate(), false, "a link to the protected folder");
+                assert!(files_in(&protected) == before, "it changed protected files");
+                fs::remove_file(&target).unwrap();
+            }
+        }
+    }
+    let top = protected.join("README.md");
+    fs::remove_file(&top).unwrap();
+    symlink(&kept, &top).unwrap();
+    let path = protected.join("links");
+    let output = run(&["generate", path.to_str().unwrap(), NAME]);
+    status(output, false, "the file with the warning is a link");
+    assert!(is_same(), "it wrote the warning through a link");
 }
 
 fn is_unseen(file: &Path) -> bool {
@@ -896,7 +1007,15 @@ fn files_of_tests() {
     );
     fs::write(&top, format!("> {warning}\n")).unwrap();
 
-    for name in ["a.ll", "a.mir", "a.s", "a.yaml", "a.txt", "a.problems"] {
+    for name in [
+        "a.ll",
+        "a.mir",
+        "a.s",
+        "a.yaml",
+        "a.txt",
+        "a.problems",
+        "a.skipped",
+    ] {
         let file = folder.join(name);
         unseen::write(&file, "one\ntwo\n").unwrap();
         let text = fs::read_to_string(&file).unwrap();
@@ -926,6 +1045,11 @@ fn files_of_tests() {
     // This process has no registry of its own, so no ISA is unseen here.
     let temporary = Path::new("target/tmp");
     assert!(unseen::folder_for_tests("toymin", temporary) == temporary);
+    status(
+        run(&["folder-for-tests", NAME]),
+        true,
+        "the folder of tests",
+    );
 }
 
 /// The search for single instructions prints only the status, and stores nothing.
@@ -1018,6 +1142,102 @@ fn commands_without_protected_output() {
         assert!(entries == 1, "{}: it wrote files", arguments[0]);
     }
     fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// Cargo repeats the warnings of crates at each call, also if it has built them already. The
+/// end-to-end script runs here with the real Cargo and a small workspace, in which a crate in
+/// a folder for the unseen ISA has a warning.
+fn warnings_of_cargo() {
+    let directory = scratch("cargo");
+    let write = |name: &str, text: &str| {
+        let file = directory.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        let mode = if name.ends_with(".sh") { 0o755 } else { 0o644 };
+        fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let script = fs::read_to_string(repository().join("scripts/e2e.sh")).unwrap();
+    write("scripts/e2e.sh", &script);
+    for name in ["build-llvm.sh", "fetch-programs.sh"] {
+        write(&format!("scripts/{name}"), "#!/bin/sh\n");
+    }
+    write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"2\"\nmembers = [\"cli\", \"unseen-isa/other\"]\n",
+    );
+    let package = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+    };
+    write("unseen-isa/other/Cargo.toml", &package("other"));
+    let program = "[[bin]]\nname = \"vb\"\npath = \"src/main.rs\"\n\
+                   [dependencies]\nother = { path = \"../unseen-isa/other\" }\n";
+    write("cli/Cargo.toml", &(package("cli") + program));
+    // It knows no unseen ISA.
+    write(
+        "cli/src/main.rs",
+        "fn main() { other::f(); let ask = std::env::args().nth(1).unwrap(); \
+         std::process::exit((ask == \"unseen-folder\") as i32) }",
+    );
+    write(
+        "cli/examples/test-targets.rs",
+        "fn main() { other::f(); println!(\"example 1\"); eprintln!(\"example 2\") }",
+    );
+    write(
+        "cli/tests/mc.rs",
+        "#[test] #[ignore] fn t() { other::f(); println!(\"test 1\"); eprintln!(\"test 2\"); \
+         assert!(std::env::var_os(\"FAIL\").is_none()) }",
+    );
+    let quoted = format!("let x = {:?};", format!("{ADD} {REGISTER}"));
+    let other = |code: &str| {
+        let text = format!("pub fn f() {{ {code} }}\n");
+        write("unseen-isa/other/src/lib.rs", &text);
+    };
+    let run = |program: &str, arguments: &[&str], fail: bool| {
+        let mut command = Command::new(program);
+        command.args(arguments).current_dir(&directory);
+        command.env("CARGO_TARGET_DIR", directory.join("target"));
+        command.env("VB_ROOT", &directory).env("VB_HEAVY", "1");
+        for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "FAIL", "VB_BUILD"] {
+            command.env_remove(name);
+        }
+        if fail {
+            command.env("FAIL", "1");
+        }
+        command.output().unwrap()
+    };
+    let script = |fail| run("bash", &["scripts/e2e.sh", "toymin", "mc"], fail);
+
+    other(&quoted);
+    for fail in [false, true] {
+        let output = script(fail);
+        contains_no_details(&output.stdout, "a warning in an unseen crate");
+        contains_no_details(&output.stderr, "a warning in an unseen crate");
+        // What the programs themselves say is there, on the right stream.
+        for text in ["example", "test"] {
+            let is_there = contains(&output.stdout, &format!("{text} 1"))
+                && contains(&output.stderr, &format!("{text} 2"));
+            assert!(is_there, "the output of the {text} is missing");
+        }
+        assert!(output.status.success() != fail, "the exit status");
+        assert!(contains(&output.stdout, "not passed") == fail, "the status");
+    }
+    // Without the script, Cargo still shows the line, so this test would notice it.
+    let output = run("cargo", &["build", "--quiet"], false);
+    let is_shown = output.status.success() && contains(&output.stderr, ADD);
+    assert!(is_shown, "Cargo has not repeated the warning");
+
+    other(&format!("{quoted} mistake"));
+    status(script(false), false, "a mistake in an unseen crate");
+
+    // Warnings about public code stay visible.
+    other("");
+    write("cli/src/main.rs", "fn main() { let public = 1; }");
+    let output = script(false);
+    assert!(
+        contains(&output.stderr, "let public = 1"),
+        "a public warning is missing"
+    );
+    fs::remove_dir_all(&directory).unwrap();
 }
 
 fn e2e() {
@@ -1136,6 +1356,13 @@ fn e2e() {
             let names = [TARGETS[0].warning_name];
             let folder = directory.join(folder);
             let bad = unseen::files_without_warning(&folder, &names);
+            // Only this file has it for what CMake, Ninja and LLVM write.
+            let top = folder
+                .ancestors()
+                .find(|folder| folder.ends_with("unseen-isa"));
+            let top = top.unwrap().join("README.md");
+            let is_there = top.is_file() || !folder.exists();
+            assert!(is_there, "{check}: no file with the warning at the top");
             // This file has only the arguments of CMake, and build-llvm.sh compares it.
             let bad = bad.iter().filter(|file| !file.ends_with("vb-arguments"));
             assert!(bad.count() == 0, "{check}: a file without a warning");
@@ -1149,6 +1376,32 @@ fn e2e() {
         let log = directory.join(format!("target/unseen-isa/logs/{stage}.log"));
         let log = fs::read(log).unwrap();
         assert!(contains(&log, ADD) && contains(&log, ": ok"), "the log");
+    }
+    // An error of the script itself, which names the log.
+    let log = directory.join("target/unseen-isa/logs/mc.log");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let output = script(&[NAME, "mc"]).output().unwrap();
+    status(output, false, "a log that it cannot write");
+    fs::remove_dir(&log).unwrap();
+    // The usual search from any folder leaves out the LLVM build.
+    let build = llvm.join("build");
+    for (folder, start) in [
+        (&llvm, "build"),
+        (&build, "."),
+        (&build.join("unseen-isa"), "."),
+    ] {
+        let mut command = Command::new("rg");
+        // Not the rules of our own repository, around this folder.
+        command.args(["--files", "--no-ignore-parent", start]);
+        command.current_dir(folder);
+        let output = command.output().expect("this test needs ripgrep (rg)");
+        let has_files = contains(&output.stdout, "vb-arguments");
+        assert!(has_files != folder.ends_with("unseen-isa"), "the search");
+        assert!(
+            !contains(&output.stdout, "unseen-isa"),
+            "rg finds the build"
+        );
     }
     status(waiting(&[NAME, "mc"]), true, "with heavy.sh");
     check_files("with heavy.sh");

@@ -29,49 +29,65 @@ usage() {
 
 # Gate every stage before creating paths, logs or starting the heavy build.
 [[ $# -gt 0 && $1 != -* ]] || usage
+
+# The folder for the files, if the ISA is unseen. Then all output is in a log there, or comes
+# after the warning.
+unseen=
+# Every call of Cargo in this script is a call of this function. Each one can repeat the
+# warnings of all crates, and the compiler quotes the code that it complains about. If that
+# is from a folder for an unseen ISA, this leaves out all that Cargo says, and prints only
+# "not passed" if Cargo failed. The runner gives the program that Cargo starts the usual
+# stream for errors, so what the program says always stays visible.
+cargo() {
+    local errors code=0
+    local runner="target.'cfg(all())'.runner = ['sh', '-c', 'exec \"\$@\" 2>&4 4>&-', 'sh']"
+    {
+        errors=$(command cargo "$1" --config "$runner" "${@:2}" 2>&1 >&3 3>&-) || code=$?
+    } 3>&1 4>&2
+    if [[ ! $unseen && $errors == *unseen-isa* ]]; then
+        ((code == 0)) || {
+            echo "not passed"
+            return 1
+        }
+    elif [[ $errors ]]; then
+        printf '%s\n' "$errors" >&2
+    fi
+    return "$code"
+}
+
 # This build does not wait for a turn, but each of its processes has the same
 # memory limit as in heavy.sh.
-code=0
-errors=$(ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli 2>&1) || code=$?
-# The compiler quotes the code that it complains about. If that is from a folder for an
-# unseen ISA, say nothing else.
-if [[ $errors == *unseen-isa* ]]; then
-    ((code == 0)) || {
-        echo "not passed"
-        exit 1
-    }
-elif [[ $errors ]]; then
-    printf '%s\n' "$errors" >&2
-fi
-((code == 0)) || exit "$code"
+(ulimit -S -d $((4 * 1024 * 1024)) && cargo build --quiet --package cli)
 vb=${CARGO_TARGET_DIR:-target}/debug/vb
 # `vb` accepts this only for an unseen ISA, and makes the folder. It shows nothing.
-unseen=
 if [[ ($# -eq 2 || ($# -eq 3 && $3 == --show-unseen-details)) && $2 =~ ^(mc|mc-all|required)$ ]] &&
     "$vb" unseen-folder target/unseen-isa/logs "$1" >/dev/null 2>&1; then
     unseen=target/unseen-isa
-    mkdir -p "$unseen"/{logs,tests,tmp}
     # The same as in heavy.sh, which starts later.
     prlimit --pid "$$" --core=1 2>/dev/null || ulimit -c 0
-    # Programs put files of their own there. The compiler cache is outside of the folder,
-    # so nothing about this ISA may be stored in it.
-    TMPDIR=$PWD/$unseen/tmp
-    export TMPDIR CCACHE_READONLY=1
     log=$unseen/logs/$2.log
     if [[ ${3-} ]]; then
         "$vb" --show-unseen-details unseen-folder "$unseen/logs" "$1"
         set -- "$1" "$2"
         show=--show-unseen-details
     elif [[ ! (/dev/stdout -ef $log && /dev/stderr -ef $log) ]]; then
-        head -n 1 "$unseen/README.md" >"$log"
+        # Errors of this script and of Bash itself would say more than the status, such as
+        # that the disk is full or that a program was killed.
+        exec 2>/dev/null
         # It comes here again, and then its output is the log.
-        if scripts/e2e.sh "$@" >>"$log" 2>&1; then
+        if mkdir -p "$unseen/logs" && head -n 1 "$unseen/README.md" >"$log" &&
+            scripts/e2e.sh "$@" >>"$log" 2>&1; then
             echo "passed"
             exit
         fi
         echo "not passed"
         exit 1
     fi
+    mkdir -p "$unseen"/{tests,tmp}
+    # Programs put files of their own there. ccache does not use TMPDIR for the preprocessed
+    # code. The cache is outside of the folder, so nothing about this ISA may be stored in it.
+    TMPDIR=$PWD/$unseen/tmp
+    export TMPDIR CCACHE_TEMPDIR=$TMPDIR CCACHE_READONLY=1
 else
     # For an unseen ISA, vb prints only "not passed".
     "$vb" public-target "$@"
@@ -112,6 +128,8 @@ mc | mc-all | required)
         known=$isa targets=$unseen/llvm-targets build=unseen-isa/$build
         mkdir -p "$root/build/unseen-isa"
         cp "$unseen/README.md" "$root/build/unseen-isa/"
+        # So that rg leaves out everything there, as .ignore of this repository does here.
+        { sed 's/^>/#/' "$unseen/README.md" && echo '*'; } >"$root/build/unseen-isa/.ignore"
     fi
     only=()
     if [[ $stage == required ]]; then

@@ -2,6 +2,7 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
+use emit::Files;
 use harness::missing;
 use model::TargetModel;
 use rules::{
@@ -19,7 +20,6 @@ pub fn generate(
     isas: &[&str],
     question_limit: Duration,
 ) -> Result<()> {
-    scope.prepare_folder(Path::new(directory))?;
     for isa in isas {
         scope.with_model(isa, question_limit, |model, machine_number| {
             let rules = rules.as_ref();
@@ -30,16 +30,21 @@ pub fn generate(
                 None => (None, ""),
             };
             let files = emit::emit(model, machine_number, rules, note);
-            let mut files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
-            for (path, text) in &mut files {
-                scope.add_warning(path, text)?;
-            }
-            let directory = Path::new(directory).join(&model.names.id);
-            emit::write(&directory, &files)
-                .with_context(|| format!("cannot write {}", directory.display()))
+            let files = files.map_err(|error| anyhow!("{isa}: {error}"))?;
+            write(scope, &Path::new(directory).join(&model.names.id), files)
         })?;
     }
     Ok(())
+}
+
+/// Makes the folder of a target contain exactly these files. Those about an unseen ISA get
+/// the warning.
+pub fn write(scope: &Scope<'_>, directory: &Path, mut files: Files) -> Result<()> {
+    for (path, text) in &mut files {
+        scope.add_warning(path, text)?;
+    }
+    scope.prepare_folder(directory)?;
+    emit::write(directory, &files).with_context(|| format!("cannot write {}", directory.display()))
 }
 
 /// Reads an ISA's rules, which must cover every required entry of its work list. Also
