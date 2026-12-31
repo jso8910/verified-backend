@@ -364,10 +364,11 @@ fn replaced_files_are_not_overwritten() {
                     && error.contains("Call `vb prove` again");
                 assert_eq!(says_it, is_replaced, "{name}: {error}");
                 // The summary says that everything is stored.
+                let has_summary = [&printed, &error].map(|text| text.contains(" with a limit of "));
                 assert_eq!(
-                    printed.contains(" 1 unknown"),
-                    !is_replaced,
-                    "{name}: {printed}"
+                    has_summary,
+                    [false, !is_replaced],
+                    "{name}: {printed}{error}"
                 );
                 if is_replaced {
                     assert_eq!(read(), marked, "{name}");
