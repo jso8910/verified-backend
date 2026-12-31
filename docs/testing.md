@@ -286,14 +286,14 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 **The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
 
-**The hidden half is not chosen yet.** The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) does it once, for all ISAs and runs, and prints nothing:
+**The hidden half is chosen** since 31 December 2026, 1:36. The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) did it once, for all ISAs and runs, and printed nothing. No tool knows the visible half yet, because only the secret file has it ([Q402](questions.md)):
 
 - **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
 - **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
 - **The choice:** one random bit for each pair says which group is hidden.
 - **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
 - **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
-- **The draw** waits for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark). The designer has ordered it on 31 December 2026, for when all lengths are measured again and the pairs are as decided. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **The draw** ran once, as the designer had ordered, in a clean checkout of main at 7d7752a8, with [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark) and all lengths measured again. It ended without an error, and `tests/hidden-half.sha256` was committed and pushed one second later, in 2228a3ea.
 - **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
 
 `cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**

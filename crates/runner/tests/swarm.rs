@@ -27,6 +27,8 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "swarm/places.rs"]
+mod places;
 #[path = "../../harness/tests/common/saved.rs"]
 mod saved;
 #[path = "swarm/search.rs"]
@@ -1743,6 +1745,8 @@ fn the_setting_only_required_is_in_the_log_and_the_report() {
 fn runner_in_another_process() {
     match env::var("VB_TEST_RUNNER").as_deref() {
         Ok(WHOLE) => drop(with_whole_run(Test::at(WHOLE, 3)).start()),
+        Ok(name @ places::IN_ANOTHER_PROCESS) => places::wait_for_ever(name),
+        Ok(name @ (places::KILLED | places::TWICE)) => places::three_that_wait(name),
         Ok(name) => {
             let mut test = Test::at(name, 1);
             let program = test.folder.join("claude.sh");

@@ -2,7 +2,8 @@
 //! keeps the budget, and stops and continues them. It contains no text for an LLM.
 //!
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
-//! - `swarm` decides what each agent does next.
+//! - [`Swarm`] decides what each agent does next, and [`Round`] gets new places while agents
+//!   work.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
 //! - `usage` knows the answer of Claude Code about the limits of the account.
 //! - [`tokens`] counts, and `progress` is everything that the log says about the agents.
@@ -28,7 +29,7 @@ use model::TargetModel;
 use proofs::Versions;
 use rules::work_list::{State, WorkList};
 use serde_json::json;
-use server::serve;
+use server::{Server, serve};
 
 pub mod breakdown;
 pub mod models;
@@ -43,8 +44,9 @@ pub mod tokens;
 
 pub use process::Effort;
 use process::{CacheTime, Files};
+pub use progress::Place;
 use progress::{Began, Progress};
-use swarm::{Stop, Swarm};
+pub use swarm::{BeforeLimit, Kind, Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
 use tokens::Weights;
 
 /// [`Settings::new`] has the values that are decided.
@@ -105,6 +107,35 @@ pub struct Commit {
 pub struct Open {
     /// The highest number of entries in a group.
     pub group_size: usize,
+}
+
+/// How the tokens of a run are divided, in weighted tokens. These are settings of the run, and
+/// none has a default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    /// For all agents together, with the reserve.
+    pub whole: f64,
+    /// Only the agent that writes the final report may use this part.
+    pub reserve: f64,
+    /// A new round starts only if so much is left without the reserve.
+    pub for_a_round: f64,
+}
+
+impl Budget {
+    fn is_divided(&self) -> bool {
+        self.reserve != 0.0 || self.for_a_round != 0.0
+    }
+}
+
+/// A run without a final report, such as one of the selection harness, keeps nothing back.
+impl From<f64> for Budget {
+    fn from(whole: f64) -> Self {
+        Self {
+            whole,
+            reserve: 0.0,
+            for_a_round: 0.0,
+        }
+    }
 }
 
 impl Settings {
@@ -210,9 +241,33 @@ pub struct Conversation {
 const INTERRUPTED: i32 = 130;
 const INTERRUPTED_RUN: &str = "stopped by Ctrl-C. Use --continue to resume the run";
 
+/// Lets agents work on a run. All of them have ended when `act` returns, but their calls can
+/// still run until the server ends. `folder` is the one of the run.
+pub fn with_agents<R: Record, T>(
+    run: &R,
+    server: &Server,
+    settings: &Settings,
+    budget: impl Into<Budget>,
+    interrupts: &Interrupts,
+    folder: &Path,
+    act: impl FnOnce(&Swarm<R>) -> T,
+) -> Result<T, String> {
+    // Agents run in another folder, so relative paths would be wrong for them.
+    let folder = folder.canonicalize();
+    let folder = folder.map_err(|error| format!("the folder of the run: {error}"))?;
+    let files = Files::new(&folder)?;
+    let swarm = Swarm::new(run, server, settings, budget, interrupts, &files)?;
+    swarm.divide_budget()?;
+    interrupts.agents_work.store(true, Ordering::SeqCst);
+    let _done = SetAtEnd(&interrupts.agents_work, false);
+    let result = act(&swarm);
+    files.remove();
+    Ok(result)
+}
+
 /// A nonblocking pipe counts each SIGINT the system delivers, including two between polls.
 #[derive(Default)]
-struct Interrupts {
+pub struct Interrupts {
     received: Option<Mutex<(PipeReader, usize)>>,
     handler: Option<signal_hook::SigId>,
     /// Then the log does not have all of their tokens yet.
@@ -220,7 +275,7 @@ struct Interrupts {
 }
 
 impl Interrupts {
-    fn listen() -> Result<Self, String> {
+    pub fn listen() -> Result<Self, String> {
         use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
         let error = |why| format!("cannot catch Ctrl-C: {why}");
@@ -549,7 +604,7 @@ impl<'a> Job<'a> {
                 Err(Stop::Interrupted) => {
                     return Err(INTERRUPTED_RUN.into());
                 }
-                Err(Stop::Everyone(reason)) => return Err(reason),
+                Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
                 // Somebody must look at it first.
                 Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
@@ -624,17 +679,17 @@ impl<'a> Job<'a> {
         entries: &[String],
         interrupts: &Interrupts,
     ) -> Result<Result<(), Stop>, String> {
-        // Agents run in another folder, so relative paths would be wrong for them.
-        let folder = self.logs.join(self.name).canonicalize();
-        let folder = folder.map_err(|error| format!("{}: {error}", self.logs.display()))?;
-        let files = Files::new(&folder)?;
+        let folder = self.logs.join(self.name);
         serve(run, |server| {
-            let swarm = Swarm::new(run, server, &self.settings, budget, interrupts, &files)?;
-            interrupts.agents_work.store(true, Ordering::SeqCst);
-            let _done = SetAtEnd(&interrupts.agents_work, false);
-            let result = swarm.work(entries);
-            files.remove();
-            Ok(result)
+            with_agents(
+                run,
+                server,
+                &self.settings,
+                budget,
+                interrupts,
+                &folder,
+                |swarm| swarm.work(entries),
+            )
         })?
     }
 }
