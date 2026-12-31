@@ -321,9 +321,9 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** The question says which of the two it is, and a yes to a replacement does not allow a removal. That costs one more question in rare cases.
 - **(b)** Leave it: one yes for both, but the question says so. A removal still needs a measurement that is not worse.
 
-## Details of accepting a change: Q435 to Q438
+## Details of accepting a change: Q435 to Q439
 
-**Waits:** merging `accept`, part 4 of C6, which is being built with (a) in all four. Its author found cases that the [decided details](decisions.md#details-of-the-optimization-harness) do not cover. The coordinator checked the facts there and in the code.
+**Waits:** merging `accept`, part 4 of C6, which is being built with (a) in all five. Its author and a reviewer found cases that the [decided details](decisions.md#details-of-the-optimization-harness) do not cover. The coordinator checked the facts there and in the code.
 
 **Q435: How long does `accept` wait if other rules changed since the measurement?** Then all programs are measured again first (Q391).
 
@@ -345,4 +345,9 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Yes. Nothing gets worse on average, and there are fewer rules.
 - **(b)** No, until the costs of rules can be compared.
 
-The next one is Q439.
+**Q439: May a change be accepted if a library function does not compile any more, but no measured program needs it?** Library functions are LLVM's compiler-rt, for example for floating point, compiled with the current rules. Today, such a failure appears only in the notes for people. A program outside of the visible list that needs the function would then no longer link. The reviewer of the measurements showed this with a test.
+
+- **(a, recommended)** No. If a function compiled with the accepted rules, it must also compile with the change. The answer names the function and the error of the compiler, and the agent can correct its rules.
+- **(b)** Yes, but its author sees it, and so does the report. Then the final compiler can be worse for other programs than the one at the start.
+
+The next one is Q440.
