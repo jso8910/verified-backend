@@ -429,6 +429,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 | The same, from saved LLVM bitcode | 2.3 s | |
 | Compile and run Embench, in the simulator and QEMU | 17 s | |
 
+- `vb trial-rules` for all hand-written rules takes 3.3 to 3.7 s on RV32IM and 27 s on ARM (30 December 2026, three calls each, while other programs kept 22 to 28 threads busy). It uses one thread nearly all the time, and derives the model of the ISA in each call.
 - A rebuild with a pseudo-instruction takes about 70 s of processor time. In the hand-written rules, 6 of 65 need one on RV32IM, and 40 of 82 on ARM, where comparisons pass a value in flags.
 - The model of an ISA does not depend on the rules, so a server derives it once.
 - Clang's own output does not depend on the rules either. A trial needs only `llc`, on saved bitcode. If the Clang of a build for trials writes the bitcode, it needs a library of rules too, because its target asks at the start which operations have a rule.

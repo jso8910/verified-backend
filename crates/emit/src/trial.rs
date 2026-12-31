@@ -233,7 +233,10 @@ impl Compile {
         let explain = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
         // The compiler starts in the folder of the build, not in ours.
         let absolute = |path| std::path::absolute(path).map_err(|error| explain(path, error));
-        let (to, source) = (absolute(to)?, absolute(&directory.join("Trial/Library.cpp"))?);
+        let (to, source) = (
+            absolute(to)?,
+            absolute(&directory.join("Trial/Library.cpp"))?,
+        );
         // Beside the result, so that it appears there at once and complete. A compiler
         // may still use an old one.
         let folder = to.with_added_extension(format!("{}.tmp", process::id()));
