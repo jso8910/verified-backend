@@ -1229,6 +1229,9 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 - **A single program that gets clearly slower** needs a reason from the agent, which is logged. The limit is proposed after the first measurements.
 - **Results always show every program**, not only the mean, and code size the same way as a separate number. The final report has both for the hidden programs. [Before the last run, they are only totals](#test-programs).
 - **If other rules changed since the measurement**, the benchmark runs again. If the result is still at least as good, the change is accepted. Otherwise nothing changes, and the agent sees the new result and decides again.
+- **Shorter measurements** (30 December 2026, passed on by vb-advisor). Not built. No program is left out, and all rules about accepting a change stay.
+  - **Only programs whose compiled file changed run again.** For the others, the old results still apply, because their files are exactly the same.
+  - **An agent goes on while its measurement runs.** It submits a change, starts with its next idea, and gets the result when it is ready. A change is still accepted only after its full measurement.
 - **LLVM's combining rules belong to no area.** An agent needs the orchestrator's permission to switch one off, because it affects everybody.
 - **Where the time goes** (Q283, 30 December 2026, in a version of the designer, passed on by vb-advisor). Not built. Agents of the optimization harness and the orchestrator get two answers about the visible benchmark, both without code and without names of programs:
   - **An overview:** for each rule, its share of the cycles, and in how many groups of programs it occurs.
