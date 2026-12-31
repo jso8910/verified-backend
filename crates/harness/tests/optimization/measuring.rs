@@ -168,12 +168,11 @@ fn a_result_has_every_program() {
     let start = first.numbers.iter();
     let start: Vec<_> = start.map(|levels| levels.each_ref().map(numbers)).collect();
     assert_eq!(start, [[expected(OLD.0, OLD.1); 2]; 3]);
-    assert!(
-        !first
-            .not_checked
-            .iter()
-            .any(|what| what.contains("programs"))
-    );
+    // Only the costs are left, because the programs are measured.
+    let [costs] = &first.not_checked[..] else {
+        panic!("{:?}", first.not_checked);
+    };
+    assert!(costs.starts_with("the costs of `rewrite` rules"), "{costs}");
 
     submit(&run, "a", ADD_SUB, json!([])).unwrap();
     assert!(run.work().unwrap());
