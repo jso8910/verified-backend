@@ -205,10 +205,16 @@ fn the_newest_result_that_the_agent_saw_counts() {
     assert_eq!(answer["is_accepted"], true, "{answer}");
 }
 
-/// Q391: if the program is killed before the answer, the agent has not seen the worse result.
+/// Q391: if the program is killed before the answer or right after it, nobody knows whether the
+/// agent has seen the worse result, so it has not.
 #[test]
 fn a_lost_answer_has_shown_nothing() {
-    for event in ["\"shown\":{\"call\"", "\"not_accepted\""] {
+    for event in [
+        "\"measured\":{\"submission\"",
+        "\"shown\":{\"call\"",
+        "\"not_accepted\"",
+        "\"answered\":{\"call\"",
+    ] {
         let test = Test::new("lost-answer");
         let run = test.start();
         measured(&run, "a", DOUBLE, json!([]));
@@ -230,7 +236,8 @@ fn a_lost_answer_has_shown_nothing() {
         assert_eq!(answer["is_accepted"], false, "{answer}");
         assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
         assert!(answer["measured"]["totals"].is_array(), "{answer}");
-        // This answer arrived.
+        // This answer arrived, because the agent goes on.
+        call(&run, "b", "work_list", json!({})).unwrap();
         drop(run);
         let run = test.resume();
         let answer = accept_and_work(&run, "b", 1).unwrap();
@@ -543,6 +550,45 @@ fn accepting_continues_wherever_it_was_killed() {
         }
         assert!(open.is_empty(), "{count}: {open:?}");
     }
+}
+
+/// The process of `b` stops right after an answer, also at its normal end. Nobody made a call
+/// after it, so the next process gets everything again, and only once.
+#[test]
+fn an_answer_counts_from_the_next_call_on() {
+    let test = Test::new("just-before");
+    let run = test.start();
+    let refused = submit(&run, "b", WRONG, json!([])).unwrap();
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert_eq!(news(&run, "b"), [""; 0]);
+    run.process_stopped("b").unwrap();
+    let again = news(&run, "b");
+    assert!(
+        again.len() == 1 && again[0].contains("submission 1"),
+        "{again:?}"
+    );
+
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", RUNS - 5, OTHERS);
+    accept(&run, "a", 1).unwrap();
+    // The news arrive only once, because `accept` is the next call after them. The numbers have
+    // still arrived nowhere then.
+    let measured = vec!["submission 2 is measured. `work_list` shows the result"];
+    for expected in [measured, vec![]] {
+        let answer = accept_and_work(&run, "b", 2).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(news(&run, "b"), [""; 0]);
+        run.process_stopped("b").unwrap();
+        assert_eq!(news(&run, "b"), expected);
+    }
+    let answer = accept_and_work(&run, "b", 2).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    // The same process goes on, however long that takes.
+    let waits = json!({ "submission": 2, "wait": true });
+    call(&run, "b", "work_list", waits).unwrap();
+    let answer = accept_and_work(&run, "b", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
 }
 
 /// Every process of `b` stops during its call, whose answer shows a worse result than the one
