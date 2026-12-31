@@ -933,7 +933,10 @@ mod tests {
             assert_eq!(reason, &error);
             let text = breakdown::breakdown(model, &lines, false, &options).unwrap();
             assert!(text.contains("so the run stopped: crc32 at -O2"), "{text}");
-            assert!(text.contains("- `compile` failed 1 times"), "{text}");
+            assert!(
+                text.contains("- `compile` or a measurement failed 1 times"),
+                "{text}"
+            );
             // A person can continue it.
             assert!(job.resume_run().unwrap().work_list().is_ok());
         });
