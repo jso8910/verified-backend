@@ -57,7 +57,7 @@ select ldsp_offset
   if c != 8
   LDSP rd=$dst imm=c + (c == 12) * 4
 
-; wrong
+; refused: `MOVLR`: `lr` has the return address, and a rule cannot use it for a value in between
 select copy_to_lr_also_elsewhere
   (copy $a) -> lr
   SETLR rs=$a

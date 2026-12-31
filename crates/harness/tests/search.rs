@@ -367,7 +367,7 @@ fn a_wrong_rule_ends_the_run() {
     assert_eq!(run.search(LIMIT).unwrap_err(), error);
     drop(run);
     let last = lines(&folder).pop().unwrap().event;
-    assert!(matches!(last, Event::Contradicted(why) if why.rule.contains("XOR")));
+    assert!(matches!(last, Event::Contradicted(all) if all[0].rule.contains("XOR")));
     assert_eq!(
         Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).err(),
         Some(error)
@@ -410,6 +410,103 @@ fn the_report_counts_late_answers_about_the_stack_pointer() {
         let report = run.search_report().unwrap();
         let line = format!("the results of {late} of the taken rules may be in the stack pointer");
         assert!(report.contains(&line), "{report}");
+    }
+}
+
+/// Q308: the answers in the search count too. The line after them can be missing, if the
+/// program was killed, and an old log has only the names.
+#[test]
+fn an_answer_that_contradicts_the_search_ends_the_run() {
+    // It writes its result twice, so there is something to ask.
+    let twice = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                 CADD rd=$t -> $dst rs1=r0";
+    let copy = "select copy\n  (copy $a)\n  CMV rd=$dst rs1=$a";
+    let model = model("toymixed");
+    let folder = folder("search-contradicts");
+    drop(search_with(model, &folder, &[twice, copy], settings()));
+    let honest = fs::read_to_string(log(&folder)).unwrap();
+    for (is_old, is_killed) in [(false, false), (true, false), (false, true)] {
+        let mut lines: Vec<Value> = honest
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        if is_killed {
+            assert!(lines.pop().unwrap()["event"].get("changed").is_some());
+        }
+        let checked = lines
+            .iter_mut()
+            .find_map(|line| line["event"].get_mut("search_checked"));
+        let [answer] = &mut checked.unwrap()["stack_pointer"].as_array_mut().unwrap()[..] else {
+            panic!("{honest}");
+        };
+        answer["answer"] = match answer["answer"].as_str().unwrap() {
+            "yes" => "no".into(),
+            "no" => "yes".into(),
+            other => panic!("{other}"),
+        };
+        if is_old {
+            answer.as_object_mut().unwrap().remove("text").unwrap();
+        }
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(log(&folder), lines).unwrap();
+        let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings());
+        // Without the last line, the run has no rules yet, and the search proves them again.
+        assert_eq!(run.is_ok(), is_killed);
+        let error = run.and_then(|run| run.search(LIMIT)).unwrap_err();
+        for part in ["SERIOUS MISTAKE", "`twice`", "is in line 3 of the log"] {
+            assert!(error.contains(part), "{error}");
+        }
+    }
+}
+
+/// Q355: also if the search has proved a rule, or a proof of the search found it wrong, and
+/// an agent asks about the same rule.
+#[test]
+fn a_proof_of_the_search_is_compared_too() {
+    let add = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    let model = model("toymin");
+    let folder = folder("search-proved");
+    drop(search_with(model, &folder, &[add], settings()));
+    let honest = fs::read_to_string(log(&folder)).unwrap();
+    let is_wrong = add.replace("  ADD rd", "  SUB rd");
+    for is_old in [false, true] {
+        let mut lines: Vec<Value> = honest
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        // The run does not have the rule any more.
+        let checked = lines
+            .iter_mut()
+            .find_map(|line| line["event"].get_mut("search_checked"));
+        let proof = &mut checked.unwrap()["proofs"][0];
+        proof["text"] = is_wrong.clone().into();
+        if is_old {
+            let proof = proof.as_object_mut().unwrap();
+            assert!(proof.remove("text").is_some() && proof.remove("answer").is_some());
+        }
+        let changed = lines
+            .iter_mut()
+            .find_map(|line| line["event"].get_mut("changed"));
+        let changed = changed.unwrap();
+        changed["added"][0] = is_wrong.clone().into();
+        let removed = json!({ "changed": {
+            "call": changed["call"],
+            "removed": [changed["added"][0].as_str().unwrap().split_whitespace().nth(1)],
+            "added": [],
+        } });
+        let number = lines.len();
+        lines.push(json!({ "number": number, "milliseconds": 0, "event": removed }));
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(log(&folder), lines).unwrap();
+        let run = Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).unwrap();
+        run.assign("a", &[]).unwrap();
+        let error = run.call_json("a", "check", &json!({ "rules": is_wrong }));
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("`proved` before, and now `wrong: "),
+            "{error}"
+        );
+        assert!(error.contains("is in line 3 of the log"), "{error}");
     }
 }
 

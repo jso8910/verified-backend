@@ -696,10 +696,10 @@ fn say(folder: &Path, rule: &str, answer: &str) {
 fn contradictions(folder: &Path) -> Vec<Contradiction> {
     let events = lines(folder).into_iter().map(|line| line.event);
     let all = events.filter_map(|event| match event {
-        Event::Contradicted(why) => Some(why),
+        Event::Contradicted(all) => Some(all),
         _ => None,
     });
-    all.collect()
+    all.flatten().collect()
 }
 
 /// The file with the proofs, with other words after the name and the hash of a rule.
@@ -802,12 +802,15 @@ fn a_run_that_contradicts_its_log_ends_for_good() {
         }
     }
 
-    // Each rule has a line then, because the others stay as they are in the file.
+    // The log names each rule, because the others stay as they are in the file. All are in one
+    // line, so that no stop of the program can lose one.
     reset();
     say(&folder, "lower", "yes");
     say(&folder, "equal", "no");
+    let count = lines(&folder).len();
     let error = try_again(settings()).unwrap();
     assert!(error.contains("`lower`") && error.contains("`equal`"));
+    assert_eq!(lines(&folder).len(), count + 1);
     assert_eq!(contradictions(&folder).len(), 2);
     let both = not_sp(&not_sp(&honest_file, "lower"), "equal");
     assert_eq!(fs::read_to_string(&file).unwrap(), both);
@@ -844,6 +847,8 @@ fn a_run_that_contradicts_its_log_ends_for_good() {
             continued["prover"] = json!(other);
             for old in continued["stack_pointer"].as_array_mut().unwrap() {
                 old["answer"] = "yes".into();
+                // As in an old log, which has only the name.
+                old.as_object_mut().unwrap().remove("text").unwrap();
             }
         }
     });
@@ -882,6 +887,396 @@ fn an_answer_about_a_replaced_rule_contradicts_nothing() {
     assert!(contradictions(&folder).is_empty());
 }
 
+/// For toymixed: it writes its result twice, so there is a question about the stack pointer.
+const TWICE: &str = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
+                     CADD rd=$t -> $dst rs1=r0";
+
+fn check(run: &Run, rule: &str) -> Result<Answer, String> {
+    run.call_json("a", "check", &json!({ "rules": rule }))
+}
+
+/// Makes the last answers of calls about this rule the opposite ones.
+fn say_the_opposite(folder: &Path, rule: &str) {
+    edit_answers(folder, rule, |old| {
+        old["answer"] = match old["answer"].as_str().unwrap() {
+            "yes" => "no".into(),
+            "no" => "yes".into(),
+            other => panic!("{other}"),
+        };
+        old.as_object_mut().unwrap().remove("is_unsupported");
+    });
+}
+
+/// Q308: the same rule in another call, also with another name, and also if the run does not
+/// have it any more. An old log has only the name of the rule beside the answer.
+#[test]
+fn the_same_rule_in_another_call_is_compared() {
+    let model = model("toymixed");
+    let renamed = TWICE.replace("select twice", "select again");
+    for (index, (is_submitted, is_old, then_submit, rule)) in [
+        (false, false, true, TWICE),
+        (false, false, false, &renamed),
+        (true, false, true, &renamed),
+        (true, false, false, TWICE),
+        (false, true, true, &renamed),
+        (true, true, false, TWICE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let folder = folder(&format!("contradicts-other-call-{index}"));
+        let run = start_alone(model, &folder);
+        add(&run, "a", &[COPY_FOR_CADD]);
+        if is_submitted {
+            let added = add(&run, "a", &[TWICE]);
+            let id = json!({ "rule": id("twice", &added) });
+            assert!(change(&run, "a", "remove_rule", id).is_done);
+        } else {
+            check(&run, TWICE).unwrap();
+        }
+        // The same answer as before is fine.
+        check(&run, &renamed).unwrap();
+        drop(run);
+        // Only this one is changed below, so the line of the other `check` is not named.
+        let first = lines(&folder).into_iter().find_map(|line| {
+            let asked = line.event.questions()?;
+            (!asked.stack_pointer.is_empty()).then_some(line.number)
+        });
+        let first = first.unwrap();
+        say_the_opposite(&folder, "twice");
+        if is_old {
+            edit_answers(&folder, "twice", |old| {
+                old.as_object_mut().unwrap().remove("text").unwrap();
+            });
+        }
+        // The run does not have the rule, so nothing is asked about it.
+        let run = resume(model, &folder);
+        assert_eq!(names(&run), ["copy"]);
+        let error = match then_submit {
+            true => run.call_json("a", "submit_rule", &json!({ "rules": rule })),
+            false => check(&run, rule),
+        };
+        let error = error.unwrap_err();
+        let line = format!("The earlier answer is in line {} of the log", first + 1);
+        for part in ["SERIOUS MISTAKE", &line, "The same version of the prover"] {
+            assert!(error.contains(part), "{index}: {part}\n{error}");
+        }
+        let [why] = &contradictions(&folder)[..] else {
+            panic!("{error}");
+        };
+        assert_eq!((why.about(), &*why.rule), (About::StackPointer, rule));
+        // For good.
+        assert_eq!(run.rules().unwrap_err(), error);
+        drop(run);
+        let again = Run::resume(model, &folder, RUN, &folder.join("rules"), settings());
+        assert_eq!(again.err(), Some(error));
+    }
+}
+
+/// Exchanges two texts in the log, as if the prover had said the same about the other one.
+fn replace_in_log(folder: &Path, old: &str, new: &str) {
+    let text = fs::read_to_string(log(folder)).unwrap();
+    assert!(text.contains(old), "{text}");
+    fs::write(log(folder), text.replace(old, new)).unwrap();
+}
+
+/// As in an old log, which has only the names beside the proofs.
+fn without_texts_of_proofs(folder: &Path) {
+    edit(folder, |line| {
+        let events = line["event"].as_object_mut().into_iter().flatten();
+        let proofs = events.filter_map(|(_, event)| event.get_mut("proofs"));
+        for proof in proofs.filter_map(Value::as_array_mut).flatten() {
+            let proof = proof.as_object_mut().unwrap();
+            assert!(proof.remove("text").is_some());
+            proof.remove("answer");
+        }
+    });
+}
+
+/// Q355: the prover called a rule wrong, and later proves it, or the other way round. The run
+/// does not have the rule.
+#[test]
+fn a_rule_that_is_wrong_and_proved_ends_the_run() {
+    let model = model("toymin");
+    let good = ADD.replace("select add", "select other");
+    let bad = good.replace("  ADD rd", "  SUB rd");
+    for (index, (first_good, is_submitted, is_old, then_submit)) in [
+        (false, false, false, true),
+        (false, false, true, false),
+        (false, true, false, false),
+        (false, true, true, true),
+        (true, false, false, true),
+        (true, false, true, false),
+        (true, true, false, false),
+        (true, true, true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let folder = folder(&format!("wrong-and-proved-{index}"));
+        let run = start_alone(model, &folder);
+        let (first, then) = match first_good {
+            true => (ADD.to_owned(), &bad),
+            false => (ADD.replace("  ADD rd", "  SUB rd"), &good),
+        };
+        match is_submitted {
+            false => _ = check(&run, &first).unwrap(),
+            true if first_good => {
+                let added = add(&run, "a", &[&first]);
+                let kept = "select kept\n  (add $a $b)\n  ADD rd=$dst ra=$b rb=$a";
+                assert!(replace(&run, "a", &[&id("add", &added)], &[kept]).is_done);
+            }
+            true => {
+                let refused = change(&run, "a", "submit_rule", json!({ "rules": first }));
+                assert!(!refused.is_done);
+            }
+        }
+        // The same answer again is fine, also with another name.
+        let same = first.replace("select add", "select same");
+        check(&run, &same).unwrap();
+        drop(run);
+        let of = |name| format!("  {name} rd=$dst ra=$a");
+        let (old, new) = match first_good {
+            true => (of("ADD"), of("SUB")),
+            false => (of("SUB"), of("ADD")),
+        };
+        replace_in_log(&folder, &old, &new);
+        if is_old {
+            without_texts_of_proofs(&folder);
+        }
+        let last = lines(&folder).len();
+        let run = resume(model, &folder);
+        assert!(!names(&run).contains(&"add".into()));
+        let error = match then_submit {
+            true => run.call_json("a", "submit_rule", &json!({ "rules": then })),
+            false => check(&run, then),
+        };
+        let error = error.unwrap_err();
+        let both = match first_good {
+            true => "`proved` before, and now `wrong: ",
+            false => "`wrong` before, and now `proved`",
+        };
+        let line = format!("The earlier answer is in line {last} of the log");
+        for part in ["SERIOUS MISTAKE", "the rule `other`", both, &line] {
+            assert!(error.contains(part), "{index}: {part}\n{error}");
+        }
+        let [why] = &contradictions(&folder)[..] else {
+            panic!("{error}");
+        };
+        assert_eq!((why.about(), &why.rule), (About::Rule, then));
+        assert_eq!(run.rules().unwrap_err(), error);
+        drop(run);
+        let again = Run::resume(model, &folder, RUN, &folder.join("rules"), settings());
+        assert_eq!(again.err(), Some(error));
+    }
+}
+
+/// Q355, if the run still has the rule. Then the answer when it continues is compared.
+#[test]
+fn a_rule_of_the_run_that_was_wrong_before_ends_it() {
+    let model = model("toymin");
+    let folder = folder("wrong-before");
+    let run = start_alone(model, &folder);
+    check(&run, &ADD.replace("  ADD rd", "  SUB rd")).unwrap();
+    add(&run, "a", &[ADD, SUB]);
+    drop(run);
+    let honest = fs::read_to_string(log(&folder)).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["add", "sub"]);
+    for is_old in [false, true] {
+        fs::write(log(&folder), &honest).unwrap();
+        replace_in_log(&folder, "(add $a $b)\\n  SUB rd", "(add $a $b)\\n  ADD rd");
+        if is_old {
+            without_texts_of_proofs(&folder);
+        }
+        let error = Run::resume(model, &folder, RUN, &folder.join("rules"), settings()).err();
+        let error = error.unwrap();
+        assert!(
+            error.contains("`wrong` before, and now `proved`"),
+            "{error}"
+        );
+        let [why] = &contradictions(&folder)[..] else {
+            panic!("{error}");
+        };
+        assert_eq!((why.about(), &*why.rule), (About::Rule, ADD));
+        let first = lines(&folder).into_iter().find(|line| {
+            let asked = line.event.questions();
+            asked.is_some_and(|all| !all.proofs.is_empty())
+        });
+        assert_eq!(why.earlier.as_ref().unwrap().line, first.unwrap().number);
+    }
+}
+
+/// Q308 and Q317, with an answer in the log about a rule that the run still has: one that is
+/// not proved in time and one that is wrong must not hide the contradiction about another.
+#[test]
+fn nothing_hides_a_contradiction_about_another_rule() {
+    const OR: &str = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
+    let model = model("toymixed");
+    let folder = folder("contradicts-hidden");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let run = start_alone(model, &folder);
+    // After a wrong rule, no later one is asked, so the wrong one is the last.
+    add(&run, "a", &[COPY_FOR_CADD, TWICE, OR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    let honest = [&log(&folder), &file].map(|file| fs::read_to_string(file).unwrap());
+    let reset = || {
+        fs::write(log(&folder), &honest[0]).unwrap();
+        fs::write(&file, &honest[1]).unwrap();
+    };
+    let try_again =
+        |settings: Settings| Run::resume(model, &folder, RUN, &finished, settings).err();
+    let mut late = settings();
+    late.proof_limit = Duration::ZERO;
+    // Without the contradiction, this can be tried again.
+    let error = try_again(late.clone()).unwrap();
+    assert!(error.contains("not again"), "{error}");
+    assert!(contradictions(&folder).is_empty());
+
+    say_the_opposite(&folder, "twice");
+    let error = try_again(late).unwrap();
+    assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+    let about = |all: Vec<Contradiction>| {
+        let all = all.iter().map(|why| (why.about(), why.rule.clone()));
+        all.collect::<Vec<_>>()
+    };
+    let twice = (About::StackPointer, TWICE.to_owned());
+    assert_eq!(about(contradictions(&folder)), [twice.clone()]);
+
+    reset();
+    say_the_opposite(&folder, "twice");
+    let wrong = OR.replace("  OR", "  XOR");
+    edit(&folder, |line| {
+        if let Some(changed) = line["event"].get_mut("changed") {
+            changed["added"][2] = wrong.clone().into();
+        }
+    });
+    let error = try_again(settings()).unwrap();
+    assert!(
+        error.contains("`or`") && error.contains("`twice`"),
+        "{error}"
+    );
+    assert_eq!(
+        about(contradictions(&folder)),
+        [(About::Rule, wrong), twice]
+    );
+    let stored = fs::read_to_string(&file).unwrap();
+    let line = stored.lines().find(|line| line.starts_with("twice "));
+    assert!(line.unwrap().contains(" not-sp contradicted "), "{stored}");
+
+    // The rule itself is asked about too, and can be wrong as well.
+    reset();
+    replace_in_log(&folder, "(add $a #c)", "(xor $a #c)");
+    say_the_opposite(&folder, "twice");
+    let error = try_again(settings()).unwrap();
+    let both = TWICE.replace("(add", "(xor");
+    assert_eq!(
+        about(contradictions(&folder)),
+        [(About::Rule, both.clone()), (About::StackPointer, both)],
+        "{error}"
+    );
+}
+
+/// Q317. The run has written its files, and continues before the contradiction. While a
+/// `vb prove` is at work, the file cannot get it, and the message says so. The next
+/// `--continue` makes up for it. The file can also have the rule under another name (Q357).
+#[test]
+fn a_continued_run_knows_its_files() {
+    let model = model("toymixed");
+    let folder = folder("contradicts-files");
+    let finished = folder.join("rules");
+    let file = finished.join("toymixed").join(RUN).join("toymixed.proofs");
+    let renamed = TWICE.replace("select twice", "select again");
+    for (is_locked, rule) in [(false, TWICE), (true, &renamed), (false, &renamed)] {
+        let _ = fs::remove_dir_all(&folder);
+        let run = start_alone(model, &folder);
+        add(&run, "a", &[COPY_FOR_CADD]);
+        let added = add(&run, "a", &[TWICE]);
+        run.write_unfinished(&finished, &versions(model)).unwrap();
+        // The files still have the rule, but nothing asks about it when the run continues.
+        let id = json!({ "rule": id("twice", &added) });
+        assert!(change(&run, "a", "remove_rule", id).is_done);
+        drop(run);
+        say_the_opposite(&folder, "twice");
+        let run = resume(model, &folder);
+        let is_stored = || {
+            let text = fs::read_to_string(&file).unwrap();
+            let line = text.lines().find(|line| line.starts_with("twice "));
+            line.unwrap().contains(" not-sp contradicted ")
+        };
+        assert!(!is_stored());
+        let lock = is_locked.then(|| proofs::Lock::of(&file.with_extension("rules")).unwrap());
+        let error = check(&run, rule).unwrap_err();
+        assert!(error.starts_with("SERIOUS MISTAKE"), "{error}");
+        assert!(!error.contains("does not have this rule"), "{error}");
+        for part in ["`vb prove` may be at work", "does not say this"] {
+            assert_eq!(error.contains(part), is_locked, "{error}");
+        }
+        assert_eq!(is_stored(), !is_locked);
+        drop((run, lock));
+        let again = Run::resume(model, &folder, RUN, &finished, settings()).err();
+        let again = again.unwrap();
+        assert!(again.starts_with("SERIOUS MISTAKE"), "{again}");
+        assert!(!again.contains("does not say this"), "{again}");
+        assert!(is_stored());
+    }
+}
+
+/// An old log has a line for each rule, which does not say what it is about. The rule then
+/// counts as wrong.
+#[test]
+fn reads_the_contradictions_of_an_old_log() {
+    let model = model("toymin");
+    let folder = folder("contradicts-old-log");
+    let finished = folder.join("rules");
+    let file = finished.join("toymin").join(RUN).join("toymin.proofs");
+    let run = start_alone(model, &folder);
+    add(&run, "a", &[ADD, SUB, XOR]);
+    run.write_unfinished(&finished, &versions(model)).unwrap();
+    drop(run);
+    let honest = fs::read_to_string(&file).unwrap();
+    let mut text = fs::read_to_string(log(&folder)).unwrap();
+    for (reason, rule) in [("first", ADD), ("second", XOR)] {
+        let line = json!({
+            "number": text.lines().count(),
+            "milliseconds": 0,
+            "event": { "contradicted": { "reason": reason, "rule": rule } },
+        });
+        text += &format!(
+            "{line}
+"
+        );
+    }
+    fs::write(log(&folder), &text).unwrap();
+    let error = Run::resume(model, &folder, RUN, &finished, settings()).err();
+    assert_eq!(
+        error.unwrap(),
+        "first
+second"
+    );
+    let expected = with_answer(&honest, "add", "wrong contradicted");
+    let expected = with_answer(&expected, "xor", "wrong contradicted");
+    assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    assert_eq!(fs::read_to_string(log(&folder)).unwrap(), text);
+}
+
+/// Q308. Nobody has changed this log.
+#[test]
+fn the_log_says_what_gives_the_answers() {
+    let model = model("toymin");
+    let folder = folder("versions-in-log");
+    drop(start(model, &folder));
+    drop(resume(model, &folder));
+    let events = lines(&folder).into_iter().map(|line| line.event);
+    let provers = events.map(|event| match event {
+        Event::Started { prover, .. } | Event::Continued { prover, .. } => prover,
+        other => panic!("{other:?}"),
+    });
+    let now = search::Versions::current();
+    assert_eq!(provers.collect::<Vec<_>>(), [Some(now.clone()), Some(now)]);
+}
+
 /// Q317. The log and the file have a wrong rule with a proof, as if the prover had made a
 /// mistake before.
 #[test]
@@ -897,11 +1292,7 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
     run.write_unfinished(&finished, &versions(model)).unwrap();
     drop(run);
     let honest = fs::read_to_string(&file).unwrap();
-    edit(&folder, |line| {
-        if let Some(changed) = line["event"].get_mut("changed") {
-            changed["added"][1] = WRONG.into();
-        }
-    });
+    replace_in_log(&folder, "  OR rd", "  XOR rd");
     let before = fs::read_to_string(log(&folder)).unwrap();
     let mut set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
     let hash = proofs::rule_hash(model, &set.rules[1]).unwrap();
@@ -943,6 +1334,9 @@ fn a_rule_that_is_wrong_now_is_wrong_in_the_file() {
         };
         assert_eq!((why.about(), &*why.rule), (About::Rule, WRONG));
         assert_eq!(fs::read_to_string(&file).unwrap(), new);
+        // Q357: then nothing else would say it.
+        let is_missing = "does not have this rule, under any name, so it does not say this: `or`";
+        assert_eq!(error.contains(is_missing), old == &honest, "{error}");
     }
     fs::write(&file, with_answer(&mistaken, "or", "wrong contradicted")).unwrap();
     set = RuleSet::parse(model, &format!("{ADD}\n\n{WRONG}\n")).unwrap();
@@ -1527,8 +1921,9 @@ fn a_run_with_refused_rules_does_not_continue() {
     drop(run);
     let good = fs::read_to_string(log(&folder)).unwrap();
     let quoted = |text: &str| serde_json::to_string(text).unwrap();
-    // The submission has both in one text, so this is only in the line of the change.
-    let without = good.replace(&(quoted(copy) + ","), "");
+    // Only in the line of the change. The proofs of the submission stay.
+    let added = |rules: String| format!(r#""added":[{rules}"#);
+    let without = good.replace(&added(quoted(copy) + ","), &added(String::new()));
     assert_ne!(good, without);
     fs::write(log(&folder), &without).unwrap();
     let error = Run::resume(model, &folder, RUN, &folder.join("rules"), settings())
@@ -1592,6 +1987,53 @@ fn a_changed_log_proves_nothing() {
         assert!(error.expect(&text).contains("log.jsonl: line "));
         assert_eq!(fs::read_to_string(log(&folder)).unwrap(), text);
     }
+}
+
+/// A run is for `select` and `rewrite`. Nothing asks the prover about another kind, or the
+/// rule would be stored as one that covers nothing.
+#[test]
+fn a_run_takes_no_combine_rules() {
+    const REFUSED: &str = "This run takes only `select` and `rewrite`";
+    let model = model("toymin");
+    let folder = folder("combine");
+    let run = start_alone(model, &folder);
+    let swapped = "combine swapped\n  (add $a $b)\n  (add $b $a)";
+    let false_one = "combine false\n  (sub $a $b)\n  (sub $b $a)";
+    for rules in [swapped, &format!("{ADD}\n\n{swapped}"), false_one] {
+        for (tool, expected) in [("submit_rule", &[Reason::Format][..]), ("check", &[])] {
+            let error = run.call_json("a", tool, &json!({ "rules": rules }));
+            let error = error.unwrap_err();
+            let error = json!(error).to_string();
+            assert!(error.contains(REFUSED), "{tool}: {error}");
+            let name = if rules == false_one {
+                "false"
+            } else {
+                "swapped"
+            };
+            assert!(error.contains(name), "{error}");
+            let Event::Answered { questions, .. } = lines(&folder).pop().unwrap().event else {
+                panic!("the last line is the answer");
+            };
+            assert!(questions.proofs.is_empty(), "{questions:?}");
+            assert_eq!(reasons(&folder), expected);
+        }
+        assert_eq!(names(&run), [""; 0]);
+    }
+    add(&run, "a", &[ADD]);
+    drop(run);
+
+    // Also not from a log that somebody has changed.
+    let good = fs::read_to_string(log(&folder)).unwrap();
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    let changed = good.replace(&quoted(ADD), &quoted(&swapped.replace("swapped", "add")));
+    assert_ne!(good, changed);
+    fs::write(log(&folder), changed).unwrap();
+    let error = Run::resume(model, &folder, RUN, &folder.join("rules"), settings())
+        .err()
+        .unwrap();
+    assert!(error.contains(REFUSED), "{error}");
+    fs::write(log(&folder), good).unwrap();
+    assert_eq!(names(&resume(model, &folder)), ["add"]);
 }
 
 /// Everything that the server can read may arrive here, however deeply it is nested.

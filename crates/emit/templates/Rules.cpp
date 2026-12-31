@@ -28,12 +28,12 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
-
+@INCLUDES@
 using namespace llvm;
 using namespace llvm::@ID@;
 
 namespace {
-#include "Rules.inc"
+#include "@TABLE@"
 
 cl::opt<std::string> TestFile("@NAME@-test-rules", cl::Hidden,
                               cl::desc("File with constants for each rule"));
@@ -795,7 +795,7 @@ bool RuleSelector::emit(const Rule &R, const Match &M,
     *Next++ = MachineOperand::CreateImm(Constant);
   for (Node Symbol : concat<const Node>(M.Symbols, M.Labels))
     *Next++ = *Symbol->Target;
-  insert(Desc, Operands, M, R.Changes);
+  insert(Desc, Operands, M.Memory, R.Changes);
   return true;
 }
 
@@ -841,7 +841,17 @@ void RuleSelector::emitStep(const RuleStep &Step, ArrayRef<Register> Slots,
       break;
     }
   }
-  insert(Desc, Operands, M, Step.Unread);
+  // A proof shows that a word near the code is the only thing that an instruction
+  // loads besides what the pattern loads. An instruction that can load such a word
+  // has no other access, so it gets no memory operand: then LLVM assumes that it
+  // may access anything.
+  bool LoadsWord = any_of(Step.Operands, [](const StepOperand &S) {
+    return S.Kind == StepOperand::PoolNumber ||
+           S.Kind == StepOperand::PoolSymbol;
+  });
+  insert(Desc, Operands,
+         LoadsWord ? ArrayRef<MachineMemOperand *>() : ArrayRef(M.Memory),
+         Step.Unread);
 }
 
 /// Tells LLVM that nobody reads what MI writes to these registers. Otherwise it
@@ -854,7 +864,8 @@ static void markDead(MachineInstr &MI, ArrayRef<MCPhysReg> Unread) {
 
 void RuleSelector::insert(const MCInstrDesc &Desc,
                           SmallVectorImpl<MachineOperand> &Operands,
-                          const Match &M, ArrayRef<MCPhysReg> Unread) {
+                          ArrayRef<MachineMemOperand *> Memory,
+                          ArrayRef<MCPhysReg> Unread) {
   MachineFunction &MF = *MBB.getParent();
   const TargetSubtargetInfo &STI = MF.getSubtarget();
   // LLVM makes tied operands the same register before register allocation.
@@ -880,8 +891,15 @@ void RuleSelector::insert(const MCInstrDesc &Desc,
   for (const MachineOperand &Operand : Operands)
     MI.add(Operand);
   markDead(*MI, Unread);
-  if (Desc.mayLoad() || Desc.mayStore())
-    MI.setMemRefs(M.Memory);
+  // A load can be any of the pattern's loads, and a store any of its stores. The
+  // proof shows that there are no others. With several, LLVM expects each of them,
+  // and with none anything.
+  SmallVector<MachineMemOperand *, 1> Own;
+  copy_if(Memory, std::back_inserter(Own), [&](MachineMemOperand *Access) {
+    return (Access->isLoad() && Desc.mayLoad()) ||
+           (Access->isStore() && Desc.mayStore());
+  });
+  MI.setMemRefs(Own);
   if (!MF.getProperties().hasNoVRegs())
     constrainSelectedInstRegOperands(*MI, *STI.getInstrInfo(),
                                      *STI.getRegisterInfo(),

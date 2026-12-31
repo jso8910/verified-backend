@@ -70,6 +70,7 @@ Each stage starts only when the designer says so, after seeing the results of th
 3. **Three small runs** ([done](harnesses.md#the-three-small-runs) on 30 December 2026; changed on 30 December 2026, passed on by vb-advisor). The search finds nearly everything: [with its larger patterns](harnesses.md#the-run-with-only-the-search), no required entry is left on five of six ISAs, and 6 on toymin. So these runs replace the 18 that were planned, with Haiku, Sonnet and Opus three times each on two ISAs.
    - **One with Haiku 5.5 and one with Opus 5.6, on `toymin`,** where the search leaves the most open. They show whether an LLM can fill real gaps. They do not wait for ARM ([decided](decisions.md#order-of-the-work-and-long-tests) on 30 December 2026). [Which entries get an agent](decisions.md#the-search-inside-a-run) is decided.
    - **One with Haiku 5.5 without the search, on an ISA other than toymin.** It shows what the search is worth, and whether an LLM could manage alone. It is prepared first.
+   - **Two more on `toymin`, with Sonnet 5.6,** with medium and with low effort (ordered by the designer on 30 December 2026, 22:35), and [a comparison of all four](harnesses.md#four-runs-on-toymin-compared). Both are done.
    - **The three runs** (Q323, decided and ordered on 30 December 2026). The first starts as soon as everything it needs is merged, the other two as soon as [#97](https://github.com/jso8910/verified-backend/pull/97) is merged too:
 
      | | Run 1 | Run 2 | Run 3 |

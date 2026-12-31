@@ -14,6 +14,7 @@ pub mod meaning;
 mod products;
 mod relocation;
 pub mod sequence;
+mod unknown;
 
 /// Combines one-bit expressions, and leaves out parts that are constant.
 pub mod conditions {

@@ -15,7 +15,7 @@ use std::{
 use prover::{Method, Times};
 use rules::{Rule, test::About};
 use search::{Compared, Found, Versions};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -99,9 +99,10 @@ pub enum Event {
     /// The rules changed. Only [`crate::proved`] writes this.
     Changed(Change),
     /// The prover or the random tester has a mistake: they contradict each other, or an
-    /// answer from before. The run never continues after this. If this is known about several
-    /// rules at once, each one has such a line.
-    Contradicted(Contradiction),
+    /// answer from before. The run never continues after this. All that is known at this
+    /// moment is in one line, so that a stop of the program cannot lose a part of it. An
+    /// old log can have several lines, each with only one.
+    Contradicted(#[serde(deserialize_with = "one_or_all")] Vec<Contradiction>),
     /// All rules are proved again, and these files are about to be written to the folder of
     /// finished runs: the rules with their proofs, and perhaps what is missing. Later files
     /// can replace them if the run goes on, or if the program is killed before the run has
@@ -131,6 +132,33 @@ pub enum Event {
     },
     /// Only the program that starts the agents writes and reads this. No tool shows it.
     Runner(RunnerEvent),
+}
+
+impl Event {
+    /// What the prover was asked, if this line has it.
+    pub fn questions(&self) -> Option<&Questions> {
+        match self {
+            Self::Continued { questions, .. }
+            | Self::ProvedAgain(questions)
+            | Self::SearchChecked(SearchChecked { questions, .. })
+            | Self::Answered { questions, .. } => Some(questions),
+            _ => None,
+        }
+    }
+}
+
+/// Also reads the line of an old log, which has one contradiction and no list.
+fn one_or_all<'d, D: Deserializer<'d>>(from: D) -> Result<Vec<Contradiction>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        One(Box<Contradiction>),
+        All(Vec<Contradiction>),
+    }
+    Ok(match Read::deserialize(from)? {
+        Read::One(one) => vec![*one],
+        Read::All(all) => all,
+    })
 }
 
 /// The numbers of a search. The saved file has the rest.
@@ -561,6 +589,12 @@ pub struct Notes {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Proof {
     pub rule: String,
+    /// The text of the rule, as in [`StackPointer::text`]. `None` in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// `None` if there was no sure answer, and in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Verdict>,
     /// With the random inputs.
     pub milliseconds: u64,
     /// Older logs do not have it.
@@ -580,12 +614,38 @@ pub struct Proof {
 
 impl Proof {
     /// For an attempt that began at `start`, without the solver.
-    pub fn since(start: Instant, rule: &Rule, tested: String) -> Self {
+    pub fn since(start: Instant, rule: &Rule, text: &str, tested: String) -> Self {
         Self {
             rule: rule.name.clone(),
+            text: Some(text.into()),
             milliseconds: milliseconds(start.elapsed()),
             tested,
             ..Self::default()
+        }
+    }
+}
+
+/// Whether a rule is right, if this is sure. One of each kind about the same rule is a
+/// contradiction (Q355).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Proved,
+    /// There is an example, from the solver or the random inputs.
+    Wrong,
+}
+
+impl Verdict {
+    pub fn of<T>(result: &Result<T, NotProved>) -> Option<Self> {
+        match result {
+            Ok(_) => Some(Self::Proved),
+            Err(NotProved::Wrong(_)) => Some(Self::Wrong),
+            Err(
+                NotProved::Unknown(_)
+                | NotProved::Unsupported(_)
+                | NotProved::Error(_)
+                | NotProved::Contradicted(_),
+            ) => None,
         }
     }
 }
@@ -594,6 +654,10 @@ impl Proof {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackPointer {
     pub rule: String,
+    /// The text of the rule, so that a later answer about the same rule can be compared,
+    /// also in another call. `None` in an old log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub answer: MovesSp,
     /// The answer is `No` only because the prover does not support the rule with its result
     /// there, and not because it found an example. An old log does not say it, so a `No`

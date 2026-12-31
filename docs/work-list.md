@@ -24,6 +24,8 @@ The same search can go further, which is not built. The meaning of a single inst
 
 Not solved: an instruction that adds with a carry passes a flag from one operation to the next. Rules can pass flags only between their own instructions.
 
+A [`combine` rule](rules.md#combine-rules) covers nothing, because no compiler applies it yet. `vb work-list` and `vb check-rules` name each one on stderr, and make the list from the other rules.
+
 An entry can need several rules. The hand-written RV32IM rules use three for constants. It can also need a `rewrite` instead, if the ISA has no such instruction.
 
 ### The catalogue
@@ -137,7 +139,7 @@ Entries of the section Frame have none of these cases, because they are about ce
 
 ### Warnings
 
-- **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite.
+- **A rule that is never used**, because other rules always come before it, or because LLVM never makes its pattern and no rewrite does. The first is decided for all constants, but only for the rule's own pattern and for rules that can use the same registers. So some of these rules are not found. For a rule for a branch, there is no warning if another one is for the opposite comparison, because LLVM can turn a branch around and then uses its opposite. If an example shows that the earlier rules leave some constants to a rule, it has no warning, and the solver is not asked (`Compiler::why_hidden`). Only the solver can say that a rule is never used.
 - **A rewrite that may never end**, with the chain of rewrites where the list gave up, see above.
 
 If there are only rules for some operands of an optional operation, such as rotation by a constant, they have no effect. LLVM replaces the operation before it looks at them. The entry says so and names them.
@@ -210,7 +212,8 @@ The list decides only whether something is missing, not whether a rule is correc
 ## How to test
 
 - `cargo test -p rules` has rule sets with gaps and with rewrites that never end, and compares the meanings of special operations with results from LLVM's documentation.
-- `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
+- `one_constant_decides_whether_a_rule_is_hidden` in the same tests has rules that differ from hidden ones in only one constant. `examples_and_the_solver_find_the_same_hidden_rules` asks the solver also where an example is enough, for the hand-written rules of all ISAs. The whole list must be the same, and the solver must agree with the rules about each example that it finds.
+- `cargo test -p cli --test work_list` leaves out rules for each kind of entry and expects exactly the right entries. `--test combine` adds a `combine` rule, and the list must stay the same. It also checks the warnings, the JSON, and that the hand-written rules of all ISAs are complete.
 - `only_valid_stored_proofs_count` in the same file stores wrong answers on purpose. The list must take the one with a valid proof, and none of a changed rule, an old version, another answer than "proved", or a damaged file.
 - `values_at_the_same_time` in the same file has rules that need exactly three and exactly four new values, in one rule and in a chain. A one-off test compiled 120 functions for toyshort with each: every one with three, but with four most of those with stores failed (30 December 2026). The compiler also compiled all of them with ARM's hand-written rules, which need up to three.
 - `values_after_the_last_read_of_a_stored_register` has stores that need exactly three and exactly four places. `addresses_that_need_a_branch` has a `select` in an address. One-off tests compiled 40 functions for toyshort that only store at far addresses (30 December 2026):

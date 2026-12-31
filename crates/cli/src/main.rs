@@ -9,9 +9,9 @@
 //! `vb prove <isa> <file> --seconds <limit> [--again]` decides for each rule whether it
 //! is correct for all inputs, and writes the answers into a file beside the rules, which
 //! ends in `.proofs`. The limit is for the solver and one rule. After bits have used it
-//! up for a `rewrite` rule, whole numbers get it again, so that can take twice as long. A
-//! proof from that file counts if nothing has changed. With `--again`, all proofs are
-//! repeated. For an unseen ISA, it only prints them, and stores nothing.
+//! up for a `rewrite` or `combine` rule, whole numbers get it again, so that can take
+//! twice as long. A proof from that file counts if nothing has changed. With `--again`, all
+//! proofs are repeated. For an unseen ISA, it only prints them, and stores nothing.
 //! `vb prompt <isa> <entry>...` prints everything that an agent gets for these entries of
 //! the work list at the start of a run.
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
@@ -28,12 +28,16 @@
 //! with rules can they compile programs. Each rule must have a valid proof beside the
 //! rule file, and come from a run. `--allow-hand-written` and `--allow-unproved` are for
 //! tests. `--only-required` leaves out rules that programs can do without, to test the
-//! work list.
+//! work list. `--for-trials` writes a compiler that loads its rules, to try others without
+//! building LLVM again.
+//! `vb trial-rules <directory> <build> <library> --rules <directory> <isa>` writes the
+//! library with the rules for such a compiler: `<directory>` has its target, and `<build>`
+//! is where LLVM was built with it. Fails if LLVM must be built again first.
 //!
 //! `--question-seconds <limit>` works with every command. It bounds each question to
 //! the solver about a target or a work list, and has nothing to do with proofs.
 use std::{
-    fs::{self, File},
+    fs,
     io::Write,
     path::Path,
     time::{Duration, Instant},
@@ -43,15 +47,16 @@ use anyhow::{Context, Error, Result, anyhow, bail};
 use cli::{
     breakdown::{self, breakdown},
     find_public,
-    generate::generate,
-    rule_files::{self, RuleSource, proofs_of, read_proofs},
+    generate::{generate, generate_for_trials, trial_rules},
+    rule_files::{self, RuleSource, proofs_of, read_proofs, without_combines},
     targets,
     unseen::{self, Scope},
     versions, with_model_within,
 };
+use emit::trial::{self, Outcome};
 use harness::{Run, Settings, default_folder, missing, work_list};
 use model::{QUESTION_LIMIT, TargetModel};
-use proofs::{Allowed, Origin, ProofFile, Proved, Task, contradiction_in};
+use proofs::{Allowed, Lock, Origin, ProofFile, Proved, Task, contradiction_in};
 use prover::{Answer, Decision, STACK_POINTER_LIMIT};
 use rules::{
     Rule, RuleSet,
@@ -72,7 +77,9 @@ const USAGE: &str = "usage: vb list\n       \
     vb prompt <isa> <entry>...\n       \
     vb mcp selection <isa> <run> --seconds <limit>\n       \
     vb generate <directory> [--rules <directory> [--allow-hand-written] [--allow-unproved] \
-    [--only-required]] <isa>...\n\
+    [--only-required] [--for-trials]] <isa>...\n       \
+    vb trial-rules <directory> <build> <library> --rules <directory> [--allow-hand-written] \
+    [--allow-unproved] [--only-required] <isa>\n\
     all of them, and the next one, also with --question-seconds <limit>";
 
 pub fn main() -> std::process::ExitCode {
@@ -87,8 +94,9 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         let limit = arguments.drain(index..end).nth(1);
         question_limit = seconds(limit.unwrap_or_default())?;
     }
-    // Only these read-only forms can open an unseen target. Keep new commands
-    // in the public dispatcher until their file and output effects are checked.
+    // Only these forms can open an unseen target. They write no files, except `generate`,
+    // which checks its folder. Keep new commands in the public dispatcher until their file
+    // and output effects are checked.
     match arguments[..] {
         ["model", isa] => scope.with_model(isa, question_limit, |model, _| {
             write!(std::io::stdout(), "{model}")?;
@@ -100,6 +108,36 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
         ["work-list", isa, file] => print_work_list(scope, isa, file, question_limit, None, false),
         ["work-list", isa, file, "--json"] => {
             print_work_list(scope, isa, file, question_limit, None, true)
+        }
+        ["find-operations", isa, ref options @ ..] => {
+            let (options, has_log) = match options {
+                [options @ .., "--log"] => (options, true),
+                _ => (options, false),
+            };
+            let limit = match options {
+                [] => search::LIMIT,
+                ["--seconds", limit] => seconds(limit)?,
+                _ => bail!("{}", usage()),
+            };
+            let write = |line: &str| eprintln!("{line}");
+            let progress = match has_log {
+                true => Progress::new(&write),
+                false => Progress::quiet(),
+            };
+            scope.with_model(isa, question_limit, |model, _| {
+                let found = search::find(model, limit, &progress)
+                    .map_err(|error| anyhow!("{isa}: {error}"))?;
+                write!(std::io::stdout(), "{found}")?;
+                Ok(())
+            })
+        }
+        ["work-list", isa, file, "--seconds", limit] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, false)
+        }
+        ["work-list", isa, file, "--seconds", limit, "--json"] => {
+            let limit = Some(seconds(limit)?);
+            print_work_list(scope, isa, file, question_limit, limit, true)
         }
         ["prove", isa, file, "--seconds", limit, ref options @ ..] => {
             let limit = seconds(limit)?;
@@ -117,7 +155,7 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                 if scope.is_public() {
                     let file = Path::new(file);
                     // Before anybody reads the proofs, and until this program ends.
-                    let _lock = lock(file)?;
+                    let _lock = Lock::of(file).map_err(Error::msg)?;
                     let old = read_proofs(scope, file).context(
                         "if the file with the proofs is damaged, remove it. All rules then count \
                          as hand-written",
@@ -127,6 +165,14 @@ pub fn dispatch(scope: &Scope<'_>, arguments: &[&str]) -> Result<()> {
                     prove_without_file(model, &set, limit).map_err(explain)
                 }
             })
+        }
+        // For scripts/e2e.sh: whether the target is unseen, and makes the folder for it.
+        ["unseen-folder", folder, _isa] if !scope.is_public() => {
+            scope.prepare_folder(Path::new(folder))
+        }
+        // With rules, it refuses: where those of an unseen ISA and their proofs are is open.
+        ["generate", directory, ref isas @ ..] if are_names(isas) => {
+            generate(scope, directory, None, isas, question_limit)
         }
         _ => {
             scope
@@ -149,36 +195,6 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 writeln!(std::io::stdout(), "{}", machine.name)?;
             }
             Ok(())
-        }
-        ["find-operations", isa, options @ ..] => {
-            let (options, has_log) = match options {
-                [options @ .., "--log"] => (options, true),
-                _ => (options, false),
-            };
-            let limit = match options {
-                [] => search::LIMIT,
-                ["--seconds", limit] => seconds(limit)?,
-                _ => bail!("{}", usage()),
-            };
-            let write = |line: &str| eprintln!("{line}");
-            let progress = match has_log {
-                true => Progress::new(&write),
-                false => Progress::quiet(),
-            };
-            with_model_within(isa, question_limit, |model, _| {
-                let found = search::find(model, limit, &progress)
-                    .map_err(|error| anyhow!("{isa}: {error}"))?;
-                write!(std::io::stdout(), "{found}")?;
-                Ok(())
-            })
-        }
-        ["work-list", isa, file, "--seconds", limit] => {
-            let limit = Some(seconds(limit)?);
-            print_work_list(scope, isa, file, question_limit, limit, false)
-        }
-        ["work-list", isa, file, "--seconds", limit, "--json"] => {
-            let limit = Some(seconds(limit)?);
-            print_work_list(scope, isa, file, question_limit, limit, true)
         }
         ["prompt", isa, entries @ ..] if !entries.is_empty() => {
             with_model_within(isa, question_limit, |model, _| {
@@ -231,33 +247,74 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             })
         }
         ["generate", directory, "--rules", rules, rest @ ..] => {
-            let is_option = |argument: &&&str| argument.starts_with("--");
-            let (options, isas) = rest.split_at(rest.iter().take_while(is_option).count());
-            let known = [
-                "--allow-hand-written",
-                "--allow-unproved",
-                "--only-required",
-            ];
-            if !are_names(isas) || options.iter().any(|option| !known.contains(option)) {
-                bail!("{}", usage());
+            let (source, others, isas) = rule_source(rules, rest)?;
+            match others[..] {
+                [] => generate(scope, directory, Some(source), isas, question_limit),
+                ["--for-trials"] => {
+                    generate_for_trials(scope, directory, &source, isas, question_limit)
+                }
+                _ => bail!("{}", usage()),
             }
-            let [hand_written, unproved, only_required] = known.map(|o| options.contains(&o));
-            let source = RuleSource {
-                directory: Path::new(rules),
-                allowed: Allowed {
-                    hand_written,
-                    unproved,
-                },
-                only_required,
-                ask: None,
-            };
-            generate(scope, directory, Some(source), isas, question_limit)
         }
-        ["generate", directory, isas @ ..] if are_names(isas) => {
-            generate(scope, directory, None, isas, question_limit)
+        [
+            "trial-rules",
+            directory,
+            build,
+            library,
+            "--rules",
+            rules,
+            rest @ ..,
+        ] => {
+            // Before anything else can fail.
+            trial::remove_old(Path::new(library)).map_err(Error::msg)?;
+            let (source, others, isas) = rule_source(rules, rest)?;
+            let ([], &[isa]) = (&others[..], isas) else {
+                bail!("{}", usage());
+            };
+            let places = [*directory, *build, *library];
+            match trial_rules(scope, places, &source, isa, question_limit)? {
+                Outcome::Library(library) => {
+                    writeln!(std::io::stdout(), "{}", library.path().display())?;
+                    Ok(())
+                }
+                Outcome::BuildAgain(why) => bail!(
+                    "the compiler for trials cannot use these rules: {why}. Run `vb generate \
+                     {directory} --rules ... --for-trials {isa}`, and build LLVM again"
+                ),
+            }
         }
         _ => bail!("{}", usage()),
     }
+}
+
+/// The rules that a command shall use, the options that say nothing about them, and the
+/// names of the ISAs, of which there is at least one.
+fn rule_source<'a>(
+    rules: &'a str,
+    rest: &'a [&'a str],
+) -> Result<(RuleSource<'a>, Vec<&'a str>, &'a [&'a str])> {
+    let is_option = |argument: &&&str| argument.starts_with("--");
+    let (options, isas) = rest.split_at(rest.iter().take_while(is_option).count());
+    if !are_names(isas) {
+        bail!("{}", usage());
+    }
+    let known = [
+        "--allow-hand-written",
+        "--allow-unproved",
+        "--only-required",
+    ];
+    let [hand_written, unproved, only_required] = known.map(|o| options.contains(&o));
+    let source = RuleSource {
+        directory: Path::new(rules),
+        allowed: Allowed {
+            hand_written,
+            unproved,
+        },
+        only_required,
+        ask: None,
+    };
+    let others = options.iter().filter(|option| !known.contains(option));
+    Ok((source, others.copied().collect(), isas))
 }
 
 fn usage() -> String {
@@ -289,6 +346,7 @@ fn print_work_list(
         let mut rules = RuleSet::parse(model, &text).map_err(explain)?;
         let marked = rule_files::mark(scope, model, Path::new(file), &mut rules);
         marked.map_err(|error| anyhow!("{file}: {error}"))?;
+        let rules = without_combines(rules);
         let mut list = work_list(model, &rules).map_err(explain)?;
         if let Some(limit) = limit {
             let found = search::find(model, limit, &Progress::quiet());
@@ -341,7 +399,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    let list = work_list(model, &set)?;
+    let list = work_list(model, &without_combines(set.clone()))?;
     problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {
@@ -398,15 +456,6 @@ fn not_shown(tested: &Result<Inputs, Failure>) -> String {
         lines += &format!("\n  random inputs, no error: {notice}");
     }
     lines
-}
-
-/// Lets only one `vb prove` work on a rule file. Otherwise the last one would replace what
-/// the other one has stored, which could be a contradiction.
-fn lock(rules: &Path) -> Result<File> {
-    let file = File::open(rules)?;
-    let locked = file.try_lock();
-    locked.with_context(|| format!("another `vb prove` may be at work on {}", rules.display()))?;
-    Ok(file)
 }
 
 /// Prints an answer for every rule, and stores all of them. It is an error if one is not

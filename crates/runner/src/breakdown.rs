@@ -18,7 +18,7 @@ use harness::{
     work_list,
 };
 use model::TargetModel;
-use rules::{Action, Rule, RuleSet, work_list::Entry};
+use rules::{Action, Rule, RuleSet, refuse_combines, work_list::Entry};
 use serde_json::Value;
 
 use crate::progress::Progress;
@@ -90,6 +90,8 @@ pub fn breakdown(
 
 fn read(model: &TargetModel, text: &str) -> Result<Vec<Rule>, String> {
     let rules = RuleSet::split(model, text).map_err(String::from)?;
+    // They would look like rules that cover something.
+    refuse_combines(rules.iter().map(|(_, rule)| rule))?;
     Ok(rules.into_iter().map(|(_, rule)| rule).collect())
 }
 
@@ -358,9 +360,11 @@ impl<'a> Reading<'a> {
                 self.help(questions);
                 self.ask(None, questions);
             }
-            Event::Contradicted(why) => {
-                // The worst one is the first.
-                if !matches!(self.end, End::Contradicted(..)) {
+            Event::Contradicted(all) => {
+                // The worst one is the first, also if an old log has several such lines.
+                if let Some(why) = all.first()
+                    && !matches!(self.end, End::Contradicted(..))
+                {
                     self.end = End::Contradicted(line.number, &why.reason);
                 }
             }
@@ -568,7 +572,7 @@ fn why(answer: &Result<Value, String>) -> String {
 fn length(rule: &Rule) -> Option<usize> {
     match &rule.action {
         Action::Select(steps) => Some(steps.len()),
-        Action::Rewrite(_) => None,
+        Action::Rewrite(_) | Action::Combine(_) => None,
     }
 }
 

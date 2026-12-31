@@ -25,7 +25,9 @@ use isa_spec::isa_specification::ArchitecturalRegister;
 use model::{TargetModel, Write};
 use rand::{RngExt, rngs::StdRng, seq::IndexedRandom};
 
-use crate::{Node, Operand, Place, RESULT, Rule, pseudo::Pseudo, stack_pointer::StackPointer};
+use crate::{
+    Node, Operand, Place, RESULT, Rule, Step, pseudo::Pseudo, stack_pointer::StackPointer,
+};
 
 /// The register of each value that a rule names.
 pub type Assignment = BTreeMap<String, ArchitecturalRegister>;
@@ -328,7 +330,7 @@ impl Registers {
     /// an address has a value of its own and a fixed register is none.
     pub fn additional(&self, model: &TargetModel, rule: &Rule) -> Result<usize, String> {
         let pseudo = Pseudo::new(model, rule, &rule.slots(), self)?;
-        let values = pseudo.map_or_else(|| self.fewest(rule), |pseudo| pseudo.additional());
+        let values = pseudo.map_or_else(|| self.fewest(model, rule), |pseudo| pseudo.additional());
         let changed = rule.changes(model).into_iter();
         Ok(values + changed.filter(|register| register.width != 1).count())
     }
@@ -337,7 +339,7 @@ impl Registers {
     /// place of the one before, in the same register, and be in the result's before
     /// that is written. It cannot take the register of an operand, because the
     /// program may need the operand again.
-    fn fewest(&self, rule: &Rule) -> usize {
+    fn fewest(&self, model: &TargetModel, rule: &Rule) -> usize {
         let in_between = self.values.iter().filter(|value| !value.is_input);
         let (result, values): (Vec<_>, Vec<_>) = in_between.partition(|v| v.name == RESULT);
         let mut shared: Vec<_> = result.into_iter().map(Shared::new).collect();
@@ -347,7 +349,8 @@ impl Registers {
         }));
         let results = shared.len();
 
-        let conditions: Vec<_> = self.conditions().collect();
+        let kept_apart_by_llvm = early_clobbers(model, rule);
+        let conditions: Vec<_> = self.conditions().chain(kept_apart_by_llvm).collect();
         // With a register of its own for each value.
         let mut search = Search {
             conditions: &conditions,
@@ -414,6 +417,50 @@ pub(crate) fn no_register(name: &str) -> String {
 pub fn never_changing(model: &TargetModel) -> impl Iterator<Item = (ArchitecturalRegister, u32)> {
     let constants = model.abi.registers.constants.iter().copied();
     constants.filter(|(register, _)| register.width == 32)
+}
+
+/// Whether LLVM keeps the result in this operand apart from all that the instruction only
+/// reads. The ISA may only need that for one of them, but `@earlyclobber` in the generated
+/// description (`instruction` in `crates/emit/src/description.rs`) is for all.
+pub(crate) fn is_early_clobber(model: &TargetModel, step: &Step, operand: usize) -> bool {
+    let is_only_read = |operand: &usize| {
+        let operand = &step.operands[*operand];
+        matches!(operand, Operand::Register { output: None, .. })
+    };
+    let mut pairs = model.syntax.forms[step.form].distinct.iter();
+    pairs.any(|pair| pair.contains(&operand) && pair.iter().any(is_only_read))
+}
+
+/// What [`is_early_clobber`] keeps apart in the instructions of the rule. This only counts
+/// for the number of registers, and not for the choices that the prover looks at.
+fn early_clobbers(model: &TargetModel, rule: &Rule) -> Vec<Apart> {
+    let mut found = vec![];
+    for step in rule.steps() {
+        let only_read = || {
+            step.operands.iter().filter_map(|operand| match operand {
+                Operand::Register {
+                    input: Some(read),
+                    output: None,
+                } => Some(read.clone()),
+                _ => None,
+            })
+        };
+        for (index, operand) in step.operands.iter().enumerate() {
+            if let Operand::Register {
+                output: Some(written),
+                ..
+            } = operand
+                && is_early_clobber(model, step, index)
+            {
+                found.extend(only_read().map(|other| Apart {
+                    written: written.clone(),
+                    other,
+                    copied: None,
+                }));
+            }
+        }
+    }
+    found
 }
 
 /// Values that are in the same register, one after the other.
