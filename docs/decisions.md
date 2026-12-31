@@ -1313,6 +1313,8 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
 - **In a field with more than 5 bits, the search also tries all numbers from -31 to 31,** on every ISA, because they can be distances or sizes (30 December 2026, Q318, passed on by vb-advisor). So Lanai's `sext8` can be found, which needs a shift by -24. The time is measured on all ISAs first. If a search takes more than a quarter longer, the designer is asked again. Not built.
 - **All proofs of one pattern together get 10 minutes,** as a setting (30 December 2026, Q311, passed on by vb-advisor). What this stops is listed as undecided. In [the run with only the search](harnesses.md#the-run-with-only-the-search), it would have changed nothing. Not built.
   - **The solver's times for all proofs of the pattern are added up** (30 December 2026, Q320, passed on by vb-advisor). Waiting between them does not count. The proof that runs when the time is over goes on until its own limit, and no new one starts.
+  - **Random inputs still sort out the wrong candidates afterwards,** and only the rest is listed as undecided (Q345, 30 December 2026, passed on by vb-advisor).
+  - **Both questions about a candidate count:** whether the rule is right, and whether its result may be in the stack pointer. Those that look for a constant for a group of instructions do not, because they prove no rule (Q346, the same day).
 - **`search_sequence`** takes a pattern as in a rule, and optionally instructions with `?` for unknown operands. It answers with at most five proved rules, and names what was not decided. Only `submit_rule` adds a rule. The first full run with an LLM does not wait for this tool.
 - **If a run continues with another version of the tool or of Z3,** the second search adds rules only for entries that are still open. It never removes one.
 - **A run keeps the solver's answers about the work list** while the program runs (Q268). The key is the whole question, and an answer that came too late is not kept.
@@ -1491,7 +1493,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 - This only holds for adding a rule. Replacing or removing rules of another area is still refused.
 - Once accepted, the added rule belongs to the area that its operation belongs to. Its author can no longer change it alone.
-  - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor).
+  - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor). This holds even if the orchestrator refused the idea of this rule before, and the report counts these cases (Q344, the same day).
 - A rule that the orchestrator allowed counts as inside the area, so it can also bring a needed rule with it (Q330.2, the same day).
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 

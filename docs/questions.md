@@ -6,29 +6,24 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## A refused rule that another rule needs: Q344
+## Small changes after the three runs: Q347 to Q349
 
-**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
+**Waits:** nothing yet. Needed before [stage 4](next-steps.md#stages), the runs on the four real ISAs. The facts are from the logs of [the three small runs](harnesses.md#the-three-small-runs), and the code was checked.
 
-An agent may add a rule that fits no list without asking, if a rule inside its area needs it (Q330.1). The server checks that without an LLM. Your decisions don't say what happens if the orchestrator has already refused the idea of this added rule.
+**Q347: May the prompt say that a rule writes each name only once?** Four of six refusals had this reason. The new line, below the one about `$dst` in `prompts/selection/agent.md`:
 
-**Q344: May the agent then still add it?**
-- **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
-- **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
+> - Each name is written only once, also `$dst`. Use a new name for each value in between, even if you do not need the old one any more.
 
-## The 10 minutes for the proofs of one pattern: Q345 and Q346
+- **(a, recommended)** Yes.
+- **(b)** No. The refusal explains it, and costs one more try.
 
-**Waits:** the change that builds the 10 minutes (Q311, Q320), from tomorrow, and so the run with only the search on ARM. It is written with both recommendations for now. The small runs don't wait.
+**Q348: What happens to the wrong warning "it is never used"?** The check looks only at the pattern itself (`why_hidden` in `crates/rules/src/compiler.rs`). So it calls `(load8u $a)` unused, although it is needed when an offset does not fit.
+- **(a, recommended)** The tool warns only if the work list stays as good without the rule. This is the check that `remove_rule` already does. It takes some time for each rule with a warning, which must be measured first.
+- **(b)** Only the text changes: "it may never be used", and the prompt says that a refused removal is fine.
+- **(c)** Nothing changes. The refusal protects the rules.
 
-You decided that all proofs of one pattern together get 10 minutes, and that no new one starts afterwards. Two details are missing.
+**Q349: What about Claude Code's limit in dollars?** Six of nine Haiku agents wrote that 0.50 dollars is tight. Each of the nine cost at most 1.7 cents, and nobody gave up an entry because of it.
+- **(a, recommended)** Nothing changes now. It did no visible harm, and the prompt already explains it. Look at it again after stage 4.
+- **(b)** The limit that Claude Code gets is higher, such as 5 dollars, and only the count of tokens in our tool ends the run. Then the safety net is weaker.
 
-**Q345: What happens to the other candidates of the pattern when the time is over?** Each candidate is first tried with random inputs, without the solver, for at most about one second (`RANDOM_LIMIT` in `crates/prover/src/lib.rs`).
-- **(a, recommended)** Random inputs still sort out the wrong ones, and only the rest is listed as undecided. The list then has fewer rules that are certainly wrong, and fewer optional entries get an agent only because of them.
-- **(b)** All are listed as undecided at once. This is faster, but many of them can be wrong.
-
-**Q346: Which times of the solver count?** For a candidate, it answers two questions: is the rule right, and may its result be in the stack pointer? Before that, the search asks it other questions, which look for a fitting constant for a whole group of instructions (`crates/search/src/constant.rs`). Each of these has a limit of its own.
-- **(a, recommended)** Both questions about a candidate count. Those that look for constants don't, because they prove no rule.
-- **(b)** All three kinds count. Then looking for constants can use up the time before the first proof.
-- **(c)** Only the question whether the rule is right.
-
-The next one is Q347.
+The next one is Q350.

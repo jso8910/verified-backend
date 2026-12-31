@@ -710,6 +710,60 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 
 What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
 
+### The three small runs
+
+On 30 December 2026, from 22:06 to 22:28, as the designer ordered (Q323), with [these settings](next-steps.md#stages). The coordinator read what every agent thought, called and submitted. Run 1 used the tool at eca8f2e3, and runs 2 and 3 at bbb705ae.
+
+**Every entry that was given to an agent is covered by proved rules, each at the first attempt.** No required entry is left open in any of the three runs. No submitted rule was wrong, and each proof had an answer in time.
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Model, ISA | Haiku 5.5, OpenRISC | Haiku 5.5, `toymin` | Opus 5.6, `toymin` |
+| Search first | no | yes, 470 rules | yes, the same 470 |
+| Entries that were open at the start, and are covered now | 54 of 54 | 21 of 21 | 21 of 21 |
+| Agents | 5 | 4 | 4 |
+| Submissions, of them accepted | 8, 7 | 9, 6 | 14, 12 |
+| Rules by agents at the end | 44 | 19 | 37 |
+| Weighted tokens, of 5,000,000 | 280,082 | 286,398 | 346,214 |
+| Cost at API prices | 2.8 cents | 2.9 cents | 138 cents |
+| Time from the first to the last line of the log | 30 s | 251 s | 612 s |
+
+The times say little about the models: other work ran on the computer, and in runs 2 and 3 the search is included.
+
+**Run 1: Haiku manages OpenRISC alone.** Five agents were enough for nine groups of entries. General rules for loads and stores covered three groups with stack frames, and optional comparisons, the ninth group, no longer needed an agent once the branches had rules. This is the first run with an LLM on a real ISA.
+
+**Runs 2 and 3: both models fill all gaps of the search.** Of the 21 entries, 6 are required: loading signed bytes and half-words, and loads and stores of them far from the stack pointer or the frame pointer. The other 15 are optional. So Opus covers no entry that Haiku does not, for about 48 times the price. By [the rule for stage 4](next-steps.md#stages) (Q325), its model is Haiku.
+
+**Opus's rules are shorter where many instructions are needed.** Instructions of the shortest rule for the general case, with rewrites counted in full:
+
+| Entry | Haiku | Opus |
+|---|---|---|
+| `ctls` | 35 | 21 |
+| `ctlz` | 32 | 21 |
+| `bitreverse` | 31 | 27 |
+| `cttz` | about 24 | 18 |
+| `ctpop` | 21 | 19 |
+| `bswap` | 9 | 9 |
+| `select` on `eq` | 6 | 6 |
+| `select` on `ltu`, and on `lts` | 5 | 5 |
+
+Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 instructions, and Haiku wrote none. This matters more for [the optimization harness](#optimization-harness) than here.
+
+**What the logs show:**
+
+- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt does not say that this is not allowed. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
+- **A warning is wrong.** In run 1, it said that eight plain rules such as `(load8u $a)` are never used, because the rules with an offset always come first. The agent tried to remove them, and the tool refused, rightly: they are needed if an offset does not fit in the instruction. The check behind the warning looks only at the pattern itself, and not at an address that is an addition with a large constant.
+- **Six of the nine Haiku agents still wrote about a "tight" budget of 0.50 dollars,** although the prompt says that this limit is only a safety net. No Opus agent did, with its limit of 20 dollars.
+- **Haiku asked `find_instructions` for operations by the names of entries,** such as `load8s`. Instructions are described with other names. The answer lists those, so this cost one short call each time.
+- **Nobody reported a problem or missed a helper,** and nobody gave up an entry.
+
+**What this does not show:**
+
+- Each combination ran once. So it shows no difference between the models for certain.
+- Nothing was compiled with these rules. They say nothing about the speed or size of programs.
+- 26 optional entries of `toymin` stay open, such as `mul` and `divu`. No agent got them, [as decided](decisions.md#the-search-inside-a-run), and LLVM's own replacement is used. In run 1, all 51 optional ones stay open for the same reason, although the search finds instructions for 23 of them on OpenRISC.
+- The search tries only one and two instructions.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.

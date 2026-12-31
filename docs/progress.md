@@ -17,7 +17,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 - **The coordinator's session was restarted** on 30 December 2026, 16:00, as the designer asked. The smaller limit for summaries takes effect since then. `waiting-messages.md` in `target/agent-tasks` says which agents work on what.
 - **[The run with only the search](harnesses.md#the-run-with-only-the-search) is done** on seven ISAs (30 December 2026, 18:51 to 19:25, and Lanai from 20:28 to 20:45), without an LLM, as the designer ordered. No rule was wrong, and 43 to 50 of 54 required entries are covered. Its logs are in `~/Research/compiler/vb-runs/search-ISA` on the designer's computer. `arm7tdmi` still needs an order of its own, and the search does not end there yet (`search-arm`, being built).
 - **The first runs with an LLM are [three small ones](next-steps.md#stages)** since 30 December 2026. Once everything for them is built, phase C gets priority. They need a proposal with a budget, and the designer's own message for each.
-- **Run 1 is done** (30 December 2026, 22:06, Haiku without the search on OpenRISC): all 54 required entries are covered, for 2.8 cents. **Runs 2 and 3 are running** since 22:13 (Haiku and Opus on `toymin`, after the search). The report follows when all three are analysed. [The runs with their budgets](next-steps.md#stages). The draw of the hidden half [may come after the start](decisions.md#test-programs). It waits for [the new programs](decisions.md#more-programs-for-the-benchmark).
+- **[The three small runs](harnesses.md#the-three-small-runs) are done** (30 December 2026, 22:28): every entry that an agent got is covered, for 2.8 cents, 2.9 cents and 1.38 dollars. So stage 4 uses Haiku. Their logs are in `~/Research/compiler/vb-runs/small-*` on the designer's computer. Another run needs the designer's own message. The draw of the hidden half [may come after the start](decisions.md#test-programs). It waits for [the new programs](decisions.md#more-programs-for-the-benchmark).
 - **The next compiler version** (`joint-i`: #76, #85, #87 and #92) is joined with these changes and being tested.
 - **Also in work:** unknown values and cases in proofs (`proof-unknown`, last corrections), and the rest of the protection for the unseen ISA ([#85](https://github.com/jso8910/verified-backend/pull/85) and [#87](https://github.com/jso8910/verified-backend/pull/87), reviewed, joined with main now), with its tests.
 - **`mc` passed on main** on all eight ISAs, with everything merged until #73 (30 December 2026). On `toyshort`, one test ran out of time on the busy server and passed on the development computer. With everything until #93, it passed on all ISAs too. On `rv32im`, one test failed at first, because two tests wrote a file of the same name at the same time. The compiler was right. The tests are corrected, and all 39 pass there.
@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: the merge of part C7 waits for [Q344](questions.md#a-refused-rule-that-another-rule-needs-q344). [Q345 and Q346](questions.md#the-10-minutes-for-the-proofs-of-one-pattern-q345-and-q346) are two details of the time limit in the search. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q347 to Q349](questions.md#small-changes-after-the-three-runs-q347-to-q349), small changes before the runs on the real ISAs. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1155,6 +1155,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("339 sounds good"): Q339 a, [the register with the return address](decisions.md#details-of-proofs).
 - 30 December 2026, passed on by vb-advisor ("agree with all"): Q340 a, [the size of a word near the code](decisions.md#choosing-by-the-cost-of-whole-expressions), Q341 a and Q342 a, [rules that fit no area](decisions.md#areas-of-the-optimization-harness).
 - 30 December 2026, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for Q343?"): Q343 a, [micro-ecc signs once with P-192](decisions.md#more-programs-for-the-benchmark).
+- 30 December 2026, passed on by vb-advisor ("Qs are good"): Q344 a, [a rule that was refused, but is needed](decisions.md#areas-of-the-optimization-harness), Q345 a and Q346 a, [the 10 minutes for one pattern](decisions.md#the-search-inside-a-run).
 
 ## 5. Merged pull requests
 
