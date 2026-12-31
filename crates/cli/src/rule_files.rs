@@ -73,6 +73,25 @@ impl<'r> RuleSource<'r> {
     }
 }
 
+/// Writes [`rules::Rule::moves_sp`] for each rule of a file. Takes the answers of the valid
+/// proofs beside it, and asks the prover for all others.
+///
+/// If the proofs cannot be read or belong to more than one run, it asks about every rule.
+/// That is no error here, because only `vb generate` decides which rules may be used.
+pub fn mark(scope: &Scope<'_>, model: &TargetModel, file: &Path, set: &mut RuleSet) -> Result<()> {
+    if let Ok(Some(proofs)) = read_proofs(scope, file)
+        && let Ok(versions) = versions(model)
+    {
+        // A rule without a valid proof gets the mark for "no answer". An error marks nothing.
+        let everything = Allowed {
+            hand_written: true,
+            unproved: true,
+        };
+        let _ = proofs.allow(model, &versions, set, everything);
+    }
+    prover::mark_missing(model, set, STACK_POINTER_LIMIT).map_err(Error::msg)
+}
+
 /// Where the proofs of a rule file are.
 pub fn proofs_of(rules: &Path) -> PathBuf {
     rules.with_extension("proofs")
