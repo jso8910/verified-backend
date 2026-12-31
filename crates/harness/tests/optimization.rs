@@ -33,10 +33,14 @@ mod common;
 mod from;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "optimization/in_steps.rs"]
+mod in_steps;
 #[path = "optimization/leading.rs"]
 mod leading;
 #[path = "optimization/measuring.rs"]
 mod measuring;
+#[path = "optimization/questions.rs"]
+mod one_question;
 #[path = "common/times.rs"]
 mod times;
 #[path = "optimization/waiting.rs"]
@@ -117,6 +121,19 @@ fn note(run: &Optimization, agent: &str, name: &str, text: &str) {
 /// With the note `idea`.
 fn submit(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> Result<Value, String> {
     let arguments = json!({ "rules": rules, "replaces": replaces, "note": "idea" });
+    call(run, agent, "submit_change", arguments)
+}
+
+/// The same with steps for the proofs.
+fn submit_in_steps(
+    run: &Optimization,
+    agent: &str,
+    rules: &str,
+    replaces: Value,
+    proofs: &str,
+) -> Result<Value, String> {
+    let arguments =
+        json!({ "rules": rules, "replaces": replaces, "note": "idea", "proofs": proofs });
     call(run, agent, "submit_change", arguments)
 }
 
@@ -472,10 +489,10 @@ fn the_orchestrator_decides_what_fits_no_list() {
     let [xor, or] = &asked[..] else {
         panic!("{asked:?}");
     };
-    let Subject::NewRule { rule, note: about } = &xor.subject else {
+    let Subject::NewRule { rules, note: about } = &xor.subject else {
         panic!("{xor:?}");
     };
-    assert!(rule.contains("xor_xor") && about.text == "the note of a");
+    assert!(rules.len() == 1 && rules[0].contains("xor_xor") && about.text == "the note of a");
     assert_eq!((xor.agent.as_str(), xor.area.as_str()), ("a", "sums"));
     run.decide(xor.question, true, "a secret reason").unwrap();
     assert!(run.decide(xor.question, false, "").is_err());
@@ -487,8 +504,8 @@ fn the_orchestrator_decides_what_fits_no_list() {
     work(&run);
     let heard = news(&run, "a");
     let expected = [
-        "submission 1: `xor_xor` is in scope",
-        "submission 1: `or_or` is outside of your area",
+        "submission 1, in scope: `xor_xor`",
+        "submission 1, outside of your area: `or_or`",
         "submission 1 is refused",
     ];
     assert_eq!(heard, expected);
@@ -719,11 +736,15 @@ fn several_threads_work_for_two_agents() {
     }
 }
 
+fn add_sub_steps() -> String {
+    in_steps::steps("add_sub", in_steps::TRUE)
+}
+
 /// The names of what is not refused after it was asked, so that every state is in the log.
 fn play_everything(run: &Optimization) {
     note(run, "a", "idea", "the first text");
     submit(run, "a", WRONG, json!([])).unwrap();
-    submit(run, "a", ADD_SUB, json!([])).unwrap();
+    submit_in_steps(run, "a", ADD_SUB, json!([]), &add_sub_steps()).unwrap();
     note(run, "a", "idea", "the second text");
     submit(run, "a", RARE, json!([])).unwrap();
     work(run);
@@ -800,20 +821,24 @@ fn continues_wherever_it_was_killed() {
         // The orchestrator gets every open question again, and answers as before.
         for question in questions(&run) {
             let is_allowed = match &question.subject {
-                Subject::NewRule { rule, .. } => rule.contains("xor_xor"),
+                Subject::NewRule { rules, .. } => rules[0].contains("xor_xor"),
                 _ => false,
             };
             run.decide(question.question, is_allowed, "").unwrap();
         }
         work(&run);
         for question in questions(&run) {
-            let Subject::NewRule { rule, .. } = &question.subject else {
+            let Subject::NewRule { rules, .. } = &question.subject else {
                 panic!("{question:?}");
             };
-            run.decide(question.question, rule.contains("xor_xor"), "")
+            run.decide(question.question, rules[0].contains("xor_xor"), "")
                 .unwrap();
         }
         work(&run);
+        // The fact is proved again, with the same steps.
+        let has_steps = list(&run).len() > 1;
+        let expected_facts = has_steps.then(|| in_steps::true_fact("add_sub"));
+        assert_eq!(in_steps::facts(&run, agent), Vec::from_iter(expected_facts));
         let numbers: Vec<_> = list(&run)
             .iter()
             .map(|one| one["submission"].clone())
@@ -828,6 +853,8 @@ fn continues_wherever_it_was_killed() {
                 false => "the second text",
             };
             assert_eq!(shown["note"]["text"], note, "{count}");
+            let steps = (rules == ADD_SUB).then(add_sub_steps);
+            assert_eq!(shown["proofs"], json!(steps), "{count}");
         }
         drop(run);
         // What this program proved has its proofs in the new lines.
@@ -860,6 +887,8 @@ fn continues_wherever_it_was_killed() {
                 let proof = &questions.proofs[0];
                 assert_eq!(proof.text.as_ref(), Some(&arguments.rules), "{count}");
                 assert!(proof.solver.method.is_some(), "{count}: {proof:?}");
+                let has_steps = arguments.rules == ADD_SUB;
+                assert_eq!(proof.proved_facts().count(), usize::from(has_steps));
                 proved.insert(arguments.rules.clone());
             }
         }
@@ -887,7 +916,7 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
     // about one.
     let old = id(&run, "a", "add_constant");
     submit(&run, "a", "", json!([old])).unwrap();
-    submit(&run, "a", ADD_SUB, json!([])).unwrap();
+    submit_in_steps(&run, "a", ADD_SUB, json!([]), &add_sub_steps()).unwrap();
     work(&run);
     submit(&run, "a", DOUBLE, json!([])).unwrap();
     submit(&run, "a", OR_SAME, json!([])).unwrap();
@@ -915,6 +944,21 @@ fn a_log_with_rules_that_cannot_be_read_does_not_continue() {
             is_it.then(|| line.replace(" rd=", "X rd="))
         });
     }
+    // Steps that cannot be read, that are for no rule, and that do not fit their rule. No proof
+    // goes on without them.
+    for (old, new) in [
+        ("fact secret", "facts secret"),
+        ("proof add_sub", "proof other"),
+        ("use secret $a", "use secret $c"),
+    ] {
+        is_not_continued(&|line| {
+            let is_it = line.contains("\"called\"") && line.contains(old);
+            is_it.then(|| line.replace(old, new))
+        });
+    }
+    // The others came without steps, as in an old log.
+    let with_steps = right.lines().filter(|line| line.contains("\"proofs\":\""));
+    assert_eq!(with_steps.count(), 1);
     // Only this line has the text of the replaced rule.
     is_not_continued(&|line| {
         let is_it = line.contains("\"submitted\"") && line.contains("select add_constant");

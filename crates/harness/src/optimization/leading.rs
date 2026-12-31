@@ -128,7 +128,15 @@ impl Lead {
 }
 
 impl Work<'_> {
-    pub(super) fn add_report(&mut self, agent: &str, report: &ReportArguments) {
+    pub(super) fn add_report(&mut self, line: u64, agent: &str, report: &ReportArguments) {
+        // Not its own.
+        if self
+            .agents
+            .get(agent)
+            .is_some_and(|agent| agent.area.is_some())
+        {
+            self.tell_orchestrator(line, Item::Reported(agent.into()));
+        }
         self.lead.reports.push(ReportOf {
             agent: agent.into(),
             report: report.clone(),
@@ -452,6 +460,7 @@ impl<'m> Optimization<'m> {
 
     pub(super) fn overview(
         &self,
+        reader: &str,
         is_reporter: bool,
         arguments: &OverviewArguments,
     ) -> Result<Answer, String> {
@@ -464,7 +473,7 @@ impl<'m> Optimization<'m> {
             let values: [(&str, &dyn std::fmt::Display); 2] =
                 [("agent", &agent), ("number", number)];
             let (call, _) = found.ok_or_else(|| fill("no such submission", &values))?;
-            return Ok(self.whole_submission(&state, *call));
+            return Ok(self.whole_submission(&state, reader, *call));
         }
         let state = self.state()?;
         let own = &state.own;
@@ -499,6 +508,7 @@ impl<'m> Optimization<'m> {
                 line: SubmissionLine {
                     submission: one.number,
                     note: one.note.name.clone(),
+                    rules: one.new_names(),
                     state: own.shown(*call),
                     question: None,
                 },
@@ -514,9 +524,7 @@ impl<'m> Optimization<'m> {
             .filter(|one| is_wanted(&one.agent))
             .collect();
         let most = self.settings.shown_characters;
-        let questions = own.questions.keys();
-        let questions = questions.filter_map(|number| own.question(self.model, *number));
-        let questions: Vec<_> = questions.collect();
+        let questions = own.shown_questions(self.model);
         let (all_submissions, all_reports) = (submissions.len(), reports.len());
         let all_questions = questions.len();
         // All three together have one limit. The questions come after the submissions, because

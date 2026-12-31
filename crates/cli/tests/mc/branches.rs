@@ -229,13 +229,15 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
     let stores = 90..150;
     let functions = stores.clone().map(|count| {
         let stores = "  store volatile i32 %x, ptr %p\n".repeat(count);
+        let load = "  %z = load i32, ptr %p\n";
         let condition = "  %s = add i32 %x, %y\n  %d = sub i32 %x, %y\n  \
-                         %c = icmp eq i32 %s, %d\n";
+                         %t = sub i32 %s, %z\n  %e = sub i32 %d, %z\n  \
+                         %c = icmp eq i32 %t, %e\n";
         format!(
-            "define i32 @forward{count}(i32 %x, i32 %y, ptr %p) {{\n{condition}\
+            "define i32 @forward{count}(i32 %x, i32 %y, ptr %p) {{\n{load}{condition}\
              \x20 br i1 %c, label %far, label %near\nnear:\n{stores}  ret i32 2\n\
              far:\n  ret i32 1\n}}\n\
-             define i32 @backward{count}(i32 %x, i32 %y, ptr %p) {{\n  br label %loop\n\
+             define i32 @backward{count}(i32 %x, i32 %y, ptr %p) {{\n{load}  br label %loop\n\
              loop:\n{stores}{condition}  br i1 %c, label %loop, label %end\n\
              end:\n  ret i32 2\n}}\n"
         )
@@ -286,7 +288,7 @@ fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
     // LLVM can turn these around too, and all are between the first one and its target.
     let others = (0..8).map(|i| {
         format!(
-            "  %c{i} = icmp ne i32 %sum, {}\n  br i1 %c{i}, label %next{i}, label %store{i}\n\
+            "  %c{i} = icmp ne i32 %x, {}\n  br i1 %c{i}, label %next{i}, label %store{i}\n\
              store{i}:\n{store}  br label %next{i}\nnext{i}:\n",
             20 + i
         )
@@ -296,11 +298,13 @@ fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
         for comparison in ["eq", "ne"] {
             for count in 80..150 {
                 let condition = format!(
-                    "  %sum = add i32 %x, {number}\n  %c = icmp {comparison} i32 %sum, 5\n"
+                    "  %sum = add i32 %x, {number}\n  \
+                     %left = xor i32 %sum, %y\n  %right = xor i32 %y, 5\n  \
+                     %c = icmp {comparison} i32 %left, %right\n"
                 );
                 for kind in KINDS {
                     let name = format!("{kind}_{number}_{comparison}_{count}");
-                    let start = format!("define i32 @{name}(i32 %x, ptr %p) {{\n");
+                    let start = format!("define i32 @{name}(i32 %x, ptr %p, i32 %y) {{\n");
                     let (between, count) = match kind {
                         "over_branches" => (&*others, count - 60),
                         _ => ("", count),
@@ -337,7 +341,7 @@ fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
                     continue;
                 }
                 let x = (sum - number) as u32;
-                let found = run::call(&program, &mut caller, name, &[x, memory]);
+                let found = run::call(&program, &mut caller, name, &[x, memory, 9]);
                 let expected = if branches { 1 } else { 2 };
                 assert_eq!(found[0], expected, "{level}: {name}, sum {sum}");
             }

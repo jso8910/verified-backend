@@ -104,6 +104,16 @@ impl Target {
         Ok(target)
     }
 
+    /// These rules for the compiler that has `built`. That is only right if the targets
+    /// differ in nothing but what the instructions cost, for a test of the search: the table
+    /// of the rules has the costs, and LLVM keeps its own ones for all else.
+    pub fn for_compiler_of(self, built: Self) -> Self {
+        Self {
+            table: self.table,
+            ..built
+        }
+    }
+
     fn with(
         model: &TargetModel,
         machine_number: u16,
