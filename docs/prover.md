@@ -173,7 +173,8 @@ These run before registers are allocated, or insert nothing. The values are then
 | The replacement of a `combine` rule: LLVM's operations before the one that it replaces. Any `G_FREEZE` in it is [trusted](trust.md#3-what-a-proof-assumes-about-the-compiler). | `Combines.cpp: applyCombineRule`, `Combines.cpp: build`, `Combines.cpp: calculate`, `Combines.cpp: freeze`, `Combines.cpp: load`, `Combines.cpp: store` |
 | Choosing rules | `InstructionSelector.cpp: becomes`, `InstructionSelector.cpp: select`, `InstructionSelector.cpp: selectAccess`, `InstructionSelector.cpp: selectBranch`, `InstructionSelector.cpp: selectCopy`, `Rules.cpp: tryBranch`, `Rules.cpp: write`, `Rules.cpp: writeByBranch`, `TargetLowering.cpp: EmitInstrWithCustomInserter` |
 | The return of a function that has [an error](instruction-selection.md#errors), which is never written to a file | `Unsupported.cpp: runOnMachineFunction` |
-| Only asking whether a rule fits | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize` |
+| Only asking whether a rule fits, or what the best ones cost | `FrameLowering.cpp: mayNeedScavenger`, `FrameLowering.cpp: outerSize`, `StepCosts.cpp: priceNow`, `StepCosts.cpp: update` |
+| Only reading an expression for an error | `Combines.cpp: describeExpression` |
 
 Large constants are no place of their own. They are part of a rule, and words near the code are data.
 
