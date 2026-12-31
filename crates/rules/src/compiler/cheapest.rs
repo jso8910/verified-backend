@@ -51,6 +51,8 @@ struct Looked {
 
 /// An operation for which the best ways are known, without anything that changes no cost:
 /// the numbers of new registers, and constants that it does not have.
+/// [`Compiler::costs`] always makes new registers, so none run out, and there are no free ones
+/// to compare.
 #[derive(PartialEq, Eq, Hash)]
 struct Question {
     parts: Vec<Part>,
