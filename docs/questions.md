@@ -486,7 +486,7 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(a, recommended)** Yes. `--continue` refuses for the same reason as a start.
 - **(b)** No. Only what the optimization itself has found counts.
 
-## Steps of a proof in `submit_rule`: Q455 to Q457, Q465 and Q466
+## Steps of a proof in `submit_rule`: Q455 to Q457, Q465, Q466 and Q478
 
 **Waits:** merging the last piece of the [proofs in steps](harnesses.md#intermediate-steps) (B9), not before Q442 to Q448 are answered. It is being built with (a) of each, each in one place, except for Q465: there, nothing new is built before the answer. The agent that builds it asked on 31 December, and the coordinator checked the decisions and the tool's description that it names.
 
@@ -504,6 +504,11 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 
 - **(a, recommended)** The rules, and that there were steps, but not the steps. The text of "unknown" and of errors is hidden too, because it can name a fact. An example that shows that a rule is wrong stays visible. Whoever takes over the entry sees everything.
 - **(b)** Everything. This would change the decision about facts.
+
+**Q478: What does an agent see that takes over only one of several entries of a submission?** One submission can have rules for several entries. It is decided that an agent that takes over an entry [gets the facts from earlier attempts at it](decisions.md#facts-and-the-proof-helper). As it is built, it gets the steps and facts of the whole submission, also those for the rules of the other entries (from the code and a test of the reviewer, 31 December). This changes nothing about what counts as proved.
+
+- **(a, recommended)** Only the steps and facts for rules of the entries that it took over. The tool knows to which rule each block of steps belongs.
+- **(b)** Those of the whole submission, as it is built. The docs then say that an attempt is a whole submission.
 
 **Q465: Which limits do the steps of a proof get?** [Decided](harnesses.md#intermediate-steps) is that their number, size and time are settings, and that Claude proposes values after measuring. Until then, only [the limits of every submission](harnesses.md#the-state-of-a-run) hold: 64 KiB, 50 rules, and 4 calls at once for each agent. So one agent could keep a call busy for hours, with hundreds of facts that are each a little faster than the limit of the solver. This only costs time, and nothing wrong can get accepted by it.
 
@@ -620,4 +625,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q478.
+The next one is Q479.
