@@ -6,7 +6,9 @@
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
-//! - [`areas`] says which agent may change a rule. No run uses it yet.
+//! - [`Optimization`] is the state of a run in which agents look for better rules. It cannot
+//!   measure or accept them yet.
+//! - [`areas`] says which of its agents may change a rule.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
@@ -20,6 +22,7 @@ mod costs;
 mod groups;
 mod instructions;
 pub mod log;
+mod optimization;
 mod proved;
 mod review;
 mod run;
@@ -28,6 +31,7 @@ mod run;
 #[allow(dead_code)]
 mod saved;
 mod shared;
+mod texts;
 #[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
@@ -35,6 +39,7 @@ pub mod tools;
 
 pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
+pub use optimization::{News, OpenQuestion, Optimization, Options, Subject};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
 pub use run::{Run, SearchSummary};

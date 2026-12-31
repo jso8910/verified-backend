@@ -5,7 +5,7 @@ use std::{
     fs,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,7 @@ use rules::{
     },
     work_list::{Instruction, NoList},
 };
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
@@ -28,18 +29,19 @@ use crate::{
     compiler::{Compiler, Failed, Trials, run_of},
     instructions::Catalog,
     log::{
-        CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, Proof, Questions, Reason,
-        RunnerEvent, StackPointer, Verdict, milliseconds,
+        CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, OptimizationEvent, Proof,
+        Questions, Reason, RunnerEvent, StackPointer, Verdict, milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotProved, ProvedRule, Rules, contradiction, only_selection, prove,
+        Marked, NotAgain, NotProved, ProvedRule, Rules, View, contradiction, only_selection, prove,
         set_of,
     },
     review::no_list,
+    texts,
     tools::{
-        self, Answer, Building, Call, CheckArguments, Checked, CompileArguments,
-        FindInstructionsArguments, GivenNumber, Level, Ran, RuleResult, RunArguments,
-        SubmitRuleArguments,
+        self, Answer, Building, Call, CheckArguments, Checked, CompileArguments, CurrentRule,
+        FindInstructionsArguments, GivenNumber, Level, Ran, RuleId, RuleResult, RunArguments,
+        SubmitChangeArguments, SubmitRuleArguments, Tool,
     },
 };
 
@@ -111,7 +113,7 @@ impl Settings {
 /// agents. `H` has the rest.
 ///
 /// Many threads can call the tools of one run at the same time.
-pub struct Shared<'m, H: Harness> {
+pub struct Shared<'m, H: Harness<'m>> {
     pub(crate) model: &'m TargetModel<'m>,
     pub(crate) name: String,
     /// Where the log is.
@@ -129,6 +131,8 @@ pub struct Shared<'m, H: Harness> {
     pub(crate) contradicts: Mutex<Option<(About, String)>>,
     /// The only lock for everything that follows from the log, also for what `H` keeps.
     pub(crate) state: Mutex<State<'m, H>>,
+    /// The one of the state, so that nobody holds the lock while waiting for it.
+    pub(crate) bell: Arc<Bell>,
     /// See [`Shared::with_compiler`].
     pub(crate) trials: Option<Trials<'m>>,
     pub(crate) harness: H,
@@ -138,7 +142,7 @@ pub struct Shared<'m, H: Harness> {
 type Hook<'m, H> = Box<dyn FnOnce(&Shared<'m, H>) + Send + 'm>;
 
 /// What only one harness has. Its value is what it keeps beside the state.
-pub trait Harness: Default {
+pub trait Harness<'m>: Default {
     /// What it follows in the log besides, under the same lock.
     type Own;
 
@@ -154,15 +158,24 @@ pub trait Harness: Default {
     /// Who added the rule with this number to the run with this name.
     fn origin(own: &Self::Own, number: u64, run: &str) -> Result<Origin, String>;
 
+    /// The tools of this agent.
+    fn tools(own: &Self::Own, agent: &str) -> &'static [Tool];
+
     /// Answers a call of a tool, whose line in the log is `number`. A change must be the last
     /// thing that this does, because nothing was changed if it crashes.
     fn answer(
-        run: &Shared<Self>,
+        run: &Shared<'m, Self>,
         number: u64,
         agent: &str,
         call: Call,
         notes: &mut Notes,
     ) -> Result<Answer, String>;
+
+    /// Refuses a text that is over a limit which only this harness has. The log does not get
+    /// it either.
+    fn is_short(&self, _: &Call) -> Result<(), (Limit, String)> {
+        Ok(())
+    }
 }
 
 /// A place in a call, in [`Shared::finish`] or in [`crate::Run::search`].
@@ -181,7 +194,7 @@ pub(crate) enum Step {
 }
 
 /// Everything here follows from the lines of the log.
-pub(crate) struct State<'m, H: Harness> {
+pub(crate) struct State<'m, H: Harness<'m>> {
     pub log: Log,
     pub rules: Rules<'m>,
     pub history: History,
@@ -189,6 +202,8 @@ pub(crate) struct State<'m, H: Harness> {
     pub answers: Answers,
     /// The file with the proofs, if this run has written one or was about to.
     pub proofs: Option<PathBuf>,
+    /// Rings after every change of the state.
+    pub bell: Arc<Bell>,
     pub own: H::Own,
 }
 
@@ -217,7 +232,7 @@ pub(crate) struct History {
     pub runner: Vec<RunnerEvent>,
 }
 
-impl<'m, H: Harness> Shared<'m, H> {
+impl<'m, H: Harness<'m>> Shared<'m, H> {
     /// Starts a run that nobody has started before. The name becomes a folder.
     pub(crate) fn open_new(
         model: &'m TargetModel<'m>,
@@ -226,20 +241,36 @@ impl<'m, H: Harness> Shared<'m, H> {
         settings: Settings,
     ) -> Result<Self, String> {
         let folder = folder_of(folder, name)?;
+        Self::open_with(model, folder, name, settings.clone(), || {
+            let started = Event::Started {
+                isa: model.machine.name.clone(),
+                proof_seconds: settings.proof_limit.as_secs_f64(),
+                question_seconds: model.question_limit.as_secs_f64(),
+                prover: Some(::search::Versions::current()),
+            };
+            Ok((started, Rules::new(model)))
+        })
+    }
+
+    /// The same in this folder, with the first line of the log, and the rules after it.
+    /// `begin` is only called if the run is new.
+    pub(crate) fn open_with(
+        model: &'m TargetModel<'m>,
+        folder: PathBuf,
+        name: &str,
+        settings: Settings,
+        begin: impl FnOnce() -> Result<(Event, Rules<'m>), String>,
+    ) -> Result<Self, String> {
         let (mut log, lines) = Log::open(&folder)?;
         if !lines.is_empty() {
             return Err(format!("the run {name} has already started"));
         }
-        let started = Event::Started {
-            isa: model.machine.name.clone(),
-            proof_seconds: settings.proof_limit.as_secs_f64(),
-            question_seconds: model.question_limit.as_secs_f64(),
-            prover: Some(::search::Versions::current()),
-        };
-        let number = log.append(started.clone())?;
+        let (first, rules) = begin()?;
+        let number = log.append(first.clone())?;
         let mut answers = Answers::default();
-        answers.add(model, number, &started);
-        let state = State::new(model, log, Rules::new(model), answers)?;
+        answers.add(model, number, &first);
+        let mut state = State::new(model, log, rules, answers)?;
+        state.follow(model, number, &first);
         Ok(Self::with(model, name, folder, settings, state, vec![]))
     }
 
@@ -256,19 +287,41 @@ impl<'m, H: Harness> Shared<'m, H> {
         finished: &Path,
         settings: Settings,
     ) -> Result<(Self, Unanswered), String> {
+        let isa = &model.machine.name;
         let folder = folder_of(folder, name)?;
+        Self::open_again_if(
+            model,
+            folder,
+            name,
+            finished,
+            settings,
+            |first| match first {
+                Some(Event::Started { isa: started, .. }) if started == isa => Ok(()),
+                Some(Event::Started { isa: other, .. }) => {
+                    Err(format!("the run {name} is for {other}, not {isa}"))
+                }
+                Some(Event::Optimizes(_)) => Err(format!("{name} is an optimization, and no run")),
+                _ => Err(format!("the run {name} has not started")),
+            },
+        )
+    }
+
+    /// The same for the run in this folder, if `may_continue` has no reason against the first
+    /// line of its log. Nothing is written before that.
+    pub(crate) fn open_again_if(
+        model: &'m TargetModel<'m>,
+        folder: PathBuf,
+        name: &str,
+        finished: &Path,
+        settings: Settings,
+        may_continue: impl FnOnce(Option<&Event>) -> Result<(), String>,
+    ) -> Result<(Self, Unanswered), String> {
         if !folder.exists() {
             return Err(format!("there is no run {name}"));
         }
         let (mut log, lines) = Log::open(&folder)?;
         let isa = &model.machine.name;
-        match lines.first().map(|line| &line.event) {
-            Some(Event::Started { isa: started, .. }) if started == isa => {}
-            Some(Event::Started { isa: other, .. }) => {
-                return Err(format!("the run {name} is for {other}, not {isa}"));
-            }
-            _ => return Err(format!("the run {name} has not started")),
-        }
+        may_continue(lines.first().map(|line| &line.event))?;
         let mut events = lines.iter().map(|line| &line.event);
         let has_files = events.any(|event| matches!(event, Event::Writing { .. }));
         let proofs = has_files.then(|| proofs_in(&files_of(finished, isa, name), isa));
@@ -346,6 +399,7 @@ impl<'m, H: Harness> Shared<'m, H> {
             hook: Mutex::default(),
             #[cfg(test)]
             contradicts: Mutex::default(),
+            bell: Arc::clone(&state.bell),
             state: Mutex::new(state),
             trials: None,
             harness: H::default(),
@@ -419,7 +473,8 @@ impl<'m, H: Harness> Shared<'m, H> {
             let tool = tool.chars().take(100).collect::<String>();
             return Err(self.refuse(agent, &tool, Limit::CallBytes, error)?);
         }
-        match Call::read(tool, arguments) {
+        let tools = H::tools(&self.locked()?.own, agent);
+        match tools::read(tools, tool, arguments) {
             Ok(call) => self.call(agent, call),
             Err(error) => {
                 let is_change = tools::is_change(tool);
@@ -543,7 +598,10 @@ impl<'m, H: Harness> Shared<'m, H> {
             Call::Check(CheckArguments {
                 rules: Some(rules), ..
             }) => submission(rules.len()),
-            Call::SubmitRule(SubmitRuleArguments { rules, replaces }) => {
+            Call::SubmitRule(SubmitRuleArguments { rules, replaces })
+            | Call::SubmitChange(SubmitChangeArguments {
+                rules, replaces, ..
+            }) => {
                 let replaced = replaces.iter().map(|id| id.name.len());
                 submission(rules.len() + replaced.sum::<usize>())
             }
@@ -559,16 +617,26 @@ impl<'m, H: Harness> Shared<'m, H> {
                     "Say it in fewer words",
                 )
             }
-            _ => return Ok(()),
+            call => return self.harness.is_short(call),
         };
-        match length > most {
-            true => {
-                let error = format!(
-                    "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
-                );
-                Err((limit, error))
-            }
-            false => Ok(()),
+        no_longer_than(most, length, (what, unit), advice).map_err(|error| (limit, error))
+    }
+
+    pub(crate) fn check_or_run(
+        &self,
+        arguments: CheckArguments,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        match arguments {
+            CheckArguments {
+                rules: Some(rules),
+                run: None,
+            } => self.check(&rules, notes),
+            CheckArguments {
+                rules: None,
+                run: Some(arguments),
+            } => self.run_given(&arguments, notes),
+            _ => Err(CheckArguments::NOT_ONE.into()),
         }
     }
 
@@ -772,7 +840,7 @@ impl<'m, H: Harness> Shared<'m, H> {
         Ok(Answer::Instructions(found))
     }
 
-    pub(crate) fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
+    fn check(&self, text: &str, notes: &mut Notes) -> Result<Answer, String> {
         let rules = self.read(text, notes).map_err(|(_, error)| error)?;
         let Questions {
             proofs,
@@ -796,11 +864,7 @@ impl<'m, H: Harness> Shared<'m, H> {
     }
 
     /// Runs instructions on the values of the agent. This asks no solver and makes no rule.
-    pub(crate) fn run_given(
-        &self,
-        arguments: &RunArguments,
-        notes: &mut Notes,
-    ) -> Result<Answer, String> {
+    fn run_given(&self, arguments: &RunArguments, notes: &mut Notes) -> Result<Answer, String> {
         let steps = given::read(self.model, &arguments.instructions)?;
         let most = self.settings.run_instructions;
         if steps.len() > most {
@@ -974,9 +1038,10 @@ impl<'m, H: Harness> Shared<'m, H> {
             .replace("{option}", option);
         // First the log, so that nobody misses it.
         self.compiler_failed(Some(call), why, Some(run_of(program, level)))?;
-        let end = &mut self.locked()?.history.end;
-        if end.is_none() {
-            *end = Some(End::WrongProgram(reason.clone()));
+        let mut state = self.locked()?;
+        if state.history.end.is_none() {
+            state.history.end = Some(End::WrongProgram(reason.clone()));
+            state.bell.ring();
         }
         Ok(reason)
     }
@@ -1114,11 +1179,12 @@ impl<'m, H: Harness> Shared<'m, H> {
 pub(crate) const HAS_ENDED: &str =
     "the run has ended, and its rules do not change any more. Stop here";
 
-impl<'m, H: Harness> State<'m, H> {
+impl<'m, H: Harness<'m>> State<'m, H> {
     /// The error if rules are not proved again. After a contradiction, the run has ended.
     pub(crate) fn not_again(&mut self, model: &TargetModel, why: NotAgain) -> String {
         if let NotAgain::Wrong(all) = &why {
             self.history.end = reason_of(all).map(End::Contradicted);
+            self.bell.ring();
         }
         not_again(model, &mut self.log, self.proofs.as_deref(), why)
     }
@@ -1145,6 +1211,7 @@ impl<'m, H: Harness> State<'m, H> {
             history: History::default(),
             answers,
             proofs: None,
+            bell: Arc::default(),
             own,
         })
     }
@@ -1161,6 +1228,7 @@ impl<'m, H: Harness> State<'m, H> {
     fn follow(&mut self, model: &TargetModel, number: u64, event: &Event) {
         self.history.add(event);
         H::add(&mut self.own, model, number, event);
+        self.bell.ring();
     }
 }
 
@@ -1184,6 +1252,75 @@ impl History {
     }
 }
 
+pub(crate) fn current(view: View) -> CurrentRule {
+    CurrentRule {
+        id: RuleId {
+            name: view.rule.name.clone(),
+            number: view.number,
+        },
+        text: view.text.into(),
+    }
+}
+
+/// The first of these that have at most this many characters together, as JSON. One that
+/// is too long alone is left out, so that it does not hide the others.
+pub(crate) fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
+    let mut left = most;
+    let all = all.map(|one| {
+        let text = serde_json::to_string(&one).expect("the log could write it");
+        (one, text.chars().count())
+    });
+    let possible = all.filter(|(_, length)| *length <= most);
+    let fits = possible.take_while(|(_, length)| {
+        let rest = left.checked_sub(*length);
+        left = rest.unwrap_or(0);
+        rest.is_some()
+    });
+    fits.map(|(one, _)| one).collect()
+}
+
+/// Refuses a text for an agent. `what` has its name and its unit.
+pub(crate) fn no_longer_than(
+    most: usize,
+    length: usize,
+    (what, unit): (&str, &str),
+    advice: &str,
+) -> Result<(), String> {
+    match length > most {
+        true => Err(format!(
+            "the {what} has {length} {unit}, and at most {most} are allowed. {advice}"
+        )),
+        false => Ok(()),
+    }
+}
+
+/// Wakes everybody who waits for a change of the state.
+#[derive(Default)]
+pub(crate) struct Bell {
+    /// How often it has rung.
+    count: Mutex<u64>,
+    rings: Condvar,
+}
+
+impl Bell {
+    /// Whoever looks at the state after this misses nothing with [`Self::wait`].
+    pub fn count(&self) -> u64 {
+        *self.count.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn ring(&self) {
+        *self.count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.rings.notify_all();
+    }
+
+    /// Returns as soon as it has rung more often than `count` times, at most after `most`.
+    pub fn wait(&self, count: u64, most: Duration) {
+        let now = self.count.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_quiet = |now: &mut u64| *now == count;
+        drop(self.rings.wait_timeout_while(now, most, is_quiet));
+    }
+}
+
 /// A call that has no answer yet.
 pub(crate) struct Running<'r> {
     calls: &'r Mutex<BTreeMap<String, usize>>,
@@ -1191,7 +1328,10 @@ pub(crate) struct Running<'r> {
 }
 
 impl<'r> Running<'r> {
-    pub fn begin<H: Harness>(run: &'r Shared<H>, agent: &'r str) -> Result<Self, String> {
+    pub fn begin<'m, H: Harness<'m>>(
+        run: &'r Shared<'m, H>,
+        agent: &'r str,
+    ) -> Result<Self, String> {
         let most = run.settings.calls_at_once;
         let mut calls = run.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let count = calls.entry(agent.into()).or_default();
@@ -1241,6 +1381,22 @@ fn unanswered(lines: &[Line]) -> Unanswered {
             }
             Event::Answered { call, .. } => {
                 calls.remove(call);
+            }
+            // The next one with the same work goes on with it.
+            Event::Optimization(happened) => {
+                let (call, answer) = match happened {
+                    OptimizationEvent::Submitted { call, number, .. } => {
+                        (call, texts::fill("stopped", &[("number", number)]))
+                    }
+                    OptimizationEvent::NoteWritten { call, .. } => {
+                        (call, texts::answer("stopped note").into())
+                    }
+                    OptimizationEvent::Asked { call, .. } => {
+                        (call, texts::answer("stopped question").into())
+                    }
+                    _ => continue,
+                };
+                calls.insert(*call, (answer, BTreeSet::new()));
             }
             _ => {}
         }

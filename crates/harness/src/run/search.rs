@@ -505,7 +505,7 @@ fn together<'m>(
             Err((Reason::RuleSet, error)) => return Ok(Err(error)),
             result => result.map_err(|(_, error)| error)?,
         };
-        let reasons = objections(before, (&after, reason));
+        let reasons = objections(before, (&after, reason), |_| true);
         let texts: Vec<_> = reasons.into_iter().map(|(_, text)| text).collect();
         Ok(match texts.is_empty() {
             true => Ok(after),

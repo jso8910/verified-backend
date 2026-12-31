@@ -1,7 +1,7 @@
 //! Areas: which agent of the optimization harness may change a rule.
 //!
 //! They only keep agents out of each other's way. Whether a rule is correct is never
-//! decided here, and an allowed one still needs its proof. No run uses this module yet.
+//! decided here, and an allowed one still needs its proof. [`crate::Optimization`] uses it.
 //!
 //! For each submission, the caller
 //! 1. calls [`Areas::check`] right after the format,
@@ -241,6 +241,11 @@ impl Areas {
         &self.state
     }
 
+    /// `None` if they are off.
+    pub fn areas(&self) -> Option<&[Area]> {
+        self.state.is_on.then_some(&self.state.areas)
+    }
+
     pub fn counts(&self) -> Counts {
         self.state.counts
     }
@@ -456,6 +461,10 @@ impl Areas {
         let is_first = self.state.appeals.insert(idea.into());
         self.state.counts.appeals += u64::from(is_first);
         is_first
+    }
+
+    pub fn has_appeal(&self, idea: &str) -> bool {
+        self.state.appeals.contains(idea)
     }
 
     /// Once for each submission: when the areas refused it, or when its rules are accepted.
