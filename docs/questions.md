@@ -79,4 +79,38 @@ Options:
 - **(b)** Skip them only while a run checks submissions. `vb work-list` and `vb generate` ask everything as now, so they stay slow with many rules.
 - **(c)** Skip nothing, and look for another way. None is known yet.
 
-The next one is Q314.
+## Details of the tool `compile`: Q314
+
+**Waits:** the tool `compile`, which is needed before the first full run with an LLM. The agent builds everything else meanwhile.
+
+What the tool does [is decided](decisions.md#details-of-the-selection-harness) (Q266, Q267). These seven details are open. The numbers in 2, 6 and 7 come from the agent that builds it, and Claude has not checked them again.
+
+**Q314.1: What happens while required entries have no rule yet?**
+- **(a, recommended)** It compiles anyway, and shows the compiler's error with the function that needs the missing rule. If the generator refuses the whole set, the answer says why.
+- **(b)** It refuses until all required entries are covered.
+
+**Q314.2: When is LLVM built for a run for the first time?** Each run has a build of its own, because its instructions are its own.
+- **(a, recommended)** At the start of the run, after the search. Then the first agent that needs it seldom waits.
+- **(b)** At the first call of `compile`. A run in which nobody calls it then needs no build.
+
+**Q314.3: What do the numbers cover?** A program is linked with our small C library and with functions for division and floating-point numbers.
+- **(a, recommended)** Size and executed instructions are those of the whole program. The lists of rules and functions cover only the program's own file.
+- **(b)** Everything covers the whole program. The lists get long, and are nearly the same for each program.
+
+**Q314.4: What if the assembly of a function has more than 100,000 characters?**
+- **(a, recommended)** The answer shows the beginning, and says how many lines are missing.
+- **(b)** It refuses.
+
+**Q314.5: What happens if a compiled program gives a wrong result, although all of its rules are proved?** The tool compares the output with that of the same program on this computer, as our tests do. A difference means a mistake in our tool, perhaps in the prover.
+- **(a, recommended)** The run stops and names the program, as it does when [random inputs contradict a proof](decisions.md#details-of-the-selection-harness). It can continue later. If the compiler only stops with an internal error, the agent hears that this is no mistake of its rules, the log marks it, and the run goes on.
+- **(b)** The run also goes on after a wrong result, and the log marks it. This was the proposal of the agent that builds the tool. More work may then be paid for that nobody can use.
+
+**Q314.6: How long may a build of LLVM take?** Waiting for a free place does not count.
+- **(a, recommended)** Two hours. This is a guess and not measured. After a failure, it is only tried again with other rules.
+- **(b)** Another limit.
+
+**Q314.7: Is the build deleted when the run has ended for good?** One has 0.7 to 1.1 GB.
+- **(a, recommended)** Yes. The generated files and the rules stay, so it can be built again.
+- **(b)** No.
+
+The next one is Q315.
