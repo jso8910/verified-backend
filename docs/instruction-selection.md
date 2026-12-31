@@ -161,7 +161,7 @@ A `select` rule needs nothing here: each of its operands has one register for th
 
 **It can take long** if very many operations use one calculated value, and a step changes for each of them whether another operation can contain that value. Each step then asks again what all of these operations cost, so the time grows with the square of their number. On toyshort, 1,000 of them took 7.6 seconds and 2,000 took 32. Nothing limits this. A value that no other operation can contain, such as an argument, a loaded value or the result of a call, does not cause it.
 
-**The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison.
+**The legalizer has run already,** so `vb generate` [refuses a rule that makes an operation without a selection rule](rules.md#combine-rules). [Hidden options](testing.md#random-mixes-of-rules) name the rules to apply, with or without the comparison. In [the random mixes](testing.md#random-mixes-of-rules), the first steps in each function are random and ignore the price.
 
 What differs from selection:
 

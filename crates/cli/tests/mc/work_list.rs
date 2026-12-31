@@ -18,6 +18,7 @@ use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 
 use crate::{
+    combines::named,
     expressions::{self, Printed, costs, expected_costs, is_constant, is_seen, numbers, reused},
     rules::{self, RuleNumbers},
     test_rules,
@@ -620,7 +621,7 @@ pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
         let pass = [
             format!("-run-pass={triple}-PostLegalizer-combiner"),
             format!("-{triple}postlegalizercombiner-disable-rule=*"),
-            format!("-{triple}-test-combines={}", rule.name),
+            named(model, &[&*rule.name]),
             format!("-{triple}-test-compare-combines"),
             format!("-{triple}-test-costs"),
         ];

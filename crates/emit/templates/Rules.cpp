@@ -77,6 +77,11 @@ cl::opt<bool> ComparesNamed("@NAME@-test-compare-combines", cl::Hidden,
 // The options for random mixes of rules. See docs/testing.md.
 cl::opt<uint64_t> Seed("@NAME@-test-seed", cl::Hidden,
                        cl::desc("Pick at random among the rules that fit"));
+/// So small that these steps, with those of LLVM's rules after them, do not reach the limit
+/// of steps in Combiner.cpp by themselves, not even in the smallest functions.
+cl::opt<unsigned> RandomCombines(
+    "@NAME@-test-random-combines", cl::Hidden, cl::init(8),
+    cl::desc("How many random steps of `combine` rules each function gets"));
 cl::opt<std::string>
     UsedRules("@NAME@-test-used-rules", cl::Hidden,
               cl::desc("File to append the names of all used rules to"));
@@ -105,6 +110,29 @@ stable_hash hashOf(const SelectNode &N) {
     Parts.push_back(hashOf(*Child));
   return stable_hash_combine(Parts);
 }
+
+/// Gives choices a random order, which has no state: it depends only on the seed, the
+/// function, and what to write.
+class RandomOrder {
+  const stable_hash Place;
+
+public:
+  RandomOrder(const MachineBasicBlock &MBB, const SelectNode &N, Register Result)
+      : Place(stable_hash_combine(
+            Seed, stable_hash_name(MBB.getParent()->getName()), hashOf(N),
+            Result.id())) {}
+
+  /// The smallest one comes first.
+  std::pair<stable_hash, unsigned> operator()(unsigned Choice) const {
+    return {stable_hash_combine(Place, Choice), Choice};
+  }
+
+  void sort(SmallVectorImpl<uint16_t> &Choices) const {
+    llvm::sort(Choices, [&](uint16_t A, uint16_t B) {
+      return (*this)(A) < (*this)(B);
+    });
+  }
+};
 
 /// Appends the name of a rule to the file for this, once in each run.
 void noteUse(const Rule &R) {
@@ -658,36 +686,63 @@ RuleSelector::Combination RuleSelector::combination(const Rule &R, Node N,
 }
 
 std::optional<RuleSelector::Combination> RuleSelector::combine(
-    Node N, function_ref<std::optional<Change>(const Combination &)> ChangeOf) {
+    Node N, SmallVectorImpl<const Rule *> &RandomSteps,
+    function_ref<std::optional<Change>(const Combination &)> ChangeOf) {
   std::optional<Combination> Best;
-  Change Least = {0, 0};
-  for (uint16_t Index : CombinesByOperation[unsigned(N->Op)]) {
-    const Rule &R = Combines[Index];
-    if (TestCombines.empty() ? R.IsForTests : !isNamed(R))
-      continue;
-    bool ComparesCosts = TestCombines.empty() || ComparesNamed;
-    firstMatch(R, N, [&](Match &M) -> std::optional<bool> {
-      Combination C = combination(R, N, M);
-      if (!ComparesCosts) {
-        Best = std::move(C);
-        return true;
-      }
-      std::optional<Change> Changed = ChangeOf(C);
-      if (TestCosts) {
-        errs() << "step " << MBB.getParent()->getName() << ": " << R.Name;
-        if (Changed)
-          errs() << ' ' << Changed->first << ' ' << Changed->second;
-        errs() << '\n';
-      }
-      if (Changed && *Changed < Least) {
-        Least = *Changed;
-        Best = std::move(C);
-      }
-      return std::nullopt;
-    });
-    if (Best && !ComparesCosts)
-      break;
+  const bool HasSeed = Seed.getNumOccurrences();
+  const bool ComparesCosts = TestCombines.empty() || ComparesNamed || HasSeed;
+  // Looks for the step that saves most, or for a random one.
+  auto Find = [&](const RandomOrder *Random) {
+    Change Least = {0, 0};
+    SmallVector<uint16_t> Order(CombinesByOperation[unsigned(N->Op)]);
+    if (Random)
+      Random->sort(Order);
+    for (uint16_t Index : Order) {
+      const Rule &R = Combines[Index];
+      if (TestCombines.empty() ? R.IsForTests : !isNamed(R))
+        continue;
+      // Otherwise a rule that fits its own result could take all random steps.
+      if (Random && is_contained(RandomSteps, &R))
+        continue;
+      std::optional<unsigned> Swaps;
+      firstMatch(R, N, [&](Match &M) -> std::optional<bool> {
+        Combination C = combination(R, N, M);
+        if (!ComparesCosts) {
+          Best = std::move(C);
+          return true;
+        }
+        std::optional<Change> Changed = ChangeOf(C);
+        if (TestCosts) {
+          errs() << "step " << MBB.getParent()->getName() << ": " << R.Name;
+          if (Changed)
+            errs() << ' ' << Changed->first << ' ' << Changed->second;
+          errs() << '\n';
+        }
+        // Without a known cost, there may be no way to select the result. So this holds for
+        // random steps too. They only ignore how much a step costs.
+        if (!Changed)
+          return std::nullopt;
+        if (Random ? !Swaps || (*Random)(M.Swaps) < (*Random)(*Swaps)
+                   : *Changed < Least) {
+          Least = *Changed;
+          Swaps = M.Swaps;
+          Best = std::move(C);
+        }
+        return std::nullopt;
+      });
+      if (Best && (Random || !ComparesCosts))
+        break;
+    }
+  };
+  if (HasSeed && RandomSteps.size() < RandomCombines) {
+    RandomOrder Random(MBB, *N, N->Reg);
+    Find(&Random);
+    if (Best)
+      RandomSteps.push_back(Best->From);
   }
+  // These steps end, because each one saves something.
+  if (!Best)
+    Find(nullptr);
   if (Best)
     noteUse(*Best->From);
   return Best;
@@ -1536,15 +1591,8 @@ bool RuleSelector::Search::isRandom() const {
 SmallVector<uint16_t>
 RuleSelector::Search::orderFor(const Question &Q) const {
   SmallVector<uint16_t> Order(RulesByOperation[unsigned(Q.Root->Op)]);
-  if (isRandom()) {
-    stable_hash Place = stable_hash_combine(
-        Seed, stable_hash_name(Selector.MBB.getParent()->getName()),
-        hashOf(*Q.Root), Q.Result.id());
-    llvm::sort(Order, [&](uint16_t A, uint16_t B) {
-      return std::pair(stable_hash_combine(Place, A), A) <
-             std::pair(stable_hash_combine(Place, B), B);
-    });
-  }
+  if (isRandom())
+    RandomOrder(Selector.MBB, *Q.Root, Q.Result).sort(Order);
   if (!PreferredRule.empty())
     std::stable_partition(Order.begin(), Order.end(), [](uint16_t Index) {
       return isPreferred(Rules[Index]);

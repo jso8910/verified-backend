@@ -126,16 +126,6 @@ combine circle_back
   (sub (or $a $b) (and $a $b))
   (xor $a $b)
 
-combine growing
-  (and $a $b)
-  (and (and $a $b) $b)
-
-; LLVM's own rule makes an addition of it again.
-combine against_llvm
-  (add $a #c)
-  if c < 0 && c != -0x80000000
-  (sub $a #(0 - c))
-
 combine difference_for_branch
   (branch (ne (xor $a $b) 0) @l)
   (branch (ne $a $b) @l)
@@ -186,6 +176,21 @@ combine double
   (add (shl $a 1) $b)
 ";
 
+/// Right `combine` rules that one of LLVM's rules undoes, also where they make the program
+/// cheaper. In some C programs both take turns up to the limit of steps, which is an error in
+/// tests. So the random mixes leave them out. A run accepts no rule that reaches the limit.
+const CIRCLES_WITH_LLVM: &str = "
+combine growing
+  (and $a $b)
+  (and (and $a $b) $b)
+
+; LLVM's own rule makes an addition of it again.
+combine against_llvm
+  (add $a #c)
+  if c < 0 && c != -0x80000000
+  (sub $a #(0 - c))
+";
+
 /// A right `combine` rule that this compiler applies like each final one, without an option.
 /// No other test has these constants.
 #[allow(dead_code)]
@@ -195,6 +200,26 @@ combine usual_difference
   (sub (or $a 77) (and $a 77))
   (xor $a 77)
 ";
+
+fn names(rules: &str) -> impl Iterator<Item = &str> {
+    let lines = rules.lines();
+    lines.filter_map(|line| line.strip_prefix("combine "))
+}
+
+/// The names of the right rules that the random mixes use: all except
+/// [`CIRCLES_WITH_LLVM`].
+#[allow(dead_code)]
+pub fn mixed_combines() -> Vec<&'static str> {
+    names(RIGHT_COMBINES).chain([USUAL]).collect()
+}
+
+/// The names of all right rules that the compiler applies only if an option names them.
+#[allow(dead_code)]
+pub fn right_combines() -> Vec<&'static str> {
+    names(RIGHT_COMBINES)
+        .chain(names(CIRCLES_WITH_LLVM))
+        .collect()
+}
 
 /// `combine` rules that are wrong, so that the result shows where they apply, and with which
 /// values.
@@ -565,7 +590,7 @@ pub fn combines(model: &TargetModel) -> Vec<Rule> {
             format!("combine {NUMBER}{index}\n  (xor $a #c)\n  if {condition}\n  #({number})\n\n")
         });
     let text = format!(
-        "{RIGHT_COMBINES}{WRONG_COMBINES}\n{}",
+        "{RIGHT_COMBINES}{CIRCLES_WITH_LLVM}{WRONG_COMBINES}\n{}",
         numbers.collect::<String>()
     );
     proved_combines(model, &text)

@@ -330,8 +330,12 @@ public:
   /// Finds the `combine` rule and the match for N that save most, as ChangeOf says, or
   /// nothing if none does. ChangeOf returns nothing if it does not know. If several save
   /// the same, the first one in the order of the rule file wins. Inserts nothing.
+  ///
+  /// RandomSteps has the rules of the steps that a hidden option for tests made random in
+  /// this function. Each is random among the other rules whose change is known. If there is
+  /// none, or after some random steps, the cost decides.
   std::optional<Combination>
-  combine(Node N,
+  combine(Node N, SmallVectorImpl<const Rule *> &RandomSteps,
           function_ref<std::optional<Change>(const Combination &)> ChangeOf);
 
   /// The number of a register that is not there yet.

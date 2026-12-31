@@ -1,6 +1,7 @@
 //! The passes that apply combining rules: how many steps they make in each function,
 //! and when that ends.
 use std::{
+    borrow::Borrow,
     collections::{BTreeMap, HashMap},
     fmt::Write,
     fs,
@@ -8,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use ::rules::{Action, Node, RuleSet, number::Constants};
+use ::rules::{Action, Node, number::Constants};
 use model::TargetModel;
 use programs::suites::lists::Excuse;
 use programs::{programs, stem};
@@ -287,13 +288,18 @@ pub fn check_saturating_shifts(model: &TargetModel, tools: &Tools) {
 /// Hundreds of steps for a few operations mean that rules lead back to each other.
 const MANY_STEPS: u32 = 300;
 
+/// The option that names the `combine` rules to apply.
+pub fn named<S: Borrow<str>>(model: &TargetModel, rules: &[S]) -> String {
+    format!("-{}-test-combines={}", model.names.triple, rules.join(","))
+}
+
 /// The options with which the compiler applies these `combine` rules.
 fn apply(model: &TargetModel, rules: &[&str], steps: u32) -> Vec<String> {
     let triple = &model.names.triple;
     // Rules with a name apply also if they save nothing, so some never end without a limit.
     let mut options = vec![format!("-{triple}-test-PostLegalizer-steps={steps}")];
     if !rules.is_empty() {
-        options.push(format!("-{triple}-test-combines={}", rules.join(",")));
+        options.push(named(model, rules));
     }
     options
 }
@@ -308,7 +314,7 @@ fn apply_cheaper(model: &TargetModel, rules: &[&str]) -> Vec<String> {
 }
 
 /// The program after the pass that applies `combine` rules.
-fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
+pub fn after_pass(model: &TargetModel, tools: &Tools, input: &Path, options: &[String]) -> String {
     let run = run_pass(model, tools, input, options);
     run.succeeded();
     run.output
@@ -334,7 +340,7 @@ struct Function {
 }
 
 /// The text of a function with three numbers.
-fn source(name: &str, body: &str) -> String {
+pub fn source(name: &str, body: &str) -> String {
     format!("define i32 @{name}(i32 %a, i32 %b, i32 %c) {{\n {body}\n}}\n")
 }
 
@@ -1258,7 +1264,7 @@ fn checked_steps(errors: &str) -> Vec<(String, CheckedStep)> {
 
 /// A long chain of operations. Each instruction for a load, store or address covers some of
 /// them, so the trees of the selection cut it at many places.
-fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
+pub fn chain(rng: &mut StdRng, name: &str, length: usize) -> String {
     let mut body = String::new();
     let mut last = "%a".to_owned();
     for index in 0..length {
@@ -1403,10 +1409,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
         println!("only {} has `combine` rules", test_rules::ISA);
         return;
     }
-    let names = test_rules::RIGHT_COMBINES.lines();
-    let names: Vec<_> = names
-        .filter_map(|line| line.strip_prefix("combine "))
-        .collect();
+    let names = test_rules::right_combines();
     let triple = &model.names.triple;
     let options = [
         "-O2".to_owned(),
@@ -1428,7 +1431,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
     // All rules together change the function more often, and each one alone cannot hide
     // behind another.
     for rules in std::iter::once(&names[..]).chain(names.chunks(1)) {
-        let named = format!("-{triple}-test-combines={}", rules.join(","));
+        let named = named(model, rules);
         let options: Vec<_> = options.iter().chain([&named]).map(|o| &**o).collect();
         let count = if rules.len() > 1 { 100 } else { 20 };
         selected += check_selected(isa, model, tools, &chains, rules);
@@ -1463,7 +1466,7 @@ pub fn check_real_costs(isa: &str, model: &TargetModel, tools: &Tools) {
 /// the pass starts. Users hear nothing about it.
 fn check_usual_limit(model: &TargetModel, tools: &Tools) {
     let triple = &model.names.triple;
-    let rules = format!("-{triple}-test-combines=circle_forth,circle_back");
+    let rules = named(model, &["circle_forth", "circle_back"]);
     let error = format!("-{triple}-test-PostLegalizer-steps-error");
     let stop = format!("-stop-before={triple}-PostLegalizer-combiner");
     for count in [1, 6] {
@@ -1645,11 +1648,10 @@ pub fn check_answers(isa: &str, model: &TargetModel) {
         println!("only {} has `combine` rules", test_rules::ISA);
         return;
     }
-    let right = RuleSet::parse(model, test_rules::RIGHT_COMBINES).unwrap();
-    let right: Vec<_> = right.rules.iter().map(|rule| &rule.name).collect();
+    let right = test_rules::right_combines();
     for rule in test_rules::combines(model) {
         let answer = prover::prove(model, &rule, Duration::from_secs(60)).unwrap();
-        let is_expected = match right.contains(&&rule.name) {
+        let is_expected = match right.contains(&&*rule.name) {
             true => matches!(answer, prover::Answer::Proved),
             false => matches!(answer, prover::Answer::Wrong(_)),
         };

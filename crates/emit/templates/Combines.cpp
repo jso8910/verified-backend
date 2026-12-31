@@ -195,16 +195,18 @@ std::string llvm::@ID@::describeExpression(MachineInstr &MI,
 
 const char *llvm::@ID@::applyCombineRule(MachineInstr &MI, MachineIRBuilder &B,
                                          const CombinerHelper &Helper,
-                                         GISelCSEInfo &CSE, StepCosts &Costs) {
+                                         GISelCSEInfo &CSE, StepCosts &Costs,
+                                         SmallVectorImpl<const Rule *> &RandomSteps) {
   MachineRegisterInfo &MRI = *B.getMRI();
   // It inserts nothing here.
   RuleSelector Selector(*MI.getParent(), MI, MI.getDebugLoc());
   Node N = read(MI, Selector, MRI);
   if (!N)
     return nullptr;
-  auto Combined = Selector.combine(N, [&](const RuleSelector::Combination &C) {
-    return Costs.changeOf(MI, Selector, C);
-  });
+  auto Combined =
+      Selector.combine(N, RandomSteps, [&](const RuleSelector::Combination &C) {
+        return Costs.changeOf(MI, Selector, C);
+      });
   if (!Combined)
     return nullptr;
   Costs.willApply(MI, Selector, *Combined);

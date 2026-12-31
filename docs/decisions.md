@@ -1069,12 +1069,12 @@ Combining replaces operations by better ones before instructions are chosen. For
 - LLVM's code asks the legalizer what the ISA can do, and the legalizer asks the rule files. A division by a constant becomes a multiplication only if there are rules for `mul` and `mulhu`.
 - Without optimization (`-O0`), nothing is combined.
 
-**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). The C++ code of the pass is built, but only a compiler for tests turns it on. `vb generate` refuses `combine` rules until the comparison of costs is built.
+**The LLM's rules.** Decided on 30 December 2026, passed on by vb-advisor (Q298, Q299, Q301). The pass is built, with the comparison of costs. The optimization harness does not offer these rules to agents yet.
 
 - A third kind of rule in rule files, `combine NAME`, with a pattern and a replacement made of operations, like `rewrite`. Its proof is in the same file as the others, and no two rules of a file have the same name, whatever their kind. A `rewrite` is for an operation that has no instructions of its own. A `combine` is for one that has, where the replacement is better.
 - Our code applies them from a table in `Rules.inc`, in the pass after the legalizer. All values have 32 bits there, as the operations in rule files assume.
 - The proof shows that both sides are equal for all values, and for all constants that the condition allows. It does not need the ISA. If bits have no answer in time, it is tried again with whole numbers, as for `rewrite`, so a rule can take twice the limit.
-- **Until the compiler has the pass that applies them,** `vb check-rules` and `vb prove` accept such rules, and `vb generate` and the selection harness refuse them with an error that names the rule. The work list says that they cover nothing. So nobody can think that a rule already has an effect.
+- **The selection harness refuses these rules** with an error that names the rule, and the work list says that they cover nothing. `vb generate` refused them too until the pass and its comparison of costs were built.
 - **Which operations they may have.** Each refusal is a clear error, and can be allowed later:
 
   | Part | Allowed | Why |
@@ -1130,7 +1130,7 @@ The instructions for agents name the proof helper and switching off as not avail
 
 ### Details of the pass for `combine` rules
 
-Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, with the comparison of costs and the order (Q361, Q364), the refusal by `vb generate` (Q363), and what the tool says about library calls (Q362). Not built: random tests of these rules (Q364). Switching off a rule of LLVM (Q365) and measuring the costs of library calls are [postponed](#built-only-if-a-run-shows-the-need).
+Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 December (Q371). The pass is built, with the comparison of costs and the order (Q361, Q364), the refusal by `vb generate` (Q363), and what the tool says about library calls (Q362). The random tests of these rules are built too (Q364). Switching off a rule of LLVM (Q365) and measuring the costs of library calls are [postponed](#built-only-if-a-run-shows-the-need).
 
 - **The address and the value of a `volatile` access** may be calculated in another way, as selection rules and `rewrite` rules already do. The access itself stays the same one, with the same size (Q358).
 - **An access with less alignment than the ISA requires** is left as it is. This should never happen in a program from C, because an earlier pass splits such accesses (Q359).
@@ -1143,7 +1143,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q358 to Q365), and on 31 D
 - **A rule for an operation that an earlier pass has already turned into a library call** has no effect in this part of the work, such as one for `x * 5` on an ISA without a multiplication. The tool says so, and the documents name it (Q362).
 - **An operation without a selection rule:** `vb generate` refuses a `combine` rule that makes one, and the pass makes no step to an expression whose cost it does not know (Q363).
   - **It also makes no step from an expression without a known cost** (Q515, option a, 31 December 2026, passed on by vb-advisor). In the harness, such a rule waits, and the answer says which side has no cost. So a missing selection rule stays visible.
-- **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364).
+- **The order:** first LLVM's own rules, then ours: the one with the cheapest result, then the order of the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules (Q364). Chosen by Claude on 31 December 2026: each function gets at most 8 random steps, and each rule at most one of them. With the 5 seeds of the short test, 4 random steps or more applied 11 of the 15 rules that toyshort had then (2 steps: 8, none: 2). The other 4 rules fitted in no program of `tests/c`. The time does not depend on the number: 42 to 58 seconds. 8 leaves room for files with more rules, and does not reach the limit of steps, also in the smallest functions. After them, or if no other rule fits, the usual steps with costs follow. `growing` and `against_llvm`, two right rules for tests that circle with rules of LLVM's, are not in the mixes. Rules of an ISA's file are never left out.
 - **Switching off one of LLVM's rules** is a line in the rule file, with its name and the reason. It holds only in the pass where our rules work too (Q365).
 - **The limit of steps** (Q371) is 7 for each operation that the function has when the pass starts. This is ten times the most that LLVM's rules alone needed in `tests/c`, on toyshort and OpenRISC. Users see no message, and our tests fail at the limit. It is measured again when our own rules apply, and the designer hears if the number is too low.
 - **Only the pass where our rules work has this limit** (Q371). The earlier pass has only LLVM's rules. If it stopped too soon, the compiler could refuse a correct program. An endless loop of LLVM's own rules there stays possible, as in LLVM itself.
