@@ -7,7 +7,7 @@
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.
 //! - [`Optimization`] is the state of a run in which agents look for better rules. It cannot
-//!   measure or accept them yet.
+//!   accept them yet. `measuring` compares them with the accepted rules.
 //! - [`areas`] says which of its agents may change a rule.
 //! - [`log`] is the file from which a run continues.
 //!
@@ -22,6 +22,7 @@ mod costs;
 mod groups;
 mod instructions;
 pub mod log;
+mod measuring;
 mod optimization;
 mod proved;
 mod review;
@@ -39,6 +40,7 @@ pub mod tools;
 
 pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
+pub use measuring::Measuring;
 pub use optimization::{News, OpenQuestion, Optimization, Options, Subject};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};

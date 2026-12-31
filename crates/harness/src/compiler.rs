@@ -424,57 +424,76 @@ impl<'m> Trials<'m> {
         made.map(|_| ())
     }
 
+    /// Prepares the rules of the run with this version for a measurement. None while LLVM is
+    /// being built. Then somebody has to ask again later.
+    pub fn accepted(
+        &self,
+        (rules, version): (&RuleSet, u64),
+        notes: &mut Vec<CompilerNote>,
+    ) -> Result<Option<Side>, Failed> {
+        let mut work = self.work();
+        let made = self.make_ready(&mut work, Which::Accepted(version), rules, notes)?;
+        made.map(|made| self.side(&mut work, made)).transpose()
+    }
+
     /// Prepares both sides of a measurement for one build of LLVM: the rules `old` of the run
-    /// with this version, and `new`, which are the same with this submission. None while LLVM
-    /// is being built. Then somebody has to ask again later.
+    /// with this version, and `new`, which are the same with this submission. None as for
+    /// [`Self::accepted`]. [`Failed::Build`] is always about the submission.
     pub fn sides(
         &self,
-        (old, version): (&RuleSet, u64),
+        old: (&RuleSet, u64),
         (new, submission): (&RuleSet, u64),
         notes: &mut Vec<CompilerNote>,
     ) -> Result<Option<[Side; 2]>, Failed> {
+        let version = old.1;
         let changed = Which::Changed {
             version,
             submission,
         };
-        let accepted = Which::Accepted(version);
         let mut work = self.work();
-        if !self.end_build(&mut work)? {
-            return Ok(None);
-        }
+        let has_ended = self.end_build(&mut work)?;
         // Before anything starts another build.
         if let Some(why) = work.broken.remove(&changed) {
             return Err(Failed::Build(why));
         }
+        if !has_ended {
+            return Ok(None);
+        }
+        let accepted = |work: &mut Work, notes: &mut Vec<CompilerNote>| {
+            let made = self.make_ready(work, Which::Accepted(version), old.0, notes);
+            made.map_err(|failed| match failed {
+                Failed::Build(why) => Failed::Tool(why),
+                other => other,
+            })
+        };
         // A build keeps the pseudo-instructions of the one before, and adds what is new. So
-        // after one for the submission, both can use it, but only if the accepted rules had
-        // theirs before.
-        if self.make_ready(&mut work, accepted, old, notes)?.is_none() {
+        // the accepted rules come first, and after a build for the submission, both can use
+        // it.
+        if accepted(&mut work, notes)?.is_none() {
             return Ok(None);
         }
         let Some(new) = self.make_ready(&mut work, changed, new, notes)? else {
             return Ok(None);
         };
-        let Some(old) = self.make_ready(&mut work, accepted, old, notes)? else {
+        let Some(old) = accepted(&mut work, notes)? else {
             return Ok(None);
         };
         if old.build != new.build {
             return Err(Failed::Tool("the two sides have different builds".into()));
         }
-        for made in [&old, &new] {
-            let mut errors = made.failed.iter();
-            if let Some((name, error)) = errors.find(|(_, error)| is_from_outside(error)) {
-                // The next measurement makes it again.
-                let why = format!("{name}: {error}");
-                work.made.retain(|other| !Arc::ptr_eq(other, made));
-                return Err(Failed::Tool(why));
-            }
+        let old = self.side(&mut work, old)?;
+        Ok(Some([old, self.side(&mut work, new)?]))
+    }
+
+    /// An error if real time stopped a library function. The next call makes it again.
+    fn side(&self, work: &mut Work, made: Arc<Made>) -> Result<Side, Failed> {
+        let mut errors = made.failed.iter();
+        if let Some((name, error)) = errors.find(|(_, error)| is_from_outside(error)) {
+            work.made.retain(|other| !Arc::ptr_eq(other, &made));
+            return Err(Failed::Tool(format!("{name}: {error}")));
         }
-        let side = |made: Arc<Made>| {
-            let tools = self.tools(made.folder.join("measured"))?;
-            Ok::<_, String>(Side { made, tools })
-        };
-        Ok(Some([side(old)?, side(new)?]))
+        let tools = self.tools(made.folder.join("measured"))?;
+        Ok(Side { made, tools })
     }
 
     /// Deletes the build of LLVM, after the run has ended for good. The generated files and
@@ -896,7 +915,7 @@ fn not_linked(errors: &str, failed: &[(String, String)]) -> Failed {
 
 /// The errors of the compiler about what it does not support, without paths. None if it
 /// crashed or reports anything else.
-fn unsupported(errors: &str) -> Option<String> {
+pub fn unsupported(errors: &str) -> Option<String> {
     let lines = errors.lines().filter_map(|line| line.split_once("error: "));
     let lines: BTreeSet<_> = lines.map(|(_, error)| without_paths(error)).collect();
     let is_clear = |line: &String| line.contains("is not supported");

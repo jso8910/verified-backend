@@ -1,6 +1,6 @@
 //! An optimization: agents look for better rules than those of a finished run of the selection
 //! harness. It takes their submissions, checks and proves them, and keeps their notes and the
-//! questions to the orchestrator. It does not measure or accept a submission yet.
+//! questions to the orchestrator. It measures what is proved, and does not accept it yet.
 //!
 //! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
 //! A proof is only in the memory: after a restart, what was proved is proved again.
@@ -17,23 +17,24 @@ use model::TargetModel;
 use proofs::Origin;
 use rules::{Rule, RuleSet, outline::Outline, work_list::WorkList};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     answers::Answers,
     areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part},
-    compiler::WAIT,
+    compiler::{Failed, Trials, WAIT},
     log::{
-        Asked, Event, Limit, Line, Log, Notes, OptimizationEvent as Happened, Optimizes, Progress,
-        Questions, Reason, Renumbered, StartRule, Version,
+        Asked, Event, Limit, Line, Log, Measurement, Notes, OptimizationEvent as Happened,
+        Optimizes, Progress, Questions, Reason, Renumbered, StartRule, Version,
     },
+    measuring::{self, Measurer, Measuring},
     proved::{
         Marked, NotProved, ProvedRule, Rules, preview, prove, prove_longer, rules_after, set_of,
     },
     review::{endless, missing, objections, review},
     shared::{
-        Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of, log_of,
-        no_longer_than, not_again, proofs_in, reason_of,
+        COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of,
+        log_of, no_longer_than, not_again, proofs_in, reason_of,
     },
     texts::{answer as text, fill},
     tools::{
@@ -46,11 +47,14 @@ use crate::{
     },
 };
 
+/// How long to wait before the next look whether LLVM is built.
+const MEASURE_AGAIN: Duration = Duration::from_millis(500);
+
 /// An optimization of the rules of one run.
-pub type Optimization<'m> = Shared<'m, Improvement>;
+pub type Optimization<'m> = Shared<'m, Improvement<'m>>;
 
 /// What the caller chooses besides [`Settings`]. None of it has a default.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// Everything that can change a measurement, by its name: the compiler, LLVM, the
     /// simulator, the cost tables and the programs. An optimization never continues with
@@ -62,13 +66,18 @@ pub struct Options {
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
     pub note_characters: usize,
+    /// Without it, nothing is measured, and the log says that nobody has checked the
+    /// programs. An optimization cannot change this later.
+    pub measuring: Option<Measuring>,
 }
 
 /// What the optimization harness keeps beside its state.
 #[derive(Default)]
-pub struct Improvement {
+pub struct Improvement<'m> {
     /// Set as soon as the optimization is open.
     options: Option<Options>,
+    /// The same, if it measures.
+    measurer: Option<Measurer<'m>>,
 }
 
 /// Everything here follows from the lines of the log, except what says otherwise.
@@ -93,12 +102,16 @@ pub struct Work<'m> {
     proofs: BTreeMap<u64, Proofs<'m>>,
     /// The submissions that a thread works on. This does not follow from the log.
     busy: BTreeMap<u64, Stage>,
+    /// Whether submissions are measured after their proofs.
+    measures: bool,
+    /// While LLVM is being built, nobody tries to measure before this. It does not follow from
+    /// the log.
+    not_before: Option<Instant>,
 }
 
 #[derive(Clone)]
 struct Proofs<'m> {
-    /// Accepting the submission will need these.
-    #[allow(dead_code)]
+    /// Only these are measured, and accepting the submission will need them.
     rules: Vec<ProvedRule<'m>>,
     /// See [`Progress::Proved`].
     shown: Value,
@@ -120,10 +133,12 @@ struct Agent {
     given: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Check,
     Proof,
+    /// At most one submission of the whole optimization has it at a time.
+    Measure,
 }
 
 #[derive(Clone)]
@@ -143,6 +158,8 @@ struct Submission {
     /// The generation of [`Work`] and the version of the rules for which this program has
     /// checked it. This does not follow from the log.
     checked_for: Option<(u64, u64)>,
+    /// Unlike a proof, this also counts for the next program.
+    measured: Option<Measurement>,
     /// Its round is over.
     is_over: bool,
 }
@@ -166,7 +183,7 @@ enum Question {
 /// Something new for an agent. The text is made when it is read.
 #[derive(Clone)]
 enum Item {
-    /// The submission is proved or refused.
+    /// See [`Submission::end`].
     Ended(u64),
     Decided {
         submission: u64,
@@ -229,7 +246,7 @@ pub enum Subject {
     },
 }
 
-impl<'m> Harness<'m> for Improvement {
+impl<'m> Harness<'m> for Improvement<'m> {
     type Own = Work<'m>;
 
     fn own(model: &TargetModel, rules: &Rules) -> Result<Work<'m>, String> {
@@ -249,6 +266,8 @@ impl<'m> Harness<'m> for Improvement {
             asked: 0,
             proofs: BTreeMap::new(),
             busy: BTreeMap::new(),
+            measures: false,
+            not_before: None,
         })
     }
 
@@ -307,7 +326,7 @@ impl<'m> Harness<'m> for Improvement {
     }
 }
 
-impl Improvement {
+impl Improvement<'_> {
     fn options(&self) -> &Options {
         let options = self.options.as_ref();
         options.expect("they are set before anybody gets the optimization")
@@ -327,7 +346,7 @@ impl News {
 /// `RUNS/RUN/NAME`: an optimization is a part of its run.
 fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
     // The files of `compile` are there.
-    if name == "compiler" {
+    if name == COMPILER {
         return Err("an optimization cannot be named `compiler`".into());
     }
     folder_of(&folder_of(runs, run)?, name)
@@ -378,12 +397,15 @@ fn start_from<'m>(
                 line: rule.call,
             })
             .collect(),
-        not_checked: vec![
-            "whether all programs are right with these rules".into(),
-            "costs, because they cannot be compared yet".into(),
-        ],
+        programs: options.measuring.as_ref().map(Measuring::names),
+        not_checked: match options.measuring {
+            Some(_) => vec![],
+            None => vec!["whether all programs are right with these rules".into()],
+        },
         questions: Questions::default(),
     };
+    let costs = "costs, because they cannot be compared yet";
+    first.not_checked.push(costs.into());
     let line = Line {
         number: 0,
         milliseconds: 0,
@@ -430,6 +452,18 @@ fn may_continue(
             if start.has_areas { "with" } else { "without" }
         ));
     }
+    let programs = options.measuring.as_ref().map(Measuring::names);
+    if start.programs != programs {
+        let what = |programs: &Option<Vec<String>>| match programs {
+            None => "without measuring".into(),
+            Some(programs) => format!("with {}", programs.join(", ")),
+        };
+        return Err(format!(
+            "{name} started {}, and this cannot change. Now it is {}",
+            what(&start.programs),
+            what(&programs)
+        ));
+    }
     let all: BTreeSet<_> = start
         .versions
         .keys()
@@ -453,9 +487,25 @@ fn may_continue(
     }
 }
 
+/// What measures in this folder, after somebody has locked its log.
+fn measure_in<'m>(
+    model: &'m TargetModel<'m>,
+    folder: &Path,
+    measuring: &Measuring,
+) -> Result<(Trials<'m>, Measurer<'m>), String> {
+    let compiler = measuring.compiler.clone();
+    Ok((
+        Trials::new(model, folder.join(COMPILER), compiler),
+        Measurer::new(model, folder, measuring)?,
+    ))
+}
+
 impl<'m> Optimization<'m> {
     /// Starts one from the finished run `run`. It becomes the folder `name` inside of that of
     /// the run. `finished` is the folder that [`crate::Run::finish`] got.
+    ///
+    /// If it measures, this builds LLVM and runs all programs with the rules of the run. It
+    /// does not start if one of them fails.
     pub fn start(
         model: &'m TargetModel<'m>,
         runs: &Path,
@@ -468,9 +518,20 @@ impl<'m> Optimization<'m> {
         // Opening a log makes the folder.
         log_of(runs, run)?;
         let selection = folder_of(runs, run)?;
-        let begin = || start_from(model, &selection, run, finished, &settings, &options);
-        let mut opened = Self::open_with(model, folder, name, settings.clone(), begin)?;
+        let mut measuring = None;
+        let mut notes = vec![];
+        let begin = || {
+            let (first, rules) = start_from(model, &selection, run, finished, &settings, &options)?;
+            if let Some(chosen) = &options.measuring {
+                let (trials, measurer) = measuring.insert(measure_in(model, &folder, chosen)?);
+                measurer.start(trials, &rules, &mut notes)?;
+            }
+            Ok((first, rules))
+        };
+        let mut opened = Self::open_with(model, folder.clone(), name, settings.clone(), begin)?;
         opened.harness.options = Some(options);
+        opened.measure_with(measuring);
+        opened.note_compiler(None, notes)?;
         Ok(opened)
     }
 
@@ -487,9 +548,12 @@ impl<'m> Optimization<'m> {
         let folder = folder_in(runs, run, name)?;
         let isa = &model.machine.name;
         let (mut opened, unanswered) =
-            Self::open_again_if(model, folder, name, finished, settings, |first| {
+            Self::open_again_if(model, folder.clone(), name, finished, settings, |first| {
                 may_continue(first, isa, (run, name), &options)
             })?;
+        let measuring = options.measuring.as_ref();
+        let measuring = measuring.map(|chosen| measure_in(model, &folder, chosen));
+        opened.measure_with(measuring.transpose()?);
         opened.harness.options = Some(options);
         opened.answer_rest(unanswered)?;
         // It may have read a question without an answer to it.
@@ -497,8 +561,15 @@ impl<'m> Optimization<'m> {
         Ok(opened)
     }
 
+    fn measure_with(&mut self, measuring: Option<(Trials<'m>, Measurer<'m>)>) {
+        if let Some((trials, measurer)) = measuring {
+            self.trials = Some(trials);
+            self.harness.measurer = Some(measurer);
+        }
+    }
+
     /// The state for something that changes it.
-    fn going_on(&self) -> Result<MutexGuard<'_, State<'m, Improvement>>, String> {
+    fn going_on(&self) -> Result<MutexGuard<'_, State<'m, Improvement<'m>>>, String> {
         let state = self.locked()?;
         match state.why_ended() {
             Some(why) => Err(why),
@@ -507,7 +578,7 @@ impl<'m> Optimization<'m> {
     }
 
     /// The state for an agent that still works.
-    fn working(&self, agent: &str) -> Result<MutexGuard<'_, State<'m, Improvement>>, String> {
+    fn working(&self, agent: &str) -> Result<MutexGuard<'_, State<'m, Improvement<'m>>>, String> {
         let state = self.going_on()?;
         let found = state.own.agents.get(agent);
         match found.ok_or(text("no agent"))?.gone {
@@ -516,7 +587,11 @@ impl<'m> Optimization<'m> {
         }
     }
 
-    fn log(&self, state: &mut State<'m, Improvement>, happened: Happened) -> Result<u64, String> {
+    fn log(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        happened: Happened,
+    ) -> Result<u64, String> {
         state.record(self.model, Event::Optimization(happened))
     }
 
@@ -785,10 +860,22 @@ impl<'m> Optimization<'m> {
             Progress::Proved { rules } => (vec![], rules.clone()),
             _ => (vec![], Value::Array(vec![])),
         };
+        let not_measured = submission.measured.as_ref();
+        let not_measured = not_measured.and_then(|measured| match measured {
+            Measurement::NotBuilt => Some(text("pseudo-instruction not built")),
+            Measurement::ToolFailed => Some(text("not measured")),
+            Measurement::Compared(_) => None,
+        });
+        let measured = match &submission.measured {
+            Some(Measurement::Compared(compared)) => Some(measuring::shown(compared)),
+            _ => None,
+        };
         Ok(SubmissionDetails {
             submission: submission.number,
             state: state.own.shown(call),
             refused,
+            not_measured,
+            measured,
             results,
             costs: costs.collect(),
             not_checked: text("no costs"),
@@ -1066,7 +1153,7 @@ impl<'m> Optimization<'m> {
 
     // The work on the submissions.
 
-    /// Checks and proves submissions until `is_stopped`, which it asks at least once in a
+    /// Checks, proves and measures submissions until `is_stopped`, which it asks at least once in a
     /// second, or until the run ends. Several threads can do this at the same time. An error
     /// if the whole run must stop.
     pub fn keep_working(&self, is_stopped: impl Fn() -> bool) -> Result<(), String> {
@@ -1082,7 +1169,8 @@ impl<'m> Optimization<'m> {
     }
 
     /// Does the next step for the oldest submission that can go on, and says whether there was
-    /// one. The checks of a submission are one step, and its proofs are another one.
+    /// one. The checks of a submission are one step, its proofs are another one, and measuring
+    /// it is the last one. That step only waits a moment if LLVM must be built first.
     pub fn work(&self) -> Result<bool, String> {
         let next = {
             let mut state = self.state()?;
@@ -1106,8 +1194,16 @@ impl<'m> Optimization<'m> {
         let work = || match stage {
             Stage::Check => self.check_submission(*call, &mut questions),
             Stage::Proof => self.prove_submission(*call, &mut questions),
+            Stage::Measure => self.measure_submission(*call),
         };
         let done = catch_unwind(AssertUnwindSafe(work));
+        if stage == Stage::Measure {
+            // It asked no question, and the submission stays proved.
+            return done.unwrap_or_else(|_| {
+                let why = Failed::Tool("the measurement crashed".into());
+                self.not_measured(*call, why)
+            });
+        }
         let mut state = self.locked()?;
         let Some(submission) = state.own.going_on(*call) else {
             return done.unwrap_or(Ok(()));
@@ -1129,7 +1225,7 @@ impl<'m> Optimization<'m> {
 
     fn moved(
         &self,
-        state: &mut State<'m, Improvement>,
+        state: &mut State<'m, Improvement<'m>>,
         submission: u64,
         to: Progress,
         questions: &mut Questions,
@@ -1238,8 +1334,7 @@ impl<'m> Optimization<'m> {
                 }
             }
         };
-        let removed = submission.replaced.iter().map(|old| old.name.clone());
-        let removed: Vec<_> = removed.collect();
+        let removed = submission.removed();
         let check = || {
             let all = preview(rules.marked(), &removed, marked.clone())
                 .map_err(|error| (Reason::Names, error))?;
@@ -1378,6 +1473,81 @@ impl<'m> Optimization<'m> {
         }
         self.moved(&mut state, call, to, questions)
     }
+
+    /// Compares the accepted rules with the same and this submission, on all programs. Nobody
+    /// waits for this: the state is only locked before and afterwards.
+    fn measure_submission(&self, call: u64) -> Result<(), String> {
+        let (rules, version, after) = {
+            let state = self.locked()?;
+            let own = &state.own;
+            if state.why_ended().is_some() || own.going_on(call).is_none() {
+                return Ok(());
+            }
+            let submission = &own.submissions[&call];
+            // Only what this program has proved.
+            let proofs = own.proofs.get(&call).ok_or("a proof is missing")?;
+            let new = proofs.rules.iter().map(|rule| rule.marked().clone());
+            let rules = state.rules.marked();
+            let after = preview(rules.clone(), &submission.removed(), new.collect());
+            (set_of(&rules), state.rules.version(), after)
+        };
+        let after = match after {
+            Ok(after) => set_of(&after),
+            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+        };
+        let parts = self.trials.as_ref().zip(self.harness.measurer.as_ref());
+        let (trials, measurer) = parts.ok_or("this optimization cannot measure")?;
+        let mut notes = vec![];
+        let start = Instant::now();
+        let sides = trials.sides((&rules, version), (&after, call), &mut notes);
+        let prepare = start.elapsed();
+        self.note_compiler(Some(call), notes)?;
+        let sides = match sides {
+            Ok(Some(sides)) => sides,
+            Ok(None) => return self.measure_later(),
+            // This was an earlier build, and the one for this submission goes on.
+            Err(Failed::BuildAgain(why)) => {
+                self.compiler_failed(Some(call), why, None)?;
+                return self.measure_later();
+            }
+            Err(failed) => return self.not_measured(call, failed),
+        };
+        self.reach(Step::Prepared);
+        let compared = match measurer.compare(&sides, version, prepare) {
+            Ok(compared) => compared,
+            Err(why) => return self.not_measured(call, Failed::Tool(why)),
+        };
+        drop(sides);
+        self.reach(Step::Measured);
+        self.measured(call, Measurement::Compared(Box::new(compared)))
+    }
+
+    /// LLVM is being built.
+    fn measure_later(&self) -> Result<(), String> {
+        self.locked()?.own.not_before = Some(Instant::now() + MEASURE_AGAIN);
+        Ok(())
+    }
+
+    /// Only the log says why.
+    fn not_measured(&self, call: u64, failed: Failed) -> Result<(), String> {
+        let (result, why) = match failed {
+            Failed::Build(why) => (Measurement::NotBuilt, why),
+            Failed::Agent(why)
+            | Failed::Tool(why)
+            | Failed::BuildAgain(why)
+            | Failed::WrongResult { why, .. } => (Measurement::ToolFailed, why),
+        };
+        self.compiler_failed(Some(call), why, None)?;
+        self.measured(call, result)
+    }
+
+    /// Also if the round or the run has ended in the meantime: a wrong result must never get
+    /// lost.
+    fn measured(&self, submission: u64, result: Measurement) -> Result<(), String> {
+        let mut state = self.locked()?;
+        self.log(&mut state, Happened::Measured { submission, result })?;
+        Ok(())
+    }
 }
 
 /// A thread works on this submission, and no other one does until this is dropped.
@@ -1446,10 +1616,11 @@ impl<'m> Work<'m> {
     /// How many submissions of an agent are not ready, without those that wait for somebody.
     fn unfinished(&self, agent: &str) -> usize {
         let own = self.submissions.values().filter(|submission| {
-            let is_unfinished = matches!(
-                submission.state,
-                Progress::Checking | Progress::Checked { .. } | Progress::Proving
-            );
+            let is_unfinished = match submission.state {
+                Progress::Checking | Progress::Checked { .. } | Progress::Proving => true,
+                Progress::Proved { .. } => submission.end(self.measures).is_none(),
+                Progress::Asking { .. } | Progress::Refused { .. } => false,
+            };
             submission.agent == agent && is_unfinished && !submission.is_over
         });
         own.count()
@@ -1466,14 +1637,22 @@ impl<'m> Work<'m> {
             Progress::Proved { .. } if !self.proofs.contains_key(&call) => {
                 SubmissionState::BeingProved
             }
-            Progress::Proved { .. } => SubmissionState::Proved,
-            Progress::Refused { .. } => SubmissionState::Refused,
+            Progress::Proved { .. } | Progress::Refused { .. } => {
+                let is_measured = matches!(self.busy.get(&call), Some(Stage::Measure));
+                let end = submission.end(self.measures);
+                end.unwrap_or(match is_measured {
+                    true => SubmissionState::BeingMeasured,
+                    false => SubmissionState::WaitsForMeasurement,
+                })
+            }
         }
     }
 
     /// The oldest submission that can go on. At most `most` of each agent are proved at the
-    /// same time.
+    /// same time, and only one of all is measured.
     fn claim(&mut self, version: u64, most: usize) -> Option<(u64, Stage)> {
+        let is_waiting = self.not_before.is_some_and(|time| Instant::now() < time);
+        let can_measure = !is_waiting && self.busy.values().all(|stage| *stage != Stage::Measure);
         let now = Some((self.generation, version));
         let next = |(call, submission): (&u64, &Submission)| {
             let stage = match submission.state {
@@ -1486,6 +1665,11 @@ impl<'m> Work<'m> {
                     }
                 }
                 Progress::Proved { .. } if !self.proofs.contains_key(call) => Stage::Proof,
+                Progress::Proved { .. }
+                    if can_measure && submission.end(self.measures).is_none() =>
+                {
+                    Stage::Measure
+                }
                 Progress::Proved { .. } | Progress::Asking { .. } | Progress::Refused { .. } => {
                     return None;
                 }
@@ -1494,7 +1678,7 @@ impl<'m> Work<'m> {
                 matches!(stage, Stage::Proof) && self.submissions[*other].agent == submission.agent
             };
             let is_full = self.busy.iter().filter(is_same).count() >= most;
-            (matches!(stage, Stage::Check) || !is_full).then_some((*call, stage))
+            (stage != Stage::Proof || !is_full).then_some((*call, stage))
         };
         let (call, stage) = self.submissions.iter().find_map(next)?;
         self.busy.insert(call, stage);
@@ -1523,9 +1707,11 @@ impl<'m> Work<'m> {
         let number = |submission: &u64| self.submissions[submission].number;
         Some(News::Text(match item {
             Item::Ended(submission) => {
-                let what = match self.submissions[submission].state {
-                    Progress::Proved { .. } => "news proved",
-                    Progress::Refused { .. } => "news refused",
+                let what = match self.submissions[submission].end(self.measures)? {
+                    SubmissionState::Proved => "news proved",
+                    SubmissionState::Measured => "news measured",
+                    SubmissionState::NotMeasured => "news not measured",
+                    SubmissionState::Refused => "news refused",
                     _ => return None,
                 };
                 fill(what, &[("number", &number(submission))])
@@ -1680,6 +1866,7 @@ impl<'m> Work<'m> {
     fn add(&mut self, model: &TargetModel, line: u64, event: &Event) {
         match event {
             Event::Optimizes(start) => {
+                self.measures = start.programs.is_some();
                 let areas = Areas::new(model, start.has_areas, vec![]);
                 self.areas = areas.expect("there is no area to refuse");
             }
@@ -1695,12 +1882,10 @@ impl<'m> Work<'m> {
                 };
                 // Another thread can be faster than the answer, which then says less.
                 let told = answer.as_ref().ok().and_then(|answer| answer.get("state"));
-                let now = match submission.state {
-                    Progress::Proved { .. } => "proved",
-                    Progress::Refused { .. } => "refused",
-                    _ => return,
+                let Some(now) = submission.end(self.measures) else {
+                    return;
                 };
-                if told.and_then(Value::as_str) != Some(now) {
+                if told != Some(&json!(now)) {
                     let agent = submission.agent.clone();
                     self.tell(&agent, line, Item::Ended(*call));
                 }
@@ -1809,11 +1994,23 @@ impl<'m> Work<'m> {
                     note: note.clone(),
                     state,
                     checked_for: None,
+                    measured: None,
                     is_over: false,
                 };
                 self.submissions.insert(*call, submission);
             }
             Happened::Moved { submission, to, .. } => self.moved(model, line, *submission, to),
+            Happened::Measured { submission, result } => {
+                let Some(measured) = self.submissions.get_mut(submission) else {
+                    return;
+                };
+                measured.measured = Some(result.clone());
+                let agent = measured.agent.clone();
+                // Otherwise the answer to the call says it, as in `moved`.
+                if !self.calls.contains_key(submission) {
+                    self.tell(&agent, line, Item::Ended(*submission));
+                }
+            }
             Happened::Asked {
                 agent, about, text, ..
             } => {
@@ -1888,7 +2085,11 @@ impl<'m> Work<'m> {
         let before = mem::replace(&mut submission.state, to.clone());
         let (submission, agent) = (&*submission, submission.agent.clone());
         let is_new_end = match to {
-            Progress::Proved { .. } => !matches!(before, Progress::Proved { .. }),
+            // After its proof, the measurement comes first.
+            Progress::Proved { .. } => {
+                !matches!(before, Progress::Proved { .. })
+                    && submission.end(self.measures).is_some()
+            }
             Progress::Refused { areas, .. } => {
                 if let Some(decisions) = areas {
                     let recorded = submission
@@ -1970,6 +2171,25 @@ impl<'m> Work<'m> {
 }
 
 impl Submission {
+    /// The last state, if nothing more happens to it.
+    fn end(&self, measures: bool) -> Option<SubmissionState> {
+        match (&self.state, &self.measured) {
+            (Progress::Refused { .. }, _) => Some(SubmissionState::Refused),
+            (Progress::Proved { .. }, _) if !measures => Some(SubmissionState::Proved),
+            (Progress::Proved { .. }, Some(measured)) => Some(match measured {
+                Measurement::Compared(_) => SubmissionState::Measured,
+                Measurement::NotBuilt | Measurement::ToolFailed => SubmissionState::NotMeasured,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The names of the accepted rules that go away.
+    fn removed(&self) -> Vec<String> {
+        let removed = self.replaced.iter().map(|old| old.name.clone());
+        removed.collect()
+    }
+
     /// As the areas see it. The new rules come first, then the old ones that are only removed.
     fn judged<T>(&self, judge: impl FnOnce(&areas::Submission) -> T) -> T {
         let new = self.new.iter().map(|(_, new)| {
@@ -2035,8 +2255,6 @@ fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
 mod tests {
     use std::fs;
 
-    use serde_json::json;
-
     use super::*;
     use crate::common::{LIMIT, folder, model};
 
@@ -2049,6 +2267,7 @@ mod tests {
             has_areas: true,
             unfinished: 2,
             note_characters: 100,
+            measuring: None,
         };
         let first = Event::Optimizes(Box::new(Optimizes {
             isa: "toymin".into(),
@@ -2059,6 +2278,7 @@ mod tests {
             versions: BTreeMap::new(),
             has_areas: true,
             rules: vec![],
+            programs: None,
             not_checked: vec![],
             questions: Questions::default(),
         }));

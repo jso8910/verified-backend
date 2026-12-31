@@ -817,6 +817,22 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
     const RULE: &str = "select add_sub\n  (add (sub $a $b) $b)\n  MOV rd=$dst ra=$a";
     let change = json!({ "rules": RULE, "replaces": [], "note": "idea" });
     let note = json!({ "name": "idea", "text": "" });
+    let numbers = json!({ "cycles": 9, "instructions": 8, "bytes": 7 });
+    let failed = json!({ "problem": "wrong_result", "why": "it printed something else" });
+    let too_long = json!({ "problem": "too_long", "why": "" });
+    let changed = json!({ "files": 1, "compared": 2, "groups": 0 });
+    let measured = json!({
+        "version": 0,
+        "programs": [
+            { "name": "first", "group": null,
+              "levels": [[&too_long, &numbers], [&numbers, &numbers]] },
+            { "name": "second", "group": null,
+              "levels": [[&numbers, &numbers], [&numbers, &failed]] },
+        ],
+        "groups": [], "totals": [null, null], "changed": [&changed, &changed, &changed],
+        "has_unneeded_classes": false, "notes": [], "ran": 1, "stored": 1,
+        "milliseconds": { "prepare": 1, "accepted": 1, "submission": 1 },
+    });
     let events = [
         json!({ "optimizes": {
             "isa": "toymin", "run": RUN, "proof_seconds": 60.0, "question_seconds": 60.0,
@@ -838,13 +854,22 @@ fn a_breakdown_reads_the_log_of_an_optimization() {
         json!({ "optimization": { "moved": {
             "submission": 2, "to": { "proved": { "rules": [] } }, "proofs": [], "stack_pointer": [],
         } } }),
+        json!({ "optimization": { "measured": {
+            "submission": 2, "result": { "compared": measured },
+        } } }),
     ];
     let lines = events.iter().enumerate().map(|(number, event)| {
         json!({ "number": number, "milliseconds": number, "event": event }).to_string() + "\n"
     });
     let lines: Vec<_> = lines.collect();
+    let wrong = "**A compiled program gave a wrong result in a measurement: second at -Os with \
+                 the submission.**";
     for count in 1..=lines.len() {
         let text = of(&lines[..count].concat()).unwrap_or_else(|error| panic!("{count}: {error}"));
+        // Before everything else in the report.
+        let place = text.find(wrong);
+        assert_eq!(place.is_some(), count == lines.len(), "{text}");
+        assert!(place < text.find("Written by"), "{text}");
         has(
             &text,
             &["cannot count its submissions yet", "- Limits: 60 seconds"],

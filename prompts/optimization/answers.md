@@ -34,7 +34,7 @@ switching off a rule of LLVM is not built yet. Submit the change without it
 
 ### too many
 
-{count} of your submissions are still being checked or proved, and at most {most} can be at the same time. Wait until one is ready
+{count} of your submissions are still being checked, proved or measured, and at most {most} can be at the same time. Wait until one is ready
 
 ### name taken
 
@@ -125,6 +125,14 @@ the tool stopped before it could answer. The question was asked
 
 submission {number} is proved
 
+### news measured
+
+submission {number} is measured. `work_list` shows the result
+
+### news not measured
+
+submission {number} is proved, but not measured. `work_list` says why
+
 ### news refused
 
 submission {number} is refused
@@ -152,3 +160,67 @@ your area stays as it is
 ### news area
 
 the entries of your area have changed. `list_areas` shows them
+
+### pseudo-instruction not built
+
+The compiler could not be built with the new instructions of this submission, so there is no measurement. The problem is reported already
+
+### not measured
+
+The tool or this computer had a problem during the measurement. Your rules are not the reason, and the problem is reported already. Submit the change again if you want a result
+
+### program failed
+
+{program} at {level}, {rules}: {problem}
+
+### with the accepted rules
+
+with the accepted rules, without this submission
+
+### with the submission
+
+with this submission
+
+### program not built
+
+it does not compile or link
+
+### program too long
+
+it was stopped because it ran too long
+
+### program wrong
+
+it gave a wrong result. All rules are proved, so the tool has a mistake, which is reported already
+
+### program without numbers
+
+it has no numbers
+
+### no total
+
+There is no total at a level where a program failed
+
+### no groups
+
+No program belongs to a group, so there are no totals
+
+### nothing changed
+
+No compiled program changed. So the compiler never uses this change in them
+
+### other registers
+
+The compiler of these measurements has instructions for a set of registers that the final one would not have. So the final cycles may differ
+
+### integer groups
+
+groups with integer arithmetic
+
+### floating-point groups
+
+groups with floating-point arithmetic
+
+### all groups
+
+all groups

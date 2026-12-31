@@ -45,6 +45,9 @@ use crate::{
     },
 };
 
+/// The folder with the files of the compiler, beside the log.
+pub(crate) const COMPILER: &str = "compiler";
+
 /// Where the logs of all runs are: `$VB_RUNS`, or a folder beside LLVM.
 pub fn default_folder() -> Result<PathBuf, String> {
     programs::outside("VB_RUNS", "vb-runs")
@@ -191,6 +194,10 @@ pub(crate) enum Step {
     ProvedAgain,
     /// The rules of the search are proved, and they change the run next.
     SearchProved,
+    /// Both sides of a measurement are there, and nothing is locked.
+    Prepared,
+    /// All programs have run, and the result is not in the log yet.
+    Measured,
 }
 
 /// Everything here follows from the lines of the log.
@@ -934,7 +941,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
 
     /// Lets agents use `compile`. Its files are in a folder beside the log.
     pub fn with_compiler(mut self, compiler: Compiler) -> Self {
-        let folder = self.folder.join("compiler");
+        // What an optimization measures must come from its own one.
+        assert!(self.trials.is_none(), "there is a compiler already");
+        let folder = self.folder.join(COMPILER);
         self.trials = Some(Trials::new(self.model, folder, compiler));
         self
     }
@@ -1055,7 +1064,11 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
     }
 
-    fn note_compiler(&self, call: Option<u64>, notes: Vec<CompilerNote>) -> Result<(), String> {
+    pub(crate) fn note_compiler(
+        &self,
+        call: Option<u64>,
+        notes: Vec<CompilerNote>,
+    ) -> Result<(), String> {
         for note in notes {
             let mut state = self.locked()?;
             // The compiler is made again when the run continues, with the same rules.
@@ -1069,7 +1082,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         Ok(())
     }
 
-    fn compiler_failed(
+    pub(crate) fn compiler_failed(
         &self,
         call: Option<u64>,
         why: String,

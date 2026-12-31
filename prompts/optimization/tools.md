@@ -2,7 +2,7 @@ What an agent of the optimization harness gets to know about its tools and their
 
 ### work_list
 
-Shows your submissions and their state, the newest last. With `submission`, shows that one, with its rules, its note and its result. With `wait`, returns only when there is something new, at most after two minutes.
+Shows your submissions and their state, the newest last. With `submission`, shows that one, with its rules, its note and its result. If it is measured, `programs` has two numbers for each program: with the accepted rules, and with the submission. `totals` and `groups` have geometric means of new divided by old, so below 1 is better. The cycles at -O2 and the bytes at -Os count most. With `wait`, returns only when there is something new, at most after two minutes.
 
 ### work_list.submission
 
@@ -38,7 +38,7 @@ Shows the accepted rules, with their numbers and costs, such as `5 (8 bytes)`: 5
 
 ### submit_change
 
-Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. A submission does not change the rules of the compiler. If it is refused, the answer says why. There is no need to call `check` with the same rules before.
+Submits a change of the accepted rules: rules to add, and rules that they replace or that are only removed. Name the note that explains the idea. All of it belongs together. This checks the rules, but not their proofs, and then returns with the number of the submission. The proofs are made while you go on. After them, all programs are compiled and run with the accepted rules and with the change, and `work_list` shows the numbers. A submission does not change the rules of the compiler. If it is refused, the answer says why. There is no need to call `check` with the same rules before.
 
 ### submit_change.rules
 
