@@ -179,7 +179,7 @@ Decided on 29 December 2026:
 
 ### A wrong combining rule in LLVM
 
-Decided on 29 December 2026. Not built. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
+Decided on 29 December 2026. Built, in `tryCombineAll` of `Combiner.cpp`. LLVM's rule `shift_of_shifted_logic_chain` moves two shifts through an `and`, `or` or `xor`. LLVM 23 also does that for shifts that saturate (`G_USHLSAT`, `G_SSHLSAT`), where it is wrong. With RV32IM at `-O2`, for `x` = 2^30 and `y` = 2^31 + 1, `ushl.sat(ushl.sat(x, 1) ^ y, 1)` is 2, but the compiler calculates `ushl.sat(x, 2) ^ ushl.sat(y, 1)`, which is 0.
 
 - LLVM fixed it on 12 November 2026 in [pull request 241191](https://github.com/llvm/llvm-project/pull/241191), for [issue 241100](https://github.com/llvm/llvm-project/issues/241100), but not in the 23.x releases. So nobody needs to report it.
 - **Until we use a version with the fix, our `Combiner.cpp` does not apply LLVM's combining rules to `G_USHLSAT` and `G_SSHLSAT`.** Normal shifts keep all rules.
@@ -970,6 +970,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 22:05 | The agent for combine rules | Listed the files of git with a filter, and forgot to leave out the protected folders. It saw the paths of three files below a folder with tests, opened none, and told the coordinator at once. | No |
 | 30 December 2026, 22:21 | The coordinator | Searched the code for a git command, and left out the protected folders, but not the file `crates/cli/tests/unseen.rs`. It saw one line of this file, with this git command and no detail of the ISA. Its searches leave out this file too from now on. | No |
 | 30 December 2026, reported at 23:19 | The agent for the tool `compile` (#101) | A search printed lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that the lines had no details of the ISA. | No |
+| 30 December 2026, 20:12 and 22:15 to 22:19, reported on 31 December at about 0:55 | The same agent | Corrects the row above, which said too little. For a joined version, it also opened parts of `crates/cli/tests/unseen.rs` on purpose, and edited the file: a general helper moved from the test into shared code. A second small edit is not remembered. Whether these parts said anything about the ISA is **not known**: the agent is not sure any more. This was before the coordinator told all agents to leave this file alone. | It knows of no change because of it, but cannot confirm that. The general protection of builds changed in the same step, which was its task. |
 
 ## Stand-in rules †
 
@@ -1494,7 +1495,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 ### Areas of the optimization harness
 
-Decided on 29 December 2026. Not built. It is built with the optimization harness, in step 6. Areas are checked, and not only described.
+Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas), and no run uses it yet. The tools, the log and the orchestrator follow with the optimization harness, in step 6. Areas are checked, and not only described.
 
 **An area** has a description, and a list of the outermost operations of the left side that belong to it. If needed, the list also says what their operands are, such as "multiplication by a constant". The more specific entry wins, so "addition of a shifted value" goes before "addition". Two lists only overlap if neither entry is more specific, and the server refuses that.
 
@@ -1525,9 +1526,9 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
   - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
-  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Not built.
+  - **An idea that the orchestrator allowed does not cover this.** It covers only the rules that it adds, and rules of its own author. Replacing or removing another author's rule that fits no list is a question of its own, once for each idea and old rule (30 December 2026, Q350, passed on by vb-advisor). Built, but no run uses it yet.
   - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
-  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Not built.
+  - **The author may also do this, or remove the rule, if the orchestrator refused the idea** (30 December 2026, Q351, passed on by vb-advisor). The new version needs the same outermost operation. Built, but no run uses it yet.
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.
@@ -1673,7 +1674,7 @@ Decided on 29 December 2026. Built: GCC's torture tests and TACLeBench as tests,
 
 ### More programs for the benchmark
 
-Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
+Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Built: all ten programs, the memory functions that copy words, and leaving out unused functions. A check of the same day found that the benchmark is **partly representative:** good for small loops, such as ciphers, checksums, sound and sorting, and unlike whole embedded applications. Only one of its 61 programs calls functions through pointers. There is no network and no file system, hardly any text, no public-key cryptography of real size, and little 16-bit and fixed-point arithmetic. The numbers are from RV32IM at `-O2`.
 
 **Ten programs join, each as a group of its own, in five pairs.** The number of repetitions gives both programs of a pair about the same length, so that they become neighbours, and one is visible and one hidden. The pairs 1, 2 and 4 come first.
 
@@ -1688,10 +1689,10 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 - **The measured lengths split pair 5** (Q376, 31 December 2026, passed on by vb-advisor). CMSIS-NN repeats its work 6 times instead of 8. Then the last pairs are CMSIS-NN with `depthconv`, micro-ecc with Monocypher, and CMSIS-DSP with the floating-point program `audiobeam`. So CMSIS-NN and CMSIS-DSP can both be hidden, or both visible. If the final lengths do not give these pairs, the designer is asked again.
 - **The ten programs are called `DeviceLibraries`** in the list and in the test that runs them (Q377, 31 December 2026, passed on by vb-advisor). The tool withholds reports of agents that contain the name of a group of programs, and nobody writes this one by accident.
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **micro-ecc signs once with P-192** (30 December 2026, Q343, passed on by vb-advisor). The result is compared with the official example of RFC 6979. P-256 would be above 200 million instructions on the slowest ISAs. If the measured number for P-192 is above that on any ISA, the designer is asked again. About 171 million are calculated, not measured. Not built.
+- **micro-ecc signs once with P-192** (30 December 2026, Q343, passed on by vb-advisor). The result is compared with the official example of RFC 6979. P-256 would be above 200 million instructions on the slowest ISAs. If the measured number for P-192 is above that on any ISA, the designer is asked again. Built. The highest measured number is 171.7 million, on toyshort at `-Os`.
 - **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
-- **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
-- **The linker leaves out functions that a program never calls** (`--gc-sections`), for all programs of the benchmark (30 December 2026, Q312, passed on by vb-advisor). So the size counts only code that can be used, as in usual embedded projects. Sizes measured before cannot be compared with those after it. Not built. It comes before the lengths are measured for the last time.
+- **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Built. Before that, they copied single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
+- **The linker leaves out functions that a program never calls** (`--gc-sections`), for all programs of the benchmark (30 December 2026, Q312, passed on by vb-advisor). So the size counts only code that can be used, as in usual embedded projects. Sizes measured before cannot be compared with those after it. Built. It comes before the lengths are measured for the last time.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 
 ## Deliberate mistakes in our own code

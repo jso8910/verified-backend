@@ -1,4 +1,4 @@
-/* What tests/c/runtime.c does not have. */
+/* What memory.c does not have. */
 #include <stdint.h>
 #include <string.h>
 
@@ -44,6 +44,14 @@ void *memchr(const void *s, int c, size_t n) {
 size_t strspn(const char *s, const char *accepted) {
     size_t length = 0;
     while (s[length] != '\0' && strchr(accepted, s[length]) != NULL) {
+        length++;
+    }
+    return length;
+}
+
+size_t strcspn(const char *s, const char *refused) {
+    size_t length = 0;
+    while (s[length] != '\0' && strchr(refused, s[length]) == NULL) {
         length++;
     }
     return length;
