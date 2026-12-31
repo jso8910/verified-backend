@@ -3,7 +3,7 @@ use std::{cell::Cell, thread};
 
 use harness::log::RunnerEvent;
 
-use super::{Record, Stop, Swarm, Work};
+use super::{Record, State, Stop, Swarm, Work};
 use crate::progress::Place;
 
 impl<R: Record> Swarm<'_, R> {
@@ -15,19 +15,23 @@ impl<R: Record> Swarm<'_, R> {
     /// stopped for another reason. A report that was begun goes on, and one that has ended is
     /// not written again, unless agents have worked on something else since then.
     ///
+    /// Its place can also end without a report, because its agents used up the reserve or failed
+    /// too often. This returns `Ok` then, so the caller must look whether there is a report.
+    ///
     /// Tokens of the last answers can go above the budget without the reserve. The report then
     /// has less, so the reserve must be larger than these answers.
     pub fn write_report<W: Work>(&self, work: &W, text: &str) -> Result<(), Stop> {
-        let is_free = {
-            let state = self.state();
-            !state.is_round_working && !state.is_report_written
-        };
-        if !is_free {
+        let mut state = self.state();
+        if state.is_round_working || state.is_report_written {
+            drop(state);
             let stop = Stop::Everyone("the final report cannot begin while agents work".into());
             self.stop(stop.clone());
             return Err(stop);
         }
-        let (place, limit) = match self.begin_report(text) {
+        // Under the same lock, so that nobody else begins in between.
+        let begun = self.begin_report(&mut state, text);
+        drop(state);
+        let (place, limit) = match begun {
             Ok(Some(place)) => place,
             Ok(None) => return Ok(()),
             Err(stop) => return self.end(Err(stop)),
@@ -48,14 +52,13 @@ impl<R: Record> Swarm<'_, R> {
 
     /// Opens the reserve. Returns the place with its limit, or nothing if the report has ended
     /// already.
-    fn begin_report(&self, text: &str) -> Result<Option<(Place, f64)>, Stop> {
+    fn begin_report(&self, state: &mut State, text: &str) -> Result<Option<(Place, f64)>, Stop> {
         let refused = |why: &str| Err(Stop::Everyone(why.into()));
         // Whether it may use all that is left of the budget is open (Q408).
         let limit = self.budget.reserve;
         if limit == 0.0 {
             return refused("the run has no reserve for a final report");
         }
-        let mut state = self.state();
         let place = state.progress.report;
         if place.is_some_and(|place| state.progress.group(place).is_ended) {
             return Ok(None);
@@ -80,7 +83,7 @@ impl<R: Record> Swarm<'_, R> {
                     is_outside: false,
                     is_report: true,
                 };
-                self.record_in(&mut state, event)?;
+                self.record_in(state, event)?;
                 (round, group)
             }
         };

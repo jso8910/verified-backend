@@ -287,7 +287,11 @@ impl<'a, R: Record> Swarm<'a, R> {
     ) {
         let _guard = StopOnPanic(self);
         while let Some((place, limit)) = next() {
-            if let Err(stop) = self.finish_place(work, place, limit) {
+            let finished = self.finish_place(work, place, limit);
+            // It can end without a process after a rate limit, although it is the first to try
+            // again. Otherwise, everybody would wait for it.
+            self.stopped_trying(place);
+            if let Err(stop) = finished {
                 self.stop(stop);
                 break;
             }
@@ -611,8 +615,11 @@ impl<'a, R: Record> Swarm<'a, R> {
 
     /// Fails if everybody has to stop.
     pub fn check(&self) -> Result<(), Stop> {
-        let mut state = self.state();
-        self.check_budget(&mut state)?;
+        self.check_in(&mut self.state())
+    }
+
+    fn check_in(&self, state: &mut State) -> Result<(), Stop> {
+        self.check_budget(state)?;
         if state.stop.is_none() && self.interrupts.count() > 0 {
             state.stop = Some(Stop::Interrupted);
             self.changed.notify_all();
@@ -669,6 +676,12 @@ impl<'a, R: Record> Swarm<'a, R> {
         }
         let state = self.state();
         let spent = self.spent_by_all(&state);
+        if spent < self.allowed(&state) {
+            return format!(
+                "the budget was used up before, and nobody raised it. The last count is {spent} \
+                 weighted tokens, because an estimate was higher"
+            );
+        }
         match state.is_report_written {
             true => format!(
                 "the budget is used up, also the reserve of {reserve}: {spent} of {whole} \
@@ -682,10 +695,21 @@ impl<'a, R: Record> Swarm<'a, R> {
     }
 
     fn check_budget(&self, state: &mut State) -> Result<(), Stop> {
-        if state.stop.is_none() && self.spent_by_all(state) >= self.allowed(state) {
+        if state.stop.is_some() {
+            return Ok(());
+        }
+        // A last count can be lower than the estimate that stopped the run. Only a raise lets
+        // it go on.
+        let (was_used, event) = match state.is_report_written {
+            true => (state.progress.reserve_used, RunnerEvent::ReserveUsed),
+            false => (state.progress.budget_stopped, RunnerEvent::BudgetStopped),
+        };
+        if was_used || self.spent_by_all(state) >= self.allowed(state) {
             // So the log shows why.
             self.log_estimates(state)?;
-            self.record_in(state, RunnerEvent::BudgetStopped)?;
+            if !was_used {
+                self.record_in(state, event)?;
+            }
             state.stop = Some(Stop::BudgetUsed);
             self.changed.notify_all();
         }
@@ -781,8 +805,8 @@ impl<'a, R: Record> Swarm<'a, R> {
         }
     }
 
-    /// The process of this group has ended. If it was the first to try again, and got no
-    /// answer, somebody else can try.
+    /// The process of this group has ended, or nobody works on it any more. If it was the first
+    /// to try again, and got no answer, somebody else can try.
     fn stopped_trying(&self, place: Place) {
         let mut state = self.state();
         if state.first == Some(place) {

@@ -211,7 +211,7 @@ fn no_place_is_lost_while_the_budget_ends() {
         added.sort();
         let logged: Vec<_> = places(&test).into_iter().map(|place| place.0).collect();
         assert_eq!(added, logged);
-        test.settings.budget = 1e9;
+        raise(&mut test, 1e9);
         assert_eq!(work(&test, |_| Ok(())), Ok(()));
         assert_eq!(ended_groups(&test), logged, "{turn}");
     }

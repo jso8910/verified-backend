@@ -39,6 +39,8 @@ pub enum NotAdded {
     OutsideTaken,
     /// Somebody said that no more places come.
     Closed,
+    /// An agent writes the final report, so the round does not work any more.
+    ReportIsWritten,
     Stopped(Stop),
 }
 
@@ -169,8 +171,13 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         if limit > most {
             return Err(NotAdded::LimitTooLarge { most });
         }
-        self.swarm.check().map_err(NotAdded::Stopped)?;
+        // All under one lock, so that no report begins in between.
         let mut state = self.swarm.state();
+        if state.is_report_written {
+            return Err(NotAdded::ReportIsWritten);
+        }
+        let checked = self.swarm.check_in(&mut state);
+        checked.map_err(NotAdded::Stopped)?;
         let progress = &state.progress;
         if progress.closed.contains(&self.number) {
             return Err(NotAdded::Closed);

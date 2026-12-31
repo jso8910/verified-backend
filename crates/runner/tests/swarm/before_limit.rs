@@ -160,6 +160,20 @@ fn a_crash_neither_loses_nor_repeats_the_message() {
     assert_eq!(messages(&test).len(), 1);
 }
 
+/// The message is in the log then, but no process has started with it.
+#[test]
+fn a_lost_session_does_not_lose_the_message() {
+    let test = test("before_limit_lost", 1);
+    test.step(FIRST, 0, &long(600));
+    test.step(FIRST, 1, "echo 'No conversation found' >&2\nexit 1\n");
+    work_with_message(&test, HALF, false);
+    let second = "round1-group1-agent2";
+    assert_eq!(test.agents(), [FIRST, second]);
+    assert!(test.arguments(second, 0).join("\n").contains(TEXT));
+    assert_eq!(messages(&test).len(), 1);
+    assert_eq!(test.ends(), [DONE]);
+}
+
 #[test]
 fn a_wrong_share_is_refused() {
     for share in [0.0, 1.0, -0.5, f64::NAN, f64::INFINITY] {

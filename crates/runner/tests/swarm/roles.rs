@@ -9,8 +9,7 @@ use super::*;
 /// Also after the run continues, because the role follows from the place.
 #[test]
 fn only_the_orchestrator_can_start_agents() {
-    let mut test = test("places_roles", 1);
-    test.settings.budget = 300.0;
+    let test = test("places_roles", 1);
     let tool = |name| Description {
         name,
         description: "Does nothing.",
@@ -36,6 +35,9 @@ fn only_the_orchestrator_can_start_agents() {
         outside: MOST,
     };
     for (budget, expected) in [(300.0, Err(Stop::BudgetUsed)), (1e9, Ok(()))] {
+        if expected.is_ok() {
+            record_raise(&test, budget, 300.0);
+        }
         let run = open(&test);
         let result = serve_roles(tools.clone(), call, |server| {
             serve_agents(&test, &run, server, budget, |swarm| {
