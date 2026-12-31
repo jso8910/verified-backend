@@ -6,7 +6,7 @@ use harness::log::{ComparedRules, Measurement, ProgramProblem, ProgramResult};
 use isa_spec::cost::CostTable;
 use toy_isas::toymin;
 
-use super::*;
+use super::{accepting::accept_and_work, *};
 
 #[path = "../common/measured.rs"]
 mod measured;
@@ -566,6 +566,37 @@ fn a_wrong_result_stays_if_another_program_is_stopped() {
         ("second", "-O2", ProgramProblem::WrongResult),
         ("third", "-Os", ProgramProblem::ToolFailed),
     ]));
+}
+
+/// Q422, Q450: the tool does not try again after a wrong result, because it might not come again.
+/// Without the wrong result, this submission would be accepted.
+#[test]
+fn a_wrong_result_that_would_not_come_again_counts() {
+    let test = Test::new("wrong-once");
+    test.stand_in
+        .write("with/or_or", program(RUNS - 1, OTHERS, 0));
+    test.stand_in
+        .write("with/or_or-1-O2", program(RUNS, OTHERS, 3));
+    let run = test.start();
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    test.stand_in.write("killed-2-Os", "");
+    wait_for("the first failure", || {
+        run.work().unwrap();
+        !test.failures().is_empty()
+    });
+    for name in ["with/or_or-1-O2", "killed-2-Os"] {
+        test.stand_in.remove(name);
+    }
+    assert_eq!(finish(&run, "a", 1)["state"], "not_measured");
+    let answer = accept_and_work(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    assert_eq!(reasons(&test.folder).0, [Reason::ProgramFailed]);
+    assert_eq!((test.failures().len(), test.results().len()), (1, 1));
+
+    // The same rules are good enough under a new number.
+    submit(&run, "a", OR_SAME, json!([])).unwrap();
+    assert_eq!(finish(&run, "a", 2)["state"], "measured");
+    assert_eq!(accept_and_work(&run, "a", 2).unwrap()["is_accepted"], true);
 }
 
 /// The log says which functions compile only without the submission. The agent does not see it.

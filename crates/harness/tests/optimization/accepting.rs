@@ -551,6 +551,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             area(second, &["(shl _ _)", "(shl _ #_)"]),
         ]
     };
+    let others_change = |run: &Optimization| {
+        note(run, "d", "idea", "text");
+        measured(run, "d", DOUBLE, json!([]));
+        assert_eq!(accept(run, "d", 1).unwrap()["is_accepted"], true);
+    };
     for is_later in [false, true] {
         for sees in [Sees::Nothing, Sees::Numbers, Sees::OldNumbers] {
             let case = format!("{is_later} {sees:?}");
@@ -580,9 +585,7 @@ fn a_submission_of_another_agent_needs_a_look() {
                 call(&run, "c", "list_areas", json!({})).unwrap();
             }
             if sees == Sees::OldNumbers {
-                note(&run, "d", "idea", "text");
-                measured(&run, "d", DOUBLE, json!([]));
-                assert_eq!(accept(&run, "d", 1).unwrap()["is_accepted"], true);
+                others_change(&run);
             }
             drop(run);
             let run = test.resume();
@@ -596,6 +599,11 @@ fn a_submission_of_another_agent_needs_a_look() {
             assert!(answer["measured"]["totals"].is_array(), "{case}: {answer}");
             assert_eq!(reasons(&test.folder).0, [Reason::NotSeen], "{case}");
             call(&run, "c", "list_areas", json!({})).unwrap();
+            if sees == Sees::Nothing {
+                // It is measured again, but `accept` is refused only once. The new result is not
+                // worse than the one that the agent saw.
+                others_change(&run);
+            }
             drop(run);
             let run = test.resume();
             let answer = accept_and_work(&run, "c", 1).unwrap();
