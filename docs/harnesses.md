@@ -497,9 +497,9 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 **State: built, without measuring and accepting.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
 
-**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. That all programs pass before the start is not checked yet, and the log says so in `not_checked`.
+**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. Answers of the prover about other rules in the log of the run are not compared: if a rule was wrong there and is proved here, nobody notices the contradiction. That all programs pass before the start is not checked yet, and the log says so in `not_checked`.
 
-**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, with new numbers if it has some already, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
+**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
 
 **A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
 
@@ -524,7 +524,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 All but the first are inside of `optimization`.
 
-**After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
+**After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
 
 **News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed.
 
@@ -541,7 +541,7 @@ All but the first are inside of `optimization`.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
 - `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). How often the benchmark uses a rule is not known yet, and the answer says so.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused.
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it. **Open:** its text has no limit of its own yet, only that of a call.
 
 The orchestrator has `list_rules` and `read_notes` for everything, and no others yet. It answers and changes areas with functions of `Optimization`, and there are no tools for this yet.
 
