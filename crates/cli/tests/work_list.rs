@@ -118,14 +118,14 @@ fn check(isa: &str, cases: &[Case]) {
 
 #[test]
 fn core_entries() {
-    let select = "`select` on `lts`";
     check(
         "toymin",
         &[
-            // The rewrites `select_by_parts` and `select_shl_by_parts` need these too.
-            (&["select sub"], "", &["`sub`", select]),
-            (&["select and"], "", &["`and`", select]),
-            (&["select shl"], "", &["`shl`", select]),
+            // The rewrites `select_by_parts` and `select_shl_by_parts` need these too. Without
+            // them, the compiler branches for the `select`.
+            (&["select sub"], "", &["`sub`"]),
+            (&["select and"], "", &["`and`"]),
+            (&["select shl"], "", &["`shl`"]),
             (&["select or"], "", &["`or`"]),
             (&["select shru"], "", &["`shru`"]),
             (&["select shrs"], "", &["`shrs`"]),
@@ -136,9 +136,8 @@ fn core_entries() {
             ),
             (&["rewrite sext8"], "", &["`sext8`", "`load8s`"]),
             (&["rewrite sext16"], "", &["`sext16`", "`load16s`"]),
-            // Rules that need the missing one do not work either. For `ne`, the compiler
-            // branches, as without any rule.
-            (&["select xor"], "", &["`xor`", "`eq`"]),
+            // For `eq` and `ne`, whose rules need it, the compiler branches too.
+            (&["select xor"], "", &["`xor`"]),
             // Only one of the rules for a kind of comparison is left out, or all.
             (&["select branch_eq"], "", &[]),
             (
@@ -556,9 +555,12 @@ fn values_beside_a_result_that_must_differ() {
 /// After register allocation, the compiler cannot make a branch for a `select`.
 #[test]
 fn addresses_that_need_a_branch() {
-    let rules = text("toyshort")
-        + "\n\nrewrite far_choice\n (add sp #c)\n if c > 100000\n \
-           (add (select (eq sp 0) #c #(c)) sp)\n";
+    // This rewrite is the only way to load a byte. What it calculates does not matter here.
+    let rules = without(
+        &text("toyshort"),
+        &["select load8u", "select load8u_offset"],
+    ) + "\n\nrewrite load8u\n (load8u $a)\n \
+           (and (load8s (select (eq $a 0) $a 5)) 255)\n";
     with_model("toyshort", |model, _| {
         let list = list(model, &rules);
         let mut entries = list.errors();

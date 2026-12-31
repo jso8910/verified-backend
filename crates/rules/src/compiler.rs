@@ -319,8 +319,7 @@ struct Mode {
     frame_access: Option<Operation>,
     is_copying: bool,
     stage: Stage,
-    /// Whether to follow every value to the end, also those with an entry of their own,
-    /// and to count how many there are at once.
+    /// Whether to count how many values there are at once.
     counts_values: bool,
 }
 
@@ -337,6 +336,9 @@ struct Selector<'c> {
     endless: Option<Endless>,
     /// The first rewrites that were too many inside each other.
     limited: Option<Vec<String>>,
+    /// Whether operations with an entry of their own count as done in a frame access. To count
+    /// the values that it needs, each must be written, and also the way must be one that can be.
+    stops_at_entries: bool,
     /// Whether a last resort only needed rules for a branch and a copy.
     lacks_branch: bool,
     /// Whether to go on as if there were some, see [`Selector::add_branch`].
@@ -774,6 +776,7 @@ impl<'a> Compiler<'a> {
         let tree = Rc::new(tree);
         let mut selector = self.selector(is_used, &tree, &[], &Free::New { is_allocated: true });
         selector.mode.counts_values = true;
+        selector.stops_at_entries = false;
         selector.search.named = usize::MAX;
         let outcome = selector.run(&tree, result, everything(constants));
         selector.answer(&tree, outcome)
@@ -798,39 +801,6 @@ impl<'a> Compiler<'a> {
         selector.answer(&tree, outcome)
     }
 
-    /// For which constants rules can write the result of a rewrite, if it applies to the
-    /// root of this tree.
-    pub fn check_result(
-        &self,
-        is_used: &[bool],
-        index: usize,
-        tree: Tree,
-        constants: usize,
-    ) -> Result<Answer, String> {
-        let free = Free::New {
-            is_allocated: false,
-        };
-        let prepared = &self.rules[index];
-        let tree = Rc::new(tree);
-        let mut selector = self.selector(is_used, &tree, &[], &free);
-        selector.search.takes_any = true;
-        let mut outcome = Outcome::default();
-        let mut left = Some(everything(constants));
-        for found in prepared.matches(&tree, &selector.search.program)? {
-            let Some(path) = left else { break };
-            let [yes, no] = self.split_by_rule(path, index, &found)?;
-            left = no;
-            if let Some(path) = yes {
-                let into = prepared.rule.into.map(Register::Physical);
-                match selector.follow(index, into, &found, State::new(path, vec![])) {
-                    Ok(more) => outcome.extend(more),
-                    error => return selector.answer(&tree, error),
-                }
-            }
-        }
-        selector.answer(&tree, Ok(outcome))
-    }
-
     /// Rewrites that lead back to each other, if a tree leads to some.
     pub fn endless(
         &self,
@@ -844,9 +814,8 @@ impl<'a> Compiler<'a> {
         let is_used = vec![true; self.rules.len()];
         let tree = Rc::new(tree);
         let mut selector = self.selector(&is_used, &tree, &[], &free);
-        // As soon as something has a way, the compiler does not need to go around.
-        // TODO: Q410, part 2, is open: whether such rewrites are refused also if another rule
-        // has a way.
+        // As soon as something has a way, the compiler does not need to go around. So these
+        // rewrites are refused only if no other rule has one.
         selector.search.takes_any = true;
         // An error is no answer to this question, and says nothing against what came
         // before it.
@@ -881,6 +850,7 @@ impl<'a> Compiler<'a> {
             rewrites: vec![],
             endless: None,
             limited: None,
+            stops_at_entries: true,
             lacks_branch: false,
             assumes_branch: false,
             answer: Answer::default(),
@@ -985,14 +955,46 @@ impl<'a> Compiler<'a> {
         index: usize,
         constants: &[String],
     ) -> Result<[Option<Path>; 2], String> {
-        let numbered = constants.iter().enumerate();
-        let constants =
-            numbered.map(|(index, constant)| (constant.clone(), Number::Constant(name(index))));
         let own = Match {
-            constants: constants.collect(),
+            constants: own_constants(constants),
             ..Match::default()
         };
         self.split_by_rule(path, index, &own)
+    }
+
+    /// Whether each number of a rewrite can be calculated wherever it applies. A shift by too
+    /// much would stop the compiler. The prover asks this about each rule too, and this finds
+    /// it before a proof.
+    pub fn check_numbers(&self, index: usize) -> Result<(), String> {
+        let Action::Rewrite(replacement) = &self.rules[index].rule.action else {
+            return Ok(());
+        };
+        let (_, constants) = self.program(index, &[])?;
+        let (_, Some(path)) = self.own_program(index)? else {
+            return Ok(());
+        };
+        let numbers = numbers_of(replacement, &own_constants(&constants));
+        self.can_calculate(index, &numbers, &path)
+    }
+
+    /// The same for the numbers of one replacement, for some constants of the program.
+    fn can_calculate(&self, index: usize, numbers: &[Number], path: &Path) -> Result<(), String> {
+        let name = &self.rules[index].rule.name;
+        for number in numbers {
+            let is_valid = number.calculated(&unknowns(path.example().len()))?.is_valid;
+            let is_valid = self.solver.condition(is_valid);
+            let holds = |example: &Constants| number.evaluate(example).is_ok();
+            let question = format!("for which constants the rewrite `{name}` can be calculated");
+            let [_, invalid] = self
+                .solver
+                .split(path.clone(), &is_valid, holds, &question)?;
+            if invalid.is_some() {
+                return Err(format!(
+                    "`{name}` shifts a number by less than 0 or more than 63"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Whether `RuleSelector::oppositeBranch` can take the rule. It does when LLVM
@@ -1277,11 +1279,12 @@ impl Selector<'_> {
             let is_tried = match (makes_new, saves_registers) {
                 // `selectWithFew`: a way that needs no new register wins. This changes only
                 // how many values there are.
-                // TODO: Q410, part 1, is open: whether it wins against a cheaper one.
+                // It wins against a cheaper one too: there, each value can cost a place in
+                // the stack frame.
                 (false, false) => !makes_registers || self.mode.counts_values,
                 (true, _) => makes_registers,
                 // `select`: the cheapest way may take more registers than there are.
-                // TODO: Q410, part 4, is open: whether there is this second search.
+                // Then one that takes few of them is better than none.
                 (false, true) => !makes_registers && !self.search.free.is_empty(),
             };
             if !is_tried {
@@ -1401,7 +1404,7 @@ impl Selector<'_> {
         let is_virtual = !matches!(result, Some(Register::Physical(_)));
         let has_own_entry =
             is_copy || is_virtual && (root.is_virtual() || root.root() != self.mode.frame_access);
-        let is_done = self.mode.frame_access.is_some() && !self.mode.counts_values;
+        let is_done = self.stops_at_entries && self.mode.frame_access.is_some();
         if is_done && self.mode.makes_registers && has_own_entry {
             return Ok(Outcome {
                 done: vec![state],
@@ -1810,34 +1813,10 @@ impl Selector<'_> {
         found: &Match,
         state: State,
     ) -> Result<Outcome, String> {
-        let compiler = self.compiler;
-        let name = &compiler.rules[index].rule.name;
-        let mut numbers = vec![];
-        replacement.visit(&mut |node| {
-            if let Node::Number(number) = node {
-                numbers.push(number.substitute(&found.constants));
-            }
-        });
-        numbers.retain(Number::has_constants);
+        let numbers = numbers_of(replacement, &found.constants);
         // One that names a constant twice can double it each time.
         self.count_steps(numbers.iter().map(Number::operations).sum())?;
-        for number in &numbers {
-            let is_valid = number
-                .calculated(&unknowns(state.path.example().len()))?
-                .is_valid;
-            let is_valid = compiler.solver.condition(is_valid);
-            let holds = |example: &Constants| number.evaluate(example).is_ok();
-            let question = format!("for which constants the rewrite `{name}` can be calculated");
-            let [_, invalid] =
-                compiler
-                    .solver
-                    .split(state.path.clone(), &is_valid, holds, &question)?;
-            if invalid.is_some() {
-                return Err(format!(
-                    "`{name}` shifts a number by less than 0 or more than 63"
-                ));
-            }
-        }
+        (self.compiler).can_calculate(index, &numbers, &state.path)?;
         let open = self.search.open_count();
         self.rewrites.push(Followed { index, open });
         let (shared, failed) = self.share_values(index, replacement, found, state)?;
@@ -1898,6 +1877,25 @@ impl Selector<'_> {
         }
         Ok((cases, failed))
     }
+}
+
+/// The numbers in a replacement that depend on constants.
+fn numbers_of(replacement: &Node, constants: &BTreeMap<String, Number>) -> Vec<Number> {
+    let mut numbers = vec![];
+    replacement.visit(&mut |node| {
+        if let Node::Number(number) = node {
+            numbers.push(number.substitute(constants));
+        }
+    });
+    numbers.retain(Number::has_constants);
+    numbers
+}
+
+/// The constants of a rule in its own program, where they have numbers instead of names.
+fn own_constants(names: &[String]) -> BTreeMap<String, Number> {
+    let numbered = names.iter().enumerate();
+    let constants = numbered.map(|(index, own)| (own.clone(), Number::Constant(name(index))));
+    constants.collect()
 }
 
 /// `RuleSelector::replacement`.

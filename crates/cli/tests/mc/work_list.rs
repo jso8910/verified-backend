@@ -534,12 +534,14 @@ fn nested_rules(constants: &[i64]) -> Vec<(usize, i64)> {
         return vec![];
     };
     for index in 0..test_rules::NESTED.len() {
-        // A register also counts as one with 0 added, like any address.
         let count = if index == 5 { 3 } else { 2 };
-        let (rest, own) = constants.split_at(constants.len().saturating_sub(count));
-        let mut all = vec![0; count - own.len()];
-        all.extend(own);
-        let holds = match (index, &all[..]) {
+        // For fewer constants, one `ADDI` for each is cheaper than the two of such a rule. With
+        // as many as `ADDI`s, the rule that covers more of the program wins.
+        let Some(others) = constants.len().checked_sub(count) else {
+            continue;
+        };
+        let (rest, own) = constants.split_at(others);
+        let holds = match (index, own) {
             (0, [c, _]) => *c == 45,
             (1, [_, d]) => *d == 46,
             (2, [c, d]) => *c == 47 && (50..=60).contains(d),
@@ -548,7 +550,7 @@ fn nested_rules(constants: &[i64]) -> Vec<(usize, i64)> {
             (5, [c, d, e]) => *c == 21 && *d >= 22 && *e == 23,
             _ => unreachable!("a rule without its condition here"),
         };
-        let sum = all.iter().sum::<i64>();
+        let sum = own.iter().sum::<i64>();
         // `ADDI` has 8 bits for its signed number.
         if holds && (-128..128).contains(&(sum - test_rules::nested_mark(index))) {
             let mut rules = nested_rules(rest);

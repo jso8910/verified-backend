@@ -1460,8 +1460,8 @@ RuleSelector::Search::cheapestRule(const Question &Q) {
     };
     if (!CanWin())
       break;
-    // TODO: Q410, part 3, is open: what still counts after too many steps. Without
-    // rewrites, each step goes to a smaller expression, so the search ends soon.
+    // After too many steps, only instructions count. Without rewrites, each step goes to
+    // a smaller expression, so the search ends soon.
     if ((isOver() && R.IsRewrite) || !Selector.canHold(R, Q.Result))
       continue;
     SmallVector<Match, 2> Tried;
@@ -1584,9 +1584,7 @@ bool RuleSelector::Search::addCopies(const Rule &R,
 }
 
 /// The cheapest way that starts with a rewrite. One with more rewrites inside each other
-/// than the limit does not count.
-/// TODO: Q410, part 2, is open: whether one whose result no rule can write is an error,
-/// also if there is another way.
+/// than the limit does not count, and neither does one whose result no rule can write.
 RuleSelector::Search::Found
 RuleSelector::Search::follow(const Rule &R, Match M, Register Result) {
   if (Rewrites >= MaxRewrites)
@@ -1705,8 +1703,7 @@ bool RuleSelector::branch(Node Condition, MachineBasicBlock &True,
 
 bool RuleSelector::select(Node N, Register Result) {
   // With only some free registers, the cheapest way may take more than there are, and
-  // another one less.
-  // TODO: Q410, part 4, is open: whether there is this second search.
+  // another one less. So the second search prefers those that take few.
   for (bool SavesRegisters : {false, true}) {
     if (SavesRegisters && (MakesRegisters || Free.empty()))
       break;
@@ -1733,8 +1730,7 @@ bool RuleSelector::fits(Node N, Register Result) {
 }
 
 bool RuleSelector::selectWithFew(Node N, Register Result) {
-  // TODO: Q410, part 1, is open: whether a way without another register wins against a
-  // cheaper one.
+  // Also if a cheaper way takes one: that can cost a place in the stack frame.
   return withoutRegisters([&] { return select(N, Result); }) ||
          select(N, Result);
 }

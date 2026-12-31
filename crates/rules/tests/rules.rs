@@ -84,8 +84,8 @@ fn toymin_is_complete() {
         let errors = without(name).into_iter();
         errors.map(|entry| entry.name).collect()
     };
-    // `select_by_parts` writes a select with subtractions.
-    assert_eq!(names("select sub"), ["`sub`", "`select` on `lts`"]);
+    // `select_by_parts` writes a select with subtractions, but a branch can do it too.
+    assert_eq!(names("select sub"), ["`sub`"]);
     // The rewrites of `sext8` and `sext16` need shifts by constants, which
     // the general shift also covers.
     assert_eq!(names("select shl_constant"), [""; 0]);
@@ -750,17 +750,17 @@ fn rewrites_of_optional_operations_need_rules() {
     assert_eq!(select("", "$dst"), [""; 0]);
     assert_eq!(select(" -> sp", "sp"), ["`bswap`"]);
 
-    // A rewrite that does not work is an error for its own operation, also if a rule for any
-    // operands is there.
+    // A rewrite that does not work is no error if a rule for any operands is there (Q410).
     let found = missing(&[general, rotr_8, swap].join("\n"));
-    assert_eq!(found, ["`rotr`"]);
+    assert_eq!(found, [""; 0]);
     let rotl_a = "rewrite rotl_a\n (rotl $a $b)\n (fshl $a $a $b)\n";
     let rotl_b = "rewrite rotl_b\n (rotl $a $b)\n \
         (or (shl $a (and $b 31)) (shru $a (and (sub 0 $b) 31)))\n";
     assert_eq!(missing(rotl_b), [""; 0]);
-    assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), ["`rotl`"]);
+    assert_eq!(missing(&[rotl_a, rotl_b].join("\n")), [""; 0]);
+    assert_eq!(missing(rotl_a), ["`rotl`"]);
     let add = "rewrite add_big\n (add $a #c)\n if c > 100000\n (sub (rotl $a 0) #(-c))\n";
-    assert!(missing(add).contains(&"`add`".into()));
+    assert_eq!(missing(add), [""; 0]);
     // These lead back only if the operand is 7. That does not count, and the other rule has a
     // way there too. The list does not look at what they calculate.
     let mins = "rewrite mins\n (mins $a $b)\n (add $a $b)\n\n\
@@ -789,58 +789,61 @@ fn rewrites_of_optional_operations_need_rules() {
     let rotl_c = "rewrite rotl_c\n (rotl $a #c)\n if c > 0\n (rotl $a #(c - 1))\n";
     assert_eq!(missing(&[rotl_b, rotl_c].join("\n")), [""; 0]);
 
-    // Without a rule for constants, no other way is left. A required entry is open then,
-    // and an optional one is undecided. Both show where the list gave up.
-    let basic = basic.split("\n\n");
-    let basic = basic.filter(|rule| !rule.starts_with("select constant\n"));
-    let basic = basic.collect::<Vec<_>>().join("\n\n");
-    let add = "rewrite add_big\n (add $a #c)\n (add (xor $a 1) #c)\n";
-    let open = errors(&model, &format!("{basic}\n{add}"));
-    let add = open.iter().find(|entry| entry.name == "`add`").unwrap();
-    assert_eq!(add.state, Coverage::Open);
+    // Without another way, a required entry is open then, and an optional one is undecided.
+    // Both show where the list gave up.
+    let without = |name: &str| {
+        let others = basic
+            .split("\n\n")
+            .filter(|rule| rule.lines().next() != Some(name));
+        others.collect::<Vec<_>>().join("\n\n")
+    };
+    let and = "rewrite and_again\n (and $a $b)\n (and (xor $a 1) $b)\n";
+    let open = errors(&model, &format!("{}\n{and}", without("select and")));
+    let and = open.iter().find(|entry| entry.name == "`and`").unwrap();
+    assert_eq!(and.state, Coverage::Open);
     let gave_up = "gave up at this chain of rewrites:";
-    let problem = add.problem.as_deref().unwrap();
-    let start = "the result of the rewrite `add_big`: not decided, for example for ";
-    assert!(problem.starts_with(start), "{problem}");
-    let end = format!("The tool {gave_up} `add_big` 21 times");
+    let problem = and.problem.as_deref().unwrap();
+    assert!(problem.starts_with("not decided"), "{problem}");
+    let end = format!("he tool {gave_up} `and_again` 21 times");
     assert!(problem.ends_with(&end), "{problem}");
 
-    let with = |condition: &str| {
-        format!(
-            "{basic}\nselect rotl_b\n (rotl $a $b)\n ADD rd=$dst ra=$a rb=$b\n\n\
-             rewrite rotl_c\n (rotl $a #c)\n{condition} (rotl (xor $a 1) #c)\n"
-        )
-    };
-    let all = with("");
-    let chain = format!("the tool {gave_up} `rotl_c` 21 times");
+    let all = format!("{basic}\nrewrite rotl_again\n (rotl $a $b)\n (rotl (xor $a 1) $b)\n");
+    let chain = format!("the tool {gave_up} `rotl_again` 21 times");
     let warnings = warnings(&model, &all);
-    let is_undecided = |w: &Warning| w.rule == "rotl_c" && w.text.contains(&chain);
+    let is_undecided = |w: &Warning| w.rule == "rotl_again" && w.text.contains(&chain);
     assert!(warnings.iter().any(is_undecided), "{warnings:?}");
     let list = WorkList::new(&model, &marked(&model, &all)).unwrap();
     let rotl = list.entries.iter().find(|entry| entry.name == "`rotl`");
     let rotl = rotl.unwrap();
     assert_eq!(rotl.state, Coverage::Undecided);
     let problem = rotl.problem.as_deref().unwrap();
-    let start = "not decided";
     assert!(
-        problem.starts_with(start) && problem.contains("`rotl_c` 21 times"),
+        problem.starts_with("not decided") && problem.contains("`rotl_again` 21 times"),
         "{problem}"
     );
     let text = list.to_string();
     let covered = text.lines().find(|line| line.starts_with("Covered: "));
     assert!(!covered.unwrap().contains("`rotl`"), "{text}");
     assert!(text.contains(&format!("  `rotl`: {problem}.")), "{text}");
-    // Something that surely fails is an error all the same: this ends at a constant without a
-    // way, but only if it starts near it.
-    let broken = with(" if c != 0x1234567\n").replace("$a 1) #c)", "$a 1) #(c - 1))");
-    let broken = errors(&model, &broken);
-    let rotl = broken.iter().find(|entry| entry.name == "`rotl`").unwrap();
-    assert_eq!(rotl.state, Coverage::Broken);
-    let problem = rotl.problem.as_deref().unwrap();
-    assert!(
-        problem.contains("no rule applies for #c = 0x12345"),
-        "{problem}"
-    );
+    // Something that surely fails is said first: only some constants have an undecided way.
+    let add = "select add\n (add $a #c)\n if c == -16\n ADDI rd=$dst ra=$a imm=c\n";
+    let more = "rewrite more\n (value #c)\n if (c & 15) == 7\n (add #(c + 16) -16)\n";
+    let open = errors(&model, &format!("{add}\n{more}"));
+    let constant = open
+        .iter()
+        .find(|entry| entry.name == "a constant")
+        .unwrap();
+    let problem = constant.problem.as_deref().unwrap();
+    assert!(problem.contains("no rule applies for #c = "), "{problem}");
+    // With the other constants, only the undecided ones are left.
+    let others = "select constant\n (value #c)\n if (c & 15) != 7\n LUI rd=$dst imm=0\n";
+    let open = errors(&model, &format!("{add}\n{more}\n{others}"));
+    let constant = open
+        .iter()
+        .find(|entry| entry.name == "a constant")
+        .unwrap();
+    let problem = constant.problem.as_deref().unwrap();
+    assert!(problem.contains("`more` 21 times"), "{problem}");
 }
 
 /// Only what surely leads back, where no other rule helps. Nothing covers any entry.
@@ -952,13 +955,13 @@ fn other_rewrites_need_rules() {
     let basic = include_str!("../../../tests/unproved-rules/toymin.rules");
     // The compiler prefers a rule for the same operation that is no rewrite, so
     // this one is left out.
-    let instead_of = |other: &str, rule: &str| {
+    let instead_of = |others: &[&str], rule: &str| {
         let all = basic.split("\n\n").chain([rule]);
-        let left = all.filter(|text| other.is_empty() || text.lines().next() != Some(other));
+        let left = all.filter(|text| !others.contains(&text.lines().next().unwrap()));
         left.collect::<Vec<_>>().join("\n\n")
     };
-    let is_open = |other: &str, rule: &str, name: &str, problem: &str| {
-        let found = errors(&model, &instead_of(other, rule));
+    let is_open = |others: &[&str], rule: &str, name: &str, problem: &str| {
+        let found = errors(&model, &instead_of(others, rule));
         let is_this = |entry: &Entry| {
             let text = entry.problem.as_deref().unwrap_or_default();
             entry.name.starts_with(name) && text.contains(problem)
@@ -969,7 +972,7 @@ fn other_rewrites_need_rules() {
     let halves = "rewrite halves\n (value #c)\n if (c & 0xffff) != 0\n ";
     let good = format!("{halves}(or #(c & 0xffff0000) #(c & 0xffff))\n");
     let bad = format!("{halves}(rotl #(c & 0xffff0000) #(c & 0xffff))\n");
-    let constant = "select constant";
+    let constant = &["select constant"][..];
     let low = "select low\n (value #c)\n if c > 0 && c <= 0xffff\n ORI rd=$dst ra=$zero imm=c\n";
     let low = low.replace(" ORI", " LUI rd=$zero imm=0\n ORI");
     let with_low = |rule: &str| format!("{low}\n{rule}");
@@ -980,7 +983,7 @@ fn other_rewrites_need_rules() {
     is_open(constant, &with_low(&bad), "a constant", "#c = 0x");
     // The compiler never uses the bad one if a rule for all constants is there.
     let unused = format!("{basic}\n{bad}");
-    assert_eq!(missing(&model, &unused), ["a constant"]);
+    assert_eq!(missing(&model, &unused), [""; 0]);
     let warnings = warnings(&model, &unused);
     let is_unused = |w: &Warning| w.rule == "halves" && w.text.contains("never used");
     assert!(warnings.iter().any(is_unused), "{warnings:?}");
@@ -992,31 +995,35 @@ fn other_rewrites_need_rules() {
 
     let bad = "rewrite bad_symbol\n (value @s)\n (rotl @s 0)\n";
     is_open(
-        "select symbol",
+        &["select symbol"],
         bad,
         "the address of a symbol",
         "no rule applies",
     );
-    let bad = "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n";
-    is_open("select ltu", bad, "`ltu`", "");
-    let bad =
-        "rewrite bad_select\n (select (ltu $a $b) $c $d)\n (select (ltu $a $b) (rotl $c 0) $d)\n";
-    is_open("", bad, "`select`", "");
-    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n ";
-    let good = format!("{branch}(branch (ne (ltu $a #c) 0) @l)\n");
-    assert_eq!(missing(&model, &instead_of("", &good)), [""; 0]);
-    let bad = format!("{branch}(branch (ne (rotl $a #c) 0) @l)\n");
-    is_open("", &bad, "a branch on `ltu`", "`other_branch`");
-    // The compiler can swap the operands, so this leads back. It matters only if the constant
-    // cannot be in a register.
-    let endless = format!("{branch}(branch (gtu #c $a) @l)\n");
-    assert_eq!(missing(&model, &instead_of("", &endless)), [""; 0]);
-    is_open(
-        constant,
-        &endless,
-        "a branch on `ltu`",
-        "leads back to itself",
-    );
+    // Other rules can write all of these too, for example a branch for a comparison without a
+    // rule. So the rewrites are not needed, and their results do not matter (Q410).
+    let branch = "rewrite other_branch\n (branch (ltu $a #c) @l)\n (branch";
+    for (others, rule) in [
+        (
+            &["select ltu"][..],
+            "rewrite bad_ltu\n (ltu $a $b)\n (ltu (rotl $a 0) $b)\n",
+        ),
+        (
+            &[],
+            "rewrite bad_select\n (select (ltu $a $b) $c $d)\n \
+             (select (ltu $a $b) (rotl $c 0) $d)\n",
+        ),
+        (&[], &format!("{branch} (ne (ltu $a #c) 0) @l)\n")),
+        (&[], &format!("{branch} (ne (rotl $a #c) 0) @l)\n")),
+        // The compiler can swap the operands, so this leads back.
+        (&[], &format!("{branch} (gtu #c $a) @l)\n")),
+    ] {
+        assert_eq!(
+            missing(&model, &instead_of(others, rule)),
+            [""; 0],
+            "{rule}"
+        );
+    }
 }
 
 /// A rule is hidden only if earlier ones take all of its constants. One constant decides

@@ -957,7 +957,11 @@ impl<'a> Review<'a> {
         // A required entry that is not decided counts as open. For an optional one,
         // something else can still be an error.
         let mut why_undecided = None;
-        let mut is_decided = |answer: &Answer, text: &str, constants: &[String]| {
+        let mut check = |answer: Result<Answer, String>, text: &str| {
+            let answer = answer?;
+            let constants = &["c".to_owned()];
+            uses_branch |= answer.uses_branch;
+            unanswered.extend(answer.unanswered.iter().copied());
             for case in &answer.undecided {
                 let last = case.chain.last().expect("one was not followed").clone();
                 undecided.entry(last).or_insert_with(|| chain_of(case));
@@ -969,7 +973,7 @@ impl<'a> Review<'a> {
                 }
                 return Err(problem);
             }
-            match why_no_answer(answer, text, constants) {
+            match why_no_answer(&answer, text, constants) {
                 Some(why) if wanted.entry.is_required => Err(why),
                 Some(why) => {
                     why_undecided.get_or_insert(why);
@@ -977,12 +981,6 @@ impl<'a> Review<'a> {
                 }
                 None => Ok(()),
             }
-        };
-        let mut check = |answer: Result<Answer, String>, text: &str, constants: &[String]| {
-            let answer = answer?;
-            uses_branch |= answer.uses_branch;
-            unanswered.extend(answer.unanswered.iter().copied());
-            is_decided(&answer, text, constants)
         };
         let result = if let Need::Frame(tasks) = need {
             tasks.iter().try_for_each(|task| {
@@ -994,7 +992,7 @@ impl<'a> Review<'a> {
                     task.result,
                     &task.free,
                 );
-                check(answer, &task.text, &["c".into()])?;
+                check(answer, &task.text)?;
                 if !matches!(task.free, Free::New { is_allocated: true }) {
                     return Ok(());
                 }
@@ -1010,7 +1008,7 @@ impl<'a> Review<'a> {
         } else {
             let constants = usize::from(matches!(need, Need::Constant));
             let mut programs = need.programs().into_iter();
-            programs.try_for_each(|tree| check(self.select(tree, constants), "", &["c".into()]))
+            programs.try_for_each(|tree| check(self.select(tree, constants), ""))
         };
         if let Err(mut problem) = result {
             for (_, rule) in self.rules().filter(|(index, _)| unanswered.contains(index)) {
@@ -1023,8 +1021,7 @@ impl<'a> Review<'a> {
             }
             return (bad, Some(problem));
         }
-        // The compiler does without a rewrite whose result no rule can write. It is a mistake
-        // all the same.
+        // The compiler calculates these numbers before it knows whether it uses the rewrite.
         let rewrites = self.rules().filter(|(_, rule)| {
             let is_rewrite = match rule.action {
                 Action::Rewrite(_) => true,
@@ -1034,15 +1031,9 @@ impl<'a> Review<'a> {
                 && need.is_about(&rule.pattern)
                 && self.why_never_made(&rule.pattern, true).is_none()
         });
-        for (index, rule) in rewrites {
-            if let Err(problem) = self.check_rewrite(index, &mut is_decided) {
-                return (
-                    bad,
-                    Some(format!(
-                        "the result of the rewrite `{}`: {problem}",
-                        rule.name
-                    )),
-                );
+        for (index, _) in rewrites {
+            if let Err(problem) = self.compiler.check_numbers(index) {
+                return (bad, Some(problem));
             }
         }
         let state = match (&why_undecided, uses_branch) {
@@ -1104,21 +1095,6 @@ impl<'a> Review<'a> {
             ))),
             None => Ok(None),
         }
-    }
-
-    /// Selects the result of a rewrite for the program that it is for, also with constants
-    /// as its operands.
-    fn check_rewrite(
-        &self,
-        index: usize,
-        mut is_decided: impl FnMut(&Answer, &str, &[String]) -> Result<(), String>,
-    ) -> Result<(), String> {
-        for (tree, constants) in programs_of(self.compiler, index)? {
-            let answer =
-                (self.compiler).check_result(self.is_used, index, tree, constants.len())?;
-            is_decided(&answer, "", &constants)?;
-        }
-        Ok(())
     }
 
     /// Rules without any effect.
