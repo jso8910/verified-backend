@@ -6,49 +6,32 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## An answer about the stack pointer that was only "not supported": Q319
+## The size of micro-ecc in the benchmark: Q343
 
-**Waits:** the end of a run after a contradiction ([Q308](decisions.md#stored-proofs)), which is being built now. It is needed before the three small runs.
+**Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
 
-For each rule, the prover is also asked whether its result may be in the stack pointer. If the prover does not support a question, it answers "no", to be safe. The log of a run then says "no" as well, and not why. Claude checked this in the code (`for_stack_pointer` in `crates/prover`). If the run is continued with a newer version of the tool, which supports more, the same rule could get "yes".
+You chose micro-ecc (signatures) for the benchmark. A program above 200 million instructions on any ISA is not measured until the simulator is faster (Q271). micro-ecc is above that on our made-up ISAs and on Lanai, mostly because of slow multiplication. All results were right. The largest numbers at `-O2` and `-Os` are on toyshort (measured on commit b94d6669, before the new memory functions):
 
-**Q319: Is "not supported" and then "yes" a contradiction that ends the run for good?**
-- **(a)** Yes. This is simple, and needs nothing new in the log. But a run that cost money could then end although the prover made no mistake. The agent that builds this recommends it.
-- **(b, recommended)** No. Only an answer "no" with an example that the prover found counts. The log gets a new field for this. If an older log does not have it, the run ends, to be safe.
+| Work | Million instructions |
+|---|---|
+| P-256, one signature | 407 |
+| P-256, one verification | 470 |
+| P-192, one signature and one verification | 371 |
+| P-192, one signature | about 171, calculated and not measured |
 
-## How the 10 minutes for a pattern are counted: Q320
+**Q343: How does it fit?**
+- **(a, recommended)** One signature with P-192. The result is compared with the official example of RFC 6979. P-192 has smaller keys than P-256, which newer devices mostly use (from memory, not checked), but the code does the same kind of work. If the measured number is above 200 million, you are asked again.
+- **(b)** One signature with P-256. It gets a place in one of the halves, but isn't measured until the simulator is faster.
+- **(c)** Another program instead.
 
-**Waits:** [the limit itself](decisions.md#the-search-inside-a-run) (Q311), which is being built now. Without an answer, the small runs could start without this limit: it would have changed nothing in the runs with only the search.
+## A refused rule that another rule needs: Q344
 
-**Q320.1: Which time counts?**
-- **(a, recommended)** The times of the solver for all proofs of the pattern, added up. The numbers in Q311 were counted like this. Waiting between proofs does not count. But a busy computer still makes each proof slower, as with the limit for one rule.
-- **(b)** The time that passes from the first proof to the last. Then other work of the search counts too.
-- **(c)** Processor time. It should depend least on how busy the computer is. But the limit for one rule works differently, and nobody has checked how well this can be measured for the solver.
+**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) ([#104](https://github.com/jso8910/verified-backend/pull/104)), together with the rules after selection (part C2), probably tomorrow.
 
-**Q320.2: What happens to the proof that runs when the 10 minutes end?**
-- **(a, recommended)** It goes on until its own limit, and no new one starts. So a pattern can take up to one limit longer, 60 seconds by default.
-- **(b)** It is stopped.
+An agent may add a rule that fits no list without asking, if a rule inside its area needs it (Q330.1). The server checks that without an LLM. Your decisions don't say what happens if the orchestrator has already refused the idea of this added rule.
 
-## Many larger patterns on an ISA: Q321
+**Q344: May the agent then still add it?**
+- **(a, recommended)** Yes, if a rule inside its area really needs it. Then it's no longer a separate idea, and the server has checked the need. The report counts these cases. This is how it is built now.
+- **(b)** No, the refusal holds until the end of the round. Then a good rule inside the area can fail because of an earlier answer about something else.
 
-**Waits:** the run with only the search on ARM, and any later run there. The other ISAs do not need it.
-
-It is [decided](decisions.md#the-search-inside-a-run) that a run takes the rules for larger patterns, and that you are asked again for ARM, because it has [2,106 of them](search.md#larger-patterns-and-sequences). The other seven ISAs have 9 to 50 (from the reports of their runs with only the search). The tool must not know any ISA by its name, so it needs a rule for this. Whether ARM takes them is a later question, when the search there is measured.
-
-**Q321: What does a run do if there are very many?**
-- **(a, recommended)** Above a limit, which is a setting (200 at first), it stops after the search, says how many there are, and waits for an option that says "take them" or "leave them out". So nothing happens silently.
-- **(b)** Above the limit, it takes only those that cover an entry which would be open otherwise. Then no option is needed, but useful rules are left out.
-- **(c)** It always takes all of them, on ARM too.
-
-## Proofs that depend on the memory in use: Q322
-
-**Waits:** nothing yet. It should be answered before runs whose results count, because two equal runs could otherwise get different rules by chance.
-
-As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits. Claude checked this in the source of our version of Z3 (`MEMLIMIT` in `qfbv_tactic.cpp`). So a rule can be proved when it is alone, and get no answer in time beside other proofs. The agent that found this showed it with one rule of a test: 19 milliseconds alone, and no answer in 60 seconds beside a thread that holds memory, in 8 of 8 runs (Claude has not repeated this). **It never makes a wrong rule look proved.** A run proves several rules at once in one process, so it probably happens there too. The [three tries](decisions.md#the-search-inside-a-run) for each rule help only partly. Nobody knows yet how many real rules this concerns.
-
-**Q322: What do we do about it?**
-- **(a, recommended)** Leave it for now, and say it in the documentation of the prover. An agent measures how many answers change for our hand-written rules and those of the search when memory is held. If any does, Claude asks again, with numbers for b and c.
-- **(b)** Each rule is proved in a process of its own. Then the memory of other proofs does not matter. The extra time is not measured.
-- **(c)** We give Z3 a fixed order of its steps, without this limit. Other proofs could get slower. This is not measured either.
-
-The next one is Q323.
+The next one is Q345.

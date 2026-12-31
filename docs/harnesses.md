@@ -399,7 +399,7 @@ Two problems need different solutions.
 
 **Agents repeat work or miss ideas of others.** Both of these are built, as options (decided on 28 December 2026):
 
-- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves a rule to another agent if needed. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
+- **Areas**, the default. Each agent may change only the rules of its own area, and [this is checked](decisions.md#areas-of-the-optimization-harness). The orchestrator gives out the areas, and moves rules to another agent by changing them. All agents can read the lists of all areas. This is simple and uses the fewest tokens, but an idea that crosses a border needs somebody else, unless [the rules belong together](decisions.md#areas-of-the-optimization-harness).
 - **Message board.** Agents post what they try and find, and read what others posted. This allows the most exchange, and uses the most tokens.
 
 A third option, that agents hear about conflicts and send each other messages, is not planned.
