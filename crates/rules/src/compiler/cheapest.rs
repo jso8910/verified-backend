@@ -22,7 +22,6 @@ const MAX_STEPS: usize = 1_000_000;
 /// The search does not look at more operations inside each other. It calls itself for each of
 /// them, and [`with_enough_stack`](super::with_enough_stack) has enough for so many.
 /// The compiler has the same number.
-// TODO: Q418: the designer has not seen this number yet.
 pub const MAX_DEPTH: usize = 200;
 
 /// What a [`Selector`] needs to compare whole expressions.
