@@ -232,12 +232,18 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 ["--hand-written", file] => Some(*file),
                 _ => bail!("{}", usage()),
             };
-            let text = breakdown(scope, run, hand_written)?;
+            let (text, is_contradicted) = breakdown(scope, run, hand_written)?;
             write!(std::io::stdout(), "{text}")?;
             writeln!(
                 std::io::stderr(),
                 "It quotes agents. Look through it before it goes into git."
             )?;
+            if is_contradicted {
+                bail!(
+                    "the result of this run does not count: two answers about a rule contradict \
+                     each other"
+                );
+            }
             Ok(())
         }
         ["mcp", "selection", isa, run, "--seconds", limit] => {

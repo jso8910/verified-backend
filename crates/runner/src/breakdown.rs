@@ -44,6 +44,13 @@ pub fn isa(lines: &[Line]) -> Result<&str, String> {
     }
 }
 
+/// Whether two answers about a rule contradicted each other in this run. Then its result does
+/// not count.
+pub fn is_contradicted(lines: &[Line]) -> bool {
+    let mut events = lines.iter().map(|line| &line.event);
+    events.any(|event| matches!(event, Event::Contradicted(_)))
+}
+
 /// The breakdown as Markdown. `is_cut` says that the last line was not complete.
 pub fn breakdown(
     model: &TargetModel,
@@ -135,6 +142,9 @@ struct Search<'a> {
     /// again.
     searched: Vec<(u64, &'a Searched)>,
     checked: Vec<(u64, &'a SearchChecked)>,
+    /// Whether the run has taken its rules. Until then, whoever continues the run can choose
+    /// again which ones it takes.
+    is_taken: bool,
     /// The rules that it added.
     added: WithEntries<'a>,
     /// How many of them the run has at the end.
@@ -295,6 +305,7 @@ impl<'a> Reading<'a> {
                     called.is_changed = true;
                     called.added += added.len();
                 } else {
+                    self.search.is_taken = true;
                     let checked = self.search.checked.last();
                     match checked.and_then(|(_, checked)| checked.states.as_ref()) {
                         Some(states) => {

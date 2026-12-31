@@ -410,6 +410,17 @@ fn a_run_with_very_many_larger_rules_waits_before_any_agent() {
         ],
     );
 
+    // Killed before it took the rules: whoever continues it can choose again.
+    let log = test.log();
+    let end = log
+        .lines()
+        .position(|line| line.contains("\"search_checked\""));
+    let killed: String = log.split_inclusive('\n').take(end.unwrap() + 1).collect();
+    let killed = breakdown::of(&killed).unwrap();
+    breakdown::has(&killed, &["- The log ends before the run took its rules"]);
+    assert!(!killed.contains("chose to leave out"), "{killed}");
+    assert!(!text.contains("before the run took its rules"), "{text}");
+
     // Neither text is there for a log from before this, or without such a choice.
     let old = breakdown::edited(&test.log(), |line| {
         for (event, field) in [

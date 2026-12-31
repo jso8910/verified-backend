@@ -26,10 +26,11 @@ pub fn usage() -> &'static str {
     "       vb breakdown <run> [--hand-written <file>]"
 }
 
-/// Reads the log of the run in the default folder.
-pub fn breakdown(scope: &Scope, name: &str, hand_written: Option<&str>) -> Result<String> {
+/// Reads the log of the run in the default folder. Also says whether two answers contradicted
+/// each other in this run, so that its result does not count.
+pub fn breakdown(scope: &Scope, name: &str, hand_written: Option<&str>) -> Result<(String, bool)> {
     let folder = default_folder().map_err(Error::msg)?;
-    breakdown_in(scope, &folder, name, hand_written)
+    read(scope, &folder, name, hand_written)
 }
 
 pub fn breakdown_in(
@@ -38,6 +39,15 @@ pub fn breakdown_in(
     name: &str,
     hand_written: Option<&str>,
 ) -> Result<String> {
+    read(scope, folder, name, hand_written).map(|(text, _)| text)
+}
+
+fn read(
+    scope: &Scope,
+    folder: &Path,
+    name: &str,
+    hand_written: Option<&str>,
+) -> Result<(String, bool)> {
     // The name is in the breakdown.
     if !may_show(name)? {
         bail!("the name of the run is about something that a breakdown may not show");
@@ -68,7 +78,7 @@ pub fn breakdown_in(
     if !may_show(&text)? {
         bail!("the breakdown would have something that it may not show");
     }
-    Ok(text)
+    Ok((text, breakdown::is_contradicted(&lines)))
 }
 
 /// An error about a log can quote it, so it follows the same rules.

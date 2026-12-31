@@ -130,6 +130,12 @@ impl<'a> Text<'a> {
         let name = self.options.name;
         let isa = super::isa(self.lines).expect("it was read already");
         self.say(&format!("# The run {name} for {isa}\n"));
+        if super::is_contradicted(self.lines) {
+            self.say(
+                "**The result of this run does not count,** because two answers about a rule \
+                 contradict each other. The numbers are only here to find the mistake.\n",
+            );
+        }
         self.say(&format!(
             "Written by `vb breakdown {name}` from `$VB_RUNS/{name}/log.jsonl`. The numbers are \
              from this log. The entries of the work list, their kinds, and which of them a rule \
@@ -380,7 +386,12 @@ impl<'a> Text<'a> {
             let reason = self.quote(*line, &left_out.reason);
             self.say(&format!("  - {rule}: {reason}"));
         }
-        if checked.larger_left_out > 0 {
+        if !search.is_taken {
+            self.say(
+                "- The log ends before the run took its rules. So whoever continues it can still \
+                 choose what happens with those for larger patterns",
+            );
+        } else if checked.larger_left_out > 0 {
             self.say(&format!(
                 "- Rules for larger patterns that whoever ran it chose to leave out: {}",
                 checked.larger_left_out

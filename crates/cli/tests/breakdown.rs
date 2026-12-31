@@ -4,9 +4,10 @@ use std::{fs, path::PathBuf, process::Command, time::Duration};
 use cli::{benchmark, targets, unseen::WARNING_NAMES};
 use harness::{
     Run, Settings,
-    log::{RunnerEvent, RunnerSettings},
+    log::{Contradiction, RunnerEvent, RunnerSettings},
 };
 use model::TargetModel;
+use rules::test::About;
 use serde_json::json;
 
 fn toymin() -> TargetModel<'static> {
@@ -340,4 +341,37 @@ fn a_name_after_an_escaped_line_break_is_withheld() {
     assert!(is_done && text.contains("- `other`: \"fast\""), "{text}");
     assert!(!text.contains("crc32"), "{text}");
     assert_eq!(text.matches("(withheld, see line ").count(), 2, "{text}");
+}
+
+/// Q368. The numbers of such a run help to find the mistake, but no script may use them.
+#[test]
+fn a_run_with_a_contradiction_is_printed_with_an_error() {
+    let folder = run_with("contradicted", &["a report".into()]);
+    let (before, is_done) = breakdown(&folder, &["run"]);
+    assert!(is_done && !before.contains("does not count"), "{before}");
+    let path = folder.join("run/log.jsonl");
+    let mut log = fs::read_to_string(&path).unwrap();
+    let why = Contradiction::new(About::Rule, "select x", "two answers".into());
+    let line = json!({
+        "number": log.lines().count(),
+        "milliseconds": 0,
+        "event": { "contradicted": [why] },
+    });
+    log += &format!("{line}\n");
+    fs::write(&path, log).unwrap();
+    let (text, is_done) = breakdown(&folder, &["run"]);
+    assert!(!is_done);
+    let mut lines = text.lines().filter(|line| !line.is_empty());
+    assert_eq!(lines.next(), Some("# The run run for toymin"));
+    let warning = lines.next().unwrap();
+    assert!(
+        warning.starts_with("**The result of this run does not count,**"),
+        "{text}"
+    );
+    // Everything else is still there.
+    for part in ["two answers", "a report"] {
+        assert!(text.contains(part), "{text}");
+    }
+    let titles = |text: &str| text.matches("\n## ").count();
+    assert_eq!(titles(&text), titles(&before));
 }

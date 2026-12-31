@@ -178,7 +178,9 @@ impl<'m> Run<'m> {
                     "the search has found {larger} rules for larger patterns, and more than \
                      {most} are only taken if somebody chooses that. The run waits, and its \
                      result is saved. Continue it with the same limits, and with --larger-rules \
-                     take or --larger-rules leave-out"
+                     take or --larger-rules leave-out. Without them, required entries can stay \
+                     open. On five ISAs, these were four: loading and storing a register near \
+                     the stack pointer and near the frame pointer"
                 ));
             }
             LargerRules::UpTo(_) | LargerRules::Take => 0,
