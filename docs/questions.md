@@ -6,6 +6,15 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
+## The protected test of the unseen ISA: Q480
+
+**Q480: Who may change the test `crates/cli/tests/unseen.rs`?** **Waits:** all parts of the optimization harness, also the four that otherwise only wait for Q405. The answer must come from the designer directly, because it is about the unseen ISA.
+
+The test fails on all of these branches with "No such file or directory". Main passes it. It fails from commit `98b97d9d` on, at the latest. With this commit, the compiled library of a set of rules, `rules.so`, gets a folder of its own for each set, because two sets can be in use at the same time. So the test probably still looks for the file at the old place. This is a guess: nobody has looked, because agents that work on the tool must not open this file. An agent that did nothing else read it on 31 December and answered that it says nothing about the ISA beyond its name ([log of exceptions](decisions.md#log-of-exceptions)).
+
+- **(a, recommended)** A fresh agent that does nothing else in this project opens only this file. It changes only the place where the test looks for this library, and runs the test. If the cause is something else, or if it must change what the test checks, it changes nothing and says only that. It names no details.
+- **(b)** The tool also keeps the library at the old place. Then nobody opens the test, but the code gets a second copy that only a test needs, and it would be wrong as soon as two sets of rules are in use.
+
 ## The visible half of the benchmark: Q402 and Q403
 
 **Q402: How does the tool learn which programs are visible?** **Waits:** every measurement with the real benchmark, so the practice run of the optimization harness (C9), where time goes (C5) and C0. The parts that are being built now use invented programs and `tests/c`. The draw wrote both halves into [the secret file](testing.md#benchmark-programs), and nothing else has them. Nobody may open it, so at the moment no tool knows the visible half either. The coordinator found this in the script and the plans on 31 December.
@@ -630,4 +639,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q480.
+The next one is Q481.
