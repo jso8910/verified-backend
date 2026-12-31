@@ -38,6 +38,7 @@ pub use question::{End, Search};
 pub use method::Times;
 pub use rules::steps::Method;
 use steps::Help;
+pub use steps::StepSettings;
 
 /// What is known about a rule. Only one of these lets it be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,12 +191,12 @@ pub fn decide_in_steps(
     model: &TargetModel,
     rule: &Rule,
     proof: &Proof,
-    has_built_in_fact: bool,
+    settings: StepSettings,
     limit: Duration,
 ) -> Result<(Decision, Vec<(String, Times)>), String> {
     let mut facts = vec![];
     let decision = decide_with(model, rule, |about| {
-        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        let result = solve_in_steps(model, rule, about, proof, settings, limit)?;
         // The facts are the same for both questions.
         if about == About::Rule {
             facts = result.facts;
@@ -259,12 +260,12 @@ pub fn ask_in_steps(
     rule: &Rule,
     about: About,
     proof: &Proof,
-    has_built_in_fact: bool,
+    settings: StepSettings,
     limit: Duration,
 ) -> Result<(Asked, Vec<(String, Times)>), String> {
     let mut facts = vec![];
     let asked = ask_with(model, rule, about, || {
-        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        let result = solve_in_steps(model, rule, about, proof, settings, limit)?;
         facts = result.facts;
         Ok((result.answer, result.times))
     })?;
@@ -400,10 +401,8 @@ pub struct InSteps {
 /// Like [`solve_with`] without a chosen method, with the steps of an agent: first proves
 /// each helper fact for all values, and then the rule, for which the solver may use them,
 /// also in cases and with unknown values.
-/// The claim comes from the rule alone. `limit` is for each fact, and again for the rule.
-///
-/// `has_built_in_fact` is `false` to leave out the built-in fact about division. Then no step
-/// can use one either.
+/// The claim comes from the rule alone. `limit` is for each fact, and again for the rule. All
+/// facts together get it [`StepSettings::fact_limits`] times.
 ///
 /// Steps that do not fit the rule are an error.
 pub fn solve_in_steps(
@@ -411,21 +410,22 @@ pub fn solve_in_steps(
     rule: &Rule,
     about: About,
     proof: &Proof,
-    has_built_in_fact: bool,
+    settings: StepSettings,
     limit: Duration,
 ) -> Result<InSteps, String> {
     check(model, rule)?;
     proof.check(model, rule)?;
-    if !has_built_in_fact && proof.uses_built_in() {
+    if !settings.has_built_in_fact && proof.uses_built_in() {
         return Err("a step uses a built-in fact, but they are switched off".into());
     }
-    let (proved, facts) = steps::prove(model, proof, limit);
+    let total = limit.saturating_mul(settings.fact_limits);
+    let (proved, facts) = steps::prove(model, proof, limit, total);
     let (answer, times) = match proved {
         Err(Failure::Unknown(open)) => (Answer::Unknown(open), Times::default()),
         Err(failure) => return Err(failure.text()),
         Ok(proved) => {
             let help = Help {
-                leaves_out_division: !has_built_in_fact,
+                leaves_out_division: !settings.has_built_in_fact,
                 proved,
                 steps: &proof.steps,
                 cases: &proof.cases,
@@ -525,12 +525,12 @@ pub fn stack_pointer_in_steps(
     model: &TargetModel,
     rule: &Rule,
     proof: &Proof,
-    has_built_in_fact: bool,
+    settings: StepSettings,
     limit: Duration,
 ) -> Result<Option<(Answer, Times)>, String> {
     let about = About::StackPointer;
     stack_pointer_with(model, rule, || {
-        let result = solve_in_steps(model, rule, about, proof, has_built_in_fact, limit)?;
+        let result = solve_in_steps(model, rule, about, proof, settings, limit)?;
         Ok((result.answer, result.times))
     })
 }

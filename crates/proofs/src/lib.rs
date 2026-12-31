@@ -18,7 +18,7 @@ use std::{
 };
 
 use model::TargetModel;
-use prover::Decision;
+use prover::{Decision, StepSettings};
 use rules::{
     Rule, RuleSet,
     stack_pointer::{StackPointer, is_in_one_step, is_open},
@@ -440,7 +440,7 @@ pub fn prove(
 ) -> Result<ProofFile, String> {
     let ask = |rule: &Rule, steps: Option<&Steps>| match steps {
         None => prover::decide_each(model, rule, None, task.limit),
-        Some(steps) => steps.repeat(model, rule, true, task.limit),
+        Some(steps) => steps.repeat(model, rule, StepSettings::default(), task.limit),
     };
     prove_with(model, versions, task, ask, save_now, report)
 }

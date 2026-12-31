@@ -24,7 +24,7 @@ use std::{
 
 use model::TargetModel;
 use proofs::{Entry, Origin, Steps, rule_hash};
-use prover::{Answer, Asked, Decision, Open, Times};
+use prover::{Answer, Asked, Decision, Open, StepSettings, Times};
 use rules::{
     Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
@@ -50,8 +50,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InSteps {
     pub proof: steps::Proof,
-    /// See [`Settings::has_built_in_fact`].
-    pub has_built_in_fact: bool,
+    /// From [`Settings`].
+    pub settings: StepSettings,
 }
 
 /// A rule, and whether the compiler may put its result in the stack pointer. This does
@@ -86,10 +86,9 @@ impl<'m> Marked<'m> {
         let given = steps.clone();
         Self::with(model, text, steps, |rule| match given {
             None => prover::stack_pointer(model, rule, None, limit),
-            Some(InSteps {
-                proof,
-                has_built_in_fact,
-            }) => prover::stack_pointer_in_steps(model, rule, &proof, has_built_in_fact, limit),
+            Some(InSteps { proof, settings }) => {
+                prover::stack_pointer_in_steps(model, rule, &proof, settings, limit)
+            }
         })
     }
 
@@ -431,12 +430,9 @@ pub fn prove<'m>(
             let asked = prover::ask(marked.model, rule, About::Rule, None, limit)?;
             Ok((asked, vec![]))
         }
-        Some(InSteps {
-            proof,
-            has_built_in_fact,
-        }) => {
+        Some(InSteps { proof, settings }) => {
             let (model, about) = (marked.model, About::Rule);
-            prover::ask_in_steps(model, rule, about, proof, *has_built_in_fact, limit)
+            prover::ask_in_steps(model, rule, about, proof, *settings, limit)
         }
     })
 }
@@ -661,7 +657,7 @@ impl<'m> Rules<'m> {
             };
             let steps = rule.steps.clone().map(|proof| InSteps {
                 proof,
-                has_built_in_fact: settings.has_built_in_fact,
+                settings: settings.in_steps(),
             });
             let limit = settings.stack_pointer_limit;
             let marked = mark_longer(limit, |limit| mark(text, steps.clone(), limit));
@@ -945,7 +941,7 @@ mod tests {
         let steps = "proof add\n  fact same $x\n    (eq $x $x)\n  use same $a\n";
         let steps = InSteps {
             proof: steps::proofs(model, steps).unwrap().remove(0),
-            has_built_in_fact: true,
+            settings: StepSettings::default(),
         };
         assert_eq!(steps.proof.facts[0].method, None);
         let marked = Marked::with(model, ADD, Some(steps), |_| Ok(None));

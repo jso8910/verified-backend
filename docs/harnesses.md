@@ -634,7 +634,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 
 ##### Steps in a submission
 
-**State: built,** except for limits of their own and what [is missing](#times-and-methods-are-only-in-the-log). Three points are built as recommended, but are open questions for the designer: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
+**State: built,** except for what [is missing](#times-and-methods-are-only-in-the-log). Three points are built as recommended, but are open questions for the designer: `check` takes no steps (Q455), the argument is called `proofs` (Q456), and what other agents see (Q457).
 
 - **The argument `proofs`** has one `proof RULE` block for each rule that needs steps. A block for a rule that is not in the submission, two blocks for one rule, or a mistake in a block refuse the submission before anything is proved, and the answer names the line. Without the argument, nothing changes.
 - **A rule counts as proved only if the prover proved it with exactly these steps.** The log and [the file with the proofs](#the-file-with-the-proofs) have them. When a run continues or ends, each such rule is proved again with them.
@@ -642,7 +642,10 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - **The same rule can come again** with other steps, and [every answer is compared](#the-state-of-a-run) with the earlier ones, with and without steps.
 - **`work_list` with `facts`** lists the facts that the agent may see: the built-in ones, and those that were proved for its own submissions and for earlier attempts at its entries.
 - **Another agent sees the rules of a submission, but not its steps,** nor what the answer says about them. A fact with the name of a hidden one works as if it were new, because each block has only its own facts.
-- **Existing limits hold:** the steps count for the 64 KiB of a submission. The limit of the solver counts for each fact, for each method again, and then for the rule. The question about the stack pointer proves the facts once more. So many slow facts can keep a call busy for hours. They cost only time, and never prove anything wrong. Limits for steps are an open question (Q465).
+- **Existing limits hold:** the steps count for the 64 KiB of a submission. The limit of the solver counts for each fact, for each method again, and then for the rule. The question about the stack pointer proves the facts once more.
+- **[Limits for the steps of each rule](decisions.md#steps-of-a-proof-in-a-submission)** (Q465): at most 64 steps and 8 KiB of text. Otherwise the submission is refused before anything is proved. All facts together get three times the solver's limit for a rule. If this time is over, the answer names the fact that was being proved, and says that the time was for all facts. All are settings: `rule_steps`, `rule_steps_bytes` and `fact_limits`. `vb prove` also gives facts three times its limit when it repeats a proof. **Two details are open** (Q499), and built as recommended:
+  - The question about the stack pointer has its own time limit, and its facts get three times that.
+  - Each fact, each `use` inside a fact, each `use`, `unknown` and `then`, and each case counts as one step. The text is the block as the tool writes it, so comments do not count.
 - **For a `select` rule, whole numbers only help in facts.** With `DIV`, `MUL` and `SUB` on RISC-V, no steps for `rems` were found that work within 60 seconds. The `rewrite` rule for `rems` takes less than a second.
 
 #### Rules for the tool

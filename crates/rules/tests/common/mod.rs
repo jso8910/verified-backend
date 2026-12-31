@@ -20,7 +20,9 @@ use isa_spec::{
     machine::Machine,
 };
 use model::TargetModel;
-use prover::{Answer, End, NEVER, Search, contradiction, find_inputs, solve, solve_in_steps};
+use prover::{
+    Answer, End, NEVER, Search, StepSettings, contradiction, find_inputs, solve, solve_in_steps,
+};
 use rules::{
     Rule, RuleSet,
     stack_pointer::is_open,
@@ -185,7 +187,8 @@ pub fn solve_with_then(
 ) -> Result<Answer, String> {
     let text = format!("proof {}\n  then {value}\n", rule.name);
     let proof = steps::proofs(model, &text)?.remove(0);
-    solve_in_steps(model, rule, about, &proof, true, LIMIT).map(|result| result.answer)
+    solve_in_steps(model, rule, about, &proof, StepSettings::default(), LIMIT)
+        .map(|result| result.answer)
 }
 
 /// Lets the evaluator run the inputs that the solver found for a proved rule. It is an

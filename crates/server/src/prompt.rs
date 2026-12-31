@@ -188,7 +188,7 @@ mod tests {
     use std::time::Duration;
 
     use model::TargetModel;
-    use prover::{Answer, decide_in_steps};
+    use prover::{Answer, StepSettings, decide_in_steps};
     use rules::{RuleSet, steps::proofs as read_steps};
 
     use super::*;
@@ -268,7 +268,8 @@ mod tests {
                 format!("proof r\n  fact value $x $y\n{fact}\n    with bits\n  use value $a $b");
             let steps = read_steps(&model, &steps).unwrap().remove(0);
             let limit = Duration::from_secs(60);
-            let (decision, _) = decide_in_steps(&model, &rule, &steps, true, limit).unwrap();
+            let (decision, _) =
+                decide_in_steps(&model, &rule, &steps, StepSettings::default(), limit).unwrap();
             decision.answer
         };
         let far = "    if (geu $y 32)\n    ";
@@ -302,7 +303,8 @@ mod tests {
                 panic!("one rule and its steps: {block}");
             };
             let limit = Duration::from_secs(60);
-            let (decision, _) = decide_in_steps(&model, rule, steps, true, limit).unwrap();
+            let (decision, _) =
+                decide_in_steps(&model, rule, steps, StepSettings::default(), limit).unwrap();
             assert_eq!(decision.answer, Answer::Proved, "{}", rule.name);
         }
         for word in [

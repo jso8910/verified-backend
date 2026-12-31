@@ -146,7 +146,7 @@ impl Harness for Selection {
                         return Err((Reason::Format, none.into()));
                     }
                     let proofs = arguments.proofs.as_deref().unwrap_or_default();
-                    let steps = run.read_steps(proofs, &rules)?;
+                    let steps = run.read_steps(proofs, &rules, notes)?;
                     Ok((rules, steps))
                 });
                 let added = rules.map_err(|(reason, text)| {

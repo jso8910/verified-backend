@@ -211,7 +211,8 @@ fn proofs_with_steps_are_repeated() {
         let rule = &RuleSet::parse(model, RULE).unwrap().rules[0];
         let proof = &steps::proofs(model, &format!("proof remu\n{STEPS}")).unwrap()[0];
         let limit = Duration::from_secs(60);
-        let decided = prover::decide_in_steps(model, rule, proof, true, limit);
+        let decided =
+            prover::decide_in_steps(model, rule, proof, prover::StepSettings::default(), limit);
         let (decision, facts) = decided.unwrap();
         let steps = Steps::new(model, rule, proof, &facts).unwrap();
         let entry = Entry {

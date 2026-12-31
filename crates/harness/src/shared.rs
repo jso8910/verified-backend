@@ -12,7 +12,7 @@ use std::{
 use emit::Files;
 use model::TargetModel;
 use proofs::{Origin, ProofFile, Versions, store_contradictions};
-use prover::STACK_POINTER_LIMIT;
+use prover::{STACK_POINTER_LIMIT, StepSettings};
 use rules::{
     Rule, RuleSet, steps,
     test::{
@@ -70,6 +70,12 @@ pub struct Settings {
     /// Whether the prover uses its own fact about division in a proof with steps. Only tests
     /// switch it off.
     pub has_built_in_fact: bool,
+    /// All facts of a rule together get the time of the solver for the rule this many times.
+    pub fact_limits: u32,
+    /// How many steps the proof of one rule can have, where each case counts too.
+    pub rule_steps: usize,
+    /// How long the text of these steps can be, as the tool writes it.
+    pub rule_steps_bytes: usize,
     /// The time of the solver for all proofs of one pattern together, in the search.
     pub pattern_limit: Duration,
     pub larger_rules: LargerRules,
@@ -97,6 +103,9 @@ impl Settings {
             proof_limit,
             stack_pointer_limit: STACK_POINTER_LIMIT,
             has_built_in_fact: true,
+            fact_limits: 3,
+            rule_steps: 64,
+            rule_steps_bytes: 8 << 10,
             pattern_limit: ::search::PATTERN_LIMIT,
             larger_rules: LargerRules::UpTo(200),
             full_matches: 20,
@@ -107,6 +116,14 @@ impl Settings {
             run_instructions: 50,
             report_characters: 10_000,
             calls_at_once: 4,
+        }
+    }
+
+    /// What the prover has to know about proofs with steps.
+    pub(crate) fn in_steps(&self) -> StepSettings {
+        StepSettings {
+            has_built_in_fact: self.has_built_in_fact,
+            fact_limits: self.fact_limits,
         }
     }
 }
@@ -627,6 +644,7 @@ impl<'m, H: Harness> Shared<'m, H> {
         &self,
         text: &str,
         rules: &[(String, Rule)],
+        notes: &mut Notes,
     ) -> Result<AllSteps, (Reason, String)> {
         let refuse = |error| (Reason::Format, format!("`proofs`: {error}"));
         let mut all = AllSteps::new();
@@ -637,10 +655,30 @@ impl<'m, H: Harness> Shared<'m, H> {
             let (_, rule) = rule
                 .ok_or_else(|| explain("there is no rule with this name in `rules`".to_owned()))?;
             proof.check(self.model, rule).map_err(explain)?;
-            let has_built_in_fact = self.settings.has_built_in_fact;
+            let bytes = proof.text(self.model).len();
+            for (limit, what, count, most) in [
+                (
+                    Limit::RuleSteps,
+                    "steps, where each case counts too",
+                    proof.count(),
+                    self.settings.rule_steps,
+                ),
+                (
+                    Limit::RuleStepsBytes,
+                    "bytes",
+                    bytes,
+                    self.settings.rule_steps_bytes,
+                ),
+            ] {
+                if count > most {
+                    notes.limit = Some(limit);
+                    let error = format!("it has {count} {what}, and at most {most} are allowed");
+                    return Err((Reason::Limit, explain(error).1));
+                }
+            }
             let steps = InSteps {
                 proof,
-                has_built_in_fact,
+                settings: self.settings.in_steps(),
             };
             all.insert(name, steps);
         }

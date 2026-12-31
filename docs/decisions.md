@@ -1568,7 +1568,7 @@ This also holds for indirect ways, such as error messages and names that are alr
 
 ### Steps of a proof in a submission
 
-Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Intermediate steps](harnesses.md#intermediate-steps) has the form. Built, except for the limits.
+Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Intermediate steps](harnesses.md#intermediate-steps) has the form. Built.
 
 - **Several `then` always go from the pattern to what replaces it,** as in the text of a rule (Q445, 31 December 2026).
 - **`then` may stand above the first `case` and below a `case`** (Q446, 31 December 2026). Above, it counts for all cases, and below only for this one. The first version has only the place above, and refuses the other with "not built yet".
@@ -1576,7 +1576,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. [Intermedi
 - **The steps get at most half of the rule's time limit,** together with the check of the cases (Q448, 31 December 2026). If a step has no proof, the tool still asks about the original rule, because only that can show that the rule is wrong. A right rule whose steps need longer stays "unknown".
 - **`check` takes no steps** (Q455, 31 December 2026). A refused submission changes nothing, so there is no need to call `check` before `submit_rule`.
 - **The argument of `submit_rule` is called `proofs`** (Q456, 31 December 2026), because it has `proof RULE` blocks.
-- **Limits for each rule** (Q465, 31 December 2026): at most 64 steps, where each case counts too, and 8 KiB of text. All facts of a rule together get at most three times the solver's limit for a rule. If the time is over, the answer names the fact that was being proved. All are settings. [What was measured](harnesses.md#intermediate-steps). Not built.
+- **Limits for each rule** (Q465, 31 December 2026): at most 64 steps, where each case counts too, and 8 KiB of text. All facts of a rule together get at most three times the solver's limit for a rule. If the time is over, the answer names the fact that was being proved. All are settings. [What was measured](harnesses.md#intermediate-steps). Built, but [two details](harnesses.md#steps-in-a-submission) are open (Q499).
 - What [other agents see](#facts-and-the-proof-helper) (Q457, Q478), and [what is stored](#stored-proofs) (Q442 to Q444, Q466).
 
 ### Areas of the optimization harness

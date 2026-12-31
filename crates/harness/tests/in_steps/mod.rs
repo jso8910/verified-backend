@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use proofs::Way;
-use rules::steps::BUILT_IN;
+use rules::steps::{self, BUILT_IN};
 
 use super::{
     attacks::OR,
@@ -184,6 +184,67 @@ fn a_restart_needs_the_same_steps() {
     );
     fs::write(log(&folder), text).unwrap();
     assert!(names(&resume(LIMIT).unwrap()).contains(&"rems".into()));
+}
+
+/// Q465. Nothing is proved then, and no other rule of the submission is added.
+#[test]
+fn too_many_steps_are_refused() {
+    let model = model("toymin");
+    // The tool writes it without the comment and the additional spaces.
+    let written = "proof add\n  fact f $x\n    (eq $x $x)\n    with bits\n  use f $a\n  \
+                   case (eq $a 0)\n    use f $b\n  case else\n";
+    let sent = written.replace("  use f $a", "  use   f   $a ; this does not count");
+    assert_eq!(steps::proofs(model, &sent).unwrap()[0].text(model), written);
+    let both = format!("{ADD}\n{SUB}");
+    for (name, rule_steps, rule_steps_bytes, over) in [
+        ("fits", 5, written.len(), None),
+        (
+            "steps",
+            4,
+            written.len(),
+            Some((
+                Limit::RuleSteps,
+                "it has 5 steps, where each case counts too, and at most 4",
+            )),
+        ),
+        (
+            "bytes",
+            5,
+            written.len() - 1,
+            Some((Limit::RuleStepsBytes, " bytes, and at most ")),
+        ),
+    ] {
+        let folder = folder(&format!("many-steps-{name}"));
+        let settings = Settings {
+            rule_steps,
+            rule_steps_bytes,
+            ..alone(LIMIT)
+        };
+        let run = Run::start(model, &folder, RUN, settings).unwrap();
+        assign_all(&run, "a");
+        let result = submit_with(&run, "a", &both, &sent);
+        let Some((expected, text)) = over else {
+            assert!(result.unwrap().is_done);
+            assert_eq!(names(&run), ["add", "sub"]);
+            continue;
+        };
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("`proofs`: the block `proof add`: "),
+            "{error}"
+        );
+        assert!(error.contains(text), "{error}");
+        assert_eq!(reasons(&folder), [Reason::Limit]);
+        assert_eq!(limit(&folder), Some(expected));
+        assert_eq!(names(&run), [""; 0]);
+    }
+    let Settings {
+        fact_limits,
+        rule_steps,
+        rule_steps_bytes,
+        ..
+    } = Settings::new(LIMIT);
+    assert_eq!((fact_limits, rule_steps, rule_steps_bytes), (3, 64, 8192));
 }
 
 #[test]
