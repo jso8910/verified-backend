@@ -757,8 +757,12 @@ dependencies = [
 name = "programs"
 version = "0.1.0"
 dependencies = [
+ "isa-abi",
+ "isa-riscv",
+ "isa-spec",
  "object",
  "sim",
+ "source-hash",
 ]
 
 [[package]]
