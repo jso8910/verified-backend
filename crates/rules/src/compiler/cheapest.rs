@@ -152,7 +152,7 @@ impl Compiler<'_> {
             ..Search::default()
         });
         let state = State {
-            path,
+            path: path.brief(),
             free: vec![],
             used: vec![],
             inserted: vec![],

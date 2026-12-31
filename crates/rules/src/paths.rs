@@ -1,7 +1,7 @@
 //! Splits the values of unknown constants into cases.
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -62,9 +62,20 @@ pub struct Path {
     /// Some of these values. There is always at least one, so a path is never
     /// empty.
     examples: Vec<Rc<Constants>>,
+    is_brief: bool,
 }
 
 impl Path {
+    /// The same, but questions leave out every condition that has nothing to do with what is
+    /// asked, because its constants are others. So the same question comes back in more
+    /// cases. The answers are the same, but the examples can be others.
+    pub fn brief(self) -> Self {
+        Self {
+            is_brief: true,
+            ..self
+        }
+    }
+
     /// They decide which values it has.
     pub fn conditions(&self) -> &[Kept] {
         &self.conditions
@@ -93,6 +104,8 @@ pub struct Solver {
     /// Every expression that a question or a path has. None is ever removed, so an address
     /// always stands for the same one.
     kept: RefCell<HashSet<Rc<Expr>>>,
+    /// See [`Solver::constants`].
+    constants: RefCell<HashMap<Kept, Rc<BTreeSet<String>>>>,
     /// A case without any example has the example `None`.
     answers: RefCell<HashMap<Question, Option<Constants>>>,
     /// See [`Solver::failure`].
@@ -151,6 +164,7 @@ pub fn everything(count: usize) -> Path {
     Path {
         conditions: vec![],
         examples: examples.collect(),
+        is_brief: false,
     }
 }
 
@@ -160,6 +174,7 @@ impl Solver {
             isa: model.machine.name.clone(),
             limit: model.question_limit,
             kept: RefCell::default(),
+            constants: RefCell::default(),
             answers: RefCell::default(),
             failure: RefCell::default(),
         }
@@ -227,12 +242,23 @@ impl Solver {
         let (yes, no): (Vec<_>, Vec<_>) = examples.partition(|example| holds(example));
         let part = |mut examples: Vec<Rc<Constants>>, condition: &Kept, is_yes: bool| {
             if examples.is_empty() {
-                let Some(mut example) = self.example(&path.conditions, condition, question)? else {
+                let known = match path.is_brief {
+                    true => self.related(&path.conditions, condition),
+                    false => path.conditions.clone(),
+                };
+                let Some(mut example) = self.example(&known, condition, question)? else {
                     return Ok(None);
                 };
-                // It has only the constants that matter.
-                for name in path.example().keys() {
-                    example.entry(name.clone()).or_insert(0);
+                // It has only the constants that matter. Conditions that were left out hold for
+                // the other constants together, as they did before.
+                let asked = known.iter().chain([condition]);
+                let asked: HashSet<_> = asked
+                    .flat_map(|one| (*self.constants(one)).clone())
+                    .collect();
+                for (name, value) in path.example() {
+                    let is_other = path.is_brief && !asked.contains(name);
+                    let value = if is_other { *value } else { 0 };
+                    example.entry(name.clone()).or_insert(value);
                 }
                 if holds(&example) != is_yes {
                     return Err(self.fail(Failure {
@@ -247,6 +273,7 @@ impl Solver {
             Ok(Some(Path {
                 conditions,
                 examples,
+                is_brief: path.is_brief,
             }))
         };
         match (
@@ -258,6 +285,38 @@ impl Solver {
             (None, Some(_)) => Ok([None, Some(path)]),
             parts => Ok(parts.into()),
         }
+    }
+
+    /// The names of the constants in an expression.
+    fn constants(&self, expr: &Kept) -> Rc<BTreeSet<String>> {
+        if let Some(known) = self.constants.borrow().get(expr) {
+            return known.clone();
+        }
+        let mut found = BTreeSet::new();
+        add_constants(&expr.0, &mut found);
+        let mut constants = self.constants.borrow_mut();
+        constants
+            .entry(expr.clone())
+            .or_insert(found.into())
+            .clone()
+    }
+
+    /// Those of the conditions that share a constant with this one, also through others. The
+    /// rest cannot change whether this one can hold, because some values meet all of them.
+    fn related(&self, conditions: &[Kept], condition: &Kept) -> Vec<Kept> {
+        let mut constants = (*self.constants(condition)).clone();
+        let mut is_related = vec![false; conditions.len()];
+        loop {
+            let next = conditions.iter().enumerate().find(|(index, other)| {
+                !is_related[*index] && !self.constants(other).is_disjoint(&constants)
+            });
+            let Some((index, other)) = next else { break };
+            is_related[index] = true;
+            constants.extend(self.constants(other).iter().cloned());
+        }
+        let related = conditions.iter().zip(is_related);
+        let related = related.filter(|(_, is_related)| *is_related);
+        related.map(|(condition, _)| condition.clone()).collect()
     }
 
     /// Values for which these conditions hold.
@@ -311,6 +370,17 @@ impl Solver {
         self.answers.borrow_mut().insert(key, answer.clone());
         Ok(answer)
     }
+}
+
+/// Only the values of [`unknowns`] are registers.
+fn add_constants(expr: &Expr, found: &mut BTreeSet<String>) {
+    if let Expr::ReadRegister { register, .. } = expr {
+        let Expr::Const { value, .. } = **register else {
+            unreachable!("each constant has a register of its own");
+        };
+        found.insert(name(value as usize));
+    }
+    expr.visit_children(|part| add_constants(part, found));
 }
 
 fn values(example: &Example) -> Constants {

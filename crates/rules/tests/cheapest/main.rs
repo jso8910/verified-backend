@@ -25,6 +25,7 @@ use rules::{
 
 use every_way::EveryWay;
 
+const SUB: Operation = Operation::Binary(Binary::Sub);
 const ADD: Operation = Operation::Binary(Binary::Add);
 const SHL: Operation = Operation::Binary(Binary::ShiftLeft);
 const MUL: Operation = Operation::Binary(Binary::Mul);
@@ -202,7 +203,7 @@ fn rewrites_that_only_lead_to_each_other_write_nothing() {
 /// Each criterion decides although all later ones say the opposite.
 #[test]
 fn each_criterion_of_a_whole_expression_goes_before_the_next_one() {
-    let sub = |a: Tree, b: Tree| Tree::operation(Operation::Binary(Binary::Sub), [a, b]);
+    let sub = |a: Tree, b: Tree| Tree::operation(SUB, [a, b]);
     let tree = || Tree::operation(ADD, [register(0), sub(register(1), register(2))]);
     let inner = "select inner\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
     let covers =
@@ -346,17 +347,87 @@ fn a_select_by_branch_is_the_last_resort() {
     );
 }
 
-/// Each rewrite makes the constant smaller by one, and the last one is a shift. More than 20
-/// rewrites inside each other do not count.
+/// Each rewrite makes the constant smaller by one, and the last operation has instructions.
+const CHAIN: &str = "rewrite less\n(shl $a #c)\nif c > 1\n(shl $a #(c - 1))\n\n\
+                     select one\n(shl $a 1)\nADD rd=$dst ra=$a rb=$a\n\n";
+
+/// More than 20 rewrites inside each other do not count.
 #[test]
 fn long_chains_of_rewrites_end_at_the_limit() {
-    let rules = "rewrite less\n(shl $a #c)\nif c > 1\n(shl $a #(c - 1))\n\n\
-                 select one\n(shl $a 1)\nADD rd=$dst ra=$a rb=$a\n\n";
-    with(&[], rules, |model, rules| {
+    with(&[], CHAIN, |model, rules| {
         for (distance, expected) in [(1, true), (21, true), (22, false), (31, false)] {
             let tree = Tree::operation(SHL, [register(0), literal(distance)]);
             let expected = expected.then(|| found(&["one"], 1)).flatten();
             assert_eq!(chosen(model, rules, tree), expected, "{distance}");
+        }
+    });
+}
+
+const SUBTRACTION: &str = "select sub\n(sub $a $b)\nSUB rd=$dst ra=$a rb=$b\n\n";
+const PRODUCT: &str = "select mul\n(mul $a $b)\nAND rd=$dst ra=$a rb=$b\n\n";
+
+/// The search remembers its results. Two operations that look alike need not cost the same.
+#[test]
+fn almost_equal_operations_are_not_mixed_up() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let tree = |operation, a: &Rc<Tree>, b: &Rc<Tree>| {
+        Rc::new(Tree::Operation(operation, vec![a.clone(), b.clone()]))
+    };
+    let rules = [ADDITION, SHIFT, SUBTRACTION, PRODUCT].concat();
+    // Only one of the two shifts has another use.
+    with(&[], &rules, |model, rules| {
+        let two = Rc::new(literal(2));
+        let shifts = [(); 2].map(|()| tree(SHL, &x, &two));
+        let [first, second] = [0, 1].map(|index| tree(ADD, &y, &shifts[index]));
+        for (a, b, names) in [
+            (&first, &second, ["add", "shift", "add", "mul"]),
+            (&second, &first, ["shift", "add", "add", "mul"]),
+        ] {
+            let chosen = chosen_with(model, rules, &tree(MUL, a, b), &shifts[..1]);
+            assert_eq!(chosen, found(&names, 4));
+        }
+    });
+    // Only an offset of 0 that is the second operand is left out.
+    let zero = "select zero\n(value 0)\nLUI rd=$dst imm=0\n\n";
+    with(&[], &[&rules, zero].concat(), |model, rules| {
+        let zero = Rc::new(literal(0));
+        let sums = [tree(ADD, &x, &zero), tree(ADD, &zero, &x)];
+        let [without, with] = sums.map(|sum| tree(SUB, &sum, &y));
+        for (a, b, names) in [
+            (&without, &with, ["sub", "zero", "add", "sub", "mul"]),
+            (&with, &without, ["zero", "add", "sub", "sub", "mul"]),
+        ] {
+            let chosen = chosen_with(model, rules, &tree(MUL, a, b), &[]);
+            assert_eq!(chosen, found(&names, 5));
+        }
+    });
+}
+
+/// The same operation can have a way that needs too many rewrites only inside of others.
+#[test]
+fn the_limit_for_rewrites_counts_those_around_an_operation() {
+    let around = "rewrite around\n(sub $a (add $b $c))\n(xor $a $b)\n\n\
+                  select xor\n(xor $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
+    let rules = [CHAIN, around, ADDITION, SUBTRACTION, PRODUCT].concat();
+    with(&[("SUB", 5)], &rules, |model, rules| {
+        let sum = Tree::operation(ADD, [register(1), register(2)]);
+        for (distance, inner, cycles) in [
+            (20, &["one", "xor"][..], 2),
+            (21, &["one", "add", "sub"], 7),
+        ] {
+            let long = Tree::operation(SHL, [register(0), literal(distance)]);
+            let inside = Tree::operation(SUB, [long.clone(), sum.clone()]);
+            assert_eq!(chosen(model, rules, inside.clone()), found(inner, cycles));
+            for (product, names) in [
+                (
+                    [inside.clone(), long.clone()],
+                    [inner, &["one", "mul"]].concat(),
+                ),
+                ([long, inside], [&["one"], inner, &["mul"]].concat()),
+            ] {
+                let chosen = chosen(model, rules, Tree::operation(MUL, product));
+                assert_eq!(chosen, found(&names, cycles + 2), "{distance}");
+            }
         }
     });
 }
@@ -430,12 +501,18 @@ AND rd=$dst ra=$a rb=$b
 
 struct Random {
     rng: StdRng,
+    /// How many unknown constants there are so far, and at most.
     unknown: usize,
+    most_unknown: usize,
 }
 
 impl Random {
     fn operand(&mut self, depth: usize) -> Tree {
         match self.rng.random_range(0..10) {
+            0..3 if self.unknown == self.most_unknown => {
+                let numbers = [-70_000, -9, -8, -4, -1, 0, 0, 1, 1, 3, 4, 5, 7, 8, 65_536];
+                literal(numbers.into_iter().choose(&mut self.rng).unwrap())
+            }
             0..3 => {
                 self.unknown += 1;
                 Tree::unknown(self.unknown - 1)
@@ -446,7 +523,7 @@ impl Random {
     }
 
     fn operation(&mut self, depth: usize) -> Tree {
-        let operations = [ADD, ADD, Operation::Binary(Binary::Sub), SHL, MUL];
+        let operations = [ADD, ADD, SUB, SHL, MUL];
         let operation = operations.into_iter().choose(&mut self.rng).unwrap();
         let first = self.operand(depth);
         let second = match operation {
@@ -505,12 +582,14 @@ fn the_least_cost_is_that_of_all_ways() {
             let compiler = Compiler::new(model, rules).unwrap();
             let is_used = vec![true; rules.rules.len()];
             let every = EveryWay::new(model, rules);
-            for _ in 0..TREES {
+            for index in 0..TREES {
                 let mut random = Random {
                     rng: StdRng::seed_from_u64(rng.random()),
                     unknown: 0,
+                    // They need the solver, which takes nearly all of the time.
+                    most_unknown: if index % 8 == 0 { 2 } else { 0 },
                 };
-                let tree = Rc::new(random.operation(2));
+                let tree = Rc::new(random.operation(3));
                 let mut shared = vec![];
                 random.shared(&tree, &mut shared);
                 let path = everything(random.unknown);
@@ -533,11 +612,11 @@ fn the_least_cost_is_that_of_all_ways() {
         });
     }
     println!("{compared} expressions, {cases_in_all} cases");
-    assert!(compared > 500 && cases_in_all > 200);
+    assert!(compared > 1000 && cases_in_all > 1000);
 }
 
 const SEEDS: u64 = 12;
-const TREES: usize = 25;
+const TREES: usize = 80;
 /// How many constants are tried for each case.
 const EXAMPLES: usize = 3;
 /// More rewrites inside each other never make these expressions cheaper.
