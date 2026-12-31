@@ -719,6 +719,35 @@ fn check_ends(model: &TargetModel, tools: &Tools) {
             "{error}"
         );
     }
+    check_usual_limit(model, tools);
+}
+
+/// Without a number from the test, a function has 7 steps for each operation that it has when
+/// the pass starts. Users hear nothing about it.
+fn check_usual_limit(model: &TargetModel, tools: &Tools) {
+    let triple = &model.names.triple;
+    let rules = format!("-{triple}-test-combines=circle_forth,circle_back");
+    let error = format!("-{triple}-test-PostLegalizer-steps-error");
+    let stop = format!("-stop-before={triple}-PostLegalizer-combiner");
+    for count in [1, 6] {
+        let xors = (1..=count).map(|n| format!(" %x{n} = xor i32 %x{}, %b\n", n - 1));
+        let source = format!(
+            "define i32 @f(i32 %x0, i32 %b) {{\n{} ret i32 %x{count}\n}}\n",
+            xors.collect::<String>()
+        );
+        let input = tools.write(&format!("usual-limit-{count}.ll"), &source);
+        let options = ["-O2", "-o", "-", &rules];
+        tools.llc(&options, &input).succeeded();
+
+        let before = tools.llc(&[&options[..], &[&stop]].concat(), &input);
+        before.succeeded();
+        assert_eq!(before.output.matches("= G_XOR").count(), count);
+        // Copies of the two arguments and the result, and the return.
+        let limit = format!("reached its limit of {} steps", 7 * (count + 4));
+        let run = tools.try_llc(&[&options[..], &[&error]].concat(), &input);
+        let error = run.map_or_else(|error| error, |run| run.errors);
+        assert!(error.contains(&limit), "no {limit:?} in {error}");
+    }
 }
 
 /// No rule of LLVM's applies to a shift that saturates, also after the legalizer, but ours

@@ -134,6 +134,15 @@ impl<'a> Tools<'a> {
         run.unwrap_or_else(|error| panic!("{error}"))
     }
 
+    /// The option for `llc` with which reaching the limit of combining steps is an error, so
+    /// that our tests notice it. Users do not. Nothing if `options` have a limit of their own.
+    pub fn fails_at_limit(&self, options: &[&str]) -> Option<String> {
+        let architecture = self.triple().split('-').next().unwrap();
+        let limit = format!("-{architecture}-test-PostLegalizer-steps");
+        let is_chosen = options.iter().any(|option| option.starts_with(&limit));
+        (!is_chosen).then(|| format!("{limit}-error"))
+    }
+
     /// Options for `llc` that print the machine code for `undefined_values`.
     pub fn print_stages(&self) -> [String; 3] {
         let architecture = self.triple().split('-').next().unwrap();

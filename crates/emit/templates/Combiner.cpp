@@ -26,6 +26,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include <deque>
+#include <optional>
 #include <string>
 
 #define GET_GICOMBINER_DEPS
@@ -48,6 +49,10 @@ cl::opt<unsigned>
              cl::desc("How many rules this pass applies in each function"));
 cl::opt<bool> FailsAtLimit("@NAME@-test-@STAGE@-steps-error", cl::Hidden,
                            cl::desc("Stop the compiler at that limit"));
+
+/// How many steps the pass with our rules makes for each operation that a function
+/// has at the start. LLVM's rules alone needed at most 0.7 in our C programs.
+constexpr unsigned StepsForEachOperation = 7;
 
 /// How many of the last rules the error at the limit names.
 constexpr unsigned NamedSteps = 8;
@@ -76,6 +81,8 @@ class @ID@@STAGE@CombinerImpl : public Combiner {
   const AskedRules RuleConfig;
   const @ID@Subtarget &STI;
 
+  /// How many steps this function gets, if there is a limit.
+  const std::optional<unsigned> Limit;
   // The base class wants a constant function, but steps have to be counted.
   mutable unsigned Steps = 0;
   mutable std::deque<std::string> LastSteps;
@@ -108,6 +115,16 @@ private:
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_IMPL
 
+/// The limit before the legalizer is only for tests: if that pass stops too early,
+/// selection can refuse the function, see `tryCombineAll`.
+static std::optional<unsigned> limitOf(const MachineFunction &MF) {
+  if (MaxSteps.getNumOccurrences())
+    return MaxSteps;
+  if (@IS_FIRST@)
+    return std::nullopt;
+  return StepsForEachOperation * MF.getInstructionCount();
+}
+
 @ID@@STAGE@CombinerImpl::@ID@@STAGE@CombinerImpl(
     MachineFunction &MF, CombinerInfo &CInfo, GISelValueTracking &VT,
     GISelCSEInfo &CSEInfo,
@@ -116,6 +133,7 @@ private:
     : Combiner(MF, CInfo, &VT, &CSEInfo),
       Helper(Observer, B, /*IsPreLegalize=*/@IS_FIRST@, &VT, &MDT, CInfo.LInfo),
       RuleConfig(RuleConfig), STI(MF.getSubtarget<@ID@Subtarget>()),
+      Limit(limitOf(MF)),
 #define GET_GICOMBINER_CONSTRUCTOR_INITS
 #include "@ID@Gen@STAGE@Combiner.inc"
 #undef GET_GICOMBINER_CONSTRUCTOR_INITS
@@ -139,10 +157,10 @@ bool @ID@@STAGE@CombinerImpl::tryCombineAll(MachineInstr &I) const {
   // copies of undefined vectors. They stay if the limit before the legalizer
   // comes before all such copies are gone, and each can need a step: see
   // `known_error` in crates/cli/tests/mc/combines.rs.
-  if (MaxSteps.getNumOccurrences() && Steps >= MaxSteps) {
+  if (Limit && Steps >= *Limit) {
     if (FailsAtLimit)
       @ID@::internalError("the @STAGE@ combiner reached its limit of " +
-                              Twine(MaxSteps) +
+                              Twine(*Limit) +
                               " steps. The last rules were: " +
                               join(LastSteps, ", "),
                           MF.getName());

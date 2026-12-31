@@ -224,8 +224,8 @@ Three more options are for the [combining rules](instruction-selection.md). `PAS
 
 | Option, after `-TRIPLE` | What it does |
 |---|---|
-| `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option there is no limit yet. |
-| `-test-PASS-steps-error` | Reaching this limit is an internal error. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
+| `-test-PASS-steps=N` | The pass applies at most N rules in each function. After that, the function stays as it is. Without the option, `PostLegalizer` has [its usual limit](instruction-selection.md#combine-rules), and `PreLegalizer` none. |
+| `-test-PASS-steps-error` | Reaching the limit is an internal error. Tests that run programs or functions use this for `PostLegalizer`, so they fail at the usual limit. It names the last 8 rules: the operation, and the name of a `combine` rule or LLVM's number of the rule. That number stands beside its name in the file that TableGen writes (`*Combiner.inc`). |
 | `-test-combines=A,B` | The pass after the legalizer also applies these [`combine` rules](instruction-selection.md#combine-rules). Without the option, none applies. An unknown name is an error. |
 
 Another hidden option, `-test-buffer-errors`, makes printing the machine code faster for the tests that read it: LLVM writes each word on its own. `long_branch` at `-O0` took 96 seconds with printing and takes 17 with the option. The text is the same, also in a crash, which `codegen_scaffolding` checks. Only the message of a fatal error can come before earlier text.
