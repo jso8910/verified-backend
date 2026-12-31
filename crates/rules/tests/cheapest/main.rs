@@ -6,6 +6,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 mod every_way;
+mod sides;
 
 use std::{collections::BTreeSet, fs, rc::Rc};
 
