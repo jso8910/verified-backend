@@ -97,26 +97,42 @@ pub fn samples(shape: Shape) -> Vec<Sample> {
 }
 
 /// A pair that applies to only a few of the constants was compared with only a few
-/// inputs. It runs again with other registers, until it had about this many. Lanai has
-/// thousands of wrong pairs for each multiplication and division that agree by chance
-/// with small registers, and the prover needs up to two seconds for each.
+/// inputs, and so was one for a pattern that seldom has a defined result. It runs again
+/// with other registers, until each pattern had about this many that say something.
+/// Lanai has thousands of wrong pairs for each multiplication, division and bit field
+/// that agree by chance, and the prover needs up to two seconds for each.
 const ENOUGH: usize = 128;
 
 /// The same constants again, each time with other registers. What is in an operand
 /// depends only on the constants and on the place of the sample, so [`Filled`] and
 /// [`Ready::applies`] stay the same.
 fn more_samples(samples: &[Sample]) -> Vec<Vec<Sample>> {
-    let rounds = 1..SAMPLES.len();
-    let again = rounds.map(|round| {
+    let again = |round: usize, registers: &dyn Fn(usize, &Sample) -> [u32; REGISTERS.len()]| {
         let all = samples.iter().enumerate();
         all.map(|(index, sample)| Sample {
-            registers: values(index + round, &sample.constants),
+            registers: registers(index + round, sample),
             constants: sample.constants.clone(),
             symbol: sample.symbol,
         })
         .collect()
+    };
+    let rounds = (1..SAMPLES.len()).flat_map(|round| {
+        let others = again(round, &|index, sample| values(index, &sample.constants));
+        // A register can be the distance of a shift or the size of a bit field. Then
+        // there is seldom a result, unless it is small. Any of them can be: here, each
+        // bit of the round chooses whether one is.
+        let small = again(round, &|index, _| {
+            let mut registers = SAMPLES[index % SAMPLES.len()];
+            for (place, register) in registers.iter_mut().enumerate() {
+                if round >> place & 1 == 1 {
+                    *register = (index * (2 * place + 5) % 32) as u32;
+                }
+            }
+            registers
+        });
+        [others, small]
     });
-    again.collect()
+    rounds.collect()
 }
 
 /// What an instruction or a pattern does, as one number. Two different stores could
@@ -1077,7 +1093,15 @@ fn one_shape(
     let before = found.len();
     let start = Instant::now();
     let filled = [&firsts[..], &seconds];
-    let found = compare_again(model, shape, patterns, &samples, filled, found, &is_over)?;
+    let found = compare_again(
+        model,
+        shape,
+        patterns,
+        (&samples, &wanted),
+        filled,
+        found,
+        &is_over,
+    )?;
     let again = format!(
         "{before} pairs agree with a pattern, and {} also with more registers, after {:.1} s",
         found.len(),
@@ -1181,7 +1205,7 @@ fn compare_again(
     model: &TargetModel,
     shape: Shape,
     patterns: &[(usize, &Pattern)],
-    samples: &[Sample],
+    (samples, first_wanted): (&[Sample], &[Wanted]),
     [firsts, seconds]: [&[Filled]; 2],
     mut found: Vec<Match>,
     is_over: &(dyn Fn() -> bool + Sync),
@@ -1225,15 +1249,30 @@ fn compare_again(
                 let applies = (0..samples.len()).filter(|s| of_first[*s] && of_second[*s]);
                 let applies: Vec<_> = applies.collect();
                 let mut same = found.same;
-                let mut compared = applies.len();
+                let mut counts = [0; Patterns::BITS as usize];
+                let mut count = |compared: Patterns| {
+                    let bits = (0..patterns.len()).filter(|bit| compared >> bit & 1 == 1);
+                    bits.for_each(|bit| counts[bit] += 1);
+                    let bits = (0..patterns.len()).filter(|bit| counts[*bit] < ENOUGH);
+                    bits.fold(0, |all, bit| all | 1 << bit)
+                };
+                // The patterns that need more inputs.
+                let mut open = Patterns::MAX;
+                for sample in &applies {
+                    open = count(first_wanted[*sample].compared);
+                }
                 for (samples, wanted) in rounds.iter().zip(wanted.values()) {
-                    if same == 0 || compared >= ENOUGH {
+                    if same & open == 0 {
                         break;
                     }
-                    compared += applies.len();
                     first.samples = samples;
                     second.samples = samples;
-                    for some in applies.chunks(LANES) {
+                    let says_something = |s: &usize| wanted[*s].compared & same & open != 0;
+                    let samples: Vec<_> = applies.iter().copied().filter(says_something).collect();
+                    for some in samples.chunks(LANES) {
+                        for sample in some {
+                            open = count(wanted[*sample].compared);
+                        }
                         first.run(some, &[]);
                         let mut rows = vec![];
                         let mut defined = vec![];
@@ -1693,6 +1732,13 @@ mod tests {
               (mulhs $a #c)
               AND_RI_LO rs1=$a imm=32 - c rd=$t1
               SUB_RI_HI rs1=$t1 imm=c - 1 rd=$dst"
+        ));
+        // `$b` is the size of the bit field, and seldom small.
+        assert!(!is_found(
+            "select bfxu_ors_ri_lo_addcs_r_cond
+              (bfxu $a #c $b)
+              ORS_RI_LO rs1=$b imm=-c rd=r0
+              ADDCS_R_COND rs1=$a rs2=r0 rd=$a -> $dst cond=\"ne\""
         ));
         assert!(is_found(
             "select remu_adds_ri_lo_add_r_cond
