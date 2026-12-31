@@ -224,8 +224,8 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
                 let list = RuleSet::parse(model, "").and_then(|rules| work_list(model, &rules));
                 let list = list.map_err(Error::msg)?;
                 let entries: Vec<_> = entries.iter().map(|&entry| entry.to_owned()).collect();
-                let prompt =
-                    server::prompt_for(model, &list, &entries, None).map_err(Error::msg)?;
+                let prompt = server::prompt_for(model, &list, &entries, None, &Default::default())
+                    .map_err(Error::msg)?;
                 write!(std::io::stdout(), "{prompt}")?;
                 Ok(())
             })

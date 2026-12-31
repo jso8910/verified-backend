@@ -177,7 +177,8 @@ pub enum Stop {
     BudgetUsed,
     /// A round did not start, because too little of the budget is left for it. The
     /// budget cannot be raised then, although it should (Q407), because
-    /// [`RunnerEvent::BudgetStopped`] is not in the log. How is open (Q497).
+    /// [`RunnerEvent::BudgetStopped`] is not in the log. How it goes on then is decided
+    /// (Q497), but not built.
     TooLittleLeft(String),
     Interrupted,
     /// It would hit every agent, so no agent can go on. The run can be continued.

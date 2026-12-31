@@ -1380,6 +1380,30 @@ fn an_agent_with_a_long_conversation_leaves_a_note() {
     assert_eq!(test.failures(), [""; 0]);
 }
 
+/// Q416.1 and Q500: also without a note, and also for the agent after the next one.
+#[test]
+fn an_agent_gets_the_checked_rules_of_those_before_it() {
+    let mut test = Test::new("checked_rules", 2);
+    test.settings.open.group_size = 1;
+    test.settings.conversation = Some(Conversation {
+        note_at: 800,
+        end_at: 900,
+    });
+    let rule = "select mine\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+    let check = json!({ "rules": rule });
+    // Too long for a note.
+    test.step(FIRST, 0, &format!("call check '{check}'\n{}", long(900)));
+    let [second, third] = [2, 3].map(|number| format!("round1-group1-agent{number}"));
+    test.step(&second, 0, &long(900));
+    test.start().unwrap();
+    let quoted = json!(rule).to_string();
+    let has_it = |agent: &str| test.arguments(agent, 0).join("\n").contains(&quoted);
+    assert_eq!([FIRST, &second, &third].map(has_it), [false, true, true]);
+    // The other group starts later, and replaces nobody.
+    assert!(!has_it("round1-group2-agent1"));
+    assert_eq!(test.failures(), [""; 0]);
+}
+
 #[test]
 fn a_long_conversation_only_stops_when_all_results_are_there() {
     let mut test = Test::new("two_calls", 1);

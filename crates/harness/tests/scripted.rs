@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{
-    Group, NotProved, Optimization, Options, Run, Settings, groups,
+    CheckedRules, Group, NotProved, Optimization, Options, Run, Settings, groups,
     log::{Contradiction, Event, Limit, Line, MovesSp, Reason, RunnerEvent},
     tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
@@ -901,6 +901,93 @@ const TWICE: &str = "select twice\n  (add $a #c)\n  ADDI rd=$t rs1=$a imm=c\n  \
 
 fn check(run: &Run, rule: &str) -> Result<Answer, String> {
     run.call_json("a", "check", &json!({ "rules": rule }))
+}
+
+/// Q416.1 and Q500: what an agent gets from those that it replaces.
+#[test]
+fn the_next_agent_gets_the_rules_that_were_only_checked() {
+    let folder = folder("only-checked");
+    let named = |rule: &str, name: &str| {
+        let (_, rest) = rule.split_once('\n').unwrap();
+        format!("select {name}\n{rest}")
+    };
+    let left = |run: &Run, agents: &[&str]| {
+        let agents: Vec<_> = agents.iter().map(|&agent| agent.to_owned()).collect();
+        run.checked_rules(&agents).unwrap()
+    };
+    let check_as = |run: &Run, agent: &str, rules: &[&str]| {
+        let rules = json!({ "rules": rules.join("\n") });
+        run.call_json(agent, "check", &rules).unwrap()
+    };
+    let run = start(model("toymin"), &folder);
+    assign_all(&run, "a");
+    assert_eq!(left(&run, &["a"]), CheckedRules::default());
+    // Only the proved ones of a call count.
+    let wrong = named(ADD, "wrong").replace("(add", "(or");
+    check_as(&run, "a", &[ADD, &wrong, SUB]);
+    assert_eq!(left(&run, &["a"]).rules, [SUB, ADD]);
+    // The same rule again is there once, with its last text, whatever its name is.
+    let renamed = named(ADD, "again");
+    check_as(&run, "a", &[&renamed]);
+    assert_eq!(left(&run, &["a"]).rules, [&renamed, SUB]);
+    let third = SUB.replace("sub", "xor").replace("SUB", "XOR");
+    // The rules of others are only for those that replace them.
+    let swapped = ADD.replace("ra=$a rb=$b", "ra=$b rb=$a");
+    assert_ne!(swapped, ADD);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["b"]).rules, [&*swapped]);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&swapped, &renamed, SUB]);
+    assert_eq!(left(&run, &["c"]), CheckedRules::default());
+    // Neither an error nor a `check` with `run` has rules.
+    assert!(check(&run, "select").is_err());
+    // A submitted rule is not in the list, also if it was refused. Another form of it is.
+    let refused = submit(&run, "a", &[SUB, &wrong]);
+    assert!(!refused.is_done);
+    assert_eq!(left(&run, &["a"]).rules, [&*renamed]);
+    assert!(submit(&run, "a", &[ADD]).is_done);
+    assert_eq!(left(&run, &["a", "b"]).rules, [&*swapped]);
+
+    // Everything follows from the log.
+    let expected = left(&run, &["a", "b"]);
+    drop(run);
+    let run = resume(model("toymin"), &folder);
+    assert_eq!(left(&run, &["a", "b"]), expected);
+    drop(run);
+    // The limit is for the list as it is shown, with what is around the rules.
+    let two = CheckedRules {
+        rules: vec![swapped.clone(), third.clone()],
+        left_out: 0,
+    };
+    let one = CheckedRules {
+        rules: vec![swapped.clone()],
+        left_out: 1,
+    };
+    let length = |list: &CheckedRules| list.shown().chars().count();
+    let run = resume(model("toymin"), &folder);
+    check_as(&run, "a", &[&third]);
+    check_as(&run, "b", &[&swapped]);
+    assert_eq!(left(&run, &["a", "b"]), two);
+    drop(run);
+    let none = CheckedRules {
+        rules: vec![],
+        left_out: 2,
+    };
+    for (most, expected) in [
+        (length(&two), &two),
+        (length(&two) - 1, &one),
+        (length(&one), &one),
+        (length(&one) - 1, &none),
+    ] {
+        let short = Settings {
+            checked_characters: most,
+            ..settings()
+        };
+        let rules = folder.join("rules");
+        let run = Run::resume(model("toymin"), &folder, RUN, &rules, short).unwrap();
+        let some = left(&run, &["a", "b"]);
+        assert_eq!(some, *expected, "{most}");
+        assert!(length(&some) <= most.max("[]".len()));
+    }
 }
 
 /// Makes the last answers of calls about this rule the opposite ones.
@@ -2477,8 +2564,10 @@ fn refuses_what_is_over_a_limit() {
     assert_eq!(known.run_instructions, 50);
     assert_eq!(known.report_characters, 10_000);
     assert_eq!(known.calls_at_once, 4);
+    assert_eq!(known.proofs_at_once.get(), 16);
     assert_eq!(known.call_bytes, 131_072);
     assert_eq!(known.shown_characters, 100_000);
+    assert_eq!(known.checked_characters, 10_000);
 
     let folder = folder("limits");
     let both = [ADD, SUB].join("\n");

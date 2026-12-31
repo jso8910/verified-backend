@@ -2,7 +2,7 @@
 use std::fmt::{self, Write};
 
 use harness::{
-    Run, fill_in as fill, section,
+    CheckedRules, Run, fill_in as fill, section,
     tools::{Description, descriptions},
 };
 use model::TargetModel;
@@ -69,10 +69,17 @@ impl fmt::Display for Prompt {
 }
 
 /// What an agent for these entries gets. `note` is the short note of the agent that
-/// worked on them before, if there is one.
-pub fn prompt(run: &Run, entries: &[String], note: Option<&str>) -> Result<Prompt, String> {
+/// worked on them before, if there is one, and `before` are the agents whose checked rules it
+/// gets.
+pub fn prompt(
+    run: &Run,
+    entries: &[String],
+    note: Option<&str>,
+    before: &[String],
+) -> Result<Prompt, String> {
     let list = run.work_list()?;
-    prompt_for(run.model(), &list, entries, note)
+    let checked = run.checked_rules(before)?;
+    prompt_for(run.model(), &list, entries, note, &checked)
 }
 
 /// The same without a run.
@@ -81,6 +88,7 @@ pub fn prompt_for(
     list: &WorkList,
     entries: &[String],
     note: Option<&str>,
+    checked: &CheckedRules,
 ) -> Result<Prompt, String> {
     refuse_examples(&list.isa)?;
     let own = entries.iter().map(|name| {
@@ -96,6 +104,7 @@ pub fn prompt_for(
         let handover = include_str!("../../../prompts/selection/handover.md");
         fill(handover, &[("note", &note)])
     });
+    let checked = checked_rules(checked)?;
     let start = include_str!("../../../prompts/selection/start.md");
     Ok(Prompt {
         system: system()?,
@@ -105,10 +114,29 @@ pub fn prompt_for(
                 ("isa", &isa(model, &list.isa)?),
                 ("entries", &own),
                 ("note", &note.transpose()?.unwrap_or_default()),
+                ("checked rules", &checked),
             ],
         )?,
         tools: tools(&descriptions())?,
     })
+}
+
+/// Nothing if there are none.
+fn checked_rules(checked: &CheckedRules) -> Result<String, String> {
+    if *checked == CheckedRules::default() {
+        return Ok(String::new());
+    }
+    let left_out = match checked.left_out {
+        0 => String::new(),
+        count => fill(
+            include_str!("../../../prompts/selection/checked-rules-left-out.txt"),
+            &[("count", &count.to_string())],
+        )?,
+    };
+    fill(
+        include_str!("../../../prompts/selection/checked-rules.md"),
+        &[("rules", &checked.shown()), ("left out", &left_out)],
+    )
 }
 
 fn refuse_examples(isa: &str) -> Result<(), String> {

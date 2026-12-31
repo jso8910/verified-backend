@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    num::NonZero,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
@@ -86,6 +87,9 @@ pub struct Settings {
     /// How long the earlier submissions can be that `work_list` shows for an entry, and
     /// the new versions of rules that a refusal shows.
     pub shown_characters: usize,
+    /// How long the list of rules can be that an agent gets because the ones before it have
+    /// only checked them (Q500), as it is shown. The number is a guess.
+    pub checked_characters: usize,
     /// How long the text of the rules in one submission can be.
     pub submission_bytes: usize,
     /// How many rules one submission can have. Each can use the whole time of the solver.
@@ -95,6 +99,10 @@ pub struct Settings {
     pub report_characters: usize,
     /// For each agent.
     pub calls_at_once: usize,
+    /// How many rules are proved at once when a run starts, continues or ends. It is never more than
+    /// one for each processor. Each needs 50 to 70 MB, and without enough memory, a right rule
+    /// can be refused (Q440, Q501).
+    pub proofs_at_once: NonZero<usize>,
 }
 
 impl Settings {
@@ -108,11 +116,13 @@ impl Settings {
             full_matches: 20,
             call_bytes: 128 << 10,
             shown_characters: 100_000,
+            checked_characters: 10_000,
             submission_bytes: 64 << 10,
             submission_rules: 50,
             run_instructions: 50,
             report_characters: 10_000,
             calls_at_once: 4,
+            proofs_at_once: NonZero::new(16).expect("it is not 0"),
         }
     }
 }
@@ -1189,7 +1199,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ) -> Result<Vec<String>, String> {
         let isa = &self.model.machine.name;
         let rules = self.state()?.rules.clone();
-        let proved = rules.prove_again(self.settings.proof_limit);
+        let proved = rules.prove_again(&self.settings);
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
         let folder = files_of(folder, isa, &self.name);
@@ -1357,10 +1367,22 @@ pub(crate) fn current(view: View) -> CurrentRule {
 /// The first of these that have at most this many characters together, as JSON. One that
 /// is too long alone is left out, so that it does not hide the others.
 pub(crate) fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
+    fitting_by(all, most, |one| {
+        let text = serde_json::to_string(one).expect("the log could write it");
+        text.chars().count()
+    })
+}
+
+/// The same with another length for each.
+pub(crate) fn fitting_by<T>(
+    all: impl Iterator<Item = T>,
+    most: usize,
+    length: impl Fn(&T) -> usize,
+) -> Vec<T> {
     let mut left = most;
     let all = all.map(|one| {
-        let text = serde_json::to_string(&one).expect("the log could write it");
-        (one, text.chars().count())
+        let length = length(&one);
+        (one, length)
     });
     let possible = all.filter(|(_, length)| *length <= most);
     let fits = possible.take_while(|(_, length)| {

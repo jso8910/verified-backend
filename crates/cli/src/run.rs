@@ -1,6 +1,6 @@
 //! `vb run selection`: lets agents write the rules of an ISA. It calls a real LLM.
 //! `vb run search`: only takes the rules that the search finds, without an LLM.
-use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, fs, num::NonZero, path::Path, str::FromStr, time::Duration};
 
 use cli::versions;
 use harness::{Compiler, LargerRules, Run, default_folder};
@@ -26,9 +26,10 @@ pub fn usage() -> String {
 /// In git, so these commands belong in the main folder of the repository.
 const RULES: &str = "rules";
 
-/// The options of the search, for both commands.
+/// The options of the harness, for both commands.
 const SEARCH: &str = "[--pattern-seconds <limit for all proofs of one pattern in the search>]\n           \
-     [--larger-rules take | leave-out | <most rules for larger patterns that it takes unasked>]";
+     [--larger-rules take | leave-out | <most rules for larger patterns that it takes unasked>]\n           \
+     [--proofs-at-once <most rules that are proved at once at the start and the end>]";
 
 /// The options and their values, which are empty for those in `flags`.
 fn named<'a>(arguments: &[&'a str], flags: &[&str]) -> Result<BTreeMap<&'a str, &'a str>, String> {
@@ -71,6 +72,9 @@ fn harness_settings(
                 format!("--larger-rules must be take, leave-out or a whole number, and not {most}")
             })?),
         };
+    }
+    if let Some(most) = values.remove("--proofs-at-once") {
+        settings.proofs_at_once = proofs_at_once(most)?;
     }
     Ok(settings)
 }
@@ -223,6 +227,12 @@ fn positive<T: FromStr + PartialOrd + From<u8>>(name: &str, value: &str) -> Resu
     ))
 }
 
+/// The value of `--proofs-at-once`.
+fn proofs_at_once(value: &str) -> Result<NonZero<usize>, String> {
+    let most = positive("--proofs-at-once", value)?;
+    Ok(NonZero::new(most).expect("it is above 0"))
+}
+
 fn seconds(name: &str, value: &str) -> Result<Duration, String> {
     positive(name, value).map(Duration::from_secs)
 }
@@ -290,6 +300,19 @@ mod tests {
             wrong.contains("take, leave-out or a whole number"),
             "{wrong}"
         );
+        // Q501
+        let at_once = |harness: harness::Settings| harness.proofs_at_once.get();
+        assert_eq!(at_once(options.harness), 16);
+        assert_eq!(at_once(search_options(&[]).unwrap().1), 16);
+        let more = ["--proofs-at-once", "3"];
+        let text = format!("{before} {}", more.join(" "));
+        let options = Options::parse(&text.split_whitespace().collect::<Vec<_>>());
+        assert_eq!(at_once(options.unwrap().harness), 3);
+        assert_eq!(at_once(search_options(&more).unwrap().1), 3);
+        for wrong in ["0", "-1", "all", ""] {
+            let error = search_options(&["--proofs-at-once", wrong]).unwrap_err();
+            assert!(error.contains("a whole number above 0"), "{error}");
+        }
         let both = format!("{only_required} --entries a");
         let both = Options::parse(&both.split_whitespace().collect::<Vec<_>>());
         assert!(both.err().unwrap().contains("exclude each other"));

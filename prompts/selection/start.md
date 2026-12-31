@@ -6,4 +6,4 @@ These are your entries, as `work_list` shows them:
 {{entries}}
 ```
 
-{{note}}Begin.
+{{note}}{{checked rules}}Begin.

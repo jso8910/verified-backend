@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    slice,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -23,13 +24,13 @@ pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
     log::{self, Event, Notes, Reason},
-    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, preview, prove, set_of},
+    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, nameless, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{AllSteps, Harness, Shared, Step, current, fitting},
+    shared::{AllSteps, Harness, Shared, Step, current, fitting, fitting_by},
     tools::{
-        self, Answer, Attempt, BuiltInFact, Call, Changed, EntryDetails, FactList, ForOthers,
-        Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId, RuleWarning,
-        Tool, WorkListArguments,
+        self, Answer, Attempt, BuiltInFact, Call, Changed, CheckArguments, EntryDetails, FactList,
+        ForOthers, Overview, ProblemKind, ProvedFact, ReportProblemArguments, Reported, RuleId,
+        RuleWarning, Tool, WorkListArguments,
     },
 };
 
@@ -55,11 +56,40 @@ pub struct Entries {
     since: BTreeMap<String, BTreeMap<String, u64>>,
     /// By the line of the call.
     submissions: BTreeMap<u64, Submission>,
+    /// The rules in each `check` that an agent called, by the line of the call. As soon as
+    /// there is an answer, only those that were proved.
+    checks: BTreeMap<u64, Check>,
     /// The lines of all searches.
     searched: BTreeSet<u64>,
     /// The entry that an agent gave up, with the reason, by the line of the call.
     given_up: BTreeMap<u64, (String, String)>,
     search: Progress,
+}
+
+/// See [`Run::checked_rules`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckedRules {
+    pub rules: Vec<String>,
+    /// How many are not in the list, because it would be too long.
+    pub left_out: usize,
+}
+
+impl CheckedRules {
+    /// The list as an agent gets it. In JSON, a comment in a rule cannot end the block that
+    /// it is in.
+    pub fn shown(&self) -> String {
+        Self::show(&self.rules)
+    }
+
+    fn show(rules: &[String]) -> String {
+        serde_json::to_string_pretty(rules).expect("texts can be written as JSON")
+    }
+}
+
+struct Check {
+    agent: String,
+    rules: Vec<(String, Rule)>,
+    has_answer: bool,
 }
 
 struct Submission {
@@ -95,6 +125,7 @@ impl<'m> Harness<'m> for Selection {
             agents: BTreeMap::new(),
             since: BTreeMap::new(),
             submissions: BTreeMap::new(),
+            checks: BTreeMap::new(),
             searched: BTreeSet::new(),
             given_up: BTreeMap::new(),
             search: Progress::default(),
@@ -204,6 +235,31 @@ impl<'m> Run<'m> {
 
     pub fn work_list(&self) -> Result<Arc<WorkList>, String> {
         Ok(Arc::clone(&self.state()?.own.list))
+    }
+
+    /// The texts of the rules that these agents had proved with `check`, but that nobody has
+    /// submitted, for the agent that replaces them (Q416.1). The newest ones come first, and
+    /// each is there once. They do not count as proved: whoever submits one has it proved
+    /// again.
+    pub fn checked_rules(&self, agents: &[String]) -> Result<CheckedRules, String> {
+        // The first agent of its entries replaces nobody.
+        if agents.is_empty() {
+            return Ok(CheckedRules::default());
+        }
+        let all = self.state()?.own.checked_rules(self.model, agents);
+        let count = all.len();
+        // The limit is for the list as it is shown, so it counts what is around each rule too.
+        let length = |rules: &[String]| CheckedRules::show(rules).chars().count();
+        let empty = length(&[]);
+        let rules = fitting_by(
+            all.into_iter(),
+            self.settings.checked_characters.saturating_sub(empty),
+            |rule| length(slice::from_ref(rule)) - empty,
+        );
+        Ok(CheckedRules {
+            left_out: count - rules.len(),
+            rules,
+        })
     }
 
     /// The entries that agents gave up, with the reason. The rules may cover one now.
@@ -709,6 +765,26 @@ impl Entries {
         })
     }
 
+    /// See [`Run::checked_rules`]. The name of a rule makes no difference.
+    fn checked_rules(&self, model: &TargetModel, agents: &[String]) -> Vec<String> {
+        let submitted = self.submissions.values();
+        let submitted = submitted.flat_map(|one| RuleSet::split(model, &one.rules));
+        let submitted = submitted.flatten().map(|(_, rule)| nameless(&rule));
+        // Those that need no place in the list.
+        let mut known: Vec<Rule> = submitted.collect();
+        let checks = self.checks.values().rev();
+        let checks = checks.filter(|check| check.has_answer && agents.contains(&check.agent));
+        let mut texts = vec![];
+        for (text, rule) in checks.flat_map(|check| check.rules.iter().rev()) {
+            let rule = nameless(rule);
+            if !known.contains(&rule) {
+                known.push(rule);
+                texts.push(text.clone());
+            }
+        }
+        texts
+    }
+
     /// Who added a rule to the run with this name. The number of the rule is the line of the
     /// call, or of the search.
     fn origin(&self, number: u64, run: &str) -> Result<Origin, String> {
@@ -769,6 +845,16 @@ impl Entries {
                     };
                     self.submissions.insert(number, submission);
                 }
+                Call::Check(CheckArguments {
+                    rules: Some(rules), ..
+                }) => {
+                    let check = Check {
+                        agent: agent.clone(),
+                        rules: RuleSet::split(model, rules).unwrap_or_default(),
+                        has_answer: false,
+                    };
+                    self.checks.insert(number, check);
+                }
                 Call::ReportProblem(arguments) if arguments.kind.gives_up() => {
                     let entry = arguments.entry.clone().unwrap_or_default();
                     let why = match arguments.kind {
@@ -795,6 +881,12 @@ impl Entries {
                     submission.answer = Some(answer.clone());
                     submission.facts = submission.proved_facts(model, &questions.proofs);
                 }
+                if let Some(check) = self.checks.get_mut(call) {
+                    check.has_answer = true;
+                    let answer = answer.as_ref().ok();
+                    let proved = answer.map(proved_in).unwrap_or_default();
+                    check.rules.retain(|(_, rule)| proved.contains(&*rule.name));
+                }
                 if answer.is_err() {
                     self.given_up.remove(call);
                 }
@@ -807,6 +899,15 @@ impl Entries {
 /// In place of steps that an agent must not see, and of what an answer says about them.
 const HIDDEN_STEPS: &str =
     "not shown, because it can be about steps of another agent, which you cannot see";
+
+/// The names of the rules that were proved, in the answer of a `check`. A name is there only
+/// once, because [`RuleSet::split`] refuses the same name twice.
+fn proved_in(answer: &Value) -> BTreeSet<&str> {
+    let rules = answer.get("rules").and_then(Value::as_array);
+    let rules = rules.into_iter().flatten();
+    let proved = rules.filter(|rule| rule["is_proved"] == true);
+    proved.filter_map(|rule| rule["name"].as_str()).collect()
+}
 
 impl Submission {
     /// `sees_steps` is the answer of [`Entries::sees_steps`].
