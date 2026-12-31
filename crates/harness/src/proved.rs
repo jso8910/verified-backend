@@ -357,7 +357,7 @@ fn no_answer_again(rules: &[Marked]) -> Option<String> {
 
 /// Proves a rule. Also returns what only the log may say about it.
 ///
-/// Stored proofs (unit 7 of phase A) belong here: a stored one can replace the call of
+/// If a run ever uses stored proofs, they belong here: a stored one can replace the call of
 /// the prover if nothing changed that it depends on.
 pub fn prove<'m>(
     marked: &Marked<'m>,
@@ -577,7 +577,8 @@ impl<'m> Rules<'m> {
                 name: name.clone(),
                 hash: rule_hash(self.model, &marked.unmarked()).map_err(explain)?,
                 answer: answer.map_err(explain)?,
-                // After a contradiction, the run ends without any file.
+                // A contradicted run writes no files any more. Files from before stay as they
+                // are, see `docs/harnesses.md`, "The file with the proofs".
                 contradicted: false,
                 origin: origin_of(*number).map_err(explain)?,
             })

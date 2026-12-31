@@ -17,7 +17,8 @@
 //! `vb mcp selection <isa> <run> --seconds <limit>` starts a run without agents, and
 //! answers the tools for a client. It ends when its input ends.
 //! `vb run selection <isa> <run> ...` starts or continues a run with agents, which calls a
-//! real LLM. It prints the report. The name of this command is only a proposal.
+//! real LLM. It first searches like `vb run search`, except with
+//! `--without-search`. It prints the report. The name of this command is only a proposal.
 //! `vb run search <isa> <run> [--continue] [--seconds <limit>]` starts or continues a run with
 //! only the search, without an LLM. It ends the run, and prints and saves its report.
 //! `vb breakdown <run> [--hand-written <file>]` prints what a run did, from its log.

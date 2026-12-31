@@ -414,7 +414,12 @@ impl Found {
     /// Every proved rule, which is what a run takes. Those for larger patterns come last.
     /// The compiler prefers them anyway, see [`Rule::priority`].
     pub fn rules(&self) -> impl Iterator<Item = &str> {
-        proved(&self.compared).chain(proved(&self.larger))
+        self.rules_for_operations().chain(proved(&self.larger))
+    }
+
+    /// The proved rules for one operation.
+    pub fn rules_for_operations(&self) -> impl Iterator<Item = &str> {
+        proved(&self.compared)
     }
 
     /// The instructions that could not be read as a pattern, a line for each reason.

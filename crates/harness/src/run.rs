@@ -25,6 +25,7 @@ use serde_json::Value;
 
 mod search;
 mod search_report;
+pub use search::SearchSummary;
 use search::{Progress, Usable};
 
 use crate::{
@@ -206,7 +207,7 @@ impl<'m> Run<'m> {
     }
 
     /// Continues a run from its log, whenever it stopped. All of its rules are proved
-    /// again, until proofs are stored.
+    /// again: a run uses no stored proofs.
     pub fn resume(
         model: &'m TargetModel<'m>,
         folder: &Path,

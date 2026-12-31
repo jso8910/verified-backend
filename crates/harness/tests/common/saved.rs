@@ -29,6 +29,16 @@ select xor
   XOR rd=$dst ra=$a rb=$b
 ";
 
+/// Right for toymin, but only for one number. So it covers no entry.
+/// Only some tests with this file use it.
+#[allow(dead_code)]
+pub const EIGHT_TIMES: &str = "\
+select mul_slli
+  (mul $a #c)
+  if c == 8
+  SLLI rd=$dst ra=$a shamt=3
+";
+
 /// A result with these rules, as if everything else had been compared. Rules for larger
 /// patterns are left out.
 pub fn found(model: &TargetModel, rules: &str) -> Found {

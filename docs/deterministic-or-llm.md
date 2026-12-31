@@ -36,9 +36,10 @@ Until the parts below exist, tests use [hand-written rules](../tests/unproved-ru
 | Intermediate steps for a proof | **LLM**. Each step is proved. [A second LLM](decisions.md#facts-and-the-proof-helper) can help with slow proofs, but never changes the rule. | No | 2, 4 |
 | Which rules are missing | Deterministic, with Z3 | Yes | 3 |
 | [Which operations an ISA can do](search.md) in one instruction | Deterministic, with Z3 | Yes | 3 |
-| Search for simple rules, and for larger patterns that one instruction does | Deterministic, with Z3 | Only [a run without an LLM](harnesses.md#the-search-runs-first) | 4 |
+| Search for simple rules, and for larger patterns that one instruction does, before any LLM starts | Deterministic, with Z3 | Yes, for the selection harness | 4 |
 | Selection rules that the search does not find, including those for constants, spills and copies | **LLM** | No | 4 |
 | Which agent works on which missing rule | Deterministic, from a fixed table | Yes, for the selection harness | 4 |
+| Which optional rules an LLM tries | Deterministic, from the [result of the search](harnesses.md#the-runner), or named by whoever starts the run | Yes, for the selection harness | 4 |
 | When a group of missing rules is given out, and whether it still needs an agent | Deterministic, from the work list | Yes, for the selection harness | 4 |
 | Whether an agent has covered all of its entries | Deterministic, from the work list. The answers of `submit_rule`, `remove_rule` and `work_list` say it. | Yes, for the selection harness | 4 |
 | Whether a submitted rule is added | Deterministic. It must be proved. | Yes, for the selection harness | 4 |
