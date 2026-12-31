@@ -340,7 +340,7 @@ pub struct AcceptArguments {
     pub reason: Option<String>,
 }
 
-/// A [`RuleId`] with the texts of this harness.
+// A [`RuleId`] with the texts of this harness.
 #[derive(JsonSchema)]
 #[schemars(deny_unknown_fields)]
 #[allow(dead_code)]
@@ -414,7 +414,7 @@ pub enum ReportKind {
     Specification,
     RuleFormat,
     Harness,
-    /// How the work is divided into areas (Q470).
+    // How the work is divided into areas (Q470).
     Areas,
     General,
 }

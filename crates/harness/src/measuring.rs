@@ -86,7 +86,8 @@ impl<'m> Measurer<'m> {
         folder: &Path,
         measuring: &Measuring,
     ) -> Result<Self, String> {
-        let measure = Measure::new(model.machine, model.abi)?.with_syntax(&model.syntax);
+        let abi = measuring.compiler.abi(model);
+        let measure = Measure::new(model.machine, &abi)?.with_syntax(&model.syntax);
         let (measure, problem) = measure.with_file(&folder.join(RESULTS))?;
         Ok(Self {
             measure,
