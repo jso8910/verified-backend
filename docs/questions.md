@@ -6,77 +6,49 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Contradictions after a run continues: Q308
+## An answer about the stack pointer that was only "not supported": Q319
 
-**Waits:** nothing yet. It should be built before the first full run with an LLM.
+**Waits:** the end of a run after a contradiction ([Q308](decisions.md#stored-proofs)), which is being built now. It is needed before the three small runs.
 
-**Q308: What happens if the prover gives two different answers about the stack pointer in one run?** Example: a run asks whether the result of a rule may be in the stack pointer, and the solver says "no", with an example. Then the run stops and continues, all rules are proved again, and the same prover says "yes". One answer must be wrong, so the prover has a mistake. Today nobody notices, and only the log has both answers. The same case is decided for [`vb prove`](decisions.md#stored-proofs) (`contradicted` in the file, Q214 and Q246), and a run already [ends for good](harnesses.md#the-search-runs-first) if a rule is wrong that was proved before. Source: the author of `run-proofs`, from `Rules::restore` in `crates/harness/src/proved.rs`. Claude checked the decisions, but not the code.
+For each rule, the prover is also asked whether its result may be in the stack pointer. If the prover does not support a question, it answers "no", to be safe. The log of a run then says "no" as well, and not why. Claude checked this in the code (`for_stack_pointer` in `crates/prover`). If the run is continued with a newer version of the tool, which supports more, the same rule could get "yes".
 
-- **(a, recommended)** The run ends for good, as after the other contradictions in a run, and you hear about it. It is a small piece of its own, because the log must also say which version of the prover gave each answer.
-- **(b)** The run goes on. "No" stays, so the rule is used safely, and the file with the proofs says `contradicted`.
-- **(c)** Nothing is built in the run. The evaluation afterwards finds it in the log.
+**Q319: Is "not supported" and then "yes" a contradiction that ends the run for good?**
+- **(a)** Yes. This is simple, and needs nothing new in the log. But a run that cost money could then end although the prover made no mistake. The agent that builds this recommends it.
+- **(b, recommended)** No. Only an answer "no" with an example that the prover found counts. The log gets a new field for this. If an older log does not have it, the run ends, to be safe.
 
-## Register classes and the trial compiler: Q309
+## How the 10 minutes for a pattern are counted: Q320
 
-**Waits:** the last piece of [the trial compiler](decisions.md#harnesses-for-the-llm) (#76), and so its first use in a run.
+**Waits:** [the limit itself](decisions.md#the-search-inside-a-run) (Q311), which is being built now. Without an answer, the small runs could start without this limit: it would have changed nothing in the runs with only the search.
 
-**Q309: What does `vb trial-rules` do if the new rules need a register class that the trial compiler was not built with?** The trial compiler reads rules from a small library, so that LLVM is not built again. But rules can also add a register class, for example "all registers that both instructions can use". The final compiler then has this class, and the trial compiler does not. The review showed with `llvm-tblgen` that an extra class can change LLVM's table for counting how many registers are in use. That could change which registers LLVM chooses, and so the measured cycles. It did not show that the code of a program really changes. The programs would still be correct. In all sets of rules that were compared, on all eight ISAs, both compilers have the same classes. Source: the review of #76, point 3. Claude has read it, but not repeated it.
+**Q320.1: Which time counts?**
+- **(a, recommended)** The times of the solver for all proofs of the pattern, added up. The numbers in Q311 were counted like this. Waiting between proofs does not count. But a busy computer still makes each proof slower, as with the limit for one rule.
+- **(b)** The time that passes from the first proof to the last. Then other work of the search counts too.
+- **(c)** Processor time. It should depend least on how busy the computer is. But the limit for one rule works differently, and nobody has checked how well this can be measured for the solver.
 
-- **(a, recommended)** It stops and says that LLVM must be built again, as it already does for a new pseudo-instruction. With the rules of today this would never happen, as far as the reviewer could calculate.
-- **(b)** Nothing changes, and the documentation names the possible difference.
-- **(c)** It goes on, and the comparison of the two compilers also gets a set of rules with such a class. It then shows whether the code differs, but only for this set.
+**Q320.2: What happens to the proof that runs when the 10 minutes end?**
+- **(a, recommended)** It goes on until its own limit, and no new one starts. So a pattern can take up to one limit longer, 60 seconds by default.
+- **(b)** It is stopped.
 
-## Larger patterns in a run: Q310
+## Many larger patterns on an ISA: Q321
 
-**Waits:** the first full run with an LLM, because the search decides what is left for the agents.
+**Waits:** the run with only the search on ARM, and any later run there. The other ISAs do not need it.
 
-**Q310: Does a run also take the proved rules for larger patterns?** Today it takes every rule for one operation, and only counts the larger ones ([decided](decisions.md#the-search-inside-a-run), Q268). An example is `load32 (add $a #c)`, one instruction that adds and loads. [The run with only the search](harnesses.md#the-run-with-only-the-search) shows the effect. I gave its rules together with the larger patterns to `vb work-list`:
+It is [decided](decisions.md#the-search-inside-a-run) that a run takes the rules for larger patterns, and that you are asked again for ARM, because it has [2,106 of them](search.md#larger-patterns-and-sequences). The other seven ISAs have 9 to 50 (from the reports of their runs with only the search). The tool must not know any ISA by its name, so it needs a rule for this. Whether ARM takes them is a later question, when the search there is measured.
 
-| ISA | Larger patterns | Required entries covered now | With them |
-|---|---|---|---|
-| toyshort | 18 | 43 of 54 | 54 |
-| toymin | 9 | 44 | 48 |
-| toymixed | 18 | 50 | 54 |
-| toyflags | 11 | 50 | 54 |
-| RV32IM | 15 | 50 | 54 |
-| OpenRISC | 12 | 50 | 54 |
+**Q321: What does a run do if there are very many?**
+- **(a, recommended)** Above a limit, which is a setting (200 at first), it stops after the search, says how many there are, and waits for an option that says "take them" or "leave them out". So nothing happens silently.
+- **(b)** Above the limit, it takes only those that cover an entry which would be open otherwise. Then no option is needed, but useful rules are left out.
+- **(c)** It always takes all of them, on ARM too.
 
-The entries that they cover are mostly about storing and loading near the stack pointer. No optional entry is covered in addition. Without them, an LLM pays for rules that the search has already found and proved. With them, no required entry is left for the LLM on five of the six ISAs, so a run there only shows what it does with optional entries. Nobody has measured how the larger patterns change the speed of the compiled programs.
+## Proofs that depend on the memory in use: Q322
 
-- **(a, recommended)** All of them, proved a second time like the others. **ARM is asked again:** it had [2,106 of them](search.md#larger-patterns-and-sequences), and [checking many rules together is slow](harnesses.md#the-run-with-only-the-search).
-- **(b)** Only those that cover an entry which is open without them. This also works for ARM, but the compiler then lacks good rules that the search already has.
-- **(c)** None, as now. They stay a number in the report, and the LLM finds these rules itself.
+**Waits:** nothing yet. It should be answered before runs whose results count, because two equal runs could otherwise get different rules by chance.
 
-**Q311: How much time do all proofs of one pattern get together?** The limit is [decided, and the number is not](decisions.md#the-search-inside-a-run). In the run, with 60 seconds for each proof, the slowest pattern with an answer for everything needed 105 seconds (`mul $a #c` on RV32IM, added up from the second proofs). On OpenRISC, the same pattern has 8 rules without an answer, which use up about 8 minutes. On ARM, it [took 33 minutes](search.md) with single instructions alone.
+As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits. Claude checked this in the source of our version of Z3 (`MEMLIMIT` in `qfbv_tactic.cpp`). So a rule can be proved when it is alone, and get no answer in time beside other proofs. The agent that found this showed it with one rule of a test: 19 milliseconds alone, and no answer in 60 seconds beside a thread that holds memory, in 8 of 8 runs (Claude has not repeated this). **It never makes a wrong rule look proved.** A run proves several rules at once in one process, so it probably happens there too. The [three tries](decisions.md#the-search-inside-a-run) for each rule help only partly. Nobody knows yet how many real rules this concerns.
 
-- **(a, recommended)** 10 minutes. This would have changed nothing in the six runs, and stops the case on ARM.
-- **(b)** 5 minutes. It would have stopped the search for this pattern on OpenRISC, perhaps before it found all of the rules that it has now.
-- **(c)** No limit for now.
+**Q322: What do we do about it?**
+- **(a, recommended)** Leave it for now, and say it in the documentation of the prover. An agent measures how many answers change for our hand-written rules and those of the search when memory is held. If any does, Claude asks again, with numbers for b and c.
+- **(b)** Each rule is proved in a process of its own. Then the memory of other proofs does not matter. The extra time is not measured.
+- **(c)** We give Z3 a fixed order of its steps, without this limit. Other proofs could get slower. This is not measured either.
 
-## Unused functions in the benchmark: Q312
-
-**Waits:** the last measurement of the lengths of the programs, and so the draw of the hidden half. Porting the ten new programs goes on.
-
-**Q312: Does the linker leave out functions that a benchmark program never calls (`--gc-sections`)?** We count the size of the whole `.text` section, and today everything stays in. This matters more with the new programs, because they are libraries: Monocypher has 111 KB on RV32IM (measured by the agent that adds it), and its test uses only a part. Usual embedded projects leave unused functions out: [Embench's own instructions](https://github.com/embench/embench-iot/blob/master/doc/README.md), [Arduino](https://github.com/arduino/ArduinoCore-avr/blob/master/platform.txt) and [the Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk/blob/master/src/rp2_common/pico_standard_link/CMakeLists.txt) have this option (checked on 30 December 2026). Our compiler is already called with `-ffunction-sections`, which it needs.
-
-- **(a, recommended)** Yes, for all programs. The numbers for size then say something about code that is used. Sizes measured before are not comparable any more.
-- **(b)** No. Size also counts code that never runs.
-
-## A faster check of a whole rule set: Q313
-
-**Waits:** the merge of `faster-list`, which should come before the first full run with an LLM.
-
-**Q313: May the work list skip a solver question if an example already gives the answer?** The list warns about rules that are never used, because earlier rules take all of their cases. Today the solver is asked about this for nearly every rule. With the 767 rules of the search on toymixed, that is about 99% of the solver's time: 17.4 seconds, and 1.3 seconds with the change (measured by the agent that builds it). The change: our code tries the example constants of the rule first. If one of them fits this rule and no earlier one, the rule is clearly used, and the solver is not asked.
-
-The answers stay the same, but two things are different (read in the code, not seen in a run):
-
-- **A question that is skipped cannot run out of time.** Today, this gives no list at all.
-- **A comparison happens less often.** When the solver answers, the code also checks that its example means the same in our own code, and stops with an error if not. Skipped questions do not get this check. It concerns only the conditions of rules, not their proofs.
-
-Options:
-
-- **(a, recommended)** Skip them, and a test still asks all questions for the hand-written rules of all eight ISAs, so that the comparison keeps happening there.
-- **(b)** Skip them only while a run checks submissions. `vb work-list` and `vb generate` ask everything as now, so they stay slow with many rules.
-- **(c)** Skip nothing, and look for another way. None is known yet.
-
-The next one is Q314.
+The next one is Q323.

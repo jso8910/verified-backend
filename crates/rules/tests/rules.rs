@@ -326,6 +326,9 @@ fn a_rule_has_few_instructions_and_a_short_name() {
     };
     // The largest ones are refused only because `$dst` is written again.
     has(check(100, 50), "$dst");
+    // A condition, comments and empty lines are no instructions.
+    let with_others = rule(100, 50).replacen("\n MOV", "\n if 1\n\n ; first\n MOV", 1);
+    has(read(&with_others), "$dst");
     has(
         check(1, 51),
         "line 1: n: the rule has 51 instructions, and at most 50 are allowed. Find a shorter",

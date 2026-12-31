@@ -54,7 +54,7 @@ fn check_cases(isa: &str, tools: &Tools) {
     run.succeeded();
     let (run, _, right) = assemble_all("same-right", right);
     run.succeeded();
-    assert_same(&left, &ElfFile::read(&right).text);
+    assert_same(&left, &ElfFile::read(&right).unwrap().text);
 
     let (statements, messages): (Vec<_>, Vec<_>) = cases("refused").into_iter().unzip();
     let (run, source, _) = assemble_all("refused-cases", statements);
@@ -80,7 +80,7 @@ fn check_numbers(model: &TargetModel, tools: &Tools) {
     }
     let object = tools.path("numbers.o");
     assemble(tools, "numbers", &text).succeeded();
-    let result = ElfFile::read(&object);
+    let result = ElfFile::read(&object).unwrap();
     assert_eq!(result.flags, model.abi.elf.flags);
     assert_eq!(result.relocations, 0);
     assert_same(&object, &expected);
@@ -89,7 +89,7 @@ fn check_numbers(model: &TargetModel, tools: &Tools) {
 
 /// Compares `.text` of an ELF file.
 fn assert_same(file: &Path, expected: &[u8]) {
-    let actual = ElfFile::read(file).text;
+    let actual = ElfFile::read(file).unwrap().text;
     let around = |offset: usize| offset.saturating_sub(4)..(offset + 8).min(actual.len());
     let different = actual.iter().zip(expected).position(|(a, b)| a != b);
     if let Some(offset) = different {
@@ -413,7 +413,7 @@ fn check_symbols(model: &TargetModel, tools: &Tools) {
     assemble(tools, "symbols", &printed.output).succeeded();
     assemble(tools, "others", &good.others).succeeded();
     let (object, others) = (tools.path("symbols.o"), tools.path("others.o"));
-    assert_eq!(ElfFile::read(&object).relocations, relocations);
+    assert_eq!(ElfFile::read(&object).unwrap().relocations, relocations);
     let linked = tools.path("symbols.linked");
     tools
         .link(TEXT, &[], &[&object, &others], &linked)
@@ -423,7 +423,7 @@ fn check_symbols(model: &TargetModel, tools: &Tools) {
         .resize(good.expected.len().next_multiple_of(4), 0);
     assert_same(&linked, &good.expected);
 
-    for (name, bad) in [("refused", &bad), ("refused-data", &bad_data)] {
+    for (name, bad) in [("refused-words", &bad), ("refused-data", &bad_data)] {
         let run = assemble(tools, name, &bad.text);
         let complaints = run.complaints(&tools.path(&format!("{name}.s")));
         let lines: Vec<_> = complaints.iter().map(|(line, _)| *line).collect();
@@ -459,7 +459,10 @@ fn check_padding(model: &TargetModel, tools: &Tools) {
     expected.truncate(32);
     expected.extend(&bytes);
     assemble(tools, "padding", &text).succeeded();
-    assert_eq!(ElfFile::read(&tools.path("padding.o")).text, expected);
+    assert_eq!(
+        ElfFile::read(&tools.path("padding.o")).unwrap().text,
+        expected
+    );
 }
 
 /// Directives that would make LLVM write wrong bytes are errors.

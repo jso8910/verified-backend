@@ -67,8 +67,11 @@ Each stage starts only when the designer says so, after seeing the results of th
    - **Budget:** at most 5 million weighted tokens for everything together, which is 0.50 dollars at API prices, and at most 150,000 for each entry.
    - **Settings:** medium effort, which is the default of Haiku 5.5, and four agents at once. A new agent tries each entry that is still open once more, as decided.
    - **Afterwards:** Claude reads the whole log, and reports what agents misunderstood, which entries are unsolved and why, and what each entry cost. Changes to the prompts are only proposed.
-3. **Haiku 5.5, Sonnet 5.6 and Opus 5.6, three times each, on two ISAs:** the one with the most entries left, and a toy ISA with enough entries left. Not RV32IM: the search probably solves most of it, and all models know LLVM's backend for it.
-4. **The model that the designer chooses after stage 3, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend.
+3. **Three small runs** (changed on 30 December 2026, passed on by vb-advisor). The search finds nearly everything: [with its larger patterns](harnesses.md#the-run-with-only-the-search), no required entry is left on five of six ISAs, and 6 on toymin. So these runs replace the 18 that were planned, with Haiku, Sonnet and Opus three times each on two ISAs.
+   - **One with Haiku 5.5 and one with Opus 5.6, on the ISA where the search leaves the most open,** probably toymin, ARM or Lanai. They show whether an LLM can fill real gaps. The ISA is chosen after the runs with only the search on Lanai and ARM. [Which entries get an agent](decisions.md#the-search-inside-a-run) is decided.
+   - **One with Haiku 5.5 without the search, on an ISA other than toymin.** It shows what the search is worth, and whether an LLM could manage alone. The harness needs a setting for this once a run starts with the search.
+   - One run of each kind shows no differences between models for certain. **The large comparison of models moves to phase C,** where they matter more.
+4. **The model that the designer chooses, three times on each of the other ISAs.** Compare RV32IM also with LLVM's own backend. **Open again since 30 December 2026:** whether this stage stays, and how the model is chosen, for stage 5 too. Claude asks this with the proposal for stage 3.
 5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).
 
    **The same model, three times on MicroBlaze**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).
@@ -98,7 +101,7 @@ For each run also: how much of the work list is proved, unknown or missing, toke
 
 ### Is a cheaper model first worth it?
 
-Stage 3 has the data for this, without extra runs (decided on 29 December 2026). For each kind of task, compare starting with Haiku and moving up with starting with Sonnet:
+The large comparison of models has the data for this, without extra runs (decided on 29 December 2026). It was part of stage 3, and is [in phase C](#stages) since 30 December 2026. For each kind of task, compare starting with Haiku and moving up with starting with Sonnet:
 
 - **Expected total cost**, including failed attempts. A high failure rate alone does not matter: at the same number of tokens for each entry, Haiku costs 10 to 20 times less than Sonnet, so solving about 1 entry in 10 could already pay for itself. A failed attempt can use more tokens than a successful one, up to the limit, so use the measured numbers.
 - **Time.** Failed attempts take time too.
@@ -229,7 +232,7 @@ Ideas of the designer for later. Nobody works on them now, and they need a desig
 
 - **A tool that finds the costs of instructions** (29 December 2026). The user describes a processor, for example by its name or the repository with its code, and an LLM agent answers with the timing of each instruction. Today, [the designer defines these numbers](decisions.md#combining-).
 - **Rules that jump over their own instructions** (29 December 2026). Only the last instruction of a rule may jump. Look at this again if many ISAs lack rules for minimum, maximum or `select`, which such a jump could write on an ISA without conditional instructions. The prover would have to follow both ways.
-- **A cheaper model first** (29 December 2026), an idea for the final product and not only an experiment. Start an entry with a cheaper model, and move up to a stronger one if it finds no rule within the token limit for an entry. A weaker model cannot make a rule wrong, because every rule is proved. Whether to start with Haiku, and for which kinds of tasks, depends on [stage 3](#is-a-cheaper-model-first-worth-it). If Haiku fails so often that this does not pay off, start with Sonnet.
+- **A cheaper model first** (29 December 2026), an idea for the final product and not only an experiment. Start an entry with a cheaper model, and move up to a stronger one if it finds no rule within the token limit for an entry. A weaker model cannot make a rule wrong, because every rule is proved. Whether to start with Haiku, and for which kinds of tasks, depends on [the large comparison of models](#is-a-cheaper-model-first-worth-it). If Haiku fails so often that this does not pay off, start with Sonnet.
 
 ## Future experiments
 

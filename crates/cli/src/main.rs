@@ -41,7 +41,7 @@ use cli::{
     breakdown::{self, breakdown},
     find_public,
     generate::generate,
-    rule_files::{RuleSource, proofs_of, read_proofs},
+    rule_files::{self, RuleSource, proofs_of, read_proofs},
     targets,
     unseen::{self, Scope},
     versions, with_model_within,
@@ -282,11 +282,11 @@ fn print_work_list(
 ) -> Result<()> {
     scope.with_model(isa, question_limit, |model, _| {
         let text = scope.read(file)?;
-        let list = RuleSet::parse(model, &text).and_then(|mut rules| {
-            prover::mark(model, &mut rules, STACK_POINTER_LIMIT)?;
-            work_list(model, &rules)
-        });
-        let mut list = list.map_err(|error| anyhow!("{file}: {error}"))?;
+        let explain = |error| anyhow!("{file}: {error}");
+        let mut rules = RuleSet::parse(model, &text).map_err(explain)?;
+        let marked = rule_files::mark(scope, model, Path::new(file), &mut rules);
+        marked.map_err(|error| anyhow!("{file}: {error}"))?;
+        let mut list = work_list(model, &rules).map_err(explain)?;
         if let Some(limit) = limit {
             let found = search::find(model, limit, &Progress::quiet());
             let added = found.and_then(|found| found.add_to(model, &mut list));

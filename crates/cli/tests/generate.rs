@@ -289,6 +289,43 @@ fn a_killed_run_has_stored_the_contradiction() {
     );
 }
 
+/// Only a run that has stored everything prints the summary: scripts/prove-all.sh needs it.
+/// And a file that nobody can read may have a `wrong` that must not get lost.
+#[test]
+fn files_with_proofs_that_cannot_be_used() {
+    let rule = "select sum\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b\n";
+    let folder = write_rules("unusable-proofs", rule);
+    let prove = |file: &Path| {
+        let output = vb(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]);
+        let [text, error] = [output.stdout, output.stderr].map(|o| String::from_utf8(o).unwrap());
+        (output.status.success(), text, error)
+    };
+    let file = folder.join("toymin.rules");
+    let (is_success, text, error) = prove(&file);
+    assert!(is_success && text.contains("1 proved, "), "{text}{error}");
+
+    let proofs = proofs_of(&file);
+    for damaged in [&b"\xff\n"[..], b"no proofs\n"] {
+        fs::write(&proofs, damaged).unwrap();
+        let (is_success, text, error) = prove(&file);
+        assert!(!is_success && text.is_empty(), "{text}");
+        assert!(error.contains("toymin.proofs"), "{error}");
+        assert_eq!(fs::read(&proofs).unwrap(), damaged);
+    }
+
+    // The new file needs a longer name than the old one, and no name has more than 255
+    // bytes. Unlike a missing permission, this also stops root.
+    let file = folder.join("a".repeat(248)).with_extension("rules");
+    fs::write(&file, rule).unwrap();
+    let (is_success, text, error) = prove(&file);
+    assert!(!is_success, "{text}");
+    assert!(text.contains(": proved with bits"), "{text}");
+    assert!(error.contains("cannot write "), "{error}");
+    for printed in [text, error] {
+        assert!(!printed.contains("1 proved, "), "{printed}");
+    }
+}
+
 /// From `vb prove` to the generated code. The tests of `crates/proofs` change
 /// everything else that a proof depends on.
 #[test]
@@ -538,8 +575,10 @@ fn shows_what_is_only_optional() {
 
 #[test]
 fn generates_with_and_without_rules() {
-    let file = hand_written::rule_file("toymin");
-    let rules = ["--rules", file.parent().unwrap().to_str().unwrap()];
+    let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
+    // A copy without stored proofs, because those of the repository are only valid for one Z3.
+    let directory = write_rules("rules-without-proofs", &text);
+    let rules = ["--rules", directory.to_str().unwrap()];
     let with = generate("with-rules", &[&rules, &ALLOW[..]].concat()).unwrap();
     let without = generate("without-rules", &[]).unwrap();
     let table = |target: PathBuf| fs::read_to_string(target.join("Rules.inc")).unwrap();
