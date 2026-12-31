@@ -814,6 +814,20 @@ Decided on 29 December 2026.
   - None of the three waits for `compile`. This is an exception to Q266 for these three runs only.
   - Changes to the harness get one review, and only the tests of the crates that they affect. Missing additional tests can come later. Rules without a proof still never get in, and the budget limits must work.
   - The prover, the rule check and the generated compiler keep their tests and reviews. Each run needs the designer's own message.
+  - **What the three runs are** (Q323, 30 December 2026, the designer's own message: "Q323 a. Start run 1 as soon as everything it needs is merged. Start runs 2 and 3 as soon as #97 is merged too."): their ISAs, entries and budgets are in [the stages](next-steps.md#stages). This allows each of them once.
+- **Tests that fit the change** (30 December 2026, passed on by vb-advisor). The designer's words: "we are running too many unnecessary tests. it's like a bureaucracy", and "also we don't need to run complete tests on everything! incremental tests are often fine". So a joined version does not always need the complete `cargo test` before the merge. How this is done is chosen by Claude:
+
+  | What changed | Before the merge |
+  |---|---|
+  | Harness, server, runner, prompts | The tests of these crates, and those of `cli` that call them. No `mc` |
+  | The search | The tests of `search` and `harness`, and `cargo test -p cli --test search`. No `mc` |
+  | `emit` or its templates | The tests of `emit`, `cargo test -p cli --test generate`, and `mc` as far as the change can affect it |
+  | Prover, rule check, random tester, `isa-spec`, or what many crates use | The complete `cargo test`, and everything that checks the prover |
+  | Only tests or documentation | The changed tests |
+
+  - In doubt, the larger row counts. Some tests read files such as [rules](rules.md) and those in `prompts/`, so the dependencies of the crates are not enough.
+  - The complete `cargo test` runs on main once a day, and at the end of each phase. If it fails, that comes first.
+  - A branch tests only the crates that it concerns, and `mc` on one ISA if a generated compiler changes. The rest runs once, on the joined version.
 - **What the first small test with a real LLM needs goes first** (the same): the prover's corrections with the check of the stack pointer, those of [the 19 points](progress.md#a-review-of-main) that can give a wrong program, the first missing test, B2, B4 and B5. The rest of phase A goes on beside it, and nothing of it is dropped. The designer starts this test, and hears as soon as it could start, with a proposed budget.
 - **A faster simulator** (29 December 2026, Q182, passed on by vb-advisor). Each simulated instruction can get about 7 times faster, measured on a trial version. Not built.
   - **Part A comes first,** before everything that [the first small test](#order-of-the-work-and-long-tests) does not need: the first state is kept for all calls of single functions, and the machine is checked once. All results and cycles stay the same.
@@ -1277,6 +1291,7 @@ Decided on 30 December 2026 (Q268 to Q270, passed on by vb-advisor). Being built
   - "Only for certain numbers" also holds for a sequence of two instructions (30 December 2026, Q316.2, passed on by vb-advisor, as the next three points).
   - If the time of the search was over, the entry gets an agent, because that never means "nothing fits". If only some candidates could not be compared, it gets none (Q316.3). Not built.
   - **The three small runs are an exception:** agents get the open required entries, and the optional ones for which nothing fits, named with `--entries`. Exactly there, an LLM could find something longer. The rule above is looked at again after these runs (Q316.1).
+  - **An optional entry also gets an agent if the time was over for only one of its forms,** and the report names that form (Q326, 30 December 2026, passed on by vb-advisor). Not built: the tool looks only at the first form.
   - Without the search, only the optional entries get an agent for which the compiler would fail, as before (Q316.4).
 - **In a field with more than 5 bits, the search also tries all numbers from -31 to 31,** on every ISA, because they can be distances or sizes (30 December 2026, Q318, passed on by vb-advisor). So Lanai's `sext8` can be found, which needs a shift by -24. The time is measured on all ISAs first. If a search takes more than a quarter longer, the designer is asked again. Not built.
 - **All proofs of one pattern together get 10 minutes,** as a setting (30 December 2026, Q311, passed on by vb-advisor). What this stops is listed as undecided. In [the run with only the search](harnesses.md#the-run-with-only-the-search), it would have changed nothing. Not built.

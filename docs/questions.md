@@ -6,53 +6,37 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The three small runs with an LLM: Q323
+## The areas of the optimization harness: Q327 to Q332
 
-**Waits:** each of [the three runs](next-steps.md#stages). The tool is ready for the first one when the harness parts [#91](https://github.com/jso8910/verified-backend/pull/91), [#94](https://github.com/jso8910/verified-backend/pull/94) and [#95](https://github.com/jso8910/verified-backend/pull/95) are merged. The other two also need [#97](https://github.com/jso8910/verified-backend/pull/97). **Claude starts none of them without your own message for it in the coordinator's chat.** A message can also say "as soon as it is merged".
+**Waits:** the module for [the areas](decisions.md#areas-of-the-optimization-harness) (part C7 of step 6), from now on. Its plan is written, and one agent can build it. No run needs it yet. The facts come from the decisions and the code of main, read on 30 December 2026.
 
-| | Run 1 | Run 2 | Run 3 |
-|---|---|---|---|
-| Model | Haiku 5.5 | Haiku 5.5 | Opus 5.6 |
-| ISA | OpenRISC | `toymin` | `toymin` |
-| Search first | no | yes | yes |
-| Entries | all 54 required ones | about 21: 6 required, and 15 optional for which nothing fits | the same as run 2 |
-| Budget, weighted tokens | 5 million | 5 million | 5 million |
-| At most, at API prices | 0.50 dollars | 0.50 dollars | 20 dollars |
-| Of the weekly limit, at most | below 0.1% | below 0.1% | about 1% |
+**Q327: May the module be built beside phase B?** You named [four parts of phase C](decisions.md#harnesses-for-the-llm) that may start early (Q280), and this is not one of them.
+- **(a, recommended)** Yes, with a place for a writer that phase B does not need. Nothing in phase B depends on it.
+- **(b)** Only after phase B.
 
-- **Everything else as in [the practice run](harnesses.md#the-practice-run):** medium effort, four agents at once, at most ten entries for each, two attempts, 150,000 weighted tokens for each entry, and 60 seconds for each proof. That run used 526,098 tokens for 64 entries.
-- **Why OpenRISC for run 1:** it is a real ISA, and LLVM has no backend for it (checked in the source of our version), so a model can copy less from memory than on RV32IM. The search alone covers 50 of its 54 required entries, so there is something to compare with. RV32IM would be easier for a model, and `toyshort` cannot be remembered at all, but is not a real ISA.
-- **What the runs show:** run 1, whether Haiku alone could write a backend for a real ISA, and what the search is worth. Runs 2 and 3, whether an LLM finds rules where the search finds none, and whether Opus finds more than Haiku.
-- **What they don't show:** one run of each kind says little about the difference between two models. The search only tries one and two instructions. All numbers about the speed of programs come from benchmarks that are only [partly representative](testing.md#benchmark-programs).
-- **The share of the week is an estimate.** This week, about 2,400 dollars at API prices were 77% of the limit (added up from the logs of Claude Code on this computer). It assumes that the limit counts models by their prices, which Claude has not checked.
+**Q328: What may stand in an entry, besides operations, `_` and `#_`?** You decided on "the notation of our rules" (Q287), which also has numbers, registers such as `sp`, and symbols.
+- **(a, recommended)** Nothing else, and the server refuses it with a clear error. In a rule, a number such as `24` fits `#_`, and a symbol fits only `_`.
+- **(b)** Also numbers and registers, such as `(xor _ -1)` or `(load32 (add sp #_))`. This is finer. But the rule `(mul $a #c)` with `if c == 3` would not fit `(mul _ 3)`, although it means the same.
 
-**Q323: May the three runs have this ISA and these budgets?**
-- **(a, recommended)** Yes, as in the table.
-- **(b)** Run 3 gets 2.5 million, so at most 10 dollars. Then runs 2 and 3 are harder to compare, because one may stop earlier.
-- **(c)** Something else, for example RV32IM for run 1.
+**Q329: Does a rule for `(gtu $b $a)` fit the entry `(ltu _ _)`?** Both mean the same, "b > a" and "a < b", and the compiler already uses one rule for both. You decided that swapped operands fit "where the order does not matter", but here it matters.
+- **(a, recommended)** Yes. Otherwise the same rule could belong to two areas, depending on how it is written.
+- **(b)** No.
 
-## What comes after the three small runs: Q324 and Q325
+**Q330: [Rules that belong together](decisions.md#areas-of-the-optimization-harness).** An agent may add a rule outside of its area if a rule inside of it needs it.
+- **Q330.1: The added rule fits no list. Who owns it?** You decided that it "belongs to the area that its operation belongs to", but here there is none.
+  - **(a, recommended)** It is allowed without the orchestrator, and belongs to its author until the end of the round, as in Q288.
+  - **(b)** The orchestrator is asked first.
+- **Q330.2: May a rule that the orchestrator allowed also bring such a rule with it?**
+  - **(a, recommended)** Yes, it counts as inside the area. Otherwise agents for larger patterns could rarely use this.
+  - **(b)** No, only rules that fit the agent's own list.
 
-**Waits:** nothing now. The answers decide what is prepared after the small runs. [Stage 4](next-steps.md#stages) was "the chosen model, three times on each of the other ISAs".
+**Q331: How does a single rule move to another agent?** [The harness](harnesses.md#structure-of-the-optimization-harness) says that the orchestrator "moves a rule to another agent if needed". Your later decision only says that it changes the lists.
+- **(a, recommended)** Only through the lists, so that each rule has one clear owner. If an agent crashes, its rules that fit no list go to the agent that takes over its area.
+- **(b)** Also single rules by name, which then count before the lists.
 
-**Q324: Does stage 4 stay?** The search now covers all 54 required entries on five ISAs, so most of these 18 or more runs would show little about the LLM.
-- **(a, recommended)** One run on each of the four real ISAs (RV32IM, ARM, OpenRISC, Lanai), with the search first. The toy ISAs are left out. RV32IM is still compared with LLVM's own backend. A run is repeated only if its result looks strange.
-- **(b)** It stays as it was, three times on each ISA.
-- **(c)** It is dropped, and stage 5 comes directly after phase C.
+**Q332: How do agents for larger patterns get an area?** Some agents always work on these, but an entry has at most two operations. If another area has `(add _ _)`, every larger pattern that begins with `add` belongs to that one, unless a more specific entry fits.
+- **(a, recommended)** Such an area may have an empty list, and its agent asks the orchestrator for each idea. The instructions of the orchestrator warn about general entries such as `(add _ _)`. This costs tokens, which the report counts anyway.
+- **(b)** Entries may be deeper than two operations. This changes Q287.
+- **(c)** An entry can also name a smallest number of operations. This is a new form.
 
-**Q325: How is the model for stages 4 and 5 chosen?**
-- **(a, recommended)** Stage 4 uses Haiku, unless Opus covers entries in run 3 that Haiku does not in run 2. Stage 5, the real test, uses what the large comparison in phase C shows.
-- **(b)** Both wait for the large comparison in phase C.
-- **(c)** You choose after the small runs, without a rule set before.
-
-## An optional entry that was only partly searched: Q326
-
-**Waits:** nothing. It matters for runs with the search whose results count.
-
-You decided that an entry gets an agent if the time of the search was over ([Q316.3](decisions.md#the-search-inside-a-run)). The search looks at two forms of an entry, such as `(mul $a $b)` and `(mul $a #c)`, and each has its own limit of 30 minutes. The tool looks only at the first form. So if the time was over only for the form with a number, the entry says "nothing fits" and gets no agent. The reviewer found this in the code (`Found::add_to` in `crates/search`), and found no real case.
-
-**Q326: Does such an entry get an agent?**
-- **(a, recommended)** Yes, and the report names the form that was not searched to the end. This follows the reason of your decision: time that is over never means "nothing fits".
-- **(b)** No, only the first form counts, and the documentation says so.
-
-The next one is Q327.
+The next one is Q333.
