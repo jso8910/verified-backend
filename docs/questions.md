@@ -563,4 +563,18 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(b)** Every program of the benchmark gets its suite. This is the same everywhere, but makes each answer longer.
 - **(c)** It stays as it is, and agents see the same name twice.
 
-The next one is Q469.
+## The report of an optimization: Q469 and Q470
+
+**Waits:** two lines of the report that `vb` makes from the log (C9, `run-optimization`). The rest is being built. [Decided](decisions.md#areas-of-the-optimization-harness) is that the report shows the tokens for the orchestrator's decisions, and the complaints about areas.
+
+**Q469: Which tokens count for the orchestrator's decisions?** The log has the tokens of its whole conversation, and those of each single answer.
+
+- **(a, recommended)** Two numbers: all tokens of the orchestrator, and those of the answers in which it calls `decide`. The second number includes the conversation that such an answer reads from the cache, so it is what these answers cost. It can be too high if one answer does more than decide. Until your answer, only the first number is built. Not checked: what this looks like in a real log, because there is none yet.
+- **(b)** Only all tokens of the orchestrator, beside the number of decisions.
+
+**Q470: How does the report find complaints about areas?** Agents report problems with `report_problem`, and choose one of four kinds: specification, rule format, harness, or general.
+
+- **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
+- **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
+
+The next one is Q471.

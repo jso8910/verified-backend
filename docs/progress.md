@@ -155,7 +155,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q402 to Q468](questions.md). The run on ARM waits for Q458. Q405 (the texts for the optimization harness) blocks the most merges: four finished parts of phase C and the prompts. The practice run of phase C waits for it too, and for Q402 (the visible half). The comparison of the next compiler versions waits for Q403, merging the choice by cost (#112 and C1) for Q410, Q412, Q413, Q418, Q419 and Q423, and proofs in steps for Q442 to Q448, Q455 to Q457, Q465 and Q466.
+Open: [Q402 to Q470](questions.md). The run on ARM waits for Q458. Q405 (the texts for the optimization harness) blocks the most merges: four finished parts of phase C and the prompts. The practice run of phase C waits for it too, and for Q402 (the visible half). The comparison of the next compiler versions waits for Q403, merging the choice by cost (#112 and C1) for Q410, Q412, Q413, Q418, Q419 and Q423, and proofs in steps for Q442 to Q448, Q455 to Q457, Q465 and Q466.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
