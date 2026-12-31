@@ -26,6 +26,7 @@ mod run;
 #[path = "../tests/common/saved.rs"]
 #[allow(dead_code)]
 mod saved;
+mod shared;
 #[cfg(test)]
 #[path = "../tests/common/times.rs"]
 mod times;
@@ -35,4 +36,5 @@ pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
 pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{LargerRules, Run, SearchSummary, Settings, default_folder, log_of};
+pub use run::{Run, SearchSummary};
+pub use shared::{LargerRules, Settings, default_folder, log_of};
