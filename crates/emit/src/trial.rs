@@ -26,6 +26,16 @@ use crate::{
 /// What [`Described`] a target was written with, inside its directory.
 const DESCRIBED: &str = "Trial/Described.json";
 
+/// What LLVM was built with, for the target in `directory`. An error can quote it.
+pub fn described_file(directory: &Path) -> PathBuf {
+    directory.join(DESCRIBED)
+}
+
+/// How LLVM's build compiles each file. An error can quote it.
+pub fn commands_file(build: &Path) -> PathBuf {
+    build.join("compile_commands.json")
+}
+
 /// LLVM's source and how it is built.
 const LLVM: [&str; 3] = [
     include_str!("../../../llvm/revision"),
@@ -75,7 +85,7 @@ impl Target {
         note: &str,
         directory: &Path,
     ) -> Result<Self, String> {
-        let path = directory.join(DESCRIBED);
+        let path = described_file(directory);
         let mut described = match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text)
                 .map_err(|error| format!("{} is damaged: {error}", path.display()))?,
@@ -202,7 +212,7 @@ pub fn build(
 ) -> Result<Outcome, String> {
     remove_old(to)?;
     let again = |why: String| Ok(Outcome::BuildAgain(why));
-    if !directory.join(DESCRIBED).exists() {
+    if !described_file(directory).exists() {
         return again(format!("{} is no target for trials", directory.display()));
     }
     let mut unknown = vec![];
@@ -267,7 +277,7 @@ struct Compile {
 impl Compile {
     /// None if the build does not have this target.
     fn of_build(directory: &Path, build: &Path) -> Result<Option<Self>, String> {
-        let path = build.join("compile_commands.json");
+        let path = commands_file(build);
         let explain = |error: String| format!("{}: {error}", path.display());
         let text = fs::read(&path).map_err(|error| explain(error.to_string()))?;
         let entries: Vec<Entry> =

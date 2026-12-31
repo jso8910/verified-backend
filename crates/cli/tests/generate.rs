@@ -745,15 +745,28 @@ fn a_trial_stays_out_of_a_protected_folder() {
     let links = place.join("links");
     fs::create_dir_all(&links).unwrap();
     std::os::unix::fs::symlink(&protected, links.join("VBToymin")).unwrap();
-    let links = links.to_str().unwrap();
+    let new = links.join("VBToymin/new/rules.so");
+    // Links inside folders that are not protected themselves.
+    let described = trial::described_file(&place.join("described/VBToymin"));
+    let commands = trial::commands_file(&place.join("build"));
+    for link in [&described, &commands] {
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&library, link).unwrap();
+    }
+    let [described, build] = ["described", "build"].map(|name| place.join(name));
+    let paths = [&links, &new, &described, &build].map(|path| path.to_str().unwrap());
+    let [links, new, described, build] = paths;
     let trials = [
         [links, open, outside],
+        [open, open, new],
+        [described, open, outside],
+        [open, build, outside],
         [open, open, inside],
         [open, folder, outside],
         [folder, open, outside],
     ];
     let trials = trials.map(|places| [&["trial-rules"], &places[..], &from, &["toymin"]].concat());
-    let targets = [folder, links]
+    let targets = [folder, links, described]
         .map(|to| [&["generate", to], &from[..], &["--for-trials", "toymin"]].concat());
     for arguments in trials.into_iter().chain(targets) {
         let output = vb(&arguments);
@@ -862,7 +875,7 @@ fn a_trial_needs_a_build_that_fits() {
     // LLVM was built with a register class that no rule needs, as after a rule is removed.
     const WARNING: &str = "toymin: warning: the cycles may differ from the final compiler";
     assert!(!messages.contains(WARNING), "{messages}");
-    let path = target.join("Trial/Described.json");
+    let path = trial::described_file(&target);
     let mut described: serde_json::Value = serde_json::from_str(&read(&path)).unwrap();
     let register = described["classes"][0][0].clone();
     let classes = described["classes"].as_array_mut().unwrap();

@@ -263,7 +263,10 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             rules,
             rest @ ..,
         ] => {
-            // Before anything else can fail.
+            // The library's folder may not exist yet, below a link into a protected one.
+            let path = std::path::absolute(library)?;
+            scope.prepare_folder(path.parent().unwrap_or(&path))?;
+            // Before anything about the rules can fail.
             trial::remove_old(Path::new(library)).map_err(Error::msg)?;
             let (source, others, isas) = rule_source(rules, rest)?;
             let ([], &[isa]) = (&others[..], isas) else {
