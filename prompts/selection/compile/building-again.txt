@@ -1,0 +1,1 @@
+The last build of the compiler failed. Your rules are not the reason. Another build has started now, with the current rules. The result will be ready later. Go on with your work, and call `compile` again then.

@@ -13,6 +13,8 @@
 #
 # VB_ROOT  where LLVM and its builds live
 # VB_JOBS  parallel compile jobs
+# VB_BUILD_LIMIT  stops the build after this time, such as 2h. Waiting for a place or for
+#                 the lock does not count.
 set -eu
 : "${VB_ROOT:=$HOME/Research/compiler/llvm-verified-backend}"
 : "${VB_JOBS:=6}"
@@ -45,8 +47,16 @@ configure() {
 }
 
 mkdir -p "$build"
-exec 9>"$VB_ROOT/build/lock"
-flock 9
+if [ -z "${VB_BUILD_LOCKED-}" ]; then
+    exec 9>"$VB_ROOT/build/lock"
+    flock 9
+    if [ "${VB_BUILD_LIMIT-}" ]; then
+        # The same process again, now with a limit. It keeps the lock.
+        export VB_BUILD_LOCKED=1
+        exec timeout --kill-after=30 "$VB_BUILD_LIMIT" \
+            "$0" ${targets:+--targets "$targets"} "$name" "$@"
+    fi
+fi
 "$(dirname "$0")/patch-llvm.sh"
 # Shared libraries keep links small enough for a machine in use, and a changed
 # library does not relink its users. Precompiled headers differ between build

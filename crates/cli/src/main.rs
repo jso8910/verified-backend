@@ -384,6 +384,8 @@ fn serve(
         ended.map(|_| ()).map_err(|error| error.to_string())
     });
     let _ = fs::remove_file(&file);
+    // No command continues this run.
+    run.remove_compiler()?;
     served?
 }
 

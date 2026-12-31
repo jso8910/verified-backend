@@ -376,7 +376,10 @@ impl<'a> Reading<'a> {
             Event::Runner(event) => {
                 match event {
                     RunnerEvent::Stopped { reason } => {
-                        self.end = End::Stopped(line.number, reason);
+                        // After a wrong result, this line only repeats it.
+                        if !matches!(self.end, End::WrongProgram(..)) {
+                            self.end = End::Stopped(line.number, reason);
+                        }
                         self.cut_wait(line.milliseconds);
                     }
                     // No agent works any more, so nobody waits.

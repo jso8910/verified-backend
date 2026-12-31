@@ -511,12 +511,29 @@ pub struct Building {
     pub note: &'static str,
 }
 
-impl Default for Building {
-    fn default() -> Self {
-        Self {
-            is_ready: false,
-            note: include_str!("../../../prompts/selection/compile/building.txt"),
-        }
+impl Building {
+    /// A build has started, or goes on.
+    pub fn new() -> Self {
+        Self::with(include_str!(
+            "../../../prompts/selection/compile/building.txt"
+        ))
+    }
+
+    /// The last build failed, and another one has started.
+    pub fn again() -> Self {
+        Self::with(include_str!(
+            "../../../prompts/selection/compile/building-again.txt"
+        ))
+    }
+
+    /// No build of LLVM, but another call needs the compiler for longer.
+    pub fn busy() -> Self {
+        Self::with(include_str!("../../../prompts/selection/compile/busy.txt"))
+    }
+
+    fn with(note: &'static str) -> Self {
+        let is_ready = false;
+        Self { is_ready, note }
     }
 }
 

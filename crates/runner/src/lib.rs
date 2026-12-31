@@ -545,7 +545,7 @@ impl<'a> Job<'a> {
                 }
                 Err(Stop::Everyone(reason)) => return Err(reason),
                 // Somebody must look at it first.
-                Err(Stop::Run(reason)) if run.has_wrong_program() => return Err(reason),
+                Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
                     // A tool crashed, for example. The log stays right and has all
                     // tokens. It must be closed before it is opened again.
@@ -656,6 +656,7 @@ mod tests {
         thread,
     };
 
+    use harness::log::Event;
     use harness::{log::Count, tools::Description};
     use serde_json::{Value, json};
     use server::serve_tools;
@@ -831,9 +832,25 @@ mod tests {
                 times.set(times.get() + 1);
                 // Otherwise, nothing would have changed, and no run continues then.
                 use_tokens(run, times.get());
-                let arguments = json!({ "program": PROGRAM, "wait": true });
-                let error = run.call_json("a", "compile", &arguments).unwrap_err();
-                assert_eq!(run.work_list().unwrap_err(), error);
+                let files = Files::new(&job.logs.join(job.name)).unwrap();
+                let interrupts = Interrupts::default();
+                let (settings, budget) = (&job.settings, job.settings.budget);
+                let error = serve(run, |server| {
+                    let swarm = Swarm::new(run, server, settings, budget, &interrupts, &files);
+                    let swarm = swarm.unwrap();
+                    assert!(swarm.check().is_ok());
+                    let arguments = json!({ "program": PROGRAM, "wait": true });
+                    let error = run.call_json("a", "compile", &arguments).unwrap_err();
+                    assert_eq!(run.work_list().unwrap_err(), error);
+                    // Every agent asks this again and again, and stops then.
+                    let is_stopped = |result| matches!(result, Err(Stop::Run(why)) if why == error);
+                    assert!(is_stopped(swarm.check()));
+                    // The log gets the last tokens and the reason.
+                    use_tokens(run, times.get() + 1);
+                    assert!(is_stopped(swarm.work(&[])));
+                    error
+                })
+                .unwrap();
                 Ok(Err(Stop::Run(error)))
             });
             let error = outcome.unwrap_err();
@@ -848,6 +865,11 @@ mod tests {
                 may_show: &|_| true,
             };
             let lines = harness::log::parse(&log).unwrap();
+            let Event::Runner(RunnerEvent::Stopped { reason }) = &lines.last().unwrap().event
+            else {
+                panic!("the log does not say that the run stopped")
+            };
+            assert_eq!(reason, &error);
             let text = breakdown::breakdown(model, &lines, false, &options).unwrap();
             assert!(text.contains("so the run stopped: crc32 at -O2"), "{text}");
             assert!(text.contains("- `compile` failed 1 times"), "{text}");

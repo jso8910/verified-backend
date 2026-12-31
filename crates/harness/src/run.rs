@@ -41,7 +41,7 @@ use crate::{
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
-        self, Answer, Attempt, Call, Changed, CheckArguments, Checked, CompileArguments,
+        self, Answer, Attempt, Building, Call, Changed, CheckArguments, Checked, CompileArguments,
         CurrentRule, EntryDetails, FindInstructionsArguments, ForOthers, GivenNumber, Level,
         Overview, ProblemKind, Ran, ReportProblemArguments, Reported, RuleId, RuleResult,
         RuleWarning, RunArguments, SubmitRuleArguments, WorkListArguments,
@@ -341,8 +341,13 @@ impl<'m> Run<'m> {
     }
 
     /// Writes what the program that starts the agents did.
+    /// Also after a wrong result: the run can continue, so its log must have all tokens.
     pub fn record_runner(&self, event: RunnerEvent) -> Result<u64, String> {
-        self.state()?.record(self.model, Event::Runner(event))
+        let mut state = self.locked()?;
+        if let Some(End::Contradicted(reason)) = &state.history.end {
+            return Err(reason.clone());
+        }
+        state.record(self.model, Event::Runner(event))
     }
 
     /// All of these events since the run started, also before it was continued. Without
@@ -615,12 +620,21 @@ impl<'m> Run<'m> {
     pub fn finish(&self, folder: &Path, versions: &Versions) -> Result<Vec<String>, String> {
         let missing = self.write(folder, versions, true)?;
         // The run has ended, so nobody needs its compiler. What is left does no harm.
-        if let Some(trials) = &self.trials
-            && let Err(why) = trials.remove_build()
-        {
+        self.remove_compiler()?;
+        Ok(missing)
+    }
+
+    /// Deletes the build of LLVM, if there is one, after the last call. If that fails, only
+    /// the log says so.
+    pub fn remove_compiler(&self) -> Result<(), String> {
+        let Some(trials) = &self.trials else {
+            return Ok(());
+        };
+        let (failed, removed) = trials.remove_build();
+        for why in failed.into_iter().chain(removed.err()) {
             self.compiler_failed(None, why, None)?;
         }
-        Ok(missing)
+        Ok(())
     }
 
     /// The same for a run that stops before its work is done. It does not end, and the
@@ -823,15 +837,20 @@ impl<'m> Run<'m> {
         match trials.prepare(&set_of(&rules.marked()), rules.version()) {
             // Agents hear what is wrong with the rules when they call `compile`.
             Ok(()) | Err(Failed::Agent(_)) => Ok(()),
-            Err(Failed::Tool(why) | Failed::Build(why) | Failed::WrongResult { why, .. }) => {
-                self.compiler_failed(None, why, None)
-            }
+            Err(
+                Failed::Tool(why)
+                | Failed::Build(why)
+                | Failed::BuildAgain(why)
+                | Failed::WrongResult { why, .. },
+            ) => self.compiler_failed(None, why, None),
         }
     }
 
     fn compile(&self, call: u64, arguments: &CompileArguments) -> Result<Answer, String> {
         let trials = self.trials.as_ref();
-        let trials = trials.ok_or("this run has no compiler. Go on without this tool")?;
+        let trials = trials.ok_or(include_str!(
+            "../../../prompts/selection/compile/no-compiler.txt"
+        ))?;
         // Only what is proved and added.
         let rules = {
             let state = self.state()?;
@@ -846,11 +865,18 @@ impl<'m> Run<'m> {
         };
         let (what, why) = match failed {
             Failed::Agent(why) => return Err(why),
-            Failed::Tool(why) => ("the compiler or the tool failed", why),
-            Failed::Build(why) => (
-                "the build of the compiler failed. It is only tried again with other rules",
+            Failed::Tool(why) => (
+                include_str!("../../../prompts/selection/compile/tool-failed.txt"),
                 why,
             ),
+            Failed::Build(why) => (
+                include_str!("../../../prompts/selection/compile/build-failed.txt"),
+                why,
+            ),
+            Failed::BuildAgain(why) => {
+                self.compiler_failed(Some(call), why, None)?;
+                return Ok(Answer::Building(Building::again()));
+            }
             Failed::WrongResult {
                 program,
                 level,
@@ -858,10 +884,7 @@ impl<'m> Run<'m> {
             } => return Err(self.stop_for(call, &program, level, why)?),
         };
         self.compiler_failed(Some(call), why, None)?;
-        Err(format!(
-            "{what}. Your rules are not the reason, and the log says what happened, for the \
-             people who develop the tool. Go on with your work"
-        ))
+        Err(what.into())
     }
 
     /// Stops the run, because all rules of the wrong program are proved, so the tool has a
@@ -874,11 +897,9 @@ impl<'m> Run<'m> {
         why: String,
     ) -> Result<String, String> {
         let option = level.option();
-        let reason = format!(
-            "the run has stopped, because the sample program `{program}` gives a wrong result at \
-             {option}, although all of its rules are proved. So the tool has a mistake. The run \
-             can be continued later"
-        );
+        let reason = include_str!("../../../prompts/selection/compile/wrong-result.txt")
+            .replace("{program}", program)
+            .replace("{option}", option);
         // First the log, so that nobody misses it.
         self.compiler_failed(Some(call), why, Some(format!("{program} at {option}")))?;
         let end = &mut self.locked()?.history.end;
@@ -888,11 +909,13 @@ impl<'m> Run<'m> {
         Ok(reason)
     }
 
-    /// Whether the run has stopped because a compiled program gave a wrong result. Then a
-    /// person must look at it, before it continues.
-    pub fn has_wrong_program(&self) -> bool {
-        let state = self.locked();
-        state.is_ok_and(|state| matches!(state.history.end, Some(End::WrongProgram(_))))
+    /// Why the run has stopped, if a compiled program gave a wrong result. Then a person must
+    /// look at it, before it continues.
+    pub fn wrong_program(&self) -> Option<String> {
+        match &self.locked().ok()?.history.end {
+            Some(End::WrongProgram(reason)) => Some(reason.clone()),
+            _ => None,
+        }
     }
 
     fn compiler_failed(

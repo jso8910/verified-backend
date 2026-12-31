@@ -6,6 +6,8 @@
 # hold      a build waits until this file has disappeared
 # no-build  a build fails with this text
 # errors    the compiler fails for the program with this text
+# hold-program  the compiler waits for the program until this file has disappeared
+# held      exists if it has waited
 # library-errors  the same for the functions that programs can call
 # no-link   the linker fails with this text
 # program   what the linker makes
@@ -57,6 +59,10 @@ clang)
         fi
         ;;
     *)
+        while [ -e "$place/hold-program" ]; do
+            touch "$place/held"
+            sleep 0.02
+        done
         if [ -e "$place/errors" ]; then
             cat "$place/errors" >&2
             exit 1

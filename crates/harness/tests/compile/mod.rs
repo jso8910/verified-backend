@@ -175,6 +175,9 @@ fn only_one_build_of_a_run_goes_on() {
     drop(lock);
     stand_in.write("hold", "");
     wait_for(|| is_building(&run) && stand_in.builds().len() == 1);
+    // The build has the lock itself, so it keeps it if this program is killed.
+    let lock = fs::File::open(place.join("lock.txt")).unwrap();
+    assert!(lock.try_lock().is_err());
 
     // A build ends with its run, and nobody takes what it has left for a complete one.
     drop(run);
@@ -190,6 +193,92 @@ fn only_one_build_of_a_run_goes_on() {
     let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
     compiled(&run);
     assert_eq!(stand_in.builds().len(), 2);
+    assert_eq!(failures(&folder), []);
+}
+
+/// It can have new objects and old programs, and only the missing file shows that.
+#[test]
+fn a_build_that_was_stopped_is_not_used() {
+    let (run, stand_in, folder) = with_stand_in("compile-stopped-build");
+    compiled(&run);
+    stand_in.write("hold", "");
+    add(&run, "a", &[BRANCH]);
+    assert!(is_building(&run));
+    wait_for(|| stand_in.builds().len() == 2);
+    let target = folder.join(RUN).join("compiler/targets/VBRv32im");
+    let header = target.join("Trial/RuleTable.h");
+    fs::copy(header, stand_in.compiler.build.join("Rules.o")).unwrap();
+    drop(run);
+    stand_in.remove("hold");
+    let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    assert_eq!(compiled(&run).rules, ["branch_eq"]);
+    assert_eq!(stand_in.builds().len(), 3);
+}
+
+/// Somebody can do that while the run is stopped. The file that says that the build is
+/// complete is still there.
+#[test]
+fn a_deleted_build_is_made_again() {
+    let (run, stand_in, folder) = with_stand_in("compile-deleted-build");
+    compiled(&run);
+    drop(run);
+    fs::remove_dir_all(&stand_in.compiler.build).unwrap();
+    let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
+    compiled(&run);
+    assert_eq!(stand_in.builds().len(), 2);
+    assert_eq!(failures(&folder), []);
+}
+
+/// The log and the next answer say it once, also if other rules have started a new build.
+#[test]
+fn a_failed_build_is_reported_after_the_rules_changed() {
+    let (run, stand_in, folder) = with_stand_in("compile-failed-before");
+    let fail = |builds: usize| {
+        wait_for(|| stand_in.builds().len() == builds);
+        let build = Path::new("/proc").join(&stand_in.builds()[builds - 1]);
+        // Until this program asks for its result, only the state shows that it has ended.
+        wait_for(|| fs::read_to_string(build.join("stat")).is_ok_and(|s| s.contains(") Z ")));
+    };
+    stand_in.write("no-build", "SECRET /home/me/x.cpp\n");
+    run.prepare_compiler().unwrap();
+    fail(1);
+    add(&run, "a", &[ADD]);
+    stand_in.write("hold", "");
+    let Ok(Answer::Building(building)) = call(&run, json!({ "wait": true })) else {
+        panic!("another build has started");
+    };
+    assert!(building.note.contains("last build of the compiler failed"));
+    assert!(!building.is_ready && !building.note.contains("SECRET"));
+    let failures = || failures(&folder);
+    assert_eq!(failures().len(), 1);
+    assert!(failures()[0].0.contains("SECRET"));
+    assert!(is_building(&run));
+    assert_eq!(failures().len(), 1);
+
+    // Nobody asks after the second one, so only the log has it.
+    stand_in.remove("hold");
+    fail(2);
+    run.remove_compiler().unwrap();
+    assert_eq!(failures().len(), 2);
+}
+
+/// Without `wait`, a call does not wait until another one has compiled everything.
+#[test]
+fn a_call_does_not_wait_for_another_one() {
+    let (run, stand_in, folder) = with_stand_in("compile-busy");
+    compiled(&run);
+    stand_in.write("hold-program", "");
+    thread::scope(|scope| {
+        let first = scope.spawn(|| call(&run, json!({})));
+        wait_for(|| stand_in.place.join("held").exists());
+        let Ok(Answer::Building(building)) = call(&run, json!({})) else {
+            panic!("the first call still has the compiler");
+        };
+        assert!(building.note.starts_with("Another call"));
+        assert!(!first.is_finished());
+        stand_in.remove("hold-program");
+        assert!(matches!(first.join().unwrap(), Ok(Answer::Compiled(_))));
+    });
     assert_eq!(failures(&folder), []);
 }
 
@@ -228,6 +317,19 @@ fn says_whose_mistake_a_failure_is() {
         "{error}"
     );
     stand_in.remove("errors");
+
+    // The error of the generator names a file.
+    let described = folder
+        .join(RUN)
+        .join("compiler/targets/VBRv32im/Trial/Described.txt");
+    let right = fs::read(&described).unwrap();
+    fs::write(&described, "damaged").unwrap();
+    let or = "select or\n  (or $a $b)\n  OR rd=$dst rs1=$a rs2=$b";
+    add(&run, "a", &[or]);
+    let error = call(&run, json!({})).unwrap_err();
+    assert!(error.contains("(a file) is damaged"), "{error}");
+    fs::write(&described, right).unwrap();
+
     stand_in.write("library-errors", UNSUPPORTED);
     stand_in.write("no-link", "ld.lld: error: undefined symbol: g\n");
     add(&run, "a", &[ADD]);
@@ -260,7 +362,14 @@ fn a_wrong_result_stops_the_run_until_somebody_continues_it() {
         error.contains("`crc32`") && error.contains("-O2"),
         "{error}"
     );
-    assert!(run.has_wrong_program() && !error.contains("SECRET"));
+    assert_eq!(run.wrong_program().as_ref(), Some(&error));
+    assert!(!error.contains("SECRET"));
+    // The agents have used them, so the run must count them when it continues.
+    let tokens = RunnerEvent::Tokens {
+        agent: "a".into(),
+        count: Default::default(),
+    };
+    run.record_runner(tokens.clone()).unwrap();
     let refused = run.call_json("a", "submit_rule", &json!({ "rules": SUB }));
     assert_eq!(refused.unwrap_err(), error);
     assert_eq!(
@@ -277,18 +386,36 @@ fn a_wrong_result_stops_the_run_until_somebody_continues_it() {
     drop(run);
     stand_in.write("output", right);
     let run = resume(rv32im(), &folder).with_compiler(stand_in.compiler.clone());
-    assert!(!run.has_wrong_program());
+    assert_eq!(run.wrong_program(), None);
+    assert_eq!(run.runner_events().unwrap(), [tokens]);
     assert_eq!(compiled(&run).rules, ["add"]);
     add(&run, "a", &[SUB]);
+}
+
+/// The program begins with this instruction instead.
+fn change_program(stand_in: &StandIn, instruction: u32) {
+    let mut program = fs::read(stand_in.place.join("program")).unwrap();
+    program[0x1000..0x1004].copy_from_slice(&instruction.to_le_bytes());
+    stand_in.write("program", program);
+}
+
+#[test]
+fn a_program_that_crashes_is_a_wrong_result() {
+    let (run, stand_in, folder) = with_stand_in("compile-crash");
+    // `lw a0, -4(zero)`: nothing is there.
+    change_program(&stand_in, 0xffc0_2503);
+    let error = call(&run, json!({ "wait": true })).unwrap_err();
+    assert_eq!(run.wrong_program(), Some(error));
+    let failures = failures(&folder);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].1.as_deref(), Some("crc32 at -O2"));
 }
 
 #[test]
 fn stops_a_program_without_an_end() {
     let (run, stand_in, folder) = with_stand_in("compile-endless");
-    let mut program = fs::read(stand_in.place.join("program")).unwrap();
-    // The first instruction jumps to itself.
-    program[0x1000..0x1004].copy_from_slice(&0x0000_006f_u32.to_le_bytes());
-    stand_in.write("program", program);
+    // It jumps to itself.
+    change_program(&stand_in, 0x0000_006f);
     let answer = compiled(&run);
     assert_eq!(answer.instructions, None);
     assert!(answer.stopped.unwrap().contains("20000000"));

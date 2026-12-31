@@ -310,7 +310,10 @@ impl Compile {
             let mut command = limited(Path::new(program), SECONDS);
             command
                 .args(options)
-                .args(["-shared", "-fuse-ld=lld", "-I"])
+                // Its object goes to this folder, also after a crash, which leaves no copy of
+                // the rules elsewhere.
+                .env("TMPDIR", &folder)
+                .args(["-fno-crash-diagnostics", "-shared", "-fuse-ld=lld", "-I"])
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)

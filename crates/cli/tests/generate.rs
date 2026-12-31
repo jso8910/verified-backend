@@ -815,7 +815,9 @@ fn a_trial_needs_a_build_that_fits() {
     // It gets the options of the build, without the names of its files.
     let script = "#!/bin/sh\ncase \"$*\" in *old.*) exit 1;; esac\n\
                   [ \"$1 $2\" = '-DA=1 -O3' ] || exit 2\n\
+                  case \"$*\" in *-fno-crash-diagnostics*) ;; *) exit 5;; esac\n\
                   while [ \"$1\" != -I ]; do shift; done\n\
+                  [ \"$TMPDIR\" = \"$2\" ] || exit 6\n\
                   [ -f \"$5\" ] || exit 3\n\
                   grep -q '^#include \"Note.inc\"' \"$5\" || exit 4\n\
                   cat \"$2/Rules.inc\" \"$2/Note.inc\" >\"$4\"\n";
