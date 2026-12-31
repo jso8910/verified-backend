@@ -15,8 +15,10 @@ use harness::{
     tools::{Answer, Attempt, Call, Changed, EntryDetails, Overview, RuleId},
 };
 use model::TargetModel;
+use proofs::{ProofFile, Versions};
 use rules::{
     RuleSet,
+    stack_pointer::StackPointer,
     work_list::{Entry, Section, State},
 };
 use serde_json::{Value, json};
@@ -500,14 +502,15 @@ fn state(run: &Run, name: &str) -> State {
 
 const LOWER: &str = "adding -8 to `sp`";
 
+/// Its result may not be the stack pointer, because the compiler copies `$a` to it first.
+const COPIED: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
+                      SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
+
 /// A rule that is right, but would expose the stack for a moment if its result was the
 /// stack pointer, is accepted. It does not count where the stack pointer moves.
 #[test]
 fn a_rule_that_may_not_move_the_stack_pointer() {
     const COPY: &str = "select copy\n  (copy $a)\n  MOV_R rd=$dst rm=$a";
-    // The compiler copies `$a` to the result first.
-    const COPIED: &str = "select lower\n  (add $a #c)\n  if c < 0\n  CMP_R rn=$a rm=$a\n  \
-                          SUB_I_COND rd=$a -> $dst rn=$a imm=-c cond=eq";
     const DIRECT: &str = "select direct\n  (add $a #c)\n  if c < 0\n  SUB_I rd=$dst rn=$a imm=-c";
     let model = arm();
     let folder = folder("stack-pointer");
@@ -654,6 +657,43 @@ fn no_answer_about_the_stack_pointer() {
     let run = resume(model, &folder);
     let lower = entry(&run, LOWER).entry;
     assert_eq!((lower.state, lower.problem), (State::Covered, None));
+}
+
+/// The file with the proofs keeps "yes", "no" and "no answer in time" apart.
+#[test]
+fn the_proofs_say_what_may_move_the_stack_pointer() {
+    const EQUAL: &str = "select equal\n  (eq $a $b)\n  CMP_R rn=$a rm=$b\n  \
+                         MOV_I rd=$zero imm=0\n  MOV_I_COND rd=$zero -> $dst imm=1 cond=eq";
+    let model = arm();
+    let folder = folder("stack-pointer-proofs");
+    let rules = folder.join("rules");
+    let versions = Versions::new(model, "isa-arm").unwrap();
+    let written = |run: &Run| {
+        run.write_unfinished(&rules, &versions).unwrap();
+        let file = rules.join("arm7tdmi").join(RUN).join("arm7tdmi.proofs");
+        let file = ProofFile::read(&fs::read_to_string(file).unwrap()).unwrap();
+        let answers = file.entries.into_iter().map(|entry| match entry.answer {
+            proofs::Answer::Proved { stack_pointer, .. } => (entry.name, stack_pointer),
+            other => panic!("{other:?}"),
+        });
+        Vec::from_iter(answers)
+    };
+    // Random inputs show the "no" without the solver.
+    let expected = |equal| {
+        [("lower", StackPointer::MustNot), ("equal", equal)]
+            .map(|(name, answer)| (name.into(), Some(answer)))
+    };
+    let mut late = settings();
+    late.stack_pointer_limit = Duration::ZERO;
+    let run = Run::start(model, &folder, RUN, late).unwrap();
+    assign_all(&run, "a");
+    add(&run, "a", &[COPIED, EQUAL]);
+    assert_eq!(written(&run), expected(StackPointer::Unknown));
+    drop(run);
+    assert_eq!(
+        written(&resume(model, &folder)),
+        expected(StackPointer::May)
+    );
 }
 
 /// A rule that names the stack pointer needs an answer, because it is part of the proof.
