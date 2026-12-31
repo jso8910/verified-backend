@@ -1912,6 +1912,44 @@ fn a_rule_without_a_place_in_the_order_is_refused() {
     assert_eq!(names(&run), ["copy"]);
 }
 
+/// The generator asks whether an addition of 0 is a copy. Conditions can also be about a
+/// constant inside its other operand, for which no value is known then.
+#[test]
+fn a_condition_on_an_inner_constant_is_accepted() {
+    let folder = folder("inner-constant");
+    let run = start_alone(model("toymin"), &folder);
+    for (index, (pattern, condition, sum)) in [
+        (
+            "(add (add $a #c) #d)",
+            "c >= 0 && d >= 0 && c + d < 0x8000",
+            "c + d",
+        ),
+        ("(add (add $a #c) #d)", "c == 5 && d == 6", "c + d"),
+        ("(add (add $a #d) #c)", "d == 5 && c == 6", "c + d"),
+        // Only the instruction limits it.
+        ("(add (add $a #c) #d)", "d == 0", "c"),
+        ("(add #d (add $a #c))", "c == 5 && d == 7", "c + d"),
+        (
+            "(add (add (add $a #c) #d) #e)",
+            "c == 1 && d == 2 && e == 3",
+            "c + d + e",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule = format!(
+            "select sum_{index}\n  {pattern}\n  if {condition}\n  ADDI rd=$dst ra=$a imm={sum}"
+        );
+        let submission = json!({ "rules": rule });
+        let answer = run.call_json("a", "submit_rule", &submission);
+        println!("{pattern}, {condition}: {answer:?}");
+        let expected = format!("sum_{index}");
+        assert_eq!(names(&run).last(), Some(&expected), "{answer:?}");
+    }
+    assert_eq!(names(&run).len(), 6);
+}
+
 /// Only another version of the tool, or somebody who changes the log, can cause this.
 #[test]
 fn a_run_with_refused_rules_does_not_continue() {
