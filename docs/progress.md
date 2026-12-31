@@ -31,7 +31,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
   - **In work:** C1, choosing by the cost of whole expressions (`costs-3`, with [#112](https://github.com/jso8910/verified-backend/pull/112)).
   - **Not started:** the message board (C11). The first runs do not need it.
 - **Proofs in steps (B9) are merged** ([#132](https://github.com/jso8910/verified-backend/pull/132), 31 December 2026, 9:20): `then`, stored steps, and `proofs` in `submit_rule`. All rules were proved again: 638 proved, none wrong, 1 without an answer. Still missing are the limits for steps (Q465), only the steps of the entries that an agent takes over (Q478), and steps in the optimization harness.
-- **[Stage 4](#stage-4-on-three-real-isas) is done on RV32IM, OpenRISC and Lanai.** The one run on ARM started on 31 December, 9:07, as the designer ordered. [Its search](harnesses.md#arm-the-result-of-the-search) ended at 10:08 without a problem. Now the same run continues with Haiku and all larger patterns.
+- **[Stage 4](#stage-4-on-three-real-isas) is done on all four real ISAs.** The one run on ARM started on 31 December, 9:07, as the designer ordered. [Its search](harnesses.md#arm-the-result-of-the-search) ended at 10:08 without a problem. The same run continued with Haiku and all larger patterns, and ended at 10:46: all 54 required and 44 of 51 optional entries are covered, for 16.8 cents ([its result](harnesses.md#arm-the-result-of-the-agents)).
 - **The compiler applies `combine` rules, and the simulator is faster** ([#124](https://github.com/jso8910/verified-backend/pull/124), 31 December 2026, 3:43). `mc` passed on all eight ISAs, on `495136c`, or for `toyshort`, `arm7tdmi` and `toymixed` on an earlier version with the same generated files.
 - **Also open:** the last part for unseen ISAs, tests of a compiler ([#98](https://github.com/jso8910/verified-backend/pull/98)).
 - **`mc` passed on main** on all eight ISAs, with everything merged until #73 (30 December 2026). On `toyshort`, one test ran out of time on the busy server and passed on the development computer. With everything until #93, it passed on all ISAs too. On `rv32im`, one test failed at first, because two tests wrote a file of the same name at the same time. The compiler was right. The tests are corrected, and all 39 pass there. The same at `bd1ab37`, with everything until #130 (31 December 2026, 7:46).
@@ -157,7 +157,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q506 and Q507](questions.md), about what counts as proved; they block `prover-answers` (#134). Q402 to Q505 are answered ([section 4](#4-decisions)). The number for Q503 still needs a look by the designer. The next question is Q508.
+Open: none. Q402 to Q507 are answered ([section 4](#4-decisions)). The number for Q503 still needs a look by the designer. The next question is Q508.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1233,6 +1233,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, in the morning, passed on by vb-advisor ("I approve all of the above" to "Should I tell vb-build that both sentences are OK, and that you choose option a for Q498 and option a for both parts of Q499?"): the text of [the reports about areas](decisions.md#areas-of-the-optimization-harness) (Q470), Q498 a about [stored proofs](decisions.md#stored-proofs), and Q499 1a and 2a about [the limits for steps](decisions.md#steps-of-a-proof-in-a-submission).
 - 31 December 2026, in the morning, passed on by vb-advisor ("yes" to "Should I tell vb-build that you choose option a for both parts of Q500 and both parts of Q501?"): Q500 1a and 2a about [checked rules for the next agent](decisions.md#the-runner), and Q501 1a and 2a about [the number of proofs at once](decisions.md#the-runner).
 - 31 December 2026, in the morning, passed on by vb-advisor ("all good" to "Should I tell vb-build that you choose option b for Q503 and option a for Q502, Q504 and Q505?"): Q502 a, Q503 b, Q504 a and Q505 a, [limits of the search by cost](decisions.md#choosing-by-the-cost-of-whole-expressions).
+- 31 December 2026, about 10:45, passed on by vb-advisor ("yes."): Q506 a and Q507 a, [addresses of symbols and the search for an example](decisions.md#details-of-proofs)
 - 31 December 2026, the exact words of the designer's own two messages about Q480 and Q458, which the line above on this day names:
   - "Q480 a: a fresh agent that does nothing else in this project, before or afterwards, may open crates/cli/tests/unseen.rs, and no other protected file. It may change only the place where the test looks for the compiled library, and run the test. If the cause is something else, or it would have to change what the test checks, it changes nothing and says only that. It names no details."
   - "Q458: 1a and 2a, with one search instead of two. Start the one run of stage 4 on ARM without a choice for larger patterns, and with 3,000 seconds for each pattern, so that it stops after its search. Write down the result of the search. If nothing is wrong with it, continue the same run and take all larger patterns. The rest is as in the other three runs: Haiku 5.5 at medium effort, at most 5 million weighted tokens, once, with the entries that the search leaves open. Analyse all of its output."
@@ -1548,3 +1549,5 @@ The final test had two failures. On RISC-V, five programs were refused with anot
 **What is not tested:** no program was compiled with these rules. They are measured next, against the hand-written ones. The benchmark is only partly representative (good for small loops), and the search tries only one and two instructions.
 
 **What is missing:** `mulhs` on OpenRISC and `bitreverse` on Lanai have rules that the prover could not decide in time. Lanai has no instructions for multiplication and division. ARM has not run. [Q414 to Q416](questions.md) are about what the logs showed.
+
+ARM followed on the same day, 10:46: [its result](harnesses.md#arm-the-result-of-the-agents).
