@@ -18,4 +18,17 @@ Agents of both harnesses can compile a small program of `tests/c` with `compile`
 
 **Checked by the author of the change,** by reading: `compile` has its own call of the compiler (`Trials::program` in `crates/harness/src/compiler.rs`), and both harnesses use it.
 
-The next question is Q545.
+## Q545: should our part of the program `quicksort` print all 1,000 vectors?
+
+**What waits:** nothing. It is best decided before the first real optimization run, because cycles and size of this program can change slightly.
+
+**[Q543](decisions.md#compared-with-other-compilers) said something wrong:** that `tests/tacle-bench/quicksort_result.c` prints x, y and z of each vector, and that a correction leaves the output as it is. In fact, the variable `i` in the macro `PRINT_ALL` hides the `i` of the loop around it. So the file prints the same three values 1,000 times: x of vector 0, y of vector 1 and z of vector 2. The program sorts all 1,000 vectors, but a mistake in most of them would go unnoticed.
+
+As decided in Q543, the correction that is being built no longer reads past the end of an array, and prints exactly the same as before.
+
+- **a) (recommended) Print all 1,000 vectors,** as the file was meant to. The sorting is then really checked. The output changes, but it is stored nowhere: the tests get the expected one from this computer each time. A few lines.
+- **b) Leave it at the three values.**
+
+**Checked by the author of the change,** by running it with Clang at `-O0`, `-O1` and `-O2`: the last 1,000 lines are all the same now, and all different with a. No other file of ours uses `PRINT_ALL` with a variable `i`.
+
+The next question is Q546.
