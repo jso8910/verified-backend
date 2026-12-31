@@ -252,4 +252,14 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
 
 With (a), an agent can still ask again under a new name after each no. I would look at this in the practice run first, because a limit for each round could also stop honest work.
 
-The next one is Q426.
+## One agent can get many submissions ahead of the others: Q426
+
+**Waits:** nothing now. Needed before the first run whose results count, like Q424 and Q425. The reviewer of the attacks found it, with a test on `toymin`.
+
+**Q426: How do submissions continue that waited for the orchestrator?** At most two submissions of each agent are being proved or measured (Q395), but those that wait for the orchestrator do not count. In the test, one agent collected 30 of them under one note. One yes released all 30, and with one worker all of them were proved before the only submission of another agent. Measurements go in the order in which they arrive (Q395), so the same would hold them up too, once they are built. No wrong rule counts as proved, but the other agents wait.
+
+- **(a, recommended)** Released submissions wait in a queue of their own agent. At most two of each agent are in the common queue, and the next one follows when one of them is done. So nobody waits for more than two submissions of each other agent. This needs no new number, and the order of the common queue stays as it is.
+- **(b)** Submissions that wait for the orchestrator count for the two. This is the simplest, but an agent with two of them can submit nothing else, although it was decided that it can go on with other ideas meanwhile.
+- **(c)** A limit of its own for waiting submissions, for example 5. The other agents then wait for at most 5 instead of 30.
+
+The next one is Q427.
