@@ -232,6 +232,11 @@ pub enum OptimizationEvent {
         old: String,
         new: String,
     },
+    /// The process of this agent has stopped. The answers to its calls before this line arrive
+    /// nowhere, so they tell the agent nothing.
+    ProcessStopped {
+        agent: String,
+    },
     RoundEnded {
         by: RoundEndedBy,
     },

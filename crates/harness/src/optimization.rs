@@ -147,9 +147,9 @@ struct Agent {
     /// It got all news up to this line, but nobody knows yet whether they arrived. This does
     /// not follow from the log.
     given: u64,
-    /// How many of its processes have stopped. Nobody reads the answers to their calls, so
-    /// these get no news. This does not follow from the log either.
-    stops: u64,
+    /// The line where its last process stopped, or 0. Nobody reads the answers to calls
+    /// before it, so these tell the agent nothing.
+    stopped: u64,
 }
 
 impl Agent {
@@ -162,7 +162,7 @@ impl Agent {
             submissions: 0,
             news: vec![],
             given: 0,
-            stops: 0,
+            stopped: 0,
         }
     }
 }
@@ -383,14 +383,13 @@ impl<'m> Harness<'m> for Improvement<'m> {
         }
         let is_change = call.is_change();
         let leads = run.locked()?.own.agents[agent].area.is_none();
-        let stops = run.stops(agent)?;
         let answer = run.answer_tool(number, agent, call, notes)?;
         if leads {
             // Only `wait_for_news` has news for it, so that no question is lost in between.
             return Ok(answer);
         }
         // The round can end during the call, also if its submission is already in the log.
-        let news = match run.take_news(agent, stops) {
+        let news = match run.take_news(number, agent) {
             Ok(news) => news,
             // The rules have changed, and only this answer says so.
             Err(_) if matches!(&answer, Answer::Accept(accept) if accept.is_accepted) => vec![],
@@ -798,16 +797,12 @@ impl<'m> Optimization<'m> {
     /// all news again whose arrival is not sure, and no call of the old one takes them.
     pub fn process_stopped(&self, agent: &str) -> Result<(), String> {
         let mut state = self.state()?;
-        if let Some(agent) = state.own.agents.get_mut(agent) {
-            agent.given = 0;
-            agent.stops += 1;
+        if state.own.agents.contains_key(agent) {
+            let agent = agent.into();
+            self.log(&mut state, Happened::ProcessStopped { agent })?;
             state.bell.ring();
         }
         Ok(())
-    }
-
-    fn stops(&self, agent: &str) -> Result<u64, String> {
-        Ok(self.state()?.own.agents[agent].stops)
     }
 
     /// Ends the work of all agents except the orchestrator. What is not proved by then is
@@ -903,9 +898,8 @@ impl<'m> Optimization<'m> {
     /// killed before that, it gets them again.
     pub fn news(&self, agent: &str, wait: Duration) -> Result<Vec<News>, String> {
         self.hear(agent)?;
-        let stops = self.stops(agent)?;
         self.wait_for(wait, || {
-            let news = self.take_news(agent, stops)?;
+            let news = self.take_news(u64::MAX, agent)?;
             Ok((!news.is_empty()).then_some(news))
         })
         .map(Option::unwrap_or_default)
@@ -944,11 +938,11 @@ impl<'m> Optimization<'m> {
         Ok(())
     }
 
-    /// Nothing for a call of a process that has stopped since `stops` was read.
-    fn take_news(&self, agent: &str, stops: u64) -> Result<Vec<News>, String> {
+    /// Nothing for a call, known by its line, of a process that has stopped since.
+    fn take_news(&self, call: u64, agent: &str) -> Result<Vec<News>, String> {
         let mut state = self.working(agent)?;
         let own = &state.own;
-        if own.agents[agent].stops != stops {
+        if call < own.agents[agent].stopped {
             return Ok(vec![]);
         }
         let new = own.unread(agent);
@@ -987,7 +981,7 @@ impl<'m> Optimization<'m> {
             (true, Call::StartAgent(arguments)) if !is_reporter => {
                 self.start_agent(agent, arguments)?
             }
-            (true, Call::WaitForNews(_)) if !is_reporter => self.wait_for_news(agent)?,
+            (true, Call::WaitForNews(_)) if !is_reporter => self.wait_for_news(number, agent)?,
             (true, Call::ChangeAreas(arguments)) if !is_reporter => {
                 self.change_lists(agent, arguments)?
             }
@@ -2328,8 +2322,10 @@ impl<'m> Work<'m> {
         });
         // An answer says it already.
         news.filter(|(line, item)| {
-            let mut telling = self.telling.values();
-            !telling.any(|telling| telling.is_about(*line, item))
+            let mut telling = self.telling.iter();
+            !telling.any(|(call, telling)| {
+                telling.is_about(*line, item) && !self.is_lost(*call, telling.submission)
+            })
         })
     }
 
@@ -2550,6 +2546,7 @@ impl<'m> Work<'m> {
                 let is_lost = is_lost.iter().any(|reason| refused.contains(reason));
                 if let Some(telling) = self.telling.remove(call)
                     && !is_lost
+                    && !self.is_lost(*call, telling.submission)
                 {
                     self.told(telling, answer.is_ok());
                 }
@@ -2561,7 +2558,7 @@ impl<'m> Work<'m> {
                 let Some(now) = submission.end(self.measures) else {
                     return;
                 };
-                if told != Some(&json!(now)) {
+                if told != Some(&json!(now)) || self.is_lost(*call, *call) {
                     let agent = submission.agent.clone();
                     self.tell(&agent, line, Item::Ended(*call));
                 }
@@ -2622,6 +2619,12 @@ impl<'m> Work<'m> {
                 }
             }
             Happened::TookOver { old, new } => self.take_over(model, old, new),
+            Happened::ProcessStopped { agent } => {
+                if let Some(agent) = self.agents.get_mut(agent) {
+                    agent.given = 0;
+                    agent.stopped = line;
+                }
+            }
             Happened::RoundEnded { .. } => {
                 let agents = self.agents.values_mut();
                 let agents = agents.filter(|agent| agent.area.is_some() && agent.gone.is_none());
@@ -2785,6 +2788,13 @@ impl<'m> Work<'m> {
         self.tell_orchestrator(line, Item::Accepted(call));
         // Its rules have an author now, and the old ones have none any more.
         self.look_again(model);
+    }
+
+    /// Whether nobody reads what this call of its agent says about this submission, because the
+    /// process has stopped since.
+    fn is_lost(&self, call: u64, submission: u64) -> bool {
+        let agent = &self.submissions[&submission].agent;
+        call < self.agents[agent].stopped
     }
 
     /// What the answer to this call will say about this submission.

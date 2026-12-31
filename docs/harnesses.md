@@ -576,6 +576,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 |---|---|
 | `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. |
 | `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
 | `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |

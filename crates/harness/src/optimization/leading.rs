@@ -318,16 +318,18 @@ impl<'m> Optimization<'m> {
     }
 
     /// It waits as long as there can be news. The caller has got the last ones.
-    pub(super) fn wait_for_news(&self, agent: &str) -> Result<Answer, String> {
-        let stops = self.stops(agent)?;
+    pub(super) fn wait_for_news(&self, call: u64, agent: &str) -> Result<Answer, String> {
         let answer = self.wait_for(NEWS_WAIT, || {
             // Before the news, so that none of the last agent is missed.
-            let working = self.working(agent)?.own.lead.working();
-            // The orchestrator may have a new process, which asks again.
-            if self.stops(agent)? != stops {
-                return Err(text("stopping").into());
-            }
-            let news = self.take_news(agent, stops)?;
+            let working = {
+                let own = &self.working(agent)?.own;
+                // The orchestrator may have a new process, which asks again.
+                if call < own.agents[agent].stopped {
+                    return Err(text("stopping").into());
+                }
+                own.lead.working()
+            };
+            let news = self.take_news(call, agent)?;
             Ok((!news.is_empty() || working.is_empty()).then_some((news, working)))
         })?;
         let (news, working) = answer.unwrap_or_default();
