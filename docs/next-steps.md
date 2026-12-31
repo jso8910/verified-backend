@@ -67,9 +67,10 @@ Each stage starts only when the designer says so, after seeing the results of th
    - **Budget:** at most 5 million weighted tokens for everything together, which is 0.50 dollars at API prices, and at most 150,000 for each entry.
    - **Settings:** medium effort, which is the default of Haiku 5.5, and four agents at once. A new agent tries each entry that is still open once more, as decided.
    - **Afterwards:** Claude reads the whole log, and reports what agents misunderstood, which entries are unsolved and why, and what each entry cost. Changes to the prompts are only proposed.
-3. **Three small runs** (changed on 30 December 2026, passed on by vb-advisor). The search finds nearly everything: [with its larger patterns](harnesses.md#the-run-with-only-the-search), no required entry is left on five of six ISAs, and 6 on toymin. So these runs replace the 18 that were planned, with Haiku, Sonnet and Opus three times each on two ISAs.
+3. **Three small runs** ([done](harnesses.md#the-three-small-runs) on 30 December 2026; changed on 30 December 2026, passed on by vb-advisor). The search finds nearly everything: [with its larger patterns](harnesses.md#the-run-with-only-the-search), no required entry is left on five of six ISAs, and 6 on toymin. So these runs replace the 18 that were planned, with Haiku, Sonnet and Opus three times each on two ISAs.
    - **One with Haiku 5.5 and one with Opus 5.6, on `toymin`,** where the search leaves the most open. They show whether an LLM can fill real gaps. They do not wait for ARM ([decided](decisions.md#order-of-the-work-and-long-tests) on 30 December 2026). [Which entries get an agent](decisions.md#the-search-inside-a-run) is decided.
    - **One with Haiku 5.5 without the search, on an ISA other than toymin.** It shows what the search is worth, and whether an LLM could manage alone. It is prepared first.
+   - **Two more on `toymin`, with Sonnet 5.6,** with medium and with low effort (ordered by the designer on 30 December 2026, 22:35), and [a comparison of all four](harnesses.md#four-runs-on-toymin-compared). Both are done.
    - **The three runs** (Q323, decided and ordered on 30 December 2026). The first starts as soon as everything it needs is merged, the other two as soon as [#97](https://github.com/jso8910/verified-backend/pull/97) is merged too:
 
      | | Run 1 | Run 2 | Run 3 |
@@ -77,13 +78,13 @@ Each stage starts only when the designer says so, after seeing the results of th
      | Model | Haiku 5.5 | Haiku 5.5 | Opus 5.6 |
      | ISA | OpenRISC | `toymin` | `toymin` |
      | Search first | no | yes | yes |
-     | Entries | all 54 required ones | about 21: 6 required, and 15 optional for which nothing fits | the same as run 2 |
+     | Entries | all 54 required ones | about 21: 6 required, and 15 optional for which nothing fits in all cases | the same as run 2 |
      | Budget, weighted tokens | 5 million | 5 million | 5 million |
      | At most, at API prices | 0.50 dollars | 0.50 dollars | 20 dollars |
 
      Everything else is as in [the practice run](harnesses.md#the-practice-run): medium effort, four agents at once, at most ten entries for each, two attempts, 150,000 weighted tokens for each entry, and 60 seconds for each proof. OpenRISC is a real ISA, but LLVM has no backend for it, so a model can copy less from memory.
    - One run of each kind shows no differences between models for certain. **The large comparison of models moves to phase C,** where they matter more.
-4. **One run on each of the four real ISAs** (RV32IM, ARM, OpenRISC and Lanai), with the search first (Q324, 30 December 2026, passed on by vb-advisor). The toy ISAs are left out. Compare RV32IM also with LLVM's own backend. A run is repeated only if its result looks strange. The model is Haiku, unless Opus covers entries in the third small run that Haiku does not in the second (Q325, the same day). Stage 5 uses what the large comparison of models in phase C shows.
+4. **One run on each of the four real ISAs** (RV32IM, ARM, OpenRISC and Lanai), with the search first (Q324, 30 December 2026, passed on by vb-advisor). The toy ISAs are left out. Compare RV32IM also with LLVM's own backend. A run is repeated only if its result looks strange. The model is Haiku, because Opus covered no entry in the third small run that Haiku did not in the second (Q325, the same day). Stage 5 uses what the large comparison of models in phase C shows.
 5. **⚠ MicroBlaze is our unseen test ISA. If you develop the tool, stop here. Reading this makes the test worthless.** Only the author and the reviewer of its specification may continue, and later whoever analyses the runs. [The rules](decisions.md#the-isa-that-nobody-used).
 
    **The same model, three times on MicroBlaze**, which nobody used while building the tool. This is the real test of the goal. The tool does not change because of the results. Compare the benchmark programs also with [GCC's backend](decisions.md#the-isa-that-nobody-used).

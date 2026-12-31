@@ -19,7 +19,9 @@ fetch() {
         git init -q "$directory"
         git -C "$directory" remote add origin "https://github.com/$repository.git"
     fi
-    if [ $# -gt 0 ]; then
+    # Setting the patterns locks the clone, also if they stay the same. Several
+    # tests may be here at the same time.
+    if [ $# -gt 0 ] && [ "$(git -C "$directory" sparse-checkout list 2>/dev/null)" != "$(printf '%s\n' "$@")" ]; then
         git -C "$directory" sparse-checkout set --no-cone "$@"
     fi
     if [ "$(git -C "$directory" rev-parse HEAD 2>/dev/null)" = "$revision" ]; then
