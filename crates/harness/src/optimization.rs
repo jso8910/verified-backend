@@ -419,11 +419,12 @@ fn start_from<'m>(
         milliseconds: 0,
         event: Event::Optimizes(Box::new(first.clone())),
     };
-    let answers = Answers::read(model, &lines);
-    let (rules, questions) = Rules::restore(model, &[line], &answers, settings).map_err(|why| {
-        let proofs = proofs_in(&files_of(finished, isa, run), isa);
-        not_again(model, &mut log, Some(&proofs), why)
-    })?;
+    let mut answers = Answers::read(model, &lines);
+    let (rules, questions) =
+        Rules::restore(model, &[line], &mut answers, settings).map_err(|why| {
+            let proofs = proofs_in(&files_of(finished, isa, run), isa);
+            not_again(model, &mut log, Some(&proofs), why)
+        })?;
     let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
     let missing = missing(&list);
     if !missing.is_empty() {
