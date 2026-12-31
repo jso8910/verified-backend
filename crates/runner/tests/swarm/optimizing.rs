@@ -1,6 +1,15 @@
 //! An orchestrator, its agents and the agent of the final report, all with the real tools of
 //! an optimization.
-use harness::{Optimization, log::OptimizationEvent};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    process,
+    sync::mpsc,
+};
+
+use harness::{
+    Optimization,
+    log::{OptimizationEvent, Progress},
+};
 use runner::{Budget, Interrupts, Optimizing, Stop, optimize};
 use server::optimization::StartingRules;
 
@@ -155,6 +164,17 @@ fn heard(test: &Test, name: &str) -> String {
     heard
 }
 
+/// Submits an idea that is outside of every area here, so the orchestrator is asked.
+fn ask_about_xor() -> String {
+    let note = json!({ "name": "idea", "text": "secretnote" });
+    let submission = json!({
+        "rules": "select xor_xor\n  (xor (xor $a $b) $b)\n  MOV rd=$dst ra=$a",
+        "replaces": [],
+        "note": "idea",
+    });
+    format!("call write_notes '{note}'\ncall submit_change '{submission}'\n")
+}
+
 /// Two areas, a question that is refused and one that is allowed, a smaller area, and an agent
 /// more. No agent hears why, or of the others.
 #[test]
@@ -176,14 +196,8 @@ fn an_orchestrator_leads_its_agents() {
         &end_run(),
     ];
     test.step(ORCHESTRATOR, 0, &orchestrator.concat());
-    let note = json!({ "name": "idea", "text": "secretnote" });
-    let submission = json!({
-        "rules": "select xor_xor\n  (xor (xor $a $b) $b)\n  MOV rd=$dst ra=$a",
-        "replaces": [],
-        "note": "idea",
-    });
     let sums = [
-        &*format!("call write_notes '{note}'\ncall submit_change '{submission}'\n"),
+        &*ask_about_xor(),
         "wait_for refused\ncall work_list '{\"submission\": 1}'\n",
         &finished("done"),
     ];
@@ -540,30 +554,129 @@ fn it_continues_only_with_the_same_numbers() {
     assert!(!test.lines()[lines..].iter().any(began));
 }
 
-/// As if the runner had been killed after each line of the log that changes who works. The
-/// agents do the same again, and everything is there once.
+/// Stops all tests if this takes too long. A call that never returns keeps the runner waiting
+/// for ever, so nothing else could end the test.
+fn within<T>(limit: Duration, what: &str, work: impl FnOnce() -> T) -> T {
+    let (done, is_done) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            if is_done.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("no end after {limit:?}: {what}");
+                process::abort();
+            }
+        });
+        let result = work();
+        drop(done);
+        result
+    })
+}
+
+/// Whether an answer to an orchestrator has this text, and the same process then made another
+/// call. Only then, the orchestrator has read it.
+fn has_read(test: &Test, text: &str) -> bool {
+    let mut callers = BTreeMap::new();
+    let mut unread = BTreeSet::new();
+    for line in test.lines() {
+        match line.event {
+            Event::Called { agent, .. } => {
+                if unread.contains(&agent) {
+                    return true;
+                }
+                callers.insert(line.number, agent);
+            }
+            Event::Answered { call, answer, .. } => {
+                let caller = &callers[&call];
+                if caller.contains("-group1-") && json!(answer).to_string().contains(text) {
+                    unread.insert(caller.clone());
+                }
+            }
+            Event::Optimization(OptimizationEvent::ProcessStopped { agent }) => {
+                unread.remove(&agent);
+            }
+            Event::Runner(RunnerEvent::Began { .. }) => unread.clear(),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// As if the runner had been killed after each line of the log that changes something. The
+/// first orchestrator always crashes when it gets its first news, and the agent asks
+/// something. The agents do the same again. Then everything is there once, each question has
+/// an answer, no news is lost, and no call waits for ever.
 #[test]
 fn it_continues_wherever_it_was_killed() {
     let whole = test("optimizing_killed");
-    let orchestrator = [
-        &*start_agent("sums", &["(add _ _)"]),
-        WAIT_FOR_ALL,
-        &end_run(),
+    let first = [
+        &*print(&[begun("session")]),
+        &start_agent("sums", &["(add _ _)", "(sub _ _)"]),
+        "call wait_for_news '{}'\nexit 1\n",
+    ];
+    let answer_all = r#"
+while :; do
+    call wait_for_news '{}'
+    for number in $(grep -o '"question":[0-9]*' "$seen/wait_for_news" | grep -o '[0-9]*$'); do
+        call decide '{"question": '"$number"', "answer": "outside_of_area", "reason": "r"}'
+    done
+    ! grep -qF '"working":[]' "$seen/wait_for_news" || break
+done
+"#;
+    let asks = [
+        ask_about_xor(),
+        // Without it, there was no question at all.
+        "call work_list '{}'\ngrep -q '\"submission\"' \"$seen/work_list\" || exit 97\n".into(),
+        "while grep -q waits_for_orchestrator \"$seen/work_list\"; do\n    sleep 0.1\n    \
+         call work_list '{}'\ndone\n"
+            .into(),
+        finished("done"),
     ];
     let script = format!(
-        "case $agent in\nround1-group1-*)\n{}\n;;\nround1-group3-*)\n{}\n;;\n*)\n{}\n;;\nesac\n",
-        orchestrator.concat(),
+        "case $agent in\n*-group1-agent1)\n{}\n;;\n*-group1-*)\n{}\n;;\n*-group3-*)\n{}\n;;\n\
+         *)\n{}\n;;\nesac\n",
+        first.concat(),
+        [answer_all, &*end_run()].concat(),
         write_report(),
-        finished("done"),
+        asks.concat(),
     );
     whole.default_step(&script);
-    assert_eq!(work(&whole, &OPTIONS), Ok(Ok(())));
+    let check = |what: &str| {
+        let end = within(3 * LONG, what, || work(&whole, &OPTIONS));
+        assert_eq!(end, Ok(Ok(())), "{what}");
+        assert_eq!(places(&whole), ["sums"], "{what}");
+        assert_eq!(reports(&whole), ["the report"], "{what}");
+        let ends = whole.ends();
+        assert_eq!(ends.len(), 3, "{what}");
+        // The second one if the runner was killed after the work was done.
+        let is_right = |end: &String| end == DONE || end.starts_with("the work is done: ");
+        assert!(ends.iter().all(is_right), "{what}: {ends:?}");
+        assert_eq!(whole.failures(), ["exit code 1"], "{what}");
+        assert!(has_read(&whole, "`sums` has ended"), "{what}");
+        let mut asking = BTreeSet::new();
+        let mut count = [0; 2];
+        for event in happened(&whole) {
+            match event {
+                OptimizationEvent::RunEnded { .. } => count[0] += 1,
+                OptimizationEvent::Moved { submission, to, .. } => {
+                    asking.remove(&submission);
+                    if matches!(to, Progress::Asking { .. }) {
+                        count[1] += 1;
+                        asking.insert(submission);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(count[0], 1, "{what}");
+        assert!(count[1] > 0, "{what}");
+        assert!(asking.is_empty(), "{what}: {asking:?}");
+    };
+    check("the whole run");
     let log = whole.log();
     let lines: Vec<_> = log.split_inclusive('\n').collect();
     let path = whole.folder.join(RUN).join("log.jsonl");
     for (index, line) in whole.lines().into_iter().enumerate() {
         let changes = match &line.event {
-            Event::Optimization(_) => true,
+            Event::Optimization(_) | Event::Called { .. } | Event::Answered { .. } => true,
             Event::Runner(event) => matches!(
                 event,
                 RunnerEvent::Began { .. }
@@ -571,6 +684,7 @@ fn it_continues_wherever_it_was_killed() {
                     | RunnerEvent::Place { .. }
                     | RunnerEvent::Agent { .. }
                     | RunnerEvent::Session { .. }
+                    | RunnerEvent::Failed { .. }
                     | RunnerEvent::GroupEnded { .. }
                     | RunnerEvent::RoundClosed { .. }
             ),
@@ -580,12 +694,6 @@ fn it_continues_wherever_it_was_killed() {
             continue;
         }
         fs::write(&path, lines[..=index].concat()).unwrap();
-        assert_eq!(work(&whole, &OPTIONS), Ok(Ok(())), "{index}: {line:?}");
-        assert_eq!(places(&whole), ["sums"], "{index}: {line:?}");
-        assert_eq!(reports(&whole), ["the report"], "{index}: {line:?}");
-        assert_eq!(whole.ends().len(), 3, "{index}: {line:?}");
-        let ended = happened(&whole).into_iter();
-        let ended = ended.filter(|event| matches!(event, OptimizationEvent::RunEnded { .. }));
-        assert_eq!(ended.count(), 1, "{index}: {line:?}");
+        check(&format!("{index}: {line:?}"));
     }
 }
