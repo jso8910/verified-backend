@@ -40,7 +40,7 @@ use crate::{
     review::{endless, missing, objections, review},
     shared::{
         AllSteps, COMPILER, Harness, Settings, Shared, State, Step, current, files_of, fitting,
-        folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of,
+        folder_of, log_of, no_longer_than, not_again, proofs_in, reason_of, shown_length,
     },
     texts::{answer as text, fill},
     tools::{
@@ -73,6 +73,9 @@ pub struct Options {
     /// How many submissions of one agent can be checked, proved or measured at a time. Those
     /// that wait for the orchestrator do not count.
     pub unfinished: usize,
+    /// How many questions of one agent to the orchestrator can be open at a time. 5 in a real
+    /// run (Q425).
+    pub open_questions: usize,
     pub note_characters: usize,
     /// Of the text of `ask_orchestrator`. 10,000 in a real run, as for a report (Q421).
     pub question_characters: usize,
@@ -157,15 +160,26 @@ struct Agent {
     submissions: u64,
     /// With the line of the log.
     news: Vec<(u64, Item)>,
-    /// It got all news up to this line, but nobody knows yet whether they arrived. This does
+    /// It got all news up to this one, but nobody knows yet whether they arrived. This does
     /// not follow from the log.
-    given: u64,
+    given: Place,
     /// What answers told it since its last call. This only counts from the next call on: until
     /// then, nobody knows whether they arrived.
     answered: Vec<Telling>,
     /// The line where its last process stopped, or 0. Nobody reads the answers to calls
     /// before it, so these tell the agent nothing.
     stopped: u64,
+}
+
+/// Where something new is in the order of the news: its line, and which question it is. One line
+/// can ask several.
+type Place = (u64, u64);
+
+fn place((line, item): &(u64, Item)) -> Place {
+    match item {
+        Item::Question(question) => (*line, *question),
+        _ => (*line, 0),
+    }
 }
 
 impl Agent {
@@ -177,7 +191,7 @@ impl Agent {
             gone: None,
             submissions: 0,
             news: vec![],
-            given: 0,
+            given: (0, 0),
             answered: vec![],
             stopped: 0,
         }
@@ -1014,10 +1028,16 @@ impl<'m> Optimization<'m> {
     fn hear(&self, agent: &str) -> Result<(), String> {
         let mut state = self.working(agent)?;
         let Agent { news, given, .. } = &state.own.agents[agent];
-        let line = *given;
-        if news.iter().any(|(at, _)| *at <= line) {
-            let agent = agent.into();
-            self.log(&mut state, Happened::Heard { agent, line })?;
+        let (line, question) = *given;
+        let mut places = news.iter().map(place);
+        if places.clone().any(|at| at <= *given) {
+            let has_more = places.any(|at| at.0 == line && at > *given);
+            let happened = Happened::Heard {
+                agent: agent.into(),
+                line,
+                question: has_more.then_some(question),
+            };
+            self.log(&mut state, happened)?;
         }
         Ok(())
     }
@@ -1027,17 +1047,30 @@ impl<'m> Optimization<'m> {
         Ok(self.news_in(&mut *self.working(agent)?, call, agent))
     }
 
+    /// As many of the news as fit into one answer, so the rest comes with the next call.
     fn news_in(&self, state: &mut State<'m, Improvement<'m>>, call: u64, agent: &str) -> Vec<News> {
         let own = &state.own;
         if call < own.agents[agent].stopped {
             return vec![];
         }
-        let new = own.unread(agent);
-        let news = new.filter_map(|(_, item)| own.show(self.model, item));
-        let news: Vec<_> = news.collect();
-        let last = own.unread(agent).map(|(line, _)| *line).max();
+        let mut given = own.agents[agent].given;
+        let (mut news, mut left) = (vec![], self.settings.shown_characters);
+        for new in own.unread(agent) {
+            if let Some(shown) = own.show(self.model, &new.1) {
+                // With a comma or a bracket.
+                let length = shown_length(&shown) + 1;
+                // None is longer alone, see `is_short_question`. But nothing may block the
+                // others.
+                if length >= left && !news.is_empty() {
+                    break;
+                }
+                left = left.saturating_sub(length);
+                news.push(shown);
+            }
+            given = place(new);
+        }
         if let Some(agent) = state.own.agents.get_mut(agent) {
-            agent.given = last.unwrap_or(agent.given);
+            agent.given = given;
         }
         news
     }
@@ -1096,7 +1129,9 @@ impl<'m> Optimization<'m> {
             }
             (false, Call::WriteNotes(arguments)) => self.write_note(number, agent, arguments)?,
             (false, Call::ReadNotes(arguments)) => self.read_notes(agent, arguments)?,
-            (false, Call::AskOrchestrator(arguments)) => self.ask(number, agent, arguments)?,
+            (false, Call::AskOrchestrator(arguments)) => {
+                self.ask(number, agent, arguments, notes)?
+            }
             // A call in JSON never gets here.
             (_, other) => {
                 let tools = Improvement::tools(&self.locked()?.own, agent);
@@ -1348,7 +1383,12 @@ impl<'m> Optimization<'m> {
         if arguments.name.is_none() {
             notes.iter_mut().for_each(|note| note.text = None);
         }
-        Ok(Answer::AllNotes(AllNotes { notes }))
+        let count = notes.len();
+        let notes = fitting(notes.into_iter(), self.settings.shown_characters);
+        Ok(Answer::AllNotes(AllNotes {
+            left_out: count - notes.len(),
+            notes,
+        }))
     }
 
     fn ask(
@@ -1356,6 +1396,7 @@ impl<'m> Optimization<'m> {
         call: u64,
         agent: &str,
         arguments: AskOrchestratorArguments,
+        notes: &mut Notes,
     ) -> Result<Answer, String> {
         let mut state = self.working(agent)?;
         let own = &state.own;
@@ -1405,6 +1446,17 @@ impl<'m> Optimization<'m> {
                 Asked::RefusedIdea { submission: call }
             }
         };
+        let (open, most) = (
+            own.open_questions(agent),
+            self.harness.options().open_questions,
+        );
+        if open >= most {
+            notes.limit = Some(Limit::OpenQuestions);
+            return Err(fill("ask too many", &[("open", &open), ("most", &most)]));
+        }
+        let question = own.asked_by(agent, about, &arguments.text);
+        let checked = self.is_short_question(own, &question);
+        checked.inspect_err(|_| notes.limit = Some(Limit::ShownCharacters))?;
         let happened = Happened::Asked {
             call,
             agent: agent.into(),
@@ -1938,11 +1990,61 @@ impl<'m> Optimization<'m> {
             if checked_for != (state.own.generation, state.rules.version()) {
                 continue;
             }
+            let to = match self.may_wait(&state.own, call, &to) {
+                Ok(()) => to,
+                Err(why) => refusal([why]),
+            };
             self.moved(&mut state, call, to, questions)?;
             if let Some(submission) = state.own.submissions.get_mut(&call) {
                 submission.checked_for = Some(checked_for);
             }
             return Ok(());
+        }
+    }
+
+    /// Whether the orchestrator can get all questions of a submission that is about to wait for
+    /// it (Q425).
+    fn may_wait(&self, own: &Work, call: u64, to: &Progress) -> Result<(), (Reason, String)> {
+        let Progress::Asking { parts } = to else {
+            return Ok(());
+        };
+        let open = own.open_questions(&own.submissions[&call].agent);
+        let (new, most) = (parts.len(), self.harness.options().open_questions);
+        if open + new > most {
+            let values: [(&str, &dyn std::fmt::Display); 3] =
+                [("new", &new), ("open", &open), ("most", &most)];
+            return Err((
+                Reason::TooManyQuestions,
+                fill("too many questions", &values),
+            ));
+        }
+        for (edit, part) in parts.iter().copied() {
+            let submission = call;
+            let question = Question::Rule {
+                submission,
+                edit,
+                part,
+            };
+            self.is_short_question(own, &question)
+                .map_err(|why| (Reason::Limit, why))?;
+        }
+        Ok(())
+    }
+
+    /// One that is too long alone could never be shown. Its text says how to make it shorter.
+    fn is_short_question(&self, own: &Work, question: &Question) -> Result<(), String> {
+        let most = self.settings.shown_characters;
+        let shown = own.shown_question(self.model, own.asked + 1, question);
+        // With the brackets around the news.
+        let length = shown.map_or(0, |shown| {
+            shown_length(&News::Question(Box::new(shown))) + 2
+        });
+        match length > most {
+            true => Err(fill(
+                "question too long",
+                &[("length", &length), ("most", &most)],
+            )),
+            false => Ok(()),
         }
     }
 
@@ -2488,7 +2590,7 @@ impl<'m> Work<'m> {
         let answered = agent.map_or(&[][..], |agent| &agent.answered);
         let news = agent
             .into_iter()
-            .flat_map(|agent| agent.news.iter().filter(|(line, _)| *line > agent.given));
+            .flat_map(|agent| agent.news.iter().filter(|new| place(new) > agent.given));
         let news = news.take_while(|(_, item)| match item {
             Item::Ended(call) => !self.is_proved_before(*call),
             _ => true,
@@ -2562,9 +2664,41 @@ impl<'m> Work<'m> {
         }))
     }
 
+    /// How many questions of this agent the orchestrator has not answered.
+    fn open_questions(&self, agent: &str) -> usize {
+        let questions = self.questions.values().map(|(_, question)| question);
+        let of_agent = questions.filter(|question| {
+            agent
+                == match question {
+                    Question::Rule { submission, .. } => &self.submissions[submission].agent,
+                    Question::Asked { agent, .. } => agent,
+                }
+        });
+        of_agent.count()
+    }
+
+    fn asked_by(&self, agent: &str, about: Asked, text: &str) -> Question {
+        Question::Asked {
+            agent: agent.into(),
+            about,
+            text: text.into(),
+            entries: self.entries_of(self.area_of(agent)).to_vec(),
+        }
+    }
+
     /// `None` if it is not open.
     fn question(&self, model: &TargetModel, number: u64) -> Option<OpenQuestion> {
-        let (agent, subject) = match &self.questions.get(&number)?.1 {
+        self.shown_question(model, number, &self.questions.get(&number)?.1)
+    }
+
+    /// The same for one that nobody has asked yet.
+    fn shown_question(
+        &self,
+        model: &TargetModel,
+        number: u64,
+        question: &Question,
+    ) -> Option<OpenQuestion> {
+        let (agent, subject) = match question {
             Question::Rule {
                 submission,
                 edit,
@@ -2818,7 +2952,7 @@ impl<'m> Work<'m> {
             Happened::TookOver { old, new } => self.take_over(model, line, old, new),
             Happened::ProcessStopped { agent } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
-                    agent.given = 0;
+                    agent.given = (0, 0);
                     agent.answered.clear();
                     agent.stopped = line;
                 }
@@ -2949,12 +3083,7 @@ impl<'m> Work<'m> {
                 if let Asked::RefusedIdea { submission } = about {
                     self.areas.appeal(&self.submissions[submission].idea);
                 }
-                let question = Question::Asked {
-                    agent: agent.clone(),
-                    about: *about,
-                    text: text.clone(),
-                    entries: self.entries_of(self.area_of(agent)).to_vec(),
-                };
+                let question = self.asked_by(agent, *about, text);
                 self.open_question(line, question);
             }
             Happened::Decided {
@@ -2962,9 +3091,14 @@ impl<'m> Work<'m> {
                 is_allowed,
                 ..
             } => self.decided(model, line, *question, *is_allowed),
-            Happened::Heard { agent, line } => {
+            Happened::Heard {
+                agent,
+                line,
+                question,
+            } => {
                 if let Some(agent) = self.agents.get_mut(agent) {
-                    agent.news.retain(|(at, _)| at > line);
+                    let heard = (*line, question.unwrap_or(u64::MAX));
+                    agent.news.retain(|new| place(new) > heard);
                 }
             }
         }
@@ -3392,6 +3526,7 @@ mod tests {
             versions: BTreeMap::new(),
             has_areas: true,
             unfinished: 2,
+            open_questions: 5,
             note_characters: 100,
             question_characters: 100,
             measuring: None,

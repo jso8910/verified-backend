@@ -214,7 +214,9 @@ pub struct RunOverview {
     pub used_percent_of_budget: u64,
     /// Of all rounds.
     pub areas: Vec<AreaState>,
+    /// The oldest ones. All of them also come as news.
     pub open_questions: Vec<OpenQuestion>,
+    pub questions_left_out: usize,
     /// The newest ones, if there are too many for an answer.
     pub submissions: Vec<SubmissionOf>,
     pub submissions_left_out: usize,
@@ -260,6 +262,9 @@ pub struct ReportOf {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LeaderNews {
     pub news: Vec<News>,
+    /// Whether the next call returns more at once, because not everything fitted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_more: bool,
     /// The areas on which an agent works, or for which one will start.
     pub working: Vec<String>,
     pub used_percent_of_budget: u64,
@@ -609,6 +614,8 @@ pub struct ListedNotes {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AllNotes {
     pub notes: Vec<NoteOf>,
+    /// How many are not shown, because the answer would be too long.
+    pub left_out: usize,
 }
 
 /// A note of any agent, only for the orchestrator.

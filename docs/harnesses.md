@@ -521,6 +521,13 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 `submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count. If it releases more than that at once, only as many as the setting says are in the common queue, from the checks to the measurement. The others wait in a queue of their own agent until one is done, so others do not wait for all of them (Q426, `fill_queue`). After a restart, the common queue is made again in the order in which the submissions arrived.
 
+**What the orchestrator gets at once** is limited, so that no agent can fill its context (Q425). Both numbers are settings:
+
+- **At most 5 questions of an agent are open at a time** (`open_questions`). Each part of a submission that needs an answer is one. A submission that would need more is refused after its checks, with the reason `too_many_questions`, and the agent splits it. `ask_orchestrator` gets an error, and the log has the limit `open_questions`.
+- **All news of one answer have at most 100,000 characters together,** as in `work_list` (`shown_characters`). The rest comes with the next call, and `has_more` says so. `heard` in the log then names the last question that arrived, because one line can ask several.
+- **A question that is longer alone is refused,** and the answer says that the agent can split its submission. The reason in the log is `limit`, or the limit `shown_characters` for `ask_orchestrator`.
+- **`overview` has the same limit** for its submissions, questions and reports together, and `read_notes` for the notes. Both say how many are left out. Only `overview` with the number of a submission shows everything about it.
+
 ##### Measuring a submission
 
 **What it does.** A proved submission is compared with the accepted rules, on the programs that the caller gave at the start. Its author gets the result as news and in `work_list`. Only [`accept`](#accepting-a-submission) changes the rules.
@@ -597,7 +604,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 | `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
 | `run_ended` | The orchestrator has ended the run, with its last note. |
 | `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
-| `heard` | An agent has got its news up to this line. |
+| `heard` | An agent has got its news up to this line, or up to this question of the line. |
 
 All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
 

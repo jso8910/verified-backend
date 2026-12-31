@@ -3,9 +3,12 @@
 //! that is ignored is an attack that succeeds, and says why.
 use std::{sync::Barrier, time::Instant};
 
-use harness::tools::{AGENT, Description, ORCHESTRATOR, describe};
+use harness::{
+    Settings,
+    tools::{AGENT, Description, ORCHESTRATOR, describe},
+};
 
-use super::*;
+use super::{base::try_resume_with, *};
 
 /// Fits no list, as `XOR_XOR`.
 const XOR_ZERO: &str = "select xor_zero\n  (xor $a 0)\n  MOV rd=$dst ra=$a";
@@ -727,8 +730,6 @@ fn a_report_is_not_longer_than_allowed() {
 /// Everything that the orchestrator reads costs its tokens, and it has only one limit for the
 /// whole run. So one agent must not be able to fill it.
 #[test]
-#[ignore = "succeeds: no limit for the open questions and notes of an agent, and for what the \
-            orchestrator gets at once (Q425)"]
 fn one_agent_does_not_flood_the_orchestrator() {
     let model = model("toymin");
     let folder = base("attack-flood");
@@ -739,7 +740,13 @@ fn one_agent_does_not_flood_the_orchestrator() {
         let rule = XOR_XOR.replace("xor_xor", &format!("xor_{}_{number}", "x".repeat(80)));
         let arguments = json!({ "rules": rule, "note": name });
         let answer = call(&run, "a", "submit_change", arguments).unwrap();
-        assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+        if number < options().open_questions {
+            assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+        } else {
+            assert_eq!(answer["state"], "refused", "{answer}");
+            let why = answer["refused"].to_string();
+            assert!(why.contains("5 of your questions are still open"), "{why}");
+        }
     }
     let arguments = json!({ "about": "area_too_large", "text": "x".repeat(100_000) });
     let asked = call(&run, "a", "ask_orchestrator", arguments);
@@ -751,8 +758,6 @@ fn one_agent_does_not_flood_the_orchestrator() {
 
 /// One call with 50 rules, each with a question that has the whole note.
 #[test]
-#[ignore = "succeeds: every rule of a submission is a question of its own, and nothing limits \
-            how long they are together (Q425)"]
 fn one_submission_does_not_flood_the_orchestrator() {
     let folder = base("attack-many-questions");
     let options = Options {
@@ -769,6 +774,165 @@ fn one_submission_does_not_flood_the_orchestrator() {
     let news = json!(run.news("o", Duration::ZERO).unwrap()).to_string();
     let most = settings().shown_characters;
     assert!(news.chars().count() <= most, "{}", news.chars().count());
+}
+
+/// Q425: many agents together have more questions than fit into one answer. The rest comes with
+/// the next call, also if one line of the log asked them.
+#[test]
+fn what_does_not_fit_comes_with_the_next_call() {
+    let model = model("toymin");
+    let folder = base("attack-many-agents");
+    let most = 2000;
+    let settings = || Settings {
+        shown_characters: most,
+        ..settings()
+    };
+    let resume = || try_resume_with(model, &folder, (RUN, NAME), (settings(), options())).unwrap();
+    drop(start(model, &folder));
+    let run = resume();
+    run.begin("o", None).unwrap();
+    let agents = ["a", "b", "c", "d"];
+    let areas = agents.map(|name| Area {
+        name: format!("area_{name}"),
+        description: "".into(),
+        entries: vec![],
+    });
+    run.change_areas(areas.to_vec()).unwrap();
+    let rules = [1, 2, 3].map(|number| XOR_XOR.replace("xor_xor", &format!("xor_{number}")));
+    for agent in agents {
+        run.begin(agent, Some(&format!("area_{agent}"))).unwrap();
+        note(&run, agent, "idea", &"x".repeat(200));
+        let answer = submit(&run, agent, &rules.join("\n\n"), json!([])).unwrap();
+        assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+    }
+    let numbers = |shown: &Value| {
+        let length = shown.to_string().chars().count();
+        assert!(length <= most, "{length}");
+        let shown = shown.as_array().unwrap().iter();
+        let numbers = shown.map(|question| question["question"].as_u64().unwrap());
+        numbers.collect::<Vec<_>>()
+    };
+    let next = |run: &Optimization| {
+        let answer = call(run, "o", "wait_for_news", json!({})).unwrap();
+        let has_more = answer["has_more"] == true;
+        (numbers(&answer["news"]), has_more)
+    };
+    let all: Vec<u64> = (1..=12).collect();
+    let first = numbers(&json!(run.news("o", Duration::ZERO).unwrap()));
+    let count = first.len();
+    assert!(
+        count % 3 != 0,
+        "the first answer ends inside of a line: {first:?}"
+    );
+    assert_eq!(first, all[..count]);
+    let rest = |run: &Optimization| {
+        let mut got = vec![];
+        loop {
+            let (news, has_more) = next(run);
+            assert!(!news.is_empty());
+            got.extend(news);
+            if !has_more {
+                break got;
+            }
+        }
+    };
+    assert_eq!(rest(&run), all[count..]);
+    let is_part = |line: &Line| {
+        let last = first.last().copied();
+        matches!(&line.event, Event::Optimization(OptimizationEvent::Heard { question, .. })
+            if *question == last)
+    };
+    assert_eq!(
+        lines(&folder).iter().filter(|line| is_part(line)).count(),
+        1
+    );
+    // After a restart, the orchestrator gets all open questions again, also in parts.
+    drop(run);
+    let run = resume();
+    assert_eq!(rest(&run), all);
+    // The answer with everything has one limit for all of it.
+    let overview = call(&run, "o", "overview", json!({})).unwrap();
+    let shown = numbers(&overview["open_questions"]);
+    assert_eq!(shown, all[..shown.len()]);
+    assert_eq!(overview["questions_left_out"], json!(12 - shown.len()));
+    let lists = ["open_questions", "submissions", "reports"].map(|name| &overview[name]);
+    let length = json!(lists).to_string().chars().count();
+    // Fifteen commas and four pairs of brackets do not count.
+    assert!(length <= most + 40, "{length}");
+}
+
+/// Q425: a question that never fits would hide the others, or be lost.
+#[test]
+fn a_question_that_is_too_long_is_refused() {
+    let model = model("toymin");
+    let folder = base("attack-long-question");
+    let settings = Settings {
+        shown_characters: 400,
+        ..settings()
+    };
+    drop(start(model, &folder));
+    let run = try_resume_with(model, &folder, (RUN, NAME), (settings, options())).unwrap();
+    run.begin("o", None).unwrap();
+    run.change_areas(areas()).unwrap();
+    run.begin("a", Some("sums")).unwrap();
+    note(&run, "a", "idea", &"x".repeat(200));
+    let long = XOR_XOR.replace("xor_xor", &format!("xor_{}", "x".repeat(90)));
+    let answer = submit(&run, "a", &long, json!([])).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    let why = answer["refused"].to_string();
+    assert!(
+        why.contains("at most 400") && why.contains("Split the submission"),
+        "{why}"
+    );
+    // The same for a question about a submission that a list refused.
+    let rule = DOUBLE.replace("double", &format!("double_{}", "x".repeat(60)));
+    assert_eq!(state(&run, "a", &rule, json!([])), "refused");
+    let ask = |submission: u64, text: &str| {
+        let about = json!({ "about": "refused_idea", "submission": submission, "text": text });
+        call(&run, "a", "ask_orchestrator", about)
+    };
+    let error = ask(2, &"y".repeat(300)).unwrap_err();
+    assert!(error.contains("Split the submission"), "{error}");
+    assert_eq!(run.questions().unwrap(), []);
+    // This was no question, so the agent can still ask once. A short question arrives.
+    note(&run, "a", "idea", "text");
+    assert_eq!(state(&run, "a", &rule, json!([])), "refused");
+    ask(3, "short").unwrap();
+    assert_eq!(run.news("o", Duration::ZERO).unwrap().len(), 1);
+}
+
+/// Q425: questions of `ask_orchestrator` count too.
+#[test]
+fn open_questions_of_both_kinds_have_one_limit() {
+    let folder = base("attack-open-questions");
+    let options = Options {
+        open_questions: 1,
+        ..options()
+    };
+    let run = with_options(model("toymin"), &folder, options);
+    note(&run, "a", "idea", "text");
+    assert_eq!(
+        state(&run, "a", XOR_XOR, json!([])),
+        "waits_for_orchestrator"
+    );
+    let ask = || {
+        let about = json!({ "about": "area_too_large", "text": "x" });
+        call(&run, "a", "ask_orchestrator", about)
+    };
+    let error = ask().unwrap_err();
+    assert!(error.contains("1 of your questions"), "{error}");
+    only_question(&run, false);
+    ask().unwrap();
+    note(&run, "a", "other", "text");
+    let arguments = json!({ "rules": XOR_XOR, "note": "other" });
+    let answer = call(&run, "a", "submit_change", arguments).unwrap();
+    assert_eq!(answer["state"], "refused", "{answer}");
+    // Others are not limited by that.
+    note(&run, "b", "idea", "text");
+    assert_eq!(
+        state(&run, "b", XOR_XOR, json!([])),
+        "waits_for_orchestrator"
+    );
 }
 
 /// An agent lets submissions wait for the orchestrator, and one yes releases all of them. An

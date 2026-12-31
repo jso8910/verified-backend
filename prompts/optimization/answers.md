@@ -36,6 +36,18 @@ switching off a rule of LLVM is not built yet. Submit the change without it
 
 {{count}} of your submissions are still being checked, proved or measured, and at most {{most}} can be at the same time. Wait until one is ready
 
+### too many questions
+
+the orchestrator would have to answer {{new}} questions about this submission, and {{open}} of your questions are still open. At most {{most}} can be open at the same time. Split the submission into smaller ones, or wait for answers and submit it again
+
+### ask too many
+
+{{open}} of your questions to the orchestrator are still open, and at most {{most}} can be at the same time. Wait for an answer first
+
+### question too long
+
+with the rules and the note, a question to the orchestrator about this submission would have {{length}} characters, and at most {{most}} are allowed. Split the submission into smaller ones, or make the note shorter
+
 ### name taken
 
 there is already an accepted rule named `{{name}}`. If yours is a new version of it, name the old one in `replaces`. Otherwise, give yours another name

@@ -134,7 +134,7 @@ What is wrong, and what would help.
 
 ### overview
 
-Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones.
+Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones. If there is too much for one answer, the fields with `left_out` say how many are missing. Then ask for one agent at a time.
 
 ### overview.agent
 
@@ -166,7 +166,7 @@ A smaller limit than the normal one, in weighted tokens.
 
 ### wait_for_news
 
-Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work.
+Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
 
 ### change_areas
 
