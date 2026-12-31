@@ -541,6 +541,9 @@ fn select<'a>(
 
 /// How many trees each `combine` rule gets.
 const STEPS: usize = 40;
+/// The compiler never sees the replacement of this `combine` rule whole, so there is no
+/// tree to compare with.
+const TOO_DEEP: &str = "other_shift";
 
 /// A program before and after a step of a `combine` rule.
 struct Step {
@@ -729,14 +732,16 @@ pub fn check_costs_of_steps(isa: &str, model: &TargetModel, tools: &Tools) {
     let [mut compared, mut cheaper, mut only] = [0; 3];
     let mut wrong = vec![];
     for rule in test_rules::combines(model) {
-        let steps = (0..STEPS).filter_map(|_| trees.step(model, &rule));
+        // Few programs around a deep rule are small enough.
+        let steps = (0..100 * STEPS).filter_map(|_| trees.step(model, &rule));
         let is_whole = |step: &Step| {
             [&step.before, &step.after]
                 .iter()
                 .all(|tree| is_seen(tree, DEPTH))
         };
-        let steps: Vec<_> = steps.filter(is_whole).collect();
-        assert!(!steps.is_empty(), "no tree for {}", rule.name);
+        let steps: Vec<_> = steps.filter(is_whole).take(STEPS).collect();
+        let expected = if rule.name == TOO_DEEP { 0 } else { STEPS };
+        assert_eq!(steps.len(), expected, "trees for {}", rule.name);
         let pass = [
             format!("-run-pass={triple}-PostLegalizer-combiner"),
             format!("-{triple}postlegalizercombiner-disable-rule=*"),
