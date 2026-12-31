@@ -215,7 +215,7 @@ No program belongs to a group, so there are no totals
 
 ### nothing changed
 
-No compiled program changed. So the compiler never uses this change in them
+No compiled program changed, so this change makes no difference to them
 
 ### other registers
 
