@@ -1276,6 +1276,7 @@ Committed directly to main:
 - 30 December 2026: [#97](https://github.com/jso8910/verified-backend/pull/97), `bbb705a`. A run takes the rules for larger patterns too. Known loss: they hide 78 shorter rules for stores on RV32IM and toymixed, until rules are chosen by their cost. Tested as #105.
 - 30 December 2026: [#110](https://github.com/jso8910/verified-backend/pull/110), `a821eda`, contains #76, #85, #87 and #92. Rules can be tried without building LLVM again, output about unseen ISAs goes only to marked files, and the work list is about twelve times as fast for a large rule set. Tested: the complete `cargo test` (one test had a mistake of its own, and passes since its correction), and `mc` for toyshort. For ARM and OpenRISC, `mc` passed on an earlier joined version with the same generated files. The other five ISAs follow.
 - 30 December 2026: [#115](https://github.com/jso8910/verified-backend/pull/115), `f7bac65`, contains #96, #99, #103 and #106. An agent can split a proof into steps with cases and unknown values. Four compiler errors with right rules are corrected. One type has all numbers of a rule. The tool reads, tests and proves `combine` rules, but no compiler applies them yet. Tested: all proofs again (638 proved, 1 unknown, 0 wrong), the complete `cargo test` (812 tests on the server, and one here that needs this computer's version of Z3), and `mc` for toyshort, ARM and OpenRISC. The other five ISAs follow.
+  - **Finished on 31 December 2026:** `mc` passed on the other five ISAs too, on the same code.
 
 ## 6. Problems
 
