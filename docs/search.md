@@ -47,6 +47,8 @@ A trial only leaves out candidates. Whatever it cannot run stays, for example ev
 
 For each pattern, the best candidate is proved first. The order is [that of the compiler](decisions.md#rules-that-change-less), `Rule::priority`: fewer cycles, then fewer additional registers, bytes and flags. If all of this is equal, the one with the fewest fixed numbers comes first. The place is `quality` in `judge.rs`.
 
+The names of found rules begin with `search.`, such as `search.add`. Agents often choose names such as `add` themselves, so the mark avoids two rules with one name (Q415).
+
 If a rule is proved, others for the same pattern are only tried if they apply to constants that it does not apply to. So the output does not list every way to add two registers. Which constants a rule applies to is tried for about 200 numbers, so a rule that only helps for others can be missing.
 
 **All proofs of one pattern together get 10 minutes** ([decided](decisions.md#the-search-inside-a-run) on 30 December 2026). `limits.rs` has this limit:
