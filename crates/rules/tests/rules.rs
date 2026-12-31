@@ -986,6 +986,47 @@ fn other_rewrites_need_rules() {
     is_open("", &endless, "a branch on `ltu`", "leads back to itself");
 }
 
+/// A rule is hidden only if earlier ones take all of its constants. One constant decides
+/// this, also if no example of the tool has it, such as 0x1234567.
+#[test]
+fn one_constant_decides_whether_a_rule_is_hidden() {
+    let (machine, abi) = toymin();
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    // The same instruction for all, so that the first one in the file comes first.
+    let set = |conditions: &[&str]| {
+        let rules = conditions.iter().enumerate().map(|(index, condition)| {
+            let condition = match *condition {
+                "" => String::new(),
+                condition => format!("  if {condition}\n"),
+            };
+            format!("select r{index}\n  (add $a #c)\n{condition}  ADDI rd=$dst ra=$a imm=0\n")
+        });
+        rules.collect::<Vec<_>>().join("\n")
+    };
+    for (conditions, hidden) in [
+        // The last one is left with one constant, and then with none.
+        (&["c != 0x1234567", ""][..], &[][..]),
+        (&["c != 0x1234567", "c == 0x1234567", ""], &["r2"]),
+        (&["c != 7", ""], &[]),
+        (&["c != 7", "c == 7", ""], &["r2"]),
+        // Only one constant is its own.
+        (&["c == 0x1234567", "c == 0x1234567"], &["r1"]),
+        (&["c == 0x1234566", "c == 0x1234567"], &[]),
+        (&["c != 0x1234567", "c == 0x1234567"], &[]),
+        (&["c != 0x1234566", "c == 0x1234567"], &["r1"]),
+        // Two together, with and without a gap of one constant.
+        (&["c < 0x1234567", "c >= 0x1234567", ""], &["r2"]),
+        (&["c < 0x1234567", "c > 0x1234567", ""], &[]),
+        (&["", "c == 0x1234567", "c != 7"], &["r1", "r2"]),
+    ] {
+        let warnings = warnings(&model, &set(conditions));
+        let expected = "it is never used: another rule always comes first";
+        let warnings = warnings.iter().filter(|warning| warning.text == expected);
+        let names: Vec<_> = warnings.map(|warning| &*warning.rule).collect();
+        assert_eq!(names, hidden, "{conditions:?}");
+    }
+}
+
 #[test]
 fn effects_besides_the_result() {
     fails(

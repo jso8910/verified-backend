@@ -28,12 +28,12 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
-
+@INCLUDES@
 using namespace llvm;
 using namespace llvm::@ID@;
 
 namespace {
-#include "Rules.inc"
+#include "@TABLE@"
 
 cl::opt<std::string> TestFile("@NAME@-test-rules", cl::Hidden,
                               cl::desc("File with constants for each rule"));

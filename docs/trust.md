@@ -135,6 +135,15 @@ The prover assumes these facts. Generated C++, LLVM or the linker must make them
 - On an ISA whose calls push the return address, such as Lanai, each of the two can also be the pushed bytes below an aligned address. Only then, a step between them may be like that too, but [never two different ones after another](prover.md#the-stack-pointer-between-two-instructions).
 - There, the compiler asks only for a distance that fits the start: from an unaligned value to an aligned one, or back. The proof does not check this. A rule whose first and last value are both unaligned is allowed, because its distance is wrong and not one of its steps. The code for stack frames ensures the right distance. This is tested and not proved: the simulator refuses a change from one unaligned value to another, but accepts one between an aligned and an unaligned value from every instruction, also where it is wrong.
 
+### Rules of a trial
+
+[A compiler for trials](generator.md#a-compiler-for-trials) loads its rules from a library. No proof depends on it, and the final compiler cannot load anything. But results of trials decide which rules a run keeps.
+
+- **The library is code that runs with the rights of the user.** Its fingerprint finds mistakes, such as a library for another ISA or an old build. It does not stop an attack: the system loads the file before the compiler can read the fingerprint, and anybody can copy one.
+- **So only files that the tool has just written itself may be loaded.** In Rust, only the function that compiles a library can make a `trial::Library`. The harness must take the path from there, never from an agent, and keep the file where agents cannot write.
+- That a trial gives the same assembly as the final compiler is tested, not proved.
+- **Known gap: the compiler for trials can have a register class that the final one does not have.** It keeps the classes of all rules that it was built with, also if the rules of a trial do not need them. This could change which registers LLVM chooses, and so the measured cycles. Nobody has seen that yet, and `scripts/compare-trial.sh` cannot show it, because both compilers have the same classes in all its sets. `vb trial-rules` will accept this and warn ([decided](decisions.md#harnesses-for-the-llm), not built). The final measurements use the final compiler.
+
 ### Why proved rules also work together
 
 Each proof is about one rule alone. Why is a whole function right then?
