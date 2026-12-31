@@ -230,7 +230,7 @@ fn names_rules_that_passed_only_near_their_numbers() {
     assert!(text.contains(&named), "{text}");
 
     fs::write(file, narrow).unwrap();
-    let proved = vb(&["prove", "toymin", file, "--seconds", "60"]);
+    let proved = vb(&["prove", "toymin", file, "--seconds", "60", "--again"]);
     let text = String::from_utf8(proved.stdout).unwrap();
     assert!(proved.status.success(), "{text}");
     let named = format!("\n  random inputs, no error: {notice}\n");

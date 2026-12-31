@@ -6,18 +6,21 @@ use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 use model::{Destination, InstructionModel, TargetModel};
 use rules::{RuleSet, sequence::Sequence};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Files, RulePseudos, idioms, names,
     operands::{Layout, layout},
-    rules as emit_rules,
+    rules::{self as emit_rules, Description},
     template::template,
 };
 
 /// Writes `Target.td` and `Rules.td`, and returns which pseudo-instruction each rule has.
+/// `described` has what LLVM was already built with, and gets everything that is new.
 pub fn emit(
     model: &TargetModel,
     rule_set: Option<&RuleSet>,
+    described: &mut Described,
     files: &mut Files,
 ) -> Result<RulePseudos, String> {
     let constants: HashSet<_> = model
@@ -51,8 +54,11 @@ pub fn emit(
         instructions += &instruction.map_err(|error| format!("{name}: {error}"))?;
     }
     let idioms = idioms::definitions(model, &mut classes)?;
-    let (rules, pseudos) = emit_rules::describe(model, rule_set, &mut classes)?;
-    files.insert("Rules.td".into(), rules);
+    described.start(model, &mut classes)?;
+    let descriptions = &mut described.descriptions;
+    let pseudos = emit_rules::describe(model, rule_set, &mut classes, descriptions)?;
+    files.insert("Rules.td".into(), emit_rules::definitions(descriptions));
+    described.classes = classes.register_names(model)?;
     let flags = members(model, |register| register.width == 1);
     let flags = match &*flags {
         [] => String::new(),
@@ -99,6 +105,33 @@ pub fn emit(
     Ok(pseudos)
 }
 
+/// The pseudo-instructions of rules that LLVM is built with, and the register classes that
+/// they name. Their numbers depend on the order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Described {
+    /// All classes of the target, with the names of their registers.
+    pub(crate) classes: Vec<Vec<String>>,
+    pub(crate) descriptions: Vec<Description>,
+}
+
+impl Described {
+    /// Gives `classes`, which has those of the instructions, also those of the rules. If
+    /// the ones of the instructions have changed, the names in the descriptions can stand
+    /// for something else, so nothing of it is used.
+    fn start(&mut self, model: &TargetModel, classes: &mut Classes) -> Result<(), String> {
+        if !self.classes.starts_with(&classes.register_names(model)?) {
+            *self = Self::default();
+        }
+        for class in self.classes.iter().skip(classes.sets.len()) {
+            let set = members(model, |register| {
+                names::register_of(model, register).is_ok_and(|name| class.contains(&name))
+            });
+            classes.sets.push(set);
+        }
+        Ok(())
+    }
+}
+
 /// Registers that satisfy a condition, in the ABI's order.
 pub(crate) fn members(
     model: &TargetModel,
@@ -141,6 +174,11 @@ impl Classes {
                 format!("Registers{index}")
             }
         }
+    }
+
+    fn register_names(&self, model: &TargetModel) -> Result<Vec<Vec<String>>, String> {
+        let names = |set: &Vec<_>| set.iter().map(|r| names::register_of(model, *r)).collect();
+        self.sets.iter().map(names).collect()
     }
 
     fn definitions(&self, model: &TargetModel) -> String {
@@ -328,7 +366,7 @@ mod tests {
 
     fn described(model: &TargetModel) -> Result<String, String> {
         let mut files = Files::new();
-        emit(model, None, &mut files)?;
+        emit(model, None, &mut Described::default(), &mut files)?;
         Ok(files.remove("Target.td").unwrap())
     }
 

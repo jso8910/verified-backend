@@ -1,17 +1,34 @@
 //! Runs LLVM's programs, with limits.
 use std::{
     ffi::OsStr,
-    fs,
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
-use crate::{at, create};
+use crate::{at, create, unseen};
 
 /// The most data that a program may have, in bytes.
 const MEMORY: u64 = 4 << 30;
+
+/// Sets the limit for this process and those that it starts. A limit of 1 byte
+/// also stops programs that collect core dumps, such as systemd-coredump. With 0,
+/// Linux still starts them, and they log the crash with its command line. If the
+/// limit is 0 already, it cannot be raised to 1.
+pub fn prevent_core_dumps() -> bool {
+    ["1", "0"].iter().any(|limit| {
+        Command::new("prlimit")
+            .arg(format!("--pid={}", std::process::id()))
+            .arg(format!("--core={limit}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
 
 /// Runs a program that must neither use up the computer's memory nor run
 /// forever. If it does, this is an error that names the program and its
@@ -34,6 +51,11 @@ fn run_until_killed<A: AsRef<OsStr>>(
     seconds: u32,
     more: u32,
 ) -> Result<Output, String> {
+    // A limit for this process also holds for all that it starts.
+    static NO_CORE_DUMPS: LazyLock<bool> = LazyLock::new(prevent_core_dumps);
+    if !*NO_CORE_DUMPS {
+        return Err("cannot switch off core dumps".into());
+    }
     let mut command = Command::new("timeout");
     // Finding the names for LLVM's stack traces takes longer than all the rest.
     command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
@@ -41,7 +63,6 @@ fn run_until_killed<A: AsRef<OsStr>>(
         &format!("--kill-after={more}"),
         &seconds.to_string(),
         "prlimit",
-        "--core=0",
     ]);
     command.arg(format!("--data={MEMORY}")).arg(program);
     command.args(arguments);
@@ -105,14 +126,15 @@ impl Run {
     }
 
     /// Line numbers of the errors or warnings about the input `file`, with
-    /// their messages.
+    /// their messages. The first line that `Tools::write` got has number 1.
     pub fn complaints(&self, file: &Path) -> Vec<(usize, &str)> {
         let prefix = format!("{}:", file.display());
         let lines = self.errors.lines();
         lines
             .filter_map(|line| {
                 let mut parts = line.strip_prefix(&prefix)?.splitn(3, ':');
-                let number = parts.next()?.parse().ok()?;
+                let number: usize = parts.next()?.parse().ok()?;
+                let number = number.checked_sub(unseen::added_lines(file))?;
                 Some((number, parts.nth(1)?.trim()))
             })
             .collect()
@@ -194,10 +216,11 @@ impl Tools {
         self.bin.join(name)
     }
 
-    /// Writes a temporary file, and returns its path.
+    /// Writes a temporary file, and returns its path. In a folder for an unseen ISA, it
+    /// starts with the warning.
     pub fn write(&self, name: &str, contents: &str) -> Result<PathBuf, String> {
         let path = self.path(name);
-        fs::write(&path, contents).map_err(|error| at(&path, error))?;
+        unseen::write(&path, contents)?;
         Ok(path)
     }
 
