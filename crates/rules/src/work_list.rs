@@ -53,7 +53,7 @@ pub struct Entry {
     pub comment: String,
     /// Why it is not covered, if rules for it exist, or an example.
     pub problem: Option<String>,
-    /// What the search for single instructions says. `None` if it is not about this
+    /// What the search for instructions says. `None` if it is not about this
     /// entry, because only certain registers count.
     pub search: Option<Search>,
     /// Every pattern for any registers or constants for which one rule helps here.
@@ -63,8 +63,8 @@ pub struct Entry {
     root: Root,
 }
 
-/// Whether one instruction does the same as an operation. This says nothing about
-/// sequences.
+/// Whether one or two instructions do the same as an operation. This says nothing
+/// about longer sequences.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Search {
     pub state: SearchState,
@@ -85,10 +85,12 @@ pub enum SearchState {
     #[default]
     NotSearched,
     Found,
-    /// Every single instruction was compared, and none does the same.
+    /// None of the sequences of one and two instructions that the search tried does the
+    /// same.
     NothingFits,
-    /// The prover did not decide about some instructions, and no other one fits. This
-    /// is only about the search: an entry that rules cover stays covered.
+    /// The prover did not decide about some instructions, or some were not compared,
+    /// and no other one fits. This is only about the search: an entry that rules cover
+    /// stays covered.
     Undecided,
 }
 
@@ -1347,7 +1349,7 @@ impl WorkList {
 }
 
 impl WorkList {
-    /// What single instructions can do for the entries that are not covered.
+    /// What one or two instructions can do for the entries that are not covered.
     fn show_search(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let open = self.entries.iter().filter(|e| e.state != State::Covered);
         let open = open.filter_map(|entry| Some((entry, entry.search.as_ref()?)));
@@ -1355,16 +1357,17 @@ impl WorkList {
         for (state, title) in [
             (
                 SearchState::Found,
-                "One instruction can do these, but constants only if they fit into it",
+                "One or two instructions can do these, but constants only if they fit into it",
             ),
             (
                 SearchState::NothingFits,
-                "No single instruction does the same as these for any registers, but sequences were not \
-                 tried",
+                "None of the sequences of one and two instructions that the search tried does the \
+                 same as these for any registers. A longer one, or one with other constants, can \
+                 still exist",
             ),
             (
                 SearchState::NotSearched,
-                "Not searched for a single instruction, which needs `--seconds LIMIT`",
+                "Not searched for instructions, which needs `--seconds LIMIT`",
             ),
         ] {
             let entries = open.iter().filter(|(_, search)| search.state == state);
@@ -1388,6 +1391,17 @@ impl WorkList {
             let title =
                 "Undecided: the prover did not decide whether these instructions can do these";
             writeln!(f, "\n{title}: {}.", undecided.join(", "))?;
+        }
+        let unknown = open.iter().filter(|(_, search)| {
+            search.state == SearchState::Undecided && search.undecided.is_empty()
+        });
+        let unknown =
+            unknown.map(|(entry, search)| with_instructions(entry, &[], &search.only_with_numbers));
+        let unknown: Vec<_> = unknown.collect();
+        if !unknown.is_empty() {
+            let title = "Not known, because some instructions or sequences could not be compared \
+                         with these";
+            writeln!(f, "\n{title}: {}.", unknown.join(", "))?;
         }
         Ok(())
     }

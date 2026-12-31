@@ -1,25 +1,38 @@
 //! Finds rules without an LLM, by trying instructions.
 //!
-//! 1. A source makes candidates: rules that may be right. The only one so far is
-//!    [`candidates`], which tries single instructions. It sorts out most wrong ones
-//!    itself, because that is much faster for many at once.
+//! 1. A source makes candidates: rules that may be right. [`candidates`] tries single
+//!    instructions, `constant` the same for single constants, and [`pairs`] sequences
+//!    of two. They sort out most wrong ones themselves, because that is much faster for
+//!    many at once. [`reading`] goes the other way for larger patterns: from what an
+//!    instruction does to the pattern.
 //! 2. [`judge`] decides about candidates from any source. It knows nothing about
 //!    how they were made.
 //!
 //! `docs/search.md` describes both. Only the prover has to be right.
+mod code;
+mod constant;
 #[cfg(test)]
 mod files;
 mod found;
 mod instructions;
 pub mod judge;
 mod numbers;
+pub mod pairs;
+mod parallel;
 pub mod pattern;
+mod progress;
+pub mod reading;
 mod trial;
 
 use model::TargetModel;
 use rules::Rule;
 
-pub use found::{Compared, Found, LIMIT, Undecided, Versions, find};
+pub use found::{
+    Compared, Found, LIMIT, SHAPE_LIMIT, TRIED, Undecided, Unread, Versions, Work, Works, find,
+    find_and_measure, find_larger,
+};
+pub use parallel::{in_parallel, try_in_parallel};
+pub use progress::{Looked, Progress};
 
 use pattern::{Pattern, by_shape};
 

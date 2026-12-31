@@ -1,7 +1,8 @@
 //! `vb run selection`: lets agents write the rules of an ISA. It calls a real LLM.
-use std::{collections::BTreeMap, path::Path, str::FromStr, time::Duration};
+//! `vb run search`: only takes the rules that the search finds, without an LLM.
+use std::{collections::BTreeMap, fs, path::Path, str::FromStr, time::Duration};
 
-use harness::default_folder;
+use harness::{Run, default_folder};
 use model::TargetModel;
 use runner::{Job, Open, Settings};
 
@@ -15,9 +16,47 @@ pub fn usage() -> String {
          --budget <weighted tokens> --entry-limit <weighted tokens> --agents <number>\n           \
          --group-size <entries> --attempts <number>\n           \
          --stuck-seconds <time> --stop-seconds <time> --seconds <limit for each way to prove a rule>\n           \
-         [--entries <entry>...]\n           Only the designer may use --raise-budget-to.",
+         [--entries <entry>...]\n           Only the designer may use --raise-budget-to.\n       \
+     vb {COMMAND} search <isa> <run> [--continue] [--seconds <limit for each proof>]",
         efforts = runner::Effort::NAMES.join("|"),
     )
+}
+
+/// In git, so these commands belong in the main folder of the repository.
+const RULES: &str = "rules";
+
+/// Whether a run with only the search continues, and the time limit for each proof.
+pub fn search_options(options: &[&str]) -> Result<(bool, Duration), String> {
+    let (is_continued, rest) = match options {
+        ["--continue", rest @ ..] => (true, rest),
+        rest => (false, rest),
+    };
+    let limit = match rest {
+        [] => search::LIMIT,
+        ["--seconds", limit] => seconds("--seconds", limit)?,
+        _ => return Err(format!("wrong options: {}", rest.join(" "))),
+    };
+    Ok((is_continued, limit))
+}
+
+/// Starts or continues a run with only the search, and ends it for good. Returns its report,
+/// which is also beside the log. After an error, `--continue` goes on.
+pub fn search(
+    model: &TargetModel,
+    name: &str,
+    (is_continued, limit): (bool, Duration),
+) -> Result<String, String> {
+    let logs = default_folder()?;
+    let settings = harness::Settings::new(limit);
+    let run = match is_continued {
+        true => Run::resume(model, &logs, name, settings)?,
+        false => Run::start(model, &logs, name, settings)?,
+    };
+    run.finish_search(limit, Path::new(RULES))?;
+    let report = run.search_report()?;
+    let path = logs.join(name).join("report.txt");
+    fs::write(&path, &report).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(report)
 }
 
 /// The options after the name of the run. Each one is needed, except `--continue`, `--raise-budget-to` and
@@ -98,8 +137,7 @@ impl Options {
             model,
             logs: &logs,
             name,
-            // In git, so this command belongs in the main folder of the repository.
-            rules: Path::new("rules"),
+            rules: Path::new(RULES),
             harness: harness::Settings::new(self.proof_limit),
             settings: self.settings,
             entries: self.entries,

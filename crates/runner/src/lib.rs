@@ -317,7 +317,11 @@ impl<'a> Job<'a> {
             self.check_client()?;
             self.check_usage(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
-            self.finish(run, self.settings.budget, None, &interrupts)
+            let budget = self.settings.budget;
+            // Before everything else, because only this says that it is a run with agents.
+            self.record_start(&run, budget, None)?;
+            let entries = self.entries(&run)?;
+            self.finish(run, budget, &entries, &interrupts)
         })
     }
 
@@ -334,9 +338,19 @@ impl<'a> Job<'a> {
             self.check_usage(&interrupts)?;
             let run = self.resume_run()?;
             let progress = Progress::new(&run.runner_events()?);
-            self.check_compatibility(progress.began.as_ref())?;
+            // Agents would change what a run of `vb run search` measures.
+            let began = progress.began.as_ref().ok_or_else(|| {
+                format!(
+                    "no agents have started in the run {}. It can be one of `vb run search`, so \
+                     it cannot continue with agents. Start another run",
+                    self.name
+                )
+            })?;
+            self.check_compatibility(began)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
-            self.finish(run, budget, previous, &interrupts)
+            let entries = self.entries(&run)?;
+            self.record_start(&run, budget, previous)?;
+            self.finish(run, budget, &entries, &interrupts)
         })
     }
 
@@ -371,7 +385,7 @@ impl<'a> Job<'a> {
 
     /// Results of different versions, models or effort levels cannot be compared. An old log
     /// without the effort could have any.
-    fn check_compatibility(&self, before: Option<&Began>) -> Result<(), String> {
+    fn check_compatibility(&self, before: &Began) -> Result<(), String> {
         let Settings {
             version,
             model,
@@ -385,37 +399,40 @@ impl<'a> Job<'a> {
             cache: cache.name().into(),
             effort: Some(effort.name().into()),
         };
-        match before {
-            Some(before) if before != &now => Err(format!(
+        match before == &now {
+            true => Ok(()),
+            false => Err(format!(
                 "the run started with {before:?}, and cannot continue with {now:?}"
             )),
-            _ => Ok(()),
         }
+    }
+
+    /// Writes [`RunnerEvent::Began`].
+    fn record_start(
+        &self,
+        run: &Run,
+        budget: f64,
+        previous_budget: Option<f64>,
+    ) -> Result<(), String> {
+        let began = self
+            .settings
+            .snapshot(budget, previous_budget, &self.harness, &self.entries);
+        run.record_runner(began).map(|_| ())
     }
 
     fn finish(
         &self,
         run: Run<'a>,
         budget: f64,
-        previous_budget: Option<f64>,
+        entries: &[String],
         interrupts: &Interrupts,
     ) -> Result<Outcome, String> {
-        let entries = self.entries(&run)?;
-        let snapshot = |run: &Run, previous_budget| {
-            run.record_runner(self.settings.snapshot(
-                budget,
-                previous_budget,
-                &self.harness,
-                &self.entries,
-            ))
-        };
-        snapshot(&run, previous_budget)?;
         self.finish_with(run, |run, is_retry| {
             if is_retry {
                 self.check_usage(interrupts)?;
-                snapshot(run, None)?;
+                self.record_start(run, budget, None)?;
             }
-            self.work(run, budget, &entries, interrupts)
+            self.work(run, budget, entries, interrupts)
         })
     }
 

@@ -2,7 +2,7 @@
 //! LLM. The program prints what Claude Code would print, and the tests look at the log of
 //! the run afterwards.
 use std::{
-    env, fs,
+    env, fs, mem,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Command, Stdio},
@@ -1218,6 +1218,40 @@ fn another_version_or_model_cannot_continue_a_run() {
     assert!(test.seen(FIRST, 1, "id").is_none());
     test.settings = settings();
     test.default_step(&finished("done"));
+    test.resume().unwrap();
+}
+
+/// A run of `vb run search` that has not ended. It stays one without agents.
+#[test]
+fn a_run_with_only_the_search_cannot_continue_with_agents() {
+    let test = Test::new("only_the_search", 1);
+    test.default_step(&finished("done"));
+    let harness = || test.harness.clone();
+    let run = harness::Run::start(model("toymin"), &test.folder, RUN, harness());
+    drop(run.unwrap());
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("one of `vb run search`"), "{error}");
+    assert!(test.seen(FIRST, 0, "id").is_none());
+    assert_eq!(test.events(), []);
+    // The search can still go on, and refuses only runs with agents.
+    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, harness());
+    assert_eq!(run.unwrap().runner_events().unwrap(), []);
+}
+
+/// The log says that it is a run with agents before anything can stop it.
+#[test]
+fn a_run_that_stops_before_its_first_agent_continues() {
+    let mut test = Test::new("before_the_first_agent", 1);
+    test.default_step(&finished("done"));
+    let entries = mem::replace(&mut test.entries, vec!["nothing".into()]);
+    let error = test.start().unwrap_err();
+    assert!(error.contains("no entry named nothing"), "{error}");
+    assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
+    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
+    let rules = test.folder.join("rules");
+    let error = run.unwrap().finish_search(LIMIT, &rules).unwrap_err();
+    assert!(error.contains("this run has agents"), "{error}");
+    test.entries = entries;
     test.resume().unwrap();
 }
 
