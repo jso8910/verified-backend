@@ -150,11 +150,14 @@ impl Rule {
             Node::Operation(..) | Node::Label(_) => {}
         });
         let flags = self.changes(model).into_iter().filter(|r| r.width == 1);
+        let has_unknown_cost = match self.action {
+            Action::Select(_) => false,
+            Action::Rewrite(_) => true,
+        };
         Ok((
             Reverse(replaced),
             Reverse(special),
-            // The cost of a rewrite is not known.
-            matches!(self.action, Action::Rewrite(_)),
+            has_unknown_cost,
             self.cost_with(model, decoder)?,
             Registers::new(model, self)?.additional(model, self)?,
             self.bytes(model),

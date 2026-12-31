@@ -880,10 +880,12 @@ impl<'a> Review<'a> {
     /// Whether a replacement has this operation.
     fn is_made_by_rewrite(&self, wanted: Operation) -> bool {
         self.rules().any(|(_, rule)| {
+            let replacement = match &rule.action {
+                Action::Rewrite(node) => node,
+                Action::Select(_) => return false,
+            };
             let mut found = false;
-            if let Action::Rewrite(node) = &rule.action {
-                node.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
-            }
+            replacement.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
             found
         })
     }
@@ -1019,7 +1021,11 @@ impl<'a> Review<'a> {
         }
         // The compiler tries no other rule after a rewrite.
         let rewrites = self.rules().filter(|(_, rule)| {
-            matches!(rule.action, Action::Rewrite(_))
+            let is_rewrite = match rule.action {
+                Action::Rewrite(_) => true,
+                Action::Select(_) => false,
+            };
+            is_rewrite
                 && need.is_about(&rule.pattern)
                 && self.why_never_made(&rule.pattern, true).is_none()
         });
@@ -1195,8 +1201,9 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
     let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
     for (index, rule) in compiler.rules().enumerate() {
-        if !matches!(rule.action, Action::Rewrite(_)) {
-            continue;
+        match rule.action {
+            Action::Rewrite(_) => {}
+            Action::Select(_) => continue,
         }
         for (tree, constants) in programs_of(&compiler, index).map_err(NoList::Refused)? {
             let Some(Endless { cycle, example }) =

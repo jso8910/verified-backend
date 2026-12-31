@@ -103,8 +103,10 @@ fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         }
     };
     rule.pattern.visit(&mut add);
-    if let Action::Rewrite(node) = &rule.action {
-        node.visit(&mut add);
+    match &rule.action {
+        Action::Rewrite(node) => node.visit(&mut add),
+        // Instructions name registers themselves, and flags are among them.
+        Action::Select(_) => {}
     }
     match registers.iter().find(|register| register.width != 32) {
         Some(register) => Err(format!(

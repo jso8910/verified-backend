@@ -252,7 +252,11 @@ impl Copying {
         let needs_copy = operands.any(|operand| {
             matches!(operand, Operand::Register { input: Some(a), output: Some(b) } if a != b)
         });
-        if matches!(rule.action, Action::Rewrite(_)) || rule.is_pseudo(model) || needs_copy {
+        let has_instructions = match rule.action {
+            Action::Select(_) => true,
+            Action::Rewrite(_) => false,
+        };
+        if !has_instructions || rule.is_pseudo(model) || needs_copy {
             return Ok(None);
         }
         let registers = Registers::new(model, rule)?;
@@ -571,9 +575,9 @@ fn emit_rule(
         steps.push(format!("{{{}, {operands}, {unread}}}", step.form));
     }
     let steps = arrays.add("RuleStep", steps);
-    let replacement = match &rule.action {
-        Action::Rewrite(node) => emit_tree(model, node, &layout, arrays)?,
-        Action::Select(_) => "{}".into(),
+    let (is_rewrite, replacement) = match &rule.action {
+        Action::Rewrite(node) => (true, emit_tree(model, node, &layout, arrays)?),
+        Action::Select(_) => (false, "{}".into()),
     };
     let (opcode, bytes) = pseudo.map_or(("0", 0), |pseudo| (&pseudo.opcode, pseudo.bytes));
     let into = match rule.into {
@@ -597,10 +601,9 @@ fn emit_rule(
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {opcode}, {bytes}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
+        "{{{}, {opcode}, {bytes}, {is_rewrite}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
          {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
         names::string(&rule.name),
-        matches!(rule.action, Action::Rewrite(_)),
         layout.slots.inputs,
         layout.constants.len(),
         layout.symbols.len(),
