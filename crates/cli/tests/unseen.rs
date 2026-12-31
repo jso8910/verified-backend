@@ -747,6 +747,11 @@ fn generated_files() {
     fs::remove_dir(&scratch).unwrap();
 }
 
+fn in_two(name: &str, separator: &str) -> String {
+    let (start, end) = name.split_at(name.len() / 2);
+    format!("{start}{separator}{end}")
+}
+
 /// The command names only the run, and its log says which ISA it is for.
 fn breakdown_of_a_run() {
     let scratch = scratch("breakdown");
@@ -760,6 +765,12 @@ fn breakdown_of_a_run() {
         ("whole", start(NAME)),
         ("warning-name", start(TARGETS[0].warning_name)),
         ("damaged", damaged(NAME)),
+        ("spelled", start(&in_two(TARGETS[0].warning_name, "-"))),
+        ("spaced", start(&in_two(TARGETS[0].warning_name, " "))),
+        (
+            "line-break",
+            start(&format!("x\\n{}", TARGETS[0].warning_name)),
+        ),
         ("cut", start(NAME).replace("1.0}}}", "")),
     ] {
         let folder = scratch.join(name);

@@ -39,6 +39,31 @@ fn breakdown(folder: &PathBuf, arguments: &[&str]) -> (String, bool) {
     (text, output.status.success())
 }
 
+/// How somebody can write a name: other capitals, a separator at any place, and right after
+/// an escaped line break.
+fn spellings(name: &str) -> [String; 6] {
+    let (start, end) = name.split_at(name.len() / 2);
+    [
+        name.into(),
+        name.to_uppercase(),
+        format!("{start}-{end}"),
+        format!("{start} {end}"),
+        format!("{}_{end}.c", start.to_uppercase()),
+        format!("a line\\n{name}"),
+    ]
+}
+
+/// What the review of the breakdown found.
+const REVIEWED: [&str; 7] = [
+    "CRC-32",
+    "crc 32",
+    "crc_32.c",
+    "TACLe-Bench",
+    "TACLe Bench",
+    "quick sort",
+    "binary search",
+];
+
 /// Nobody may know which programs are hidden, so no program and no suite is named.
 #[test]
 fn a_breakdown_has_nothing_about_hidden_programs_or_an_unseen_isa() {
@@ -52,13 +77,14 @@ fn a_breakdown_has_nothing_about_hidden_programs_or_an_unseen_isa() {
     secrets.sort();
     secrets.dedup();
     // Each secret has a report of its own, with a word that only this report has.
-    let reports = secrets.iter().enumerate().map(|(number, secret)| {
-        let secret = match number % 2 {
-            0 => secret.clone(),
-            _ => secret.to_uppercase(),
-        };
-        format!("marker{number}. It is slow in `{secret}`, 5% more")
-    });
+    let mut spellings: Vec<_> = secrets
+        .iter()
+        .flat_map(|secret| spellings(secret))
+        .collect();
+    spellings.extend(REVIEWED.map(str::to_owned));
+    let reports = spellings.iter().enumerate();
+    let reports =
+        reports.map(|(number, secret)| format!("marker{number}. It is slow in {secret}, 5% more"));
     let mut reports: Vec<_> = reports.collect();
     reports.push("a harmless report".into());
     let home = std::env::home_dir().unwrap();
@@ -67,8 +93,12 @@ fn a_breakdown_has_nothing_about_hidden_programs_or_an_unseen_isa() {
     let (text, is_done) = breakdown(&folder, &["run"]);
     assert!(is_done);
     assert!(text.contains("a harmless report"));
-    for (number, secret) in secrets.iter().enumerate() {
-        assert!(!text.contains(&format!("marker{number}.")), "{secret}");
+    // Without the text, because it can be about an unseen ISA.
+    for number in 0..spellings.len() {
+        assert!(
+            !text.contains(&format!("marker{number}.")),
+            "report {number}"
+        );
     }
     assert!(!text.contains("markerhome") && !text.contains(home.to_str().unwrap()));
     let withheld = text.matches("(withheld, see line ").count();
@@ -237,4 +267,57 @@ fn wrong_arguments_give_no_breakdown() {
         let (text, is_done) = breakdown(&folder, arguments);
         assert!(!is_done && text.is_empty(), "{arguments:?}: {text}");
     }
+}
+
+/// The log of a run can be wrong about its ISA. Then the error quotes it.
+#[test]
+fn the_error_for_an_unknown_isa_names_no_program() {
+    let folder = run_with("unknown-isa", &[]);
+    let log = folder.join("run/log.jsonl");
+    let whole = fs::read_to_string(&log).unwrap();
+    for (isa, is_shown) in [("another", true), ("crc-32", false)] {
+        fs::write(&log, whole.replacen("toymin", isa, 1)).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+        command.args(["breakdown", "run"]).env("VB_RUNS", &folder);
+        let output = command.output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert_eq!(error.contains(isa), is_shown, "{error}");
+        assert_eq!(error.contains("is withheld"), !is_shown, "{error}");
+    }
+}
+
+/// The settings are printed as JSON, and a reason can have a part of a message in JSON.
+#[test]
+fn a_name_after_an_escaped_line_break_is_withheld() {
+    let folder = run_with("escaped", &[]);
+    let model = toymin();
+    let settings = Settings::new(Duration::from_secs(60));
+    let run = Run::resume(&model, &folder, "run", settings).unwrap();
+    let options = json!({ "option": "slow in\ncrc32", "other": "fast" });
+    let settings = RunnerSettings {
+        budget: 1000.0,
+        previous_budget: None,
+        options,
+    };
+    let began = RunnerEvent::Began {
+        version: "1".into(),
+        model: "a-model".into(),
+        cache: "5m".into(),
+        variables: vec![],
+        settings: Some(settings),
+    };
+    let message = json!({ "text": "slow in\ncrc32" }).to_string();
+    let failed = RunnerEvent::Failed {
+        agent: "agent".into(),
+        reason: format!("Claude Code printed something unexpected: {message}"),
+    };
+    for event in [began, failed] {
+        run.record_runner(event).unwrap();
+    }
+    drop(run);
+    let (text, is_done) = breakdown(&folder, &["run"]);
+    assert!(is_done && text.contains("- `other`: \"fast\""), "{text}");
+    assert!(!text.contains("crc32"), "{text}");
+    assert_eq!(text.matches("(withheld, see line ").count(), 2, "{text}");
 }

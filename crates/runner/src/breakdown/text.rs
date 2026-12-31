@@ -6,14 +6,14 @@ use std::{
 
 use harness::{
     Group,
-    log::{Event, Line, Reason, RunnerEvent, Tokens},
+    log::{Event, Line, Reason, RunnerEvent, Tokens, word},
     tools::ProblemKind,
 };
 use rules::{Rule, operation::Operation, work_list::Entry};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Called, End, Options, Reading, kind, length, word};
+use super::{Called, End, Options, Reading, kind, length};
 use crate::{Commit, progress::Place, report::kinds, tokens::Weights};
 
 /// Longer texts of agents are cut. The log has all of them.
@@ -111,6 +111,11 @@ impl<'a> Text<'a> {
         }
         let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some((end, _)) = words.char_indices().nth(SHOWN) {
+            // A part of a word can be the beginning of a name.
+            let end = match words[end..].starts_with(' ') {
+                true => end,
+                false => words[..end].rfind(' ').unwrap_or(0),
+            };
             words.truncate(end);
             write!(words, " ... (cut, see line {} of the log)", line + 1).unwrap();
         }
@@ -238,17 +243,17 @@ impl<'a> Text<'a> {
                 Some(false) => "The run ended. Agents worked on all entries.".into(),
                 None => "The run ended.".into(),
             },
-            End::Contradicted(why) => format!(
+            End::Contradicted(line, why) => format!(
                 "**The run stopped for good because of a mistake in the tool:** {}",
-                self.quote(self.last_line(), why)
+                self.quote(line, why)
             ),
             _ if run.progress.budget_stopped => {
                 "The run stopped because its budget was used up. It can go on with a larger one."
                     .into()
             }
-            End::Stopped(why) => format!(
+            End::Stopped(line, why) => format!(
                 "The run stopped before its end, and can go on: {}",
-                self.quote(self.last_line(), why)
+                self.quote(line, why)
             ),
             End::Unknown => "The log does not say that the run ended. It was killed, or still \
                              goes on."
@@ -302,6 +307,8 @@ impl<'a> Text<'a> {
         let Some((line, searched)) = search.searched.last() else {
             return;
         };
+        let has_states = search.checked.last();
+        let has_states = has_states.is_some_and(|(_, checked)| checked.states.is_some());
         self.title("The search without an LLM");
         self.say(&format!(
             "- It found {} rules for {} patterns with one operation. Candidates without an answer: \
@@ -314,9 +321,9 @@ impl<'a> Text<'a> {
             search.added.len(),
             search.left
         ));
-        if !search.added.is_empty() {
+        if !search.added.is_empty() && !has_states {
             self.say(
-                "- The log does not say which entries they cover. So the state of an entry is only \
+                "- The log is too old to say which entries they cover. So the state of an entry is only \
                  known if a later change of an agent changed it",
             );
         }
@@ -353,13 +360,9 @@ impl<'a> Text<'a> {
         }
     }
 
-    fn last_line(&self) -> u64 {
-        self.lines.len() as u64 - 1
-    }
-
     fn state(&self, entry: &Entry) -> &'a str {
         let state = self.run.states[&*entry.name].as_deref();
-        state.unwrap_or("not known, because the log has no answer to a change")
+        state.unwrap_or("not known, because the log does not say what a change did")
     }
 
     fn budget(&mut self) {
@@ -693,7 +696,7 @@ impl<'a> Text<'a> {
     }
 
     fn given_up(&mut self) {
-        self.title("Entries that agents gave up, and that are still open");
+        self.title("Entries that agents gave up, and that are open or not known");
         let run = self.run;
         for (title, is_limit) in [
             ("Because of the limit for new values in stack frames", true),
@@ -705,7 +708,9 @@ impl<'a> Text<'a> {
             for report in reports {
                 let entry = report.arguments.entry.as_deref().unwrap_or_default();
                 let text = self.quote(report.line, &report.arguments.text);
-                self.say(&format!("- {}: {text}", cell(entry)));
+                let is_unknown = run.states.get(entry).is_some_and(Option::is_none);
+                let unknown = if is_unknown { " (state not known)" } else { "" };
+                self.say(&format!("- {}{unknown}: {text}", cell(entry)));
             }
             self.say("");
         }

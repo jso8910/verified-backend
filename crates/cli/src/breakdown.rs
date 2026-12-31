@@ -18,7 +18,7 @@ use runner::breakdown::{self, Options};
 
 use crate::{
     benchmark::names_program,
-    unseen::{Scope, names_unseen, require_public_text},
+    unseen::{Scope, is_protected, names_unseen, require_public_text},
     with_model,
 };
 
@@ -56,7 +56,12 @@ pub fn breakdown_in(
         may_show: &|text| may_show(text).unwrap_or(false),
     };
     let text = with_model(isa, |model, _| {
-        breakdown::breakdown(model, &lines, whole.len() < log.len(), &options).map_err(showable)
+        breakdown::breakdown(model, &lines, whole.len() < log.len(), &options).map_err(Error::msg)
+    });
+    // Also the error for an unknown ISA, which quotes the log.
+    let text = text.map_err(|error| match is_protected(&error) {
+        true => error,
+        false => showable(error.to_string()),
     })?;
     // In case that one got in at a place where nobody expected it.
     require_public_text(&text)?;

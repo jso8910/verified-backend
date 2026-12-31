@@ -243,15 +243,6 @@ fn a_damaged_log_gives_no_breakdown() {
         let place = lines.iter().position(|line| line.contains(&kind));
         place.unwrap_or_else(|| panic!("no line {kind}"))
     };
-    // Lines get new numbers, so that only what they say is wrong.
-    let numbered = |lines: &[&str]| -> String {
-        let lines = lines.iter().enumerate().map(|(number, line)| {
-            let mut line: Value = serde_json::from_str(line).unwrap();
-            line["number"] = json!(number);
-            format!("{line}\n")
-        });
-        lines.collect()
-    };
     let without = |place: usize| [&lines[..place], &lines[place + 1..]].concat();
     let (called, answered) = (place("called"), place("answered"));
     let twice = [&lines[..=answered], &lines[answered..]].concat();
@@ -423,41 +414,75 @@ fn a_breakdown_withholds_what_may_not_be_shown() {
     assert!(text.matches("(withheld, see line ").count() >= 4, "{text}");
 }
 
+/// Changes each line of a log.
+fn edited(log: &str, change: impl Fn(&mut Value)) -> String {
+    let lines = log.lines().map(|line| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        change(&mut line);
+        format!("{line}\n")
+    });
+    lines.collect()
+}
+
+/// Lines get new numbers, so that a log without some of them can be read.
+fn numbered(lines: &[&str]) -> String {
+    let lines = lines.iter().enumerate().map(|(number, line)| {
+        let mut line: Value = serde_json::from_str(line).unwrap();
+        line["number"] = json!(number);
+        format!("{line}\n")
+    });
+    lines.collect()
+}
+
+/// Saves these rules as the result of the search, so that no test has to search.
+fn save_search(test: &Test, rules: &[&str]) {
+    let toymin = model("toymin");
+    let patterns = search::pattern::patterns().into_iter();
+    let compared = patterns.map(|pattern| search::Compared {
+        pattern: pattern.node.text(toymin),
+        proved: vec![],
+        undecided: vec![],
+    });
+    let mut compared: Vec<_> = compared.collect();
+    compared[0].proved = rules
+        .iter()
+        .map(|operation| {
+            let instruction = operation.to_uppercase();
+            format!(
+                "select {operation}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n"
+            )
+        })
+        .collect();
+    let found = search::Found::complete(toymin, LIMIT, compared);
+    let folder = test.folder.join(RUN);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("search.json"), found.save()).unwrap();
+}
+
+/// The log as it was before it had the states after the search.
+fn without_states(log: &str) -> String {
+    let old = edited(log, |line| {
+        if let Some(checked) = line.pointer_mut("/event/search_checked") {
+            checked.as_object_mut().unwrap().remove("states").unwrap();
+        }
+    });
+    assert_ne!(old, log);
+    old
+}
+
 /// The compiler does not notice if the rules of the search count as rules of an agent, which
 /// would make the agent look better than it is.
 #[test]
 fn rules_of_the_search_never_count_as_rules_of_an_agent() {
-    let test = Test::new("breakdown_search", 1);
+    let test = Test::new("breakdown_search", 2);
     let stop = print(&[begun("session"), refused(401)]);
     test.step(FIRST, 0, &stop);
     test.start().unwrap_err();
     // The runner does not search yet, so the test does it before the agent changes a rule.
-    let rule = |name: &str, operation: &str| {
-        let instruction = operation.to_uppercase();
-        format!("select {name}\n  ({operation} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
-    };
-    let rules = [
-        rule("sub", "sub"),
-        rule("and", "and"),
-        rule("xor", "xor"),
-        // This name is taken, so the rule is left out.
-        rule("xor", "xor"),
-    ];
-    let toymin = model("toymin");
-    let mut compared: Vec<_> = search::pattern::patterns()
-        .iter()
-        .map(|pattern| search::Compared {
-            pattern: pattern.node.text(toymin),
-            proved: vec![],
-            undecided: vec![],
-        })
-        .collect();
-    compared[0].proved = rules.to_vec();
-    let found = search::Found::complete(toymin, LIMIT, compared);
-    fs::write(test.folder.join(RUN).join("search.json"), found.save()).unwrap();
-    let run = harness::Run::resume(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
-    run.search(LIMIT).unwrap();
-    drop(run);
+    // The second rule with the same name is left out.
+    save_search(&test, &["sub", "and", "xor", "xor"]);
+    let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
+    run.unwrap().search(LIMIT).unwrap();
     let text = of(&test.log()).unwrap();
     has(
         &text,
@@ -467,30 +492,190 @@ fn rules_of_the_search_never_count_as_rules_of_an_agent() {
             "- It added 3 rules to the run, and 3 are left at the end",
         ],
     );
+    assert_eq!(row(&text, "`sub`")[3], "covered");
+    assert_eq!(row(&text, "`add`")[3], "open");
 
-    let script = [submit("add"), finished("done")].concat();
+    let give_up = report("giving_up", "`sub`", "nothing left to do");
+    let script = [give_up, submit("add"), finished("done")].concat();
     test.default_step(&script);
     let outcome = test.resume().unwrap();
-    let text = of(&test.log()).unwrap();
+    let log = test.log();
+    let text = of(&log).unwrap();
     assert!(outcome.spent > 0.0);
     let rate = 1.0 / (outcome.spent / 1e6);
+    let numbers = [
+        "and 1 of them were accepted. Together they added 1 rules, and 1 are left at the end",
+        &format!("million weighted tokens: {rate:.1}\n"),
+        "- It found 4 rules for ",
+        "- It added 3 rules to the run, and 3 are left at the end",
+        "- Rules that it found and left out: 1\n  - select xor (xor $a $b)",
+        "another rule has the same name",
+        "- `only_required`: false\n",
+    ];
+    has(&text, &numbers);
+    for (entry, state, submissions) in [
+        ("`add`", "covered", "1"),
+        ("`sub`", "covered", "0"),
+        ("`or`", "open", "0"),
+    ] {
+        let cells = row(&text, entry);
+        assert_eq!((cells[3], cells[4]), (state, submissions), "{entry}");
+    }
+    for unknown in [
+        "not known, because the log does not say",
+        "(state not known)",
+    ] {
+        assert!(!text.contains(unknown), "{text}");
+    }
+    has(&text, &["For another reason: 0"]);
+
+    // The numbers of an old log are the same, but nobody knows what the search covered.
+    let text = of(&without_states(&log)).unwrap();
+    has(&text, &numbers);
     has(
         &text,
         &[
-            "and 1 of them were accepted. Together they added 1 rules, and 1 are left at the end",
-            &format!("million weighted tokens: {rate:.1}\n"),
-            "- It found 4 rules for ",
-            "- It added 3 rules to the run, and 3 are left at the end",
-            "- Rules that it found and left out: 1\n  - select xor (xor $a $b)",
-            "another rule has the same name",
-            "- `only_required`: false\n",
+            "The log is too old to say which entries they cover",
+            "- `sub` (state not known): nothing left to do",
         ],
     );
-    // Only the answer to the agent says what is covered.
-    let cells = row(&text, "`add`");
-    assert_eq!((cells[3], cells[4]), ("covered", "1"));
+    assert_eq!(row(&text, "`add`")[3], "covered");
     let cells = row(&text, "`sub`");
     assert!(cells[3].starts_with("not known"), "{cells:?}");
     assert_eq!((cells[4], cells[6]), ("0", "1"));
     assert!(row(&text, "arithmetic")[1].contains(" not known"));
+}
+
+#[test]
+fn a_run_with_only_the_search_has_the_states_of_its_entries() {
+    let test = Test::new("breakdown_only_search", 1);
+    save_search(&test, &["add", "sub"]);
+    let toymin = model("toymin");
+    let run = harness::Run::start(toymin, &test.folder, RUN, test.harness.clone()).unwrap();
+    run.finish_search(LIMIT, &test.folder.join("rules"))
+        .unwrap();
+    let list = run.work_list().unwrap();
+    drop(run);
+    let text = of(&test.log()).unwrap();
+    for entry in &list.entries {
+        let state = harness::log::word(&entry.state);
+        let name = entry.name.replace('|', "\\|");
+        assert_eq!(row(&text, &name)[3], state, "{name}");
+    }
+    assert_eq!(row(&text, "`add`")[3], "covered");
+    has(
+        &text,
+        &[
+            "The run ended.",
+            &format!("- Z3: {}", search::Versions::current().z3),
+            "The log has no agents and no budget.",
+            "Together they added 0 rules, and 0 are left at the end",
+            "- It added 2 rules to the run, and 2 are left at the end",
+        ],
+    );
+    let old = of(&without_states(&test.log())).unwrap();
+    assert!(row(&old, "`add`")[3].starts_with("not known"));
+}
+
+/// Line N was written N seconds after the first one, so the times are easy to count.
+#[test]
+fn a_wait_for_a_limit_counts_although_the_run_stopped_during_it() {
+    let mut test = Test::new("breakdown_wait", 1);
+    test.settings.give_up_after = Duration::from_secs(1);
+    let limit = print(&[begun("session"), limited(None)]) + "hang\n";
+    test.default_step(&limit);
+    test.start().unwrap_err();
+    let stopped = test.lines().len();
+    test.default_step(&finished("done"));
+    test.resume().unwrap();
+    let whole = test.log();
+    let lines: Vec<_> = whole.lines().collect();
+    let place = |lines: &[&str], what: &str| {
+        let what = format!("\"{what}\"");
+        let place = lines.iter().position(|line| line.contains(&what));
+        place.unwrap_or_else(|| panic!("no line {what}"))
+    };
+    let waited = |lines: &[&str]| {
+        let log = edited(&numbered(lines), |line| {
+            line["milliseconds"] = json!(line["number"].as_u64().unwrap() * 1000);
+        });
+        let text = of(&log).unwrap();
+        let start = "- Waiting for a rate limit: ";
+        let line = text.lines().find_map(|line| line.strip_prefix(start));
+        line.unwrap().to_owned()
+    };
+    let (pause, stop) = (place(&lines, "paused"), place(&lines, "stopped"));
+    assert!(pause < stop && stop < stopped);
+    let first = stop - pause;
+    assert_eq!(waited(&lines[..stopped]), format!("{first}.0 s"));
+    // The time between the stop and continuing is no wait.
+    let (continued, end) = (place(&lines, "continued"), place(&lines, "unpaused"));
+    let both = first + (end - continued);
+    assert_eq!(waited(&lines), format!("{both}.0 s"));
+
+    // The program was killed, so no line says that it stopped.
+    let killed = [&lines[..stop], &lines[stopped..]].concat();
+    let both = (stop - 1 - pause) + (end - continued);
+    assert_eq!(waited(&killed), format!("{both}.0 s"));
+}
+
+/// An earlier wrong rule with the same name says nothing about the one that is left.
+#[test]
+fn only_the_proofs_of_a_rule_of_the_run_say_whether_it_needed_the_helper() {
+    let test = Test::new("breakdown_helper", 1);
+    let script = [submit_with("add", "SUB"), submit("add"), finished("done")];
+    test.step(FIRST, 0, &script.concat());
+    test.start().unwrap();
+    let log = test.log();
+    // The proof helper does not exist yet, so the test writes its steps into the log.
+    let helped = |is_accepted: bool| {
+        let log = edited(&log, |line| {
+            let Some(answered) = line.pointer_mut("/event/answered") else {
+                return;
+            };
+            let is_refused = answered["refused"]
+                .as_array()
+                .is_some_and(|all| !all.is_empty());
+            if is_refused != is_accepted {
+                for proof in answered["proofs"].as_array_mut().into_iter().flatten() {
+                    proof["hidden_steps"] = json!(["a step"]);
+                }
+            }
+        });
+        assert!(log.contains("a step"));
+        of(&log).unwrap()
+    };
+    has(&helped(false), &["needed the proof helper: 0\n"]);
+    has(&helped(true), &["needed the proof helper: 1\n"]);
+}
+
+#[test]
+fn a_breakdown_names_the_right_line_and_shows_no_part_of_a_word() {
+    let test = Test::new("breakdown_texts", 1);
+    // The limit for a text is in the middle of the last word.
+    let long = "word ".repeat(119) + "secretive";
+    let script = [
+        report("general", "`add`", &long),
+        print(&[begun("session"), refused(401)]),
+    ];
+    test.step(FIRST, 0, &script.concat());
+    test.start().unwrap_err();
+    let log = test.log();
+    let text = of(&log).unwrap();
+    has(&text, &["word word ... (cut, see line "]);
+    assert!(!text.contains("secre"));
+
+    // Something is in the log after the reason of the stop.
+    let stop = log.lines().position(|line| line.contains("\"stopped\""));
+    let stop = stop.unwrap() + 1;
+    let session = log.lines().find(|line| line.contains("\"session\":{"));
+    let last: Vec<_> = log.lines().chain([session.unwrap()]).collect();
+    let later = numbered(&last);
+    let is_reason = |text: &str| text.contains("401");
+    let text = with(&later, None, &|text| !is_reason(text)).unwrap();
+    let start = "The run stopped before its end, and can go on: ";
+    has(
+        &text,
+        &[&format!("{start}(withheld, see line {stop} of the log)")],
+    );
 }

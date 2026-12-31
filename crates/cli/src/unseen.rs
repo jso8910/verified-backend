@@ -14,6 +14,8 @@ use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
 
+use crate::names::Text;
+
 /// The one registry for unseen targets. Add the specification here when it is
 /// ready. The test binary supplies its own registry.
 pub const TARGETS: &[Target] = &[];
@@ -126,6 +128,11 @@ pub fn require_public_text(text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether [`run`] answers this error only with its fixed status.
+pub fn is_protected(error: &anyhow::Error) -> bool {
+    error.is::<Protected>()
+}
+
 fn is_in_protected_folder(path: &Path) -> bool {
     path.components()
         .any(|part| part.as_os_str() == "unseen-isa")
@@ -154,14 +161,14 @@ fn is_protected_file(path: &Path) -> bool {
     is_in_protected_folder(&resolved) || has_marked_name(path) || has_marked_name(&resolved)
 }
 
-/// Whether a text names an unseen ISA.
+/// Whether a text names an unseen ISA, in any spelling and also inside a longer word.
 pub fn names_unseen(text: &str) -> bool {
-    let text = text.to_lowercase();
+    let text = Text::new(text);
     let targets = registry().iter();
     targets
         .flat_map(|target| [target.name, target.warning_name])
         .chain(WARNING_NAMES.iter().copied())
-        .any(|name| text.contains(&name.to_lowercase()))
+        .any(|name| text.has(name))
 }
 
 const DETAILS: &str = "--show-unseen-details";
@@ -229,7 +236,7 @@ pub fn run(
     let scope = Scope { marked: &marked };
     match arguments.and_then(|args| action(&scope, &args)) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) if marked.is_empty() && error.is::<Protected>() => status(false),
+        Err(error) if marked.is_empty() && is_protected(&error) => status(false),
         Err(error) => {
             let _ = writeln!(io::stderr(), "Error: {error:?}");
             ExitCode::FAILURE

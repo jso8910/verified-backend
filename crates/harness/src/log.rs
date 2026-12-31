@@ -3,7 +3,7 @@
 //! It is also the only state of a run on disk. A change of the rules is one line,
 //! so it is there completely or not at all, whenever the program is killed.
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     iter::Sum,
@@ -167,6 +167,11 @@ pub struct SearchChecked {
     pub proof_seconds: f64,
     /// For the proofs and the choice.
     pub milliseconds: u64,
+    /// The state of each entry with the rules that are taken, by its name and in the words
+    /// of the answers to agents. No answer says it, because no agent asked. Older logs do
+    /// not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<BTreeMap<String, String>>,
 }
 
 /// A rule of the search that is not in the run.
@@ -519,6 +524,12 @@ pub fn milliseconds(time: Duration) -> u64 {
 pub fn now() -> u64 {
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
     time.map_or(0, milliseconds)
+}
+
+/// How the log writes a value from a fixed list.
+pub fn word(value: &impl Serialize) -> String {
+    let value = serde_json::to_value(value).expect("the log can write it");
+    value.as_str().expect("it is a word").into()
 }
 
 /// Without the last line, if the program was killed while it wrote it.

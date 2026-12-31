@@ -1,6 +1,8 @@
 //! The list of benchmark programs, `tests/benchmark.txt`.
 use std::collections::HashSet;
 
+use crate::names::Text;
+
 pub const LIST: &str = include_str!("../../../tests/benchmark.txt");
 
 const SUITES: [&str; 2] = ["Embench", "TACLeBench"];
@@ -39,23 +41,13 @@ pub struct Instructions {
 /// Whether a text has the name of a suite or of a program in it. Nobody may know which
 /// programs are hidden, so this makes no difference between them.
 ///
-/// Capitals and the characters between words do not matter, so that `CRC32_loop` and
-/// `aha mont64` count too. A name inside a longer word does not count, such as the one in
-/// "covered".
+/// The spelling does not matter: `CRC32_loop`, `crc 32` and `aha mont64` count too. A name
+/// inside a longer word does not count, such as the one in "covered".
 pub fn names_program(text: &str) -> Result<bool, String> {
-    let words = |text: &str| {
-        let text = text.to_lowercase();
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-        format!(" {} ", words.join(" "))
-    };
-    let text = words(text);
+    let text = Text::new(text);
     let groups = read(LIST)?;
     let mut programs = groups.iter().flat_map(|group| &group.programs);
-    Ok(programs.any(|program| {
-        let names = [program.suite, program.name];
-        names.iter().any(|name| text.contains(&words(name)))
-    }))
+    Ok(programs.any(|program| text.has_words(program.suite) || text.has_words(program.name)))
 }
 
 /// The programs of a suite in the list, sorted.

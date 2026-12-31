@@ -6,12 +6,13 @@
 //! the breakdown says so. If the log does not have a number, the breakdown says that, too.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     rc::Rc,
 };
 
 use harness::{
     Group,
-    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched},
+    log::{Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked, Searched, word},
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
     work_list,
@@ -103,7 +104,8 @@ struct Reading<'a> {
     search: Search<'a>,
     reports: Vec<Report<'a>>,
     unknown_proofs: Vec<UnknownProof<'a>>,
-    /// The rules that needed steps of the proof helper. The steps stay in the log.
+    /// The rules of the run that needed steps of the proof helper, in the proof that let them
+    /// in or in a repeated one. The steps stay in the log.
     helped: BTreeSet<&'a str>,
     /// Questions about the stack pointer without an answer in time.
     late_questions: usize,
@@ -113,6 +115,8 @@ struct Reading<'a> {
     /// How long all agents waited for a rate limit, and when the current wait began.
     paused: u64,
     pause: Option<u64>,
+    /// The program stopped during a wait, which goes on when it continues.
+    is_wait_cut: bool,
     end: End<'a>,
 }
 
@@ -188,9 +192,10 @@ enum End<'a> {
     /// It goes on, or the program was killed.
     #[default]
     Unknown,
-    /// All agents were asked to stop. The budget is in [`Progress`].
-    Stopped(&'a str),
-    Contradicted(&'a str),
+    /// All agents were asked to stop. The budget is in [`Progress`]. With the line of the
+    /// reason.
+    Stopped(u64, &'a str),
+    Contradicted(u64, &'a str),
     Finished,
 }
 
@@ -218,11 +223,14 @@ impl<'a> Reading<'a> {
             parts: vec![],
             paused: 0,
             pause: None,
+            is_wait_cut: false,
             end: End::Unknown,
         }
     }
 
-    /// Every kind of line is named here, so that a new one is not forgotten.
+    /// Every kind of line is named here, so that a new one is not forgotten. `History::add`
+    /// of the harness also follows submissions and entries that were given up. Both must
+    /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, line: &'a Line) -> Result<(), String> {
         let is_start = matches!(line.event, Event::Started { .. } | Event::Continued { .. });
         match self.parts.last_mut() {
@@ -237,7 +245,13 @@ impl<'a> Reading<'a> {
             Event::Started { .. } | Event::Assigned { .. } => {}
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;
-                self.pause = None;
+                // Without a line about the stop, the program was killed.
+                let before = self.parts.iter().rev().nth(1);
+                self.cut_wait(before.map_or(line.milliseconds, |(_, last)| *last));
+                if mem::take(&mut self.is_wait_cut) {
+                    self.pause = Some(line.milliseconds);
+                }
+                self.help(questions);
                 self.ask(None, questions);
             }
             Event::Called { agent, call } => {
@@ -267,13 +281,26 @@ impl<'a> Reading<'a> {
                     added.extend(read(model, text)?);
                 }
                 self.end = End::Unknown;
+                // An earlier rule or a wrong one can have the same name.
+                for rule in &added {
+                    self.helped.remove(&*rule.name);
+                }
                 if !self.search.is_from(change.call()) {
                     let called = self.called(change.call())?;
                     called.is_changed = true;
                     called.added += added.len();
-                } else if !added.is_empty() {
-                    // No answer says which entries they cover.
-                    self.forget_states();
+                } else {
+                    let checked = self.search.checked.last();
+                    match checked.and_then(|(_, checked)| checked.states.as_ref()) {
+                        Some(states) => {
+                            for (name, state) in states {
+                                self.set_state(name, state)?;
+                            }
+                        }
+                        None if added.is_empty() => {}
+                        // An old log does not say which entries they cover.
+                        None => self.forget_states(),
+                    }
                     let added = self.with_entries(added);
                     self.search.added.extend(added);
                 }
@@ -301,6 +328,9 @@ impl<'a> Reading<'a> {
                     }),
                     _ => {}
                 }
+                if is_changed {
+                    self.help(questions);
+                }
                 let rules = Rc::clone(&self.called(*call)?.rules);
                 self.ask(Some((*call, &rules)), questions);
             }
@@ -321,13 +351,23 @@ impl<'a> Reading<'a> {
                 reasons: refused,
                 answer: error.clone(),
             }),
-            Event::ProvedAgain(questions) => self.ask(None, questions),
-            Event::Contradicted(why) => self.end = End::Contradicted(&why.reason),
+            Event::ProvedAgain(questions) => {
+                self.help(questions);
+                self.ask(None, questions);
+            }
+            Event::Contradicted(why) => {
+                self.end = End::Contradicted(line.number, &why.reason);
+            }
             Event::Writing { .. } | Event::Ending => {}
             Event::Finished => self.end = End::Finished,
             Event::Runner(event) => {
                 match event {
-                    RunnerEvent::Stopped { reason } => self.end = End::Stopped(reason),
+                    RunnerEvent::Stopped { reason } => {
+                        self.end = End::Stopped(line.number, reason);
+                        self.cut_wait(line.milliseconds);
+                    }
+                    // No agent works any more, so nobody waits.
+                    RunnerEvent::Finishing { .. } => self.cut_wait(line.milliseconds),
                     RunnerEvent::Paused { .. } => {
                         self.pause.get_or_insert(line.milliseconds);
                     }
@@ -348,6 +388,9 @@ impl<'a> Reading<'a> {
 
     /// After the last line.
     fn end(&mut self, model: &TargetModel) {
+        if let Some((_, last)) = self.parts.last() {
+            self.cut_wait(*last);
+        }
         let is_lost = |called: &Called| called.is_changed && called.answer.is_none();
         if self.calls.values().any(is_lost) {
             self.forget_states();
@@ -372,6 +415,21 @@ impl<'a> Reading<'a> {
         rules.collect()
     }
 
+    /// If all agents wait, they stop at this time.
+    fn cut_wait(&mut self, time: u64) {
+        if let Some(since) = self.pause.take() {
+            self.paused += time.saturating_sub(since);
+            self.is_wait_cut = true;
+        }
+    }
+
+    /// Remembers which rules of the run needed the proof helper. `questions` are about them.
+    fn help(&mut self, questions: &'a Questions) {
+        let proofs = questions.proofs.iter();
+        let helped = proofs.filter(|proof| !proof.hidden_steps.is_empty());
+        self.helped.extend(helped.map(|proof| &*proof.rule));
+    }
+
     fn called(&mut self, line: u64) -> Result<&mut Called<'a>, String> {
         let called = self.calls.get_mut(&line);
         called.ok_or_else(|| format!("line {} is not a call", line + 1))
@@ -385,11 +443,16 @@ impl<'a> Reading<'a> {
             else {
                 return Err("an entry in the answer has no name or no state".into());
             };
-            let known = self.states.get_mut(name).ok_or_else(|| {
-                format!("the work list of this version of the tool has no entry {name}")
-            })?;
-            *known = Some(state.into());
+            self.set_state(name, state)?;
         }
+        Ok(())
+    }
+
+    fn set_state(&mut self, name: &str, state: &str) -> Result<(), String> {
+        let known = self.states.get_mut(name).ok_or_else(|| {
+            format!("the work list of this version of the tool has no entry {name}")
+        })?;
+        *known = Some(state.into());
         Ok(())
     }
 
@@ -411,9 +474,6 @@ impl<'a> Reading<'a> {
         } = questions;
         self.proofs += proofs.len();
         for proof in proofs {
-            if !proof.hidden_steps.is_empty() {
-                self.helped.insert(&proof.rule);
-            }
             let (Some(reason), Some((line, rules))) = (&proof.solver.open, asked) else {
                 continue;
             };
@@ -463,7 +523,7 @@ impl<'a> Reading<'a> {
         all
     }
 
-    /// The entries that agents gave up and that no rule covers.
+    /// The entries that agents gave up and that no rule covers, as far as the log says.
     fn given_up(&self, is_wanted: impl Fn(ProblemKind) -> bool) -> Vec<&Report<'a>> {
         let reports = self.reports.iter();
         let given_up = reports.filter(|report| {
@@ -496,12 +556,6 @@ fn why(answer: &Result<Value, String>) -> String {
         .chain(problems)
         .collect();
     all.join(" / ")
-}
-
-/// How the log writes a value from a fixed list.
-fn word(value: &impl serde::Serialize) -> String {
-    let value = serde_json::to_value(value).expect("the log could write it");
-    value.as_str().expect("it is a word").into()
 }
 
 /// How many instructions a rule needs. A rewrite needs other rules, so it has no number.

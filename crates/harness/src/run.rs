@@ -1494,7 +1494,9 @@ impl State<'_> {
 }
 
 impl History {
-    /// Remembers what follows from a line of the log.
+    /// Remembers what follows from a line of the log. The breakdown of a run also follows
+    /// submissions and entries that were given up, in `Reading::add` of the runner. Both must
+    /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, list: &WorkList, number: u64, event: &Event) {
         self.search.add(number, event);
         match event {
