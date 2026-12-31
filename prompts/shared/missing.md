@@ -1,0 +1,3 @@
+- `proof steps`: you give the prover facts or steps in between, for a right rule that it cannot prove in time.
+- `compare`: you compare two sequences of instructions with each other.
+- `search`: a tool that looks for sequences of instructions, for example of three, or for the constants in one.

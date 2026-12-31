@@ -1112,6 +1112,7 @@ dependencies = [
  "rand",
  "rmcp",
  "rules",
+ "serde",
  "serde_json",
  "tokio",
  "toy-isas",
