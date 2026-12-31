@@ -78,7 +78,7 @@ fn start_agent(name: &str, list: &[&str]) -> String {
 
 /// Waits for news until nobody works.
 const WAIT_FOR_ALL: &str = r#"
-while ! grep -qF 'working\":[]' "$seen/wait_for_news" 2>/dev/null; do
+while ! grep -qF '"working":[]' "$seen/wait_for_news" 2>/dev/null; do
     call wait_for_news '{}'
 done
 "#;
@@ -86,7 +86,7 @@ done
 /// Answers the question in the last news.
 fn decide(answer: &str) -> String {
     format!(
-        r#"number=$(sed 's/.*question[^0-9]*\([0-9]*\).*/\1/' "$seen/wait_for_news" | grep '^[0-9]')
+        r#"number=$(grep -o '"question":[0-9]*' "$seen/wait_for_news" | grep -o '[0-9]*$')
 call decide '{{"question": '"$number"', "answer": "{answer}", "reason": "secretreason"}}'
 "#
     )
@@ -253,8 +253,15 @@ fn each_role_has_its_limit() {
     ];
     test.step(ORCHESTRATOR, 0, &orchestrator.concat());
     // It hears that its limit is near, and then uses it up.
-    let near = "touch \"$steps/sums\"\nsleep 3\n";
-    test.step(SUMS, 0, &[near, &*working(850, 0)].concat());
+    let mut messages = vec![begun("session")];
+    messages.extend(answer("a", 850, 0));
+    messages.push(result("a"));
+    let near = format!(
+        "last='{}'\ntouch \"$steps/sums\"\nsleep 3\n{}hang\n",
+        ended("interrupted", 850, 0),
+        print(&messages)
+    );
+    test.step(SUMS, 0, &near);
     test.step(SUMS, 1, &working(200, 0));
     let report = "round1-group4-agent1";
     test.step(report, 0, &write_report());
@@ -332,6 +339,40 @@ fn ctrl_c_ends_waiting_for_news() {
     assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
     let last = test.seen(ORCHESTRATOR, 1, "wait_for_news").unwrap();
     assert!(last.contains("`sums` has ended"), "{last}");
+    assert_eq!(reports(&test), ["the report"]);
+}
+
+/// The process of each role ends once without a word. Another agent takes over, and
+/// the new orchestrator hears what the old one may have missed.
+#[test]
+fn each_role_can_crash() {
+    let test = test("optimizing_crashes");
+    let second = |agent: &str| agent.replace("agent1", "agent2");
+    let orchestrator = [
+        &*print(&[begun("session")]),
+        &start_agent("sums", &["(add _ _)"]),
+        // Its process stops while its call waits.
+        "call wait_for_news '{}' &\nsleep 1\ntouch \"$steps/waits\"\nexit 1\n",
+    ];
+    test.step(ORCHESTRATOR, 0, &orchestrator.concat());
+    let goes_on = [WAIT_FOR_ALL, &*end_run()].concat();
+    test.step(&second(ORCHESTRATOR), 0, &goes_on);
+    let crash = [&*print(&[begun("session")]), "wait_for waits\nexit 1\n"].concat();
+    test.step(SUMS, 0, &crash);
+    test.step(&second(SUMS), 0, &finished("done"));
+    let report = "round1-group3-agent1";
+    test.step(
+        report,
+        0,
+        &[&*print(&[begun("session")]), "exit 1\n"].concat(),
+    );
+    test.step(&second(report), 0, &write_report());
+    assert_eq!(work(&test, &OPTIONS), Ok(Ok(())));
+    let news = test.seen(&second(ORCHESTRATOR), 0, "wait_for_news");
+    let news = news.unwrap();
+    assert!(news.contains("`sums` has ended"), "{news}");
+    assert_eq!(test.agents().len(), 6);
+    assert_eq!(test.ends(), [DONE; 3]);
     assert_eq!(reports(&test), ["the report"]);
 }
 

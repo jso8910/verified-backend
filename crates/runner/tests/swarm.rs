@@ -1430,7 +1430,10 @@ fn agent_that_calls_a_tool() {
     let arguments = env::var("VB_TEST_ARGUMENTS").unwrap();
     let arguments = serde_json::from_str(&arguments).unwrap();
     let tool = env::var("VB_TEST_TOOL").unwrap();
-    println!("{:?}", client.call(&tool, arguments));
+    match client.call(&tool, arguments) {
+        Ok(answer) => println!("{answer}"),
+        Err(why) => println!("error: {why}"),
+    }
 }
 
 /// A command that submits a right rule for this operation of toymin.

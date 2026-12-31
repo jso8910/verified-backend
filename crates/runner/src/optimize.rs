@@ -128,7 +128,8 @@ fn began(
     began
 }
 
-/// The server waits for all calls, so none may wait for news any more, also after a panic.
+/// The server waits for all calls at its end, so none may wait for news then, also after a
+/// panic.
 struct StopWaiting<'r, 'm>(&'r Optimization<'m>);
 
 impl Drop for StopWaiting<'_, '_> {
@@ -161,6 +162,16 @@ impl<'a, 'm> Team<'_, 'a, 'm> {
                     }
                 });
             }
+            // At once, because the runner waits for the processes, and one that waits for news
+            // may not hear that it should stop.
+            scope.spawn(|| {
+                while !has_ended.load(Ordering::SeqCst) {
+                    if self.swarm.check().is_err() {
+                        return self.run.stop_waiting();
+                    }
+                    thread::sleep(TICK);
+                }
+            });
             let _end = crate::SetAtEnd(&has_ended, true);
             // For the runner, all rounds of the orchestrator are one, because it works in all.
             let limits = Limits {
