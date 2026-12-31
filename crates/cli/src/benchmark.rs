@@ -211,12 +211,9 @@ pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String>
         }
     }
     groups.retain_mut(|group| {
-        group.programs.retain(|program| {
-            let Instructions {
-                smallest, largest, ..
-            } = program.instructions;
-            smallest >= TOO_SHORT && largest <= TOO_LONG
-        });
+        group
+            .programs
+            .retain(|program| why_not_measured(program).is_none());
         chosen.contains(group.name) && !group.programs.is_empty()
     });
     Ok(groups)
@@ -231,14 +228,18 @@ pub fn not_measured<'a>(list: &'a str, names: &str) -> Result<Vec<String>, Strin
     groups.retain(|group| names.lines().any(|line| line.trim_end() == group.name));
     let programs = groups.iter().flat_map(|group| &group.programs);
     let why = |program: &Program| {
-        let reason = match program.instructions {
-            i if i.smallest < TOO_SHORT => "too few instructions on one of the ISAs",
-            i if i.largest > TOO_LONG => "too long for the simulator on one of the ISAs",
-            _ => return None,
-        };
+        let reason = why_not_measured(program)?;
         Some(format!("{} {}: {reason}", program.suite, program.name))
     };
     Ok(programs.filter_map(why).collect())
+}
+
+fn why_not_measured(program: &Program) -> Option<&'static str> {
+    match program.instructions {
+        i if i.smallest < TOO_SHORT => Some("too few instructions on one of the ISAs"),
+        i if i.largest > TOO_LONG => Some("too long for the simulator on one of the ISAs"),
+        _ => None,
+    }
 }
 
 #[test]

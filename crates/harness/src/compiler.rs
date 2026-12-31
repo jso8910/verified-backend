@@ -34,8 +34,8 @@ use nix::{
     unistd::Pid,
 };
 use programs::{
-    ElfFile, Output, Tools, check, compile_file, entries, functions, host_output, in_parallel,
-    is_from_outside, library_files, link, load,
+    ElfFile, Output, Tools, check, compile_file, entries, functions, host_output, is_from_outside,
+    link, load,
     measure::{self, OMIT_FRAME_POINTER},
     options_of, outside, prevent_core_dumps, programs, stem, unseen,
 };
@@ -746,8 +746,7 @@ impl<'m> Trials<'m> {
         Tools::new(self.compiler.build.join("bin"), triple, folder)
     }
 
-    /// Compiles the functions that programs can call, always at -O2, as our tests do. They are a
-    /// part of the measured programs, so they get the same option.
+    /// Compiles the functions that programs can call.
     fn make(
         &self,
         library: &Path,
@@ -758,27 +757,16 @@ impl<'m> Trials<'m> {
         let tools = self.tools(folder.join("functions"))?;
         let rules = format!("-{}-rules={}", tools.triple(), library.display());
         let options = ["-mllvm".to_owned(), rules];
-        let files = library_files(&self.compiler.source)?;
-        let compiled = in_parallel(&files, |file| {
-            let options = [&options[0], &options[1], "-O2", OMIT_FRAME_POINTER];
-            compile_file(&tools, "library-", file, Output::Object, &options)
-        });
-        let mut made = Made {
+        let library = measure::library(&self.compiler.source, &tools, &options)?;
+        Ok(Made {
             which,
             build,
             folder,
-            options: options.clone(),
-            objects: vec![],
-            failed: vec![],
+            options,
+            objects: library.objects,
+            failed: library.failed,
             warning,
-        };
-        for (file, compiled) in files.iter().zip(compiled) {
-            match compiled {
-                Ok((object, _)) => made.objects.push(object),
-                Err(errors) => made.failed.push((stem(file).to_owned(), errors)),
-            }
-        }
-        Ok(made)
+        })
     }
 
     fn program(

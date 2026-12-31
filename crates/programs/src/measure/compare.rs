@@ -124,6 +124,20 @@ pub struct Measured {
 }
 
 impl Measured {
+    /// Fails if there is not one outcome for each program of the list.
+    pub fn of(list: &List, outcomes: Vec<[Outcome; 2]>) -> Result<Self, String> {
+        let programs = named(&list.programs()?);
+        if programs.len() != outcomes.len() {
+            return Err("the results are of other programs than the list".into());
+        }
+        Ok(Self {
+            programs,
+            outcomes,
+            problem: None,
+            time: Duration::ZERO,
+        })
+    }
+
     /// For each program at `-O2` and `-Os`, in the order of the list.
     pub fn outcomes(&self) -> &[[Outcome; 2]] {
         &self.outcomes
@@ -239,11 +253,11 @@ impl Measure<'_> {
         let start = Instant::now();
         let programs = list.programs()?;
         let only: Vec<_> = programs.iter().map(|(_, program)| *program).collect();
+        let measured = Measured::of(list, self.programs(&only, rules))?;
         Ok(Measured {
-            outcomes: self.programs(&only, rules),
             problem: self.save().err(),
-            programs: named(&programs),
             time: start.elapsed(),
+            ..measured
         })
     }
 }

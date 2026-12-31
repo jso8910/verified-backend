@@ -22,12 +22,14 @@ use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
 use programs::{
-    Output, compile_file, in_parallel, is_from_outside, library_files,
+    is_from_outside,
     measure::{
         Comparison, LEVELS, List, Measure, Measured, OMIT_FRAME_POINTER, Problem, Ratios, Rules,
+        library,
     },
-    stem,
 };
+use proofs::UNPROVED;
+use sha2::{Digest, Sha256};
 
 use super::{
     optimization::{ROOT, VISIBLE, programs_of, same_llvm, visible_programs},
@@ -90,9 +92,9 @@ impl Options {
         let isa = &model.machine.name;
         // Before everything that takes long.
         let mature = Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?;
-        let about = format!(
+        let mut about = format!(
             "{isa}, our compiler from commit {}.\nMature compiler: {}.\nOptions for all \
-             versions besides the level: {OMIT_FRAME_POINTER}.\n",
+             versions besides the level: {OMIT_FRAME_POINTER}.\n\nThe rules:\n\n",
             commit(),
             mature.description().map_err(Error::msg)?
         );
@@ -100,7 +102,9 @@ impl Options {
             // This measures code, and does not decide whether rules count as proved. So it takes
             // the same rules as the tests, and asks the prover for what no valid proof says.
             let source = RuleSource::for_tests(folder, false);
-            let (rules, _) = read_rules(scope, model, &source, isa)?;
+            let (rules, note) = read_rules(scope, model, &source, isa)?;
+            let file = source.file(model);
+            about.push_str(&about_rules(name, &file, &scope.read(&file)?, &note));
             Ok((name, rules))
         });
         let sets = sets.collect::<Result<Vec<_>>>()?;
@@ -141,11 +145,9 @@ impl Options {
             eprintln!("{name}: builds the compiler");
             let side = built_with(&trials, (set, version), &mut vec![]).map_err(Error::msg)?;
             if let Some(warning) = side.warning() {
-                eprintln!("{name}: warning: {warning}");
+                about.push_str(&format!("- {name}: {warning}\n"));
             }
-            for (function, error) in side.failed() {
-                eprintln!("{name}: the function {function}: {error}");
-            }
+            check_library(name, side.failed())?;
             let results = folder.join("ours.txt");
             measured.push(measure(
                 name,
@@ -180,7 +182,9 @@ fn measure(
     eprintln!("{name}: compiles and runs the programs");
     // Our compiler has made them already.
     if rules.library.is_empty() {
-        rules.library = library(name, common, &rules)?;
+        let library = library(&common.source, &rules.tools, &rules.options).map_err(Error::msg)?;
+        check_library(name, &library.failed)?;
+        rules.library = library.objects;
     }
     let is_first = !results.exists();
     let measure = Measure::new(machine, abi).map_err(Error::msg)?;
@@ -200,25 +204,29 @@ fn measure(
     Ok(measured)
 }
 
-/// Compiles the functions that programs can call, as the tests of our compiler do.
-fn library(name: &str, common: &Common, rules: &Rules) -> Result<Vec<PathBuf>> {
-    let functions = library_files(&common.source).map_err(Error::msg)?;
-    let options = rules.options.iter().map(|option| &**option);
-    let options: Vec<_> = options.chain(["-O2", OMIT_FRAME_POINTER]).collect();
-    let compiled = in_parallel(&functions, |file| {
-        compile_file(&rules.tools, "library-", file, Output::Object, &options)
-    });
-    let mut objects = vec![];
-    for (file, compiled) in functions.iter().zip(compiled) {
-        let function = stem(file);
-        match compiled {
-            Ok((object, _)) => objects.push(object),
-            Err(error) if is_from_outside(&error) => bail!("{name}: {function}: {error}"),
-            // A program that needs it cannot be linked, and is left out.
-            Err(error) => eprintln!("{name}: the function {function}: {error}"),
+/// Names the library functions that do not compile. A program that needs one cannot be linked,
+/// and is left out. Fails if a time limit or something else stopped the compiler.
+fn check_library(name: &str, failed: &[(String, String)]) -> Result<()> {
+    for (function, error) in failed {
+        if is_from_outside(error) {
+            bail!("{name}: {function}: {error}");
         }
+        eprintln!("{name}: the function {function}: {error}");
     }
-    Ok(objects)
+    Ok(())
+}
+
+/// Which rules a version has, and which of them have no valid proof. `note` is what
+/// [`read_rules`] says about them.
+fn about_rules(name: &str, file: &Path, text: &str, note: &str) -> String {
+    // As `sha256sum` gives it.
+    let hash = Sha256::digest(text);
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut about = format!("- {name}: {}, SHA-256 {hash}\n", file.display());
+    for line in note.lines().filter(|line| line.starts_with(UNPROVED)) {
+        about.push_str(&format!("- {name}: {line}\n"));
+    }
+    about
 }
 
 /// The commit that this program was built from.
@@ -325,7 +333,7 @@ mod tests {
 
     use programs::{
         Tools,
-        measure::{Arithmetic, Group, Program},
+        measure::{Arithmetic, Cost, Group, Linked, Outcome, Program, Run},
         suites::limits,
     };
 
@@ -349,6 +357,83 @@ mod tests {
         }
     }
 
+    /// With one program of the same name.
+    fn group(name: &str, arithmetic: Arithmetic) -> Group {
+        let program = Program {
+            name: name.into(),
+            files: vec![],
+            clang: vec![],
+            linker: vec![],
+            expected: Ok(vec![]),
+            options: limits(false),
+        };
+        Group {
+            name: name.into(),
+            arithmetic,
+            programs: vec![program],
+        }
+    }
+
+    /// Cycles and bytes at both levels.
+    fn invented(numbers: [(u64, usize); 2]) -> [Outcome; 2] {
+        numbers.map(|(cycles, size)| {
+            Ok(Linked {
+                hash: String::new(),
+                size,
+                run: Run {
+                    was_stored: false,
+                    cost: Ok(Cost { steps: 1, cycles }),
+                },
+            })
+        })
+    }
+
+    #[test]
+    fn the_table_has_the_right_number_in_each_column() {
+        let list = List {
+            groups: vec![
+                group("a", Arithmetic::Integer),
+                group("b", Arithmetic::FloatingPoint),
+            ],
+            others: vec![],
+        };
+        let measured = |a, b| Measured::of(&list, vec![invented(a), invented(b)]).unwrap();
+        let mature = measured([(100, 200), (1000, 400)], [(10, 100), (20, 100)]);
+        let start = measured([(200, 300), (3000, 200)], [(80, 600), (240, 8)]);
+        let text = report(
+            &list,
+            &["start", "same"],
+            &[start, mature.clone(), mature],
+            &[],
+        );
+        let text = text.unwrap();
+        let table = "\
+            | Rules | Groups | Cycles -O2 | Bytes -Os | Cycles -Os | Bytes -O2 |\n\
+            |---|---|---|---|---|---|\n\
+            | start | all | 4.00 | 0.20 | 6.00 | 3.00 |\n\
+            | start | integer | 2.00 | 0.50 | 3.00 | 1.50 |\n\
+            | start | floating point | 8.00 | 0.08 | 12.00 | 6.00 |\n\
+            | same | all | 1.00 | 1.00 | 1.00 | 1.00 |\n\
+            | same | integer | 1.00 | 1.00 | 1.00 | 1.00 |\n\
+            | same | floating point | 1.00 | 1.00 | 1.00 | 1.00 |\n\n\
+            2 programs in 2 groups count";
+        assert!(text.contains(table), "{text}");
+    }
+
+    #[test]
+    fn the_report_says_which_rules_it_measured() {
+        let note = format!("{UNPROVED}. Use them only in tests: a, b\nHAND-WRITTEN: c\n");
+        let about = about_rules("start", Path::new("x/isa.rules"), "abc", &note);
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(
+            about,
+            format!(
+                "- start: x/isa.rules, SHA-256 {hash}\n\
+                 - start: {UNPROVED}. Use them only in tests: a, b\n"
+            )
+        );
+    }
+
     #[test]
     fn a_program_that_fails_is_named_and_does_not_count() {
         let folder = std::env::temp_dir().join(format!("vb-compare-{}", process::id()));
@@ -359,20 +444,8 @@ mod tests {
             options: vec![],
             library: vec![],
         };
-        let program = Program {
-            name: "broken".into(),
-            files: vec![],
-            clang: vec![],
-            linker: vec![],
-            expected: Ok(vec![]),
-            options: limits(false),
-        };
         let list = List {
-            groups: vec![Group {
-                name: "group".into(),
-                arithmetic: Arithmetic::Integer,
-                programs: vec![program],
-            }],
+            groups: vec![group("broken", Arithmetic::Integer)],
             others: vec![],
         };
         let machine = isa_riscv::machine();

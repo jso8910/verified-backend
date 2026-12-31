@@ -344,6 +344,8 @@ scripts/heavy.sh cargo run --package cli --bin vb -- compare-compilers rv32im \
 ```
 
 - **The table has only geometric means over the groups,** of cycles and bytes at `-O2` and `-Os`, divided by those of the mature compiler. It never has a number of one program.
+- **"Bytes" are only those of the section `.text`,** with the library functions, as in the harness. Constants and jump tables in `.rodata` do not count. Constants inside `.text` do, such as those that ARM code loads from beside it.
+- **Above the table** are the file and the hash of each version's rules, which of them have no valid proof, and a warning if the final compiler could give other cycles than [the one for trials](generator.md#a-compiler-for-trials).
 - **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. If our compiler reaches a time limit, there is no table. All versions are compiled with `-fomit-frame-pointer`, also the library functions.
 - **The measuring code is that of [the optimization harness](harnesses.md#measuring-a-change),** with the same programs, library, limits and simulator. Rules without a valid proof are allowed here, as in the tests.
 
