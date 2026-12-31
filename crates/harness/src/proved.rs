@@ -938,6 +938,30 @@ mod tests {
         rules.views().map(|view| view.text.into()).collect()
     }
 
+    /// Every repetition proves a fact with the method that worked, as the stored proof says.
+    #[test]
+    fn a_proved_rule_has_the_methods_of_its_facts() {
+        let model = model("toymin");
+        let steps = "proof add\n  fact same $x\n    (eq $x $x)\n  use same $a\n";
+        let steps = InSteps {
+            proof: steps::proofs(model, steps).unwrap().remove(0),
+            has_built_in_fact: true,
+        };
+        assert_eq!(steps.proof.facts[0].method, None);
+        let marked = Marked::with(model, ADD, Some(steps), |_| Ok(None));
+        let times = Times {
+            bits: Some(Duration::from_secs(60)),
+            whole_numbers: Some(Duration::from_millis(20)),
+        };
+        let asked = (Ok(Inputs::default()), Answer::Proved, Times::default());
+        let facts = vec![("same".into(), times)];
+        let proved = prove_with(&marked.ok().unwrap(), |_| Ok((asked, facts))).0;
+        let ProvedRule(marked, _, stored) = proved.ok().unwrap();
+        let proof = marked.steps.unwrap().proof;
+        assert_eq!(proof.facts[0].method, Some(steps::Method::WholeNumbers));
+        assert_eq!(stored.unwrap().proof(model, &marked.rule), Ok(proof));
+    }
+
     #[test]
     fn only_a_proof_is_a_proof() {
         let marked = marked(model("toymin"), ADD);

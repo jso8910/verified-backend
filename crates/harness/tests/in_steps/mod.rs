@@ -210,6 +210,11 @@ fn blocks_that_fit_no_rule_are_refused() {
     // A mistake in the rules comes first, and one rule with a block changes no other rule.
     let error = submit_with(&run, "a", "select add\n  (add $a", &of("add", used)).unwrap_err();
     assert!(!error.contains("`proofs`"), "{error}");
+    // Steps among the rules, where a block looks like another instruction.
+    let mixed = format!("{ADD}\n\n{}", of("add", used));
+    let error = submit_with(&run, "a", &mixed, "").unwrap_err();
+    let hint = "Blocks `proof RULE` belong into the argument `proofs`";
+    assert!(error.contains(hint), "{error}");
     let both = format!("{ADD}\n{SUB}");
     let changed = submit_with(&run, "a", &both, &of("sub", used)).unwrap();
     assert!(changed.is_done, "{changed:?}");

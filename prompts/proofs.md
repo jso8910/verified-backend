@@ -1,4 +1,4 @@
-A prover shows that each rule is right for all inputs. If it finds no answer in time, the answer to `submit_rule` says "not decided", and nothing is known about your rule. Then you can give it steps, in the argument `proofs` of `submit_rule`. `check` takes no steps.
+A prover shows that each rule is right for all inputs. If it finds no answer in time, the `problem` of the rule in the answer to `submit_rule` is `unknown`, and not `wrong`. Then nothing is known about your rule. You can give it steps, in the argument `proofs` of `submit_rule`. The rules stay in `rules`. `check` takes no steps.
 
 Each step is proved too, so a wrong one does no harm: the answer names it. Steps never change what must be proved, and a rule that is wrong stays wrong.
 
@@ -7,14 +7,22 @@ Each step is proved too, so a wrong one does no harm: the answer names it. Steps
 A block for each rule that needs steps:
 
 - `proof RULE` starts the block for the rule with this name in the same submission. All steps are indented below it.
-- `fact NAME $x $y` states something about all values of its variables, which have 32 bits. Below it, in this order: `if CONDITION` for each condition, `use` of earlier facts, and the statement. A condition and a statement hold if their value is not 0. A fact names nothing from the rule, only its own variables.
+- `fact NAME $x $y` states something about all values of its variables, which have 32 bits. Below it, in this order: `if CONDITION` for each condition, `use` of earlier facts, and the statement. A condition and a statement hold if their value is not 0. A fact names nothing from the rule, only its own variables. Its name has letters, digits and `_`.
 - `use NAME VALUE VALUE` says a fact for these values, one for each variable. It helps only where the conditions of the fact hold.
 - `unknown $q VALUE` gives a value a new name. The prover then knows nothing about it except what the uses say. The steps after it can name `$q`.
 - `then VALUE` is a value in between. The prover shows that the pattern equals the first one, that each equals the next, and that the last equals what replaces the pattern.
 - `case CONDITION` splits the proof. The cases must cover everything, and `case else` stands for all others. Steps for only one case are indented below it, and steps for all cases are above the first one. A fact is always above, and so is `then`.
 - `with bits` or `with whole-numbers`, below a fact or a `then`, chooses how it is shown.
 
-The values are written as in a `rewrite` rule. They can name the values and the constants of the rule, also a value that one instruction passes to the next. A step cannot read memory.
+The values are written as in a `rewrite` rule. They can name the values and the constants of the rule, also a value that one instruction passes to the next, the result `$dst`, the stack pointer before the rule, and registers that never change. A step cannot read memory.
+
+**In a step, every operation has a value,** also where the table of the operations calls it undefined:
+
+- Division by 0: the quotient is -1, and the remainder is the first number. This holds for signed and unsigned ones.
+- `0x80000000` divided by -1, signed: the quotient is `0x80000000`, and the remainder is 0.
+- `shl` and `shru` by 32 or more: 0. `shrs` by 32 or more: 32 copies of the sign bit.
+
+So a statement must be true with these values too, or needs an `if` that leaves them out, such as `if (ne $y 0)`. What the rule itself must show stays the same.
 
 ## Bits or whole numbers
 
@@ -30,9 +38,9 @@ The prover adds them by itself for the divisions and remainders in your rule. Na
 
 {{built-in facts}}
 
-With `facts`, `work_list` shows them again, and the facts that were proved for your submissions. A fact counts only in its own block, so copy it if another rule needs it.
+With `facts`, `work_list` shows them again, and the facts that were proved for your submissions and for earlier attempts at entries that you took over. A fact counts only in its own block, so copy it if another rule needs it.
 
-## If a rule is not decided
+## If the problem is `unknown`
 
 Do not submit the same rule again unchanged. First make sure that it is right: `check` with `run` and extreme values. Then try, in this order:
 
@@ -52,7 +60,7 @@ If several different attempts fail, choose another rule, or give the entry up an
 
 ## Examples of steps
 
-These rules are for another ISA too. The quotient and the remainder are unknown values, and the prover only knows the fact about them:
+These rules are for another ISA too. In each example, the rule goes into the argument `rules`, and the block `proof` into `proofs`. In the first one, the quotient and the remainder are unknown values, and the prover only knows the fact about them:
 
 ```
 rewrite remainder

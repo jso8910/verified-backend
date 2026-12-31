@@ -161,8 +161,9 @@ pub struct WorkListArguments {
     /// Everything about one entry, by its exact name, with the backticks that are in it.
     #[serde(default)]
     pub entry: Option<String>,
-    /// If true, shows only the facts that the steps of a proof can use: the built-in ones, and
-    /// those that were proved for your submissions, the newest first.
+    /// If true, shows only the facts that the steps of a proof can use, whatever the other
+    /// arguments say: the built-in ones, and those that were proved for your submissions and for
+    /// earlier attempts at entries that you took over, the newest first.
     #[serde(default)]
     pub facts: bool,
 }

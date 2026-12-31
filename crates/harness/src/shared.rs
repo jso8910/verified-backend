@@ -595,7 +595,11 @@ impl<'m, H: Harness> Shared<'m, H> {
             let NoList::Refused(error) = why else {
                 return no_list(self.model, why);
             };
+            let has_steps = text
+                .lines()
+                .any(|line| line.trim_start().starts_with("proof "));
             let hint = match error.contains("has no instruction form") {
+                _ if has_steps => ". Blocks `proof RULE` belong into the argument `proofs`",
                 true => ". `find_instructions` shows which names there are",
                 false => "",
             };

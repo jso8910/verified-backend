@@ -255,6 +255,37 @@ mod tests {
         }
     }
 
+    /// The values that the tips give for operations that are undefined in a rule.
+    #[test]
+    fn undefined_operations_have_these_values_in_steps() {
+        let mut all = toy_isas::all().into_iter();
+        let (machine, abi) = all.find(|(m, _)| m.name == EXAMPLES).unwrap();
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rule = "rewrite r\n  (add $a $b)\n  (add $b $a)";
+        let rule = RuleSet::parse(&model, rule).unwrap().rules.remove(0);
+        let prove = |fact: &str| {
+            let steps =
+                format!("proof r\n  fact value $x $y\n{fact}\n    with bits\n  use value $a $b");
+            let steps = read_steps(&model, &steps).unwrap().remove(0);
+            let limit = Duration::from_secs(60);
+            let (decision, _) = decide_in_steps(&model, &rule, &steps, true, limit).unwrap();
+            decision.answer
+        };
+        let far = "    if (geu $y 32)\n    ";
+        for right in [
+            "    (and (eq (divu $x 0) -1) (eq (divs $x 0) -1))".into(),
+            "    (and (eq (remu $x 0) $x) (eq (rems $x 0) $x))".into(),
+            "    (eq (divs 0x80000000 -1) 0x80000000)".into(),
+            "    (eq (rems 0x80000000 -1) 0)".into(),
+            format!("{far}(and (eq (shl $x $y) 0) (eq (shru $x $y) 0))"),
+            format!("{far}(eq (shrs $x $y) (shrs $x 31))"),
+        ] {
+            assert_eq!(prove(&right), Answer::Proved, "{right}");
+        }
+        let wrong = "    (eq (shl $x $y) (shl $x (and $y 31)))";
+        assert_ne!(prove(wrong), Answer::Proved);
+    }
+
     /// Each block of the tips has one rule and its steps, and together they show every step.
     #[test]
     fn the_examples_of_steps_are_proved() {
