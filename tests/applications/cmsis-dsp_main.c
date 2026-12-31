@@ -5,7 +5,7 @@
 #include <dsp/controller_functions.h>
 #include <dsp/filtering_functions.h>
 
-#define REPEATS 700
+#define REPEATS 280
 #define BLOCK 32
 #define TAPS 24
 

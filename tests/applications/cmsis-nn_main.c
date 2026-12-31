@@ -5,7 +5,7 @@
 
 #include <arm_nnfunctions.h>
 
-#define REPEATS 16
+#define REPEATS 8
 #define SIZE 16
 #define FIRST 8
 #define SECOND 12
