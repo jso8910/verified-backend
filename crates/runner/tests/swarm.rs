@@ -160,6 +160,7 @@ impl Test {
             harness: self.harness.clone(),
             settings: self.settings.clone(),
             entries: (!self.entries.is_empty()).then(|| self.entries.clone()),
+            compiler: None,
         })
     }
 

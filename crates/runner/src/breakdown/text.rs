@@ -256,6 +256,11 @@ impl<'a> Text<'a> {
                 "**The run stopped for good because of a mistake in the tool:** {}",
                 self.quote(line, why)
             ),
+            End::WrongProgram(line, program) => format!(
+                "**A compiled program gave a wrong result, so the run stopped: {}.** All of its \
+                 rules are proved, so the tool has a mistake. The reason is in the log.",
+                self.quote(line, program)
+            ),
             _ if run.progress.budget_stopped => {
                 "The run stopped because its budget was used up. It can go on with a larger one."
                     .into()
@@ -829,6 +834,22 @@ impl<'a> Text<'a> {
              answer: {open}",
             self.run.not_read.len()
         ));
+        let failures = &self.run.compiler_failures;
+        if let Some((line, why)) = failures.first() {
+            let why = self.quote(*line, why);
+            self.say(&format!(
+                "- `compile` failed {} times without a mistake of an agent. The first time: {why}",
+                failures.len()
+            ));
+        }
+        for (program, line) in &self.run.stopped_programs {
+            let program = self.quote(*line, program);
+            self.say(&format!(
+                "- **`compile` stopped a program at its limit of instructions: {program}.** So \
+                 nobody compared its output. It may be slow, or never end because of a mistake \
+                 in the tool"
+            ));
+        }
     }
 }
 

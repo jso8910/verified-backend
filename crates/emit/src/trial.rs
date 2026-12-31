@@ -4,14 +4,15 @@
 //! description of its pseudo-instruction and the register classes that this names, which
 //! LLVM must be built with. So a trial needs a new build only if one of these is new.
 use std::{
-    fs, io,
+    fs, io, mem,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use ::rules::RuleSet;
 use model::TargetModel;
+use programs::{limited, output_of, unseen};
 use serde::Deserialize;
 use source_hash::Hash;
 
@@ -23,8 +24,12 @@ use crate::{
     template::template,
 };
 
-/// What [`Described`] a target was written with, inside its directory.
-const DESCRIBED: &str = "Trial/Described.json";
+/// What [`Described`] a target was written with, inside its directory. JSON, perhaps after a
+/// line with the warning about an unseen ISA, which JSON itself has no place for.
+const DESCRIBED: &str = "Trial/Described.txt";
+
+/// The time limit for compiling a library, which takes a few seconds.
+const SECONDS: u32 = 120;
 
 /// What LLVM was built with, for the target in `directory`. An error can quote it.
 pub fn described_file(directory: &Path) -> PathBuf {
@@ -87,12 +92,16 @@ impl Target {
     ) -> Result<Self, String> {
         let path = described_file(directory);
         let mut described = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
+            Ok(text) => serde_json::from_str(without_warning(&text))
                 .map_err(|error| format!("{} is damaged: {error}", path.display()))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Described::default(),
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
-        Self::with(model, machine_number, rules, note, &mut described)
+        let mut target = Self::with(model, machine_number, rules, note, &mut described)?;
+        for (path, text) in &mut target.files {
+            *text = unseen::with_warning(&directory.join(path), mem::take(text))?;
+        }
+        Ok(target)
     }
 
     fn with(
@@ -149,6 +158,14 @@ impl Target {
             unneeded_classes,
         })
     }
+}
+
+fn without_warning(text: &str) -> &str {
+    let first = text.split_once('\n');
+    first.map_or(text, |(line, rest)| match line.starts_with('#') {
+        true => rest,
+        false => text,
+    })
 }
 
 /// The registers of classes, for a message.
@@ -327,24 +344,32 @@ impl Compile {
             let note = format!("R\"note({note})note\"\n");
             for (name, text) in [("Rules.inc", table), ("Note.inc", &note)] {
                 let path = folder.join(name);
-                fs::write(&path, text).map_err(|error| explain(&path, error))?;
+                unseen::write(&path, text)?;
             }
             let new = folder.join("rules.so");
             let [program, options @ ..] = &self.command[..] else {
                 return Err("the build has an empty command".into());
             };
-            let output = Command::new(program)
+            let mut command = limited(Path::new(program), SECONDS);
+            command
                 .args(options)
+                // Its object goes to this folder, also after a crash, which leaves no copy of
+                // the rules elsewhere.
+                .env("TMPDIR", &folder)
                 .args(["-shared", "-fuse-ld=lld", "-I"])
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)
                 .arg(&source)
-                .current_dir(&self.directory)
-                .output()
-                .map_err(|error| format!("cannot start {program}: {error}"))?;
+                .arg("-fno-crash-diagnostics")
+                .current_dir(&self.directory);
+            let output = output_of(&mut command, SECONDS)?;
             if !output.status.success() {
                 let text = String::from_utf8_lossy(&output.stderr);
+                // `prlimit` ends with these if there is no such program.
+                if let Some(126 | 127) = output.status.code() {
+                    return Err(format!("cannot start {program}: {text}"));
+                }
                 return Err(format!("cannot compile the rules:\n{text}"));
             }
             fs::rename(&new, &to).map_err(|error| explain(&to, error))

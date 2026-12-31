@@ -275,8 +275,13 @@ fn answers_a_client_until_the_input_ends() {
     let runs = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runs");
     let _ = fs::remove_dir_all(&runs);
     let mut command = command(&["mcp", "selection", "toymin", "test", "--seconds", "10"]);
+    // Without LLVM's source, so its build only fails. It is deleted in any case.
+    let root = runs.join("llvm");
+    let build = root.join("build/run-test");
+    fs::create_dir_all(&build).unwrap();
     command
         .env("VB_RUNS", &runs)
+        .env("VB_ROOT", &root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     let mut server = command.spawn().unwrap();
@@ -292,6 +297,7 @@ fn answers_a_client_until_the_input_ends() {
     drop(server.stdin.take());
     assert!(server.wait().unwrap().success());
     assert!(!file.exists() && runs.join("test/log.jsonl").exists());
+    assert!(!build.exists() && runs.join("test/compiler/targets").exists());
 }
 
 /// With the program that pretends to be Claude Code. The tests of the runner cover the rest.

@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and six of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` and `compile` are not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). The optimization harness is not built. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -57,7 +57,7 @@ Drescher and Engelke already [synthesize GlobalISel rules](attribution.md) with 
 
 These are all that a worker has: no shell, no files, no network, no direct access to a solver and no subagents.
 
-Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule` and `report_problem`. [The state of a run](#the-state-of-a-run) says which parts of them are missing.
+Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `remove_rule`, `compile` and `report_problem`. [The state of a run](#the-state-of-a-run) says which parts of them are missing.
 
 | Tool | What it does |
 |---|---|
@@ -67,7 +67,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 | `submit_rule` | Takes one or more rules that belong together. Runs all checks, compares [costs](decisions.md#costs-before-the-proof), and proves the rules, then adds them. Can replace a rule for one of the agent's own entries in one step. Can take [intermediate steps](#intermediate-steps). |
 | `remove_rule` | Removes a rule for one of the agent's own entries, if no entry gets worse |
 | `search_sequence` | The superoptimizer. Searches for a cheaper sequence, or fills the gaps in one, such as "`LUI`, then `ADDI`: find the constants". |
-| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [Details](decisions.md#details-of-the-selection-harness). |
+| `compile` | Compiles a sample program from `tests/c` with the current rules, never a program of the benchmark. Shows the size, the number of executed instructions, which rules were used and the names of the functions, and for one function its assembly. [How it works](#compiling-a-program). |
 | `report_problem` | [Reports](#reports-from-agents) anything that gets in the way: the specification, the rule format, the harness itself, or a general complaint. Also gives up on an entry, with a reason. |
 
 [All eight](decisions.md#harnesses-for-the-llm) are built with this harness.
@@ -96,13 +96,15 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule, both answers, the versions that gave the last one in `prover`, and whether it is only about the stack pointer. If the first answer is in the log, `earlier` has its line and versions. The line has a list, with everything that is known at this moment, so a stop of the program loses none. Older logs have one line for each rule. The run never continues. |
+| `compiler_failed` | [`compile`](#compiling-a-program) failed without a mistake of an agent. With the reason, and with the program if it gave a wrong result. The run stops then, but can be continued. |
+| `compiler_noted` | [`compile`](#compiling-a-program) worked, but somebody should look at this after the run: a program reached its limit of instructions, or the compiler has a register class that these rules do not need. |
 | `writing` | All rules are proved again, and these files are written next: the texts of the rules, their proofs and perhaps `INCOMPLETE.txt`. Only files that such a line names are ever replaced. |
 | `ending` | The same, and the run ends. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
-- Only one program at a time can use a run. It locks the log.
+- Only one program at a time can use a run. It locks the log, and releases the lock when it closes the run. If the program is killed at the moment when it starts another one, the lock can last a little longer, until that one has begun. Then starting the run again gives an error, and nothing changes.
 - Continuing a run proves all its rules again, several at once. It does not use the proofs beside the rules in `rules/`. A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - **Every new answer of the prover about a rule is compared with all earlier ones about the same rule,** whether it is right and whether its result may be in the stack pointer. This holds in every `check`, every submission, the search and when a run continues. If one contradicts another, the run ends for good too ([decided](decisions.md#stored-proofs), Q308 and Q355), also if it does not have the rule any more. For a rule that is wrong, an example of the random inputs counts like one of the solver. `crates/harness/src/answers.rs` does this. The call and the name of the rule do not count: the prover gets the same question whatever the name is. So the log has the `text` of the rule beside each such answer. In an older log, the tool finds it in the call, the search or the rules of the run. It also compares answers that are not in the log yet, because several calls can run at once. If two opposite answers are already in an old log, only the next answer about the rule shows it. No answer in time contradicts nothing. The message says which versions gave each answer, and it makes no difference whether they are the same. "Not supported" contradicts nothing either ([decided](decisions.md#stored-proofs), Q319): only a "no" with an example does. So the log has `is_unsupported` with such an answer. A "no" in an older log, which cannot have it, counts as one with an example. `contradicts` in `crates/harness/src/log.rs` is the only place of this. An old log does not say beside a proof whether the rule was right. The tool then takes it from the rest of the line, such as the answer that the agent got.
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
@@ -204,6 +206,42 @@ Built, in `crates/server`. `serve` starts it for a run, and it ends when the clo
 - **Long answers:** Claude Code writes an answer above 50,000 characters to a file, which agents cannot read. The server raises this to 500,000, the most that is possible. The longest answers without any earlier submissions had 24,000 for `work_list`, and 53,000 for `find_instructions` on ARM (measured on 29 December 2026). The field `search` adds about 9,000 to `work_list` on toymin (30 December 2026).
 
 `vb mcp selection ISA RUN --seconds LIMIT` starts a new run and this server without agents. It prints the path of the configuration for one client that has all entries, and ends when its input ends. `--seconds` is the limit for bits. For a `rewrite` rule, whole numbers get the same again, so it can take twice as long.
+
+#### Compiling a program
+
+Built: the tool `compile`, in `crates/harness/src/compiler.rs`. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons. `vb mcp selection` and `vb run selection` give each run its compiler. A run of `vb run search` has none.
+
+1. **The program.** The name must be one of `tests/c`. Every other name gets the same answer with the list of these names, before anything makes a path of it. So nobody learns from an answer which other programs exist, such as those of the benchmark.
+2. **The compiler** is [one for trials](generator.md#a-compiler-for-trials). It loads all rules of the run, which are proved, from a small library. New rules need only another library, unless LLVM does not know one of their pseudo-instructions yet. Then LLVM is built again.
+3. **The build of LLVM** is `$VB_ROOT/build/run-RUN`. It runs in the background, through `scripts/heavy.sh`. The first one begins before the agents start. Until it has ended, `compile` answers that the result will be ready later. With `wait`, it waits for at most two minutes. A build has two hours, without the time that it waits for its place and for other builds (`VB_BUILD_LIMIT` of `scripts/build-llvm.sh`).
+4. **The C library** and the functions for division and floating-point numbers are compiled at `-O2`, once for each set of rules.
+5. **The program** is compiled, linked and run in [the simulator](simulator.md), and what it prints is compared with the same program on this computer. Each compiler and linker gets 120 seconds and 4 GB, and the program 20 million instructions. A run does this for one program at a time. Another call without `wait` gets the answer at once that it must come again later.
+
+| What goes wrong | What the agent hears | The run |
+|---|---|---|
+| An operation has no rule yet, or the generator refuses the rules | The error, with the function | goes on |
+| The compiler, the linker or the tool fails in any other way | That its rules are not the reason | goes on |
+| LLVM cannot be built | That too. It is only tried again with other rules. If a build with other rules has started since, the answer says both. | goes on |
+| The program prints something else, or ends with an error | The name of the program | stops, and the log still gets the last tokens of the agents. [The runner](#the-runner) does not continue it by itself. A person can, with `--continue`. |
+
+Except for the first row, the log has the reason, as `compiler_failed`. No tool shows it, because it can have paths of this computer. Paths in the errors of the first row are replaced.
+
+**The files** are in `$VB_RUNS/RUN/compiler`, beside the log: the generated target, the library with the rules, the output of the build in `build.log`, and temporary files. No tool takes a path or shows these files, except for the assembly of a function.
+
+**Never two builds of LLVM for one run:** a build holds a lock on the file `lock.txt` until its last process has ended. So the next start sees it, even if the program was killed. A build ends together with its run. The file `complete.txt` exists only after a build that has ended well. Without it, or if somebody has deleted the build, the next start builds again, which is fast if little is missing.
+
+**An unseen ISA:** `vb run` and `vb mcp` still refuse one, and where such a run keeps its files is not decided. But if the folder of a run is in a folder `unseen-isa`, every file that our code writes for `compile` starts with [the warning](decisions.md#the-warning), and the build of LLVM is in `$VB_ROOT/build/unseen-isa`, which has the warning too. Temporary files of the build are there as well, and it only reads the cache of compiled files, as with `scripts/e2e.sh`. Core dumps are switched off, as for every run.
+
+When the run has ended for good, its build is deleted. The files beside the log stay. The same happens when `vb mcp selection` ends, because no command continues its run.
+
+**Known limits:**
+
+- A program that reaches the limit of 20 million instructions is not compared. The agent hears that it was stopped. The log and `vb breakdown` name the program and its options, so that somebody looks at it after the run ([Q369](decisions.md#details-of-the-selection-harness)).
+- A failed build is only remembered until the program ends. So the same rules build again, once each time that somebody continues the run ([Q370](decisions.md#details-of-the-selection-harness)).
+- After a rule was removed or replaced, the compiler can keep a register class that no rule needs any more. Then the number of instructions may differ from the final compiler. Only the log says so, once for each such set of rules ([Q373](decisions.md#details-of-the-selection-harness)). `vb trial-rules` [warns about the same](generator.md#a-compiler-for-trials).
+- Only the builds of LLVM go through `scripts/heavy.sh`. The compilers and linkers for the library, the C library and the programs do not: up to four run at once, each with a limit of 4 GB. They have a common limit only if the run itself was started with `heavy.sh`.
+- After SIGKILL or a second Ctrl-C, a build of LLVM goes on until it ends or its two hours are over. The next start waits for it, and then builds again, which is fast if little is missing.
+- Two runs with the same name in different folders `VB_RUNS` use the same build, but each has its own lock. They can build again for each other, and the one that ends first deletes the build of the other.
 
 #### Reasons for refusals
 
@@ -526,7 +564,7 @@ Measured on 28 December 2026, on a computer with 16 threads that was also runnin
 
 **`llc` reads the rules from a file for trials** (decided on 28 December 2026). One build then serves all workers at once, which matters more than the seconds. It should cost little speed, because the fixed C++ code already searches a table of rules at run time, and only reading the file is new. The final backend keeps compiled tables, and a test compares the output of both. Only [a separate trial build](decisions.md#harnesses-for-the-llm) can read rules from a file.
 
-Rules with the same description [share one pseudo-instruction](instruction-selection.md#applying-rules), and each instruction has the number of its rule. This is built. All eight ISAs together have 180 rules with a pseudo-instruction, and 34 descriptions: ARM 46 and 10, RV32IM 8 and 2 (counted on 30 December 2026 in the generated files). For a trial, a rule with a description that LLVM was built with needs no new build. Otherwise LLVM must be built again, and `vb trial-rules` says so. `compile` will call the same function (not built yet). [The generator](generator.md#a-compiler-for-trials) explains the commands.
+Rules with the same description [share one pseudo-instruction](instruction-selection.md#applying-rules), and each instruction has the number of its rule. This is built. All eight ISAs together have 180 rules with a pseudo-instruction, and 34 descriptions: ARM 46 and 10, RV32IM 8 and 2 (counted on 30 December 2026 in the generated files). For a trial, a rule with a description that LLVM was built with needs no new build. Otherwise LLVM must be built again, and `vb trial-rules` says so. [`compile`](#compiling-a-program) calls the same function. [The generator](generator.md#a-compiler-for-trials) explains the commands.
 
 A rule with several instructions needs no pseudo-instruction, unless they pass a value in flags or a fixed register. The code makes a new virtual register for each value in between.
 
@@ -563,11 +601,12 @@ The instructions for the agents are text files in `prompts/`, so that people can
 | `prompts/selection/agent.md` | An agent of the selection harness: its task, the rule format and examples. The same for all agents and ISAs. Built | 4 |
 | `prompts/selection/start.md`, `facts.md`, `handover.md` | Its first message, with the ISA, the facts about it and its entries, and the note of the agent before it. Built | 4 |
 | `prompts/selection/note.md`, `go-on.md` | Asks an agent for a short note, and tells one that was interrupted to go on. Built | 4 |
+| `prompts/selection/compile/` | The description of the tool `compile` and of its arguments, and its answers while LLVM is built, while another call goes on, and after a failure or a wrong result. Built | 4 |
 | `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
 | `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
 | `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step. The [draft](progress.md#division-and-intermediate-steps) is the designer's. Tips that turn out wrong in tests are corrected or removed. | 4 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
+No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
 
 - **The rule format comes from [rules](rules.md):** its patterns, its table of operations and its instructions, so that agents and people read the same. Changing these sections changes the prompt. Left out are LLVM's names for the operations, and the three operations that LLVM never makes.
 - **The facts about the ISA** come from its specification and its ABI: the names of the registers and flags, the ones that always read the same value, the byte order, the alignment, the stack pointer, the frame pointer and the return address. `facts.md` has the sentences, and `crates/server/src/facts.rs` chooses them. Nothing is written for one ISA. The ABI does not say which register is 0 only by convention, so the message names the first register, and says that no register can be relied on.
@@ -622,6 +661,8 @@ So the agents start with `--autocompact 150000`. The minimum is 100,000. For sub
 
 Only the [prover](prover.md) and what it trusts. The LLMs, the search, the prompts and the server's other tools are not: a mistake in them can waste time or lead to slow code, but not to a wrong rule. What the server must guarantee is that nothing except a proved rule is ever added. One small file does this, `crates/harness/src/proved.rs`: only a successful proof makes a `ProvedRule`, and the only function that changes the rules of a run takes nothing else. [What a proof depends on](trust.md#2-the-prover) lists it.
 
+What `compile` shows is only tested, and proves nothing. [The library with the rules](trust.md#rules-of-a-trial) is code that the compiler runs, so only the tool writes it, from proved rules.
+
 ## How to test
 
 **No full run while building the harnesses** (decided on 28 December 2026). An agent starts one only when the designer tells it to. Two kinds of tests replace them:
@@ -629,6 +670,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
 - **Without an LLM**, in `cargo test`: a scripted client plays the agent, with good, wrong and malformed submissions. It costs nothing and always gives the same result, so it covers most of the harness.
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Others change an answer about the stack pointer in the log, in both directions and with other versions, change a rule in the log so that a wrong one was proved or a right one was wrong, or put a wrong rule into the log and the files: the run must end for good, and only the line of this rule in `ISA.proofs` may change. This also holds if the same rule comes again in another call or with another name, if the first answer is from the search, and if a `vb prove` is at work. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
+  `crates/harness/tests/compile` tests `compile` without LLVM: a script stands in for its build, Clang and the linker, and the program that it links is one for RV32IM. The tests cover new rules with and without a build, several calls at once, builds that fail, that somebody stops or deletes, a build of an earlier start, wrong results, crashes, endless programs, a register class that no rule needs, every kind of error, and that no answer has a path. The two minutes of `wait` are not tested, and the limit of a build only with one second and without LLVM, in `crates/harness/src/compiler.rs`. `real_llvm` in the same file does it with the real LLVM, Clang and simulator for `toymin`. It needs two builds of LLVM, so it only runs with `--ignored`. It compiles every program at both levels, and changes a rule without a build.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.

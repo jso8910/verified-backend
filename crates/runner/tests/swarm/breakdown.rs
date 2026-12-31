@@ -716,6 +716,37 @@ fn a_rule_that_is_not_in_the_run_did_not_need_the_helper() {
     );
 }
 
+/// Each program once. Only the log says that the compiler has a register class too many.
+#[test]
+fn a_breakdown_names_the_programs_that_compile_stopped() {
+    let test = Test::new("breakdown_compile_stopped", 1);
+    test.start().unwrap();
+    let log = test.log();
+    let mut lines: Vec<_> = log.lines().collect();
+    let stopped = |program: &str| noted(json!({ "stopped": program }));
+    let classes = json!({ "version": 1, "warning": "the cycles may differ" });
+    let more = [
+        stopped("crc32 at -O2"),
+        stopped("crc32 at -Os"),
+        stopped("crc32 at -O2"),
+        noted(json!({ "unneeded_classes": classes })),
+    ];
+    lines.extend(more.iter().map(String::as_str));
+    let text = of(&numbered(&lines)).unwrap();
+    for program in ["crc32 at -O2", "crc32 at -Os"] {
+        assert_eq!(text.matches(program).count(), 1, "{text}");
+    }
+    has(&text, &["**`compile` stopped a program at its limit"]);
+    assert!(!text.contains("may differ"), "{text}");
+    assert!(!of(&log).unwrap().contains("stopped a program"));
+}
+
+/// A line of a log.
+fn noted(note: Value) -> String {
+    let event = json!({ "compiler_noted": { "call": null, "note": note } });
+    json!({ "number": 0, "milliseconds": 0, "event": event }).to_string()
+}
+
 /// The log has tokens only for each agent, so nobody knows which entry they were for.
 #[test]
 fn tokens_of_an_agent_with_entries_of_several_rows_are_shared() {

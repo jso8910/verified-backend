@@ -1,0 +1,1 @@
+the build of the compiler failed. It is only tried again with other rules. Your rules are not the reason, and the log says what happened, for the people who develop the tool. Go on with your work
