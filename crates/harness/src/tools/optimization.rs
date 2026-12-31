@@ -281,6 +281,9 @@ pub struct SubmissionsArguments {
     #[serde(default)]
     #[schemars(description = text("work_list.wait"))]
     pub wait: bool,
+    #[serde(default)]
+    #[schemars(description = text("work_list.facts"))]
+    pub facts: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -321,6 +324,9 @@ pub struct SubmitChangeArguments {
     pub replaces: Vec<RuleId>,
     #[schemars(description = text("submit_change.note"))]
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = include_str!("../../../../prompts/proofs-argument.txt"))]
+    pub proofs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -551,6 +557,9 @@ pub struct WholeSubmission {
     #[serde(flatten)]
     pub details: SubmissionDetails,
     pub rules: String,
+    /// The steps for them. Whoever may not see them only sees that there were some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<String>,
     /// As they were when it was submitted.
     pub replaces: Vec<CurrentRule>,
     /// The same.

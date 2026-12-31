@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use model::TargetModel;
+use prover::StepSettings;
 use rules::{
     Rule,
     steps::{self, BUILT_IN},
@@ -39,6 +40,15 @@ pub(crate) fn blocks<'a>(
         proof.check(model, rule).map_err(explain)?;
         Ok(proof)
     }))
+}
+
+/// Blocks for different rules, with what the prover has to know about them.
+pub(crate) fn with_settings(blocks: &[steps::Proof], settings: StepSettings) -> AllSteps {
+    let steps = blocks.iter().cloned().map(|proof| {
+        let name = proof.rule.clone();
+        (name, InSteps { proof, settings })
+    });
+    steps.collect()
 }
 
 /// Says which block an error is about.

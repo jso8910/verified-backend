@@ -12,6 +12,10 @@ The number of one of your submissions.
 
 Wait until this submission has a result. Without `submission`, wait until there is anything new for you.
 
+### work_list.facts
+
+If true, shows only the facts that the steps of a proof can use, whatever the other arguments say: the built-in ones, and those that were proved for your submissions, the newest first.
+
 ### list_areas
 
 Shows which entries belong to you, and the entries of all areas. With `pattern`, also says whose area this pattern is in.

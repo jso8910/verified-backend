@@ -28,14 +28,14 @@ use serde_json::Value;
 use crate::{
     answers::{Answers, New},
     compiler::{Compiler, Failed, Trials, run_of},
-    in_steps::{AllSteps, blocks, in_block},
+    in_steps::{AllSteps, blocks, in_block, with_settings},
     instructions::Catalog,
     log::{
         CompilerNote, Contradiction, Event, Limit, Line, Log, Notes, OptimizationEvent, Proof,
         Questions, Reason, RunnerEvent, StackPointer, Verdict, milliseconds,
     },
     proved::{
-        InSteps, Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
         only_selection, prove, set_of,
     },
     review::no_list,
@@ -653,16 +653,16 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 rules,
                 replaces,
                 proofs,
+            })
+            | Call::SubmitChange(SubmitChangeArguments {
+                rules,
+                replaces,
+                proofs,
+                ..
             }) => {
                 let replaced = replaces.iter().map(|id| id.name.len());
                 let proofs = proofs.as_ref().map_or(0, String::len);
                 submission(rules.len() + proofs + replaced.sum::<usize>())
-            }
-            Call::SubmitChange(SubmitChangeArguments {
-                rules, replaces, ..
-            }) => {
-                let replaced = replaces.iter().map(|id| id.name.len());
-                submission(rules.len() + replaced.sum::<usize>())
             }
             Call::ReportProblem(ReportProblemArguments { text, .. })
             | Call::Report(ReportArguments { text, .. }) => {
@@ -747,7 +747,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     ) -> Result<AllSteps, (Reason, String)> {
         let refuse = |error| format!("`proofs`: {error}");
         let wrong = |error| (Reason::Format, refuse(error));
-        let mut all = AllSteps::new();
+        let mut all = vec![];
         for proof in blocks(self.model, text, rules).map_err(wrong)? {
             let proof = proof.map_err(wrong)?;
             let bytes = proof.text(self.model).len();
@@ -771,11 +771,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                     return Err((Reason::Limit, refuse(in_block(&proof.rule, error))));
                 }
             }
-            let name = proof.rule.clone();
-            let settings = self.settings.in_steps();
-            all.insert(name, InSteps { proof, settings });
+            all.push(proof);
         }
-        Ok(all)
+        Ok(with_settings(&all, self.settings.in_steps()))
     }
 
     /// Asks whether a rule may move the stack pointer, with its steps if it has some.
