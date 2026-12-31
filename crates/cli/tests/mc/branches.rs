@@ -2,10 +2,11 @@
 //! limit. The assembler reports those that cannot reach their target.
 use std::fmt::Write;
 
-use model::{Destination, TargetModel};
+use model::{Destination, TargetModel, pool_address};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
 use crate::{
+    codegen::{default_operands, format_mir, mir_reg_of, return_mir},
     rules::{self, RuleNumbers},
     run,
     test_rules::{self, CONDITIONAL, FORWARD, OPPOSITE, base_rules},
@@ -317,6 +318,172 @@ pub fn check_words_after_jumps(model: &TargetModel, tools: &Tools) {
             }
         }
     }
+}
+
+/// Functions in LLVM's machine code text, after registers are allocated.
+struct Mir<'a> {
+    model: &'a TargetModel<'a>,
+    /// An instruction that does nothing.
+    filler: String,
+    live_ins: String,
+    text: String,
+}
+
+impl<'a> Mir<'a> {
+    fn new(model: &'a TargetModel) -> Self {
+        let nop = model.idioms.nop.form;
+        let operands = default_operands(model, nop).expect("it has operands");
+        let registers = model.abi.registers.roles.iter().map(|role| role.register);
+        let registers = registers.filter(|register| model.is_allocatable(*register));
+        let registers = registers.map(|register| mir_reg_of(model, register));
+        // The filler may read them.
+        let read: Vec<_> = registers.filter(|name| operands.contains(name)).collect();
+        let live_ins = match &read[..] {
+            [] => String::new(),
+            _ => format!("    liveins: {}\n", read.join(", ")),
+        };
+        Self {
+            model,
+            filler: format!("    {}\n", format_mir(model, nop, &operands)),
+            live_ins,
+            text: String::new(),
+        }
+    }
+
+    fn filler_size(&self) -> i64 {
+        self.model.instructions[self.model.idioms.nop.form]
+            .size
+            .into()
+    }
+
+    /// Each block has an alignment, the block that it jumps to, and its other
+    /// instructions. Without a target, it returns.
+    fn function(&mut self, name: &str, blocks: &[(u32, Option<usize>, String)]) {
+        write!(
+            self.text,
+            "---\nname: {name}\nalignment: 128\ntracksRegLiveness: true\nbody: |\n"
+        )
+        .unwrap();
+        for (index, (alignment, target, code)) in blocks.iter().enumerate() {
+            let (successors, end) = match target {
+                Some(target) => (
+                    format!("    successors: %bb.{target}\n"),
+                    format!("JUMP %bb.{target}"),
+                ),
+                None => (String::new(), return_mir(self.model)),
+            };
+            let live_ins = &self.live_ins;
+            write!(
+                self.text,
+                "  bb.{index} (align {alignment}):\n{successors}{live_ins}\n\
+                 {code}    {end}\n\n"
+            )
+            .unwrap();
+        }
+        self.text += "...\n";
+    }
+}
+
+/// Loads the same word again near the limit of the distance backwards.
+pub fn check_words_backwards(model: &TargetModel, tools: &Tools) {
+    let forms = model.syntax.forms.iter().enumerate();
+    let mut words = forms.flat_map(|(form, facts)| {
+        let operands = 0..facts.operands.len();
+        operands.filter_map(move |operand| {
+            pool_address(model, form, operand).map(|constant| (form, operand, constant))
+        })
+    });
+    let Some((form, operand, constant)) = words.next() else {
+        println!("no instruction loads a word near the code");
+        return;
+    };
+    let mut operands = default_operands(model, form).expect("it has operands");
+    operands[operand] = "305419896".into();
+    let load = format!("    {}\n", format_mir(model, form, &operands));
+    let sizes = || model.instructions.iter().map(|facts| i64::from(facts.size));
+    let step = sizes().min().unwrap();
+    // `WordPlacement.cpp` stays this far from the limit.
+    let margin = 4 * sizes().max().unwrap();
+    let base = constant + i64::from(model.machine.pc_read_offset);
+    let reach = |direction: i64| {
+        let mut distances = (0..).map(|count| 4 + step * count);
+        let is_far = |distance: &i64| {
+            let value = direction * distance - base;
+            model.syntax.forms[form].operands[operand]
+                .encode(value)
+                .is_err()
+        };
+        distances.find(is_far).unwrap() - margin
+    };
+    let (forward, backward) = (reach(1), reach(-1));
+    if backward <= 0 {
+        println!("no instruction loads a word before it");
+        return;
+    }
+    let mut mir = Mir::new(model);
+    let size = mir.filler_size();
+    let filler = mir.filler.clone();
+    let fill = |bytes: i64| filler.repeat((bytes / size) as usize);
+    let pass = format!("{}-word-placement", model.names.triple);
+    let start = format!("-start-before={pass}");
+    let compile = |mir: &mut Mir, name: &str| {
+        let input = tools.write(name, &std::mem::take(&mut mir.text));
+        let arguments = [&*start, "-verify-machineinstrs"];
+        let object = tools.path(&format!("{name}.o"));
+        let output = ["-filetype=obj", "-o", object.to_str().unwrap()];
+        tools
+            .llc(&[&arguments[..], &output].concat(), &input)
+            .succeeded();
+        input
+    };
+
+    // The word is right behind the first block, and nothing else is before the second.
+    let last = backward / size * size;
+    let distances: Vec<_> = (-8..=8).map(|count| last + count * size).collect();
+    for distance in &distances {
+        let code = format!("{}{load}{}", fill(distance - 4), fill(64));
+        mir.function(
+            &format!("f{distance}"),
+            &[(1, None, load.clone()), (1, None, code)],
+        );
+    }
+    let input = compile(&mut mir, "backwards.mir");
+    let stop = format!("-stop-after={pass}");
+    let run = tools.llc(&[&start, &stop, "-o", "-"], &input);
+    run.succeeded();
+    let functions: Vec<_> = run.output.split("\nname: ").skip(1).collect();
+    assert_eq!(functions.len(), distances.len());
+    for (distance, function) in distances.iter().zip(functions) {
+        let words = function
+            .lines()
+            .filter(|line| line.trim().starts_with("WORD "));
+        let expected = if *distance <= backward { 1 } else { 2 };
+        assert_eq!(
+            words.count(),
+            expected,
+            "{distance} of {backward} bytes: {function}"
+        );
+    }
+
+    // The words come before an aligned block, because it is the last place for them. The
+    // free bytes before the block count for the distance from it.
+    let mut count = 0;
+    for alignment in [32, 64, 128] {
+        let to_block = forward - alignment - 40..forward - alignment + 8;
+        for before in to_block.step_by(size as usize) {
+            let to_load = backward + margin - alignment..=backward + margin;
+            for after in to_load.step_by(8) {
+                let blocks = [
+                    (1, Some(1), format!("{load}{}", fill(before))),
+                    (alignment as u32, None, format!("{}{load}", fill(after))),
+                ];
+                mir.function(&format!("f{alignment}_{before}_{after}"), &blocks);
+                count += 1;
+            }
+        }
+    }
+    compile(&mut mir, "aligned.mir");
+    println!("{count} functions with words before an aligned block, {backward} bytes backwards");
 }
 
 pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
