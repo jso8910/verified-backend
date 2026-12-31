@@ -7,7 +7,7 @@
 //! bytes (`imm8 << 1`), jumps and calls reaching about 2 KiB (`imm11 << 1`), and
 //! `ldpc`, which loads a word about 256 bytes away (`imm8 << 1`). Reading `pc`
 //! gives the instruction's own address plus 4, and distances start there. `jr` can only
-//! name `r4` to `r7`, and the ABI reserves the flags.
+//! name `r4` to `r7`.
 //!
 //! Encoding table (16 bits, MSB first; top 5 bits `[15:11]` select the group):
 //! - `00000` `imm:11`                        `j`
@@ -30,7 +30,7 @@
 use isa_abi::{
     Abi,
     elf::{Bits, Formula, Patch, Range},
-    registers::{Preservation, RegisterRole},
+    registers::Preservation,
 };
 use isa_spec::{
     instruction_semantics::{
@@ -301,11 +301,7 @@ pub fn abi() -> Abi {
         role("sp", sp, Preservation::Reserved),
         role("lr", lr, Preservation::Caller),
     ];
-    let flags = FLAGS.roles().into_iter();
-    others.extend(flags.map(|flag| RegisterRole {
-        preservation: Preservation::Reserved,
-        ..flag
-    }));
+    others.extend(FLAGS.roles());
     let purposes = Purposes {
         sp,
         fp: gpr(FP, OPERAND_WIDTH),

@@ -1,8 +1,10 @@
 # Prover
 
-**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every `select` and `rewrite` rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
+**State: built for single rules, in `crates/prover`.** `vb prove ISA FILE --seconds LIMIT` decides about every rule of a file, and [stores the answers](#stored-proofs). The limit is for the solver and one rule. If [bits](#bits-first-then-whole-numbers) use it up for a `rewrite` or `combine` rule, whole numbers get it again, so such a rule can take twice the limit. It has no default yet.
 
-Not built: `combine` rules, and the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
+A proved [`combine` rule](rules.md#combine-rules) has no effect yet, because no compiler applies it.
+
+Not built: the [steps for proofs that time out](decisions.md#proof-timeouts-) after whole numbers. Of the [proofs in steps](#helper-facts-of-an-agent) that an agent writes, helper facts are built, but nothing submits or stores them yet.
 
 The design is [decided](decisions.md#prover), also in its [details](decisions.md#details-of-proofs).
 
@@ -20,6 +22,8 @@ For a `select` rule: take any registers that LLVM may choose, any values in them
 If the instructions are undefined for a state in which the behavior of the pattern is defined, the rule is wrong, also if nothing uses the result ([decision](decisions.md#what-the-manuals-leave-open)).
 
 For a `rewrite` rule: whenever the pattern has a defined result, the replacement has one too, and the values are equal. Whenever the behavior of the pattern is defined, so is that of the replacement. It loads and stores exactly the same bytes. This needs no ISA, except for whether accesses must be aligned.
+
+For a `combine` rule, the claim and its proof are the same as for a `rewrite` with the same text. It says nothing about whether the replacement is better, and it holds for a program only if [the compiler does its part](trust.md#why-proved-rules-also-work-together).
 
 ## How it works
 
@@ -215,7 +219,7 @@ Our code took this long on 29 December 2026, on a computer with other work. The 
 
 ### Helper facts of an agent
 
-An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use` and `with`. `unknown`, `case` and `then` are refused as not built. `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
+An agent can prove a rule in [steps](harnesses.md#intermediate-steps). Built are `fact`, `if`, `use`, `with`, [`unknown` and `case`](#unknown-values-and-cases). `then` is refused as not built. `prover::solve_in_steps` proves a rule with them. `submit_rule` and stored proofs do not use it yet.
 
 ```
 proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b))
@@ -242,7 +246,7 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 - True statements do not contradict each other. As for every rule, the prover also asks for an input to which the rule applies and for which its pattern has a result, here without the uses. The evaluator then checks that everything the uses say is true for this input. If not, [the prover has a mistake](#comparing-random-inputs-with-the-solver).
 - A fact whose conditions are never all true would prove nothing. If the solver notices, the answer is "unknown" and says so.
 
-**When the solver gets the uses.** First, each question is asked without them. If it is open, it is asked again with the uses, and products can have any value in the assumptions too. Only if that fails, the real products count, as without steps. If an assumption contains a product, the uses come first, because comparing the operands takes long then. A question about the requirements of instructions gets only uses about values from before the rule. Whole numbers get the uses as assumptions.
+**When the solver gets the uses.** First, each question is asked without them. If it is open, it is asked again with the uses, and products can have any value in the assumptions too. Whether two products have equal operands is then asked with these assumptions as well. Only if that fails, the real products count, as without steps. If an assumption contains a product, the uses come first, because comparing the operands takes long then. A question about the requirements of instructions gets only uses about values from before the rule. Whole numbers get the uses as assumptions. They leave out a use with an operation that they do not know, and an open answer names that operation. With fewer assumptions, only less can be proved.
 
 **Two examples** are tests: `remu` without the built-in fact, and the upper half of a product on OpenRISC, which 16 instructions calculate from four products of 16 bits. Both were proved with each of 10 seeds for Z3's random numbers (30 December 2026, on a computer with other work, at most 60 seconds for each part):
 
@@ -252,6 +256,75 @@ proof remu                       ; (remu $a $b) -> (sub $a (mul (divu $a $b) $b)
 | `mulhu`: `small`, `upper`, `low` | whole numbers, `low` with bits | 0.00 to 0.07 each |
 | `mulhu`: `join` | whole numbers | 0.3 to 6.1 |
 | `mulhu`: the rule itself | bits | 7.0 to 9.3 |
+
+### Unknown values and cases
+
+These steps only say *how* the solver shows the claim of a rule. The claim itself still comes from the rule alone.
+
+```
+proof rems                       ; (rems $a $b) -> (sub $a (mul (divs $a $b) $b))
+  fact division $x $y
+    if (ne $y 0)
+    (eq $x (add (mul (divu $x $y) $y) (remu $x $y)))
+    with whole-numbers
+  case (and (ges $a 0) (ges $b 0))
+    unknown $q (divu $a $b)
+    unknown $r (remu $a $b)
+    use division $a $b
+  case (and (ges $a 0) (lts $b 0))
+    unknown $q (divu $a (sub 0 $b))
+    unknown $r (remu $a (sub 0 $b))
+    use division $a (sub 0 $b)
+  case (and (lts $a 0) (ges $b 0))
+    unknown $q (divu (sub 0 $a) $b)
+    unknown $r (remu (sub 0 $a) $b)
+    use division (sub 0 $a) $b
+  case else
+    unknown $q (divu (sub 0 $a) (sub 0 $b))
+    unknown $r (remu (sub 0 $a) (sub 0 $b))
+    use division (sub 0 $a) (sub 0 $b)
+```
+
+- **`unknown $q EXPRESSION`** gives a value a name. The steps after it can use `$q`. The name must be new.
+- **`case CONDITION`** holds where its value is not 0. `case else` comes last and stands for everything that no other case has. There are at least two cases.
+- **Steps above the first case** count for every case, and those below a case only for it. Facts are always above.
+
+**What is refused or does not count** ([Q276](harnesses.md#intermediate-steps), 30 December 2026):
+
+- a case inside a case
+- a fact, or a step for all cases, below the first `case`
+- `unknown` or `case` inside a `fact`
+- With an unknown value, the [built-in fact](#the-fact-about-division) is left out.
+- A plain number is never replaced by an unknown value.
+- If the condition of a case is about the result of an instruction, no case helps to show the requirements of instructions.
+
+**What an unknown value does.** `crates/model/src/unknown.rs` goes through the whole question: the claim, its assumptions, the uses, and every value in them. Each part with 32 bits that has this value gets a new name, about which nothing is known. "Has this value" means that it is written the same, or that the solver shows it under the assumptions of this question. Within an arm of a choice, the condition of the arm counts too. So only the uses say something about the value, and the rule's own assumptions about it.
+
+**Why this never proves too much.** The solver shows the question for every value of the new name, so also for the real one. With that, each replaced part has its old value in every state in which the assumptions are true. So the question says the same there as before.
+
+**What cases do.** First, the solver must show that at least one case holds wherever the assumptions of the claim are true. Only then does it show the claim for each case, with the condition as one more assumption. An impossible case has nothing to show, and is allowed because the others cover everything. If there is a gap, the rule is not proved, even if nobody needs the cases. The answer is "unknown", with an example of what no case has. The same holds if it is not decided in time whether the cases cover everything.
+
+If no condition is about the result of an instruction, the solver shows this without the instructions, so that the cases also count for their requirements. Steps above the cases that name such a result are left out of this question, and count for the rule itself.
+
+**When the solver gets them.** Like the uses: after the question itself has no answer, or before it if an assumption contains a product. For each case, products can have any value first. If that fails, they get their real values, except for the unknown ones. Then whole numbers get the same questions.
+
+- A step about a value that an instruction calculates does not count for the requirements of instructions, because the value means nothing before these hold. If the condition of one case is about such a value, no case counts there.
+- **Steps count within the time limit.** Preparing their questions takes most of the time if there are many: each part of the claim is compared with each unknown value. When the time is over, no more parts are compared, so fewer are replaced. That can only lose a proof. The question whether the cases cover everything gets at most half of the limit, so that the solver can still find out that the rule is wrong. What it does not use goes to the rule. No measurement speaks for exactly half ([decided](decisions.md#proof-timeouts-) on 30 December 2026, Q302).
+- **The answer is never "wrong" because of such a question.** Its example can be impossible for the real values. A counterexample always comes from the claim without unknown values and cases.
+- As for every rule, an input must exist to which the rule applies. This is asked without steps. The evaluator then checks that one of the cases holds for it.
+
+**Four examples** are tests. Each was proved with each of 10 seeds for Z3's random numbers (30 December 2026, on a computer with other work, at most 60 seconds for each part). Bits proved every rule itself.
+
+| Rule | Steps | Seconds, without the facts |
+|---|---|---|
+| `remu`, from a quotient | the fact about division, two unknown values | 0.02 to 0.06 |
+| `rems`, from a signed quotient | the same in the four cases above | 0.32 to 1.11 |
+| `remu` with `DIVU`, `MUL` and `SUB` on RISC-V | the same as for `remu` | 0.62 to 1.23 |
+| `mulhu` with 16 instructions on OpenRISC | the [four facts](#helper-facts-of-an-agent), five unknown values | 12.4 to 24.1 |
+
+**How well the limit is kept** (30 December 2026, once each, on a computer with other work): 5 rules, up to 200 unknown values and 300 cases, and limits of 0.2, 1 and 5 seconds. No answer came later than 0.52 seconds after the limit of one method. With 5 seconds, all wrong rules were found.
+
+The unknown values make `mulhu` slower than the facts alone. For `remu` on RISC-V, one use of the fact is enough too (0.53 to 0.73 seconds). `rems` needs the unknown values: with the same four uses alone, in cases or not, it was not proved in 20 seconds for each method.
 
 ### Whole numbers
 
@@ -269,11 +342,11 @@ Z3 sees a product of bits as a huge circuit, but knows the laws of arithmetic fo
 
 ### Bits first, then whole numbers
 
-The solver gets every question with bits first. If their time is over for a `rewrite` rule, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
+The solver gets every question with bits first. If their time is over for a `rewrite` or `combine` rule, it gets the open question [with whole numbers](#whole-numbers), and they have the same time again. So every rule that bits can prove stays proved.
 
 **A `select` rule gets no whole numbers by itself** ([decision](decisions.md#proof-timeouts-)). Whoever calls the prover can still choose them.
 
-- **A proof of a rule has several questions.** Only those that bits left open go to whole numbers. Each method has one limit for all questions of a rule together.
+- **A proof of a rule has several questions.** Only those that bits left open go to whole numbers. Each method has one limit for all questions of a rule together. If whole numbers get several questions with steps, preparing the next one counts too.
 - It is the original claim, without [names for products](#products) and without [the fact about division](#the-fact-about-division).
 - If the translation does not know an operation of the claim, the rule stays unknown, and the answer names the operation. An example is the exclusive or of two values.
 - **An open claim** has the same meaning in both attempts. It is about the same registers, conditions and undefined values as with bits. A test lets bits run again in place of whole numbers, and gets the same answers. On 30 December 2026, the same was tried once on all 636 hand-written rules, for both questions and with 20 seconds: 656 of 673 answers were the same. The other 17 are multiplications and divisions, which stay unknown without names for products.
@@ -328,7 +401,7 @@ An attempt has one of four answers, and only the first one lets a rule be used:
 
 - **Proved.**
 - **Wrong**, with a counterexample: registers, constants, memory, what each side gave, and whether the rule fails [as separate instructions or as one pseudo-instruction](#which-registers-a-proof-is-about). It comes from random inputs or from the solver. The tool runs one from the solver in the evaluator first. If both sides agree there, the prover itself has a mistake, and that is an error.
-- **Unknown**, because of a timeout. For a `rewrite` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
+- **Unknown**, because of a timeout. For a `rewrite` or `combine` rule, [whole numbers](#bits-first-then-whole-numbers) were tried too. The other [steps for timeouts](decisions.md#proof-timeouts-) are not built.
   Whether a proof ends in time can depend on what else the program does. As soon as the whole process uses 300 MB, Z3 skips a part of its preparation for questions about bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One rule of a test takes 19 milliseconds alone, and got no answer in 60 seconds beside a thread that held memory. This never makes a wrong rule look proved. [It stays like this for now](decisions.md#proof-timeouts-).
 - **Unsupported**, with the reason: the rule uses something that the prover cannot describe.
 
@@ -338,15 +411,16 @@ A rule that can never apply, because its condition is never true or no operand c
 
 The prover refuses these rules although they can be correct:
 
+- **A proof can depend on what else runs in the same process.** From 300 MB of memory for the whole process, Z3 skips a part of its preparation for bits (`MEMLIMIT` in its `qfbv_tactic.cpp`). One correct rule with two quotients took 19 ms alone, and had no answer after 60 seconds while another thread held more memory in Z3 (30 December 2026). So a question that is hard for bits can be proved in one run and be "unknown" in the next. It never makes a wrong rule count as proved.
 - **A rule cannot split a memory access,** or join two. It must make exactly the accesses of its pattern, each once and with the same size. Two loads of a byte instead of one load of 16 bits would be wrong for `volatile`, and a rule cannot tell whether an access is `volatile`. An ISA without an instruction for some size needs the legalizer to split the access before rules apply.
 - **An instruction that needs two values in one register is unsupported.** The rule check refuses it first, and [names the way out](rules.md#what-the-tool-works-out-itself). The prover has a check of its own, because it would otherwise take both values as equal.
 - **An instruction that also writes a fixed register which LLVM uses for values is unsupported,** unless the rule names that register with `-> register`. An example is `mul` of x86, which always writes the upper half of the product to `edx`. `Rules.cpp` does not check whether such a register is in use. It affects no hand-written rule. When an ISA needs such an instruction, `Rules.cpp` has to learn this check first.
 
 The first and the third are [decided](decisions.md#details-of-proofs), and the second [on its own](decisions.md#an-instruction-that-overwrites-a-fixed-register-and-reads-it).
 
-Some correct rules stay unknown, because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them, and neither do whole numbers:
+Some correct rules stay unknown without [steps of an agent](#helper-facts-of-an-agent), because the first question, in which [products](#products) can have any value, is not asked if an assumption contains one. The fact about division does not help them, and neither do whole numbers:
 
-- a `select` rule in which one instruction passes a quotient or product to the next, such as `DIVU`, `MUL` and `SUB` for `remu`. The proof with [new registers for each instruction](#which-registers-a-proof-is-about) then assumes something about the register with the quotient. No hand-written rule does this: they rewrite the operation first.
+- a `select` rule in which one instruction passes a quotient or product to the next, such as `DIVU`, `MUL` and `SUB` for `remu`. The proof with [new registers for each instruction](#which-registers-a-proof-is-about) then assumes something about the register with the quotient. No hand-written rule does this: they rewrite the operation first. With the fact about division as a helper fact, and one use of it, this example is proved on RISC-V.
 - a signed division of a signed quotient, as in `(rems (divs $a $b) $c)`. That the program never does what is undefined is then an assumption about the first quotient.
 
 ### Stored proofs
@@ -381,7 +455,7 @@ If something is missing in this list, an old proof would count for a new questio
 
 | What | Where it is in the code | Covered by |
 |---|---|---|
-| The rule: name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. |
+| The rule: kind, name, pattern, fixed result, condition, instructions or replacement | `rules::Rule`, as it was read | The hash of the rule. It is made from the rule in memory that was proved, written as text again, so comments and spaces do not count. The text begins with the kind, so the proof of a `rewrite` never counts for a `combine` with the same operations, or the other way round. |
 | Its intermediate steps and facts | Not built | The hash of the rule, once they exist |
 | `Rule::moves_sp`, which changes the registers that a result can have | `Registers::new` | Always `None` before a proof. Nothing is stored for a rule in which it is set. |
 | The instructions: encodings, effects, undefined cases, syntax, byte order, alignment, delay slots | `Machine`, from the crate of the ISA | `isa`, twice: the source code of the crate, and the `Machine` that the proof used |
@@ -436,7 +510,7 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `cargo test -p prover` | [The fact about division](#the-fact-about-division) is proved, and the same proofs find an example for each of nine wrong ones. [Whole numbers](#whole-numbers) give the value of the evaluator for every operation: all pairs of values up to 6 bits, and random and extreme ones with 32, 64, 127 and 128. This includes every shift distance, every range of bits, and every mask up to 6 bits, of which exactly those of the lowest bits are known. AND, OR and exclusive or get all values of one bit. 4000 random expressions with operations inside others and up to 128 bits have the value of the evaluator. 1000 random claims with up to 4 bits get the answer that trying all states gives. Claims that are only true without wrapping around, such as `a < a + 1`, have an example. For each operation, a claim is proved exactly up to the last number for which it holds, for example `a < a + 2^31` for every `a` below 2^31, and `a / b <= a` for every `b` but 0. With one number more, there is an example. Every other operation is refused, also inside a known one. If a claim is too hard for both, bits and whole numbers each get their own limit. |
 | `cargo test -p rules --test proofs remainders` | Rules like `remu` and `rems` are proved, and 46 wrong ones are not: another operand, another division, the other sign, a remainder with the sign of the divisor, a sum instead of a difference, and a divisor that can be 0. 8 of them are wrong for a single number, and there "unknown" is right too. |
 | `cargo test -p rules --test proofs whole_numbers` | A rule that bits cannot prove in time is proved with whole numbers. A chosen method is the only one. Whole numbers find an example for each of three wrong rules, two of which are only wrong if a product wraps around. Four rules, with numbers and with the result of a comparison, are proved, and a wrong version of each is not. |
-| `cargo test -p rules --test steps` | [Helper facts](#helper-facts-of-an-agent): the two examples. A wrong version of the second is found wrong with the same steps, and without one of its uses it is not proved. A use without one of its conditions, a fact that uses itself or a later one, and a fact that is wrong, out of time or never applies prove nothing. A use about values of instructions hides no wrong, missing or extra write and no undefined result. For the rules of this test, which bits alone prove, uses that say nothing about them change no answer. In general, a use can cost a proof: if whole numbers do not know one of its operations, they refuse the question. |
+| `cargo test -p rules --test steps` | [Helper facts](#helper-facts-of-an-agent): the two examples. A wrong version of the second is found wrong with the same steps, and without one of its uses it is not proved. A use without one of its conditions, a fact that uses itself or a later one, and a fact that is wrong, out of time or never applies prove nothing. Neither does a rule with steps for which no input is found. A use about values of instructions hides no wrong, missing or extra write and no undefined result. For the rules of this test, which bits alone prove, uses that say nothing about them change no answer. If whole numbers do not know an operation of a use, they leave it out and still prove the rule. [Unknown values and cases](#unknown-values-and-cases): the four examples, and wrong versions of them. A value is replaced only where it is equal, also in arms and cases. Cases with a gap, or that are all impossible, prove nothing. A name counts only below its line and in its case. Without a use, the answer is "unknown" and not "wrong". 100 unknown values with 100 cases keep the time limit, and a wrong rule is still found wrong, also if nobody knows in time whether the cases cover everything. |
 | `cargo test -p prover steps` | What a use says is true for all pairs of 8 extreme values. A value with another width is refused. If a wrong fact counted as proved, the evaluator would notice. |
 | `cargo test -p rules --lib steps` | The reader names the line of each mistake, and refuses circles, other words, memory and numbers with more than 32 bits |
 | `cargo test -p rules --test reviewed` | About 180 rules from a review, most of them wrong for few inputs, each with the right answer. The review was done by another agent (Claude), which also compared 50,997 random rules with a runner of its own. |
@@ -448,6 +522,8 @@ Whoever reviews the prover looks at conditions and undefined results first ([dec
 | `scripts/e2e.sh ISA mc`, tests `selection` and `stack_frames` | The compiler prefers a rule that changes flags, `copy_with_flags` and `carry_copy_with_flags` on ARM or `symbol_with_flags` on toyshort. The first two must not break a program, and the last must appear in a long jump only while no flag is in use. For each of these rules, a small function shows that the compiler really uses it. For `carry_copy_with_flags` this is the only one: the random functions never use it, because it is a pseudo-instruction and only allowed before the expansion. For copies after that, the tests show that it is refused. Long jumps also keep the frame pointer. Only on OpenRISC could one borrow it, because there it is the first register that LLVM allocates. A jump borrows the first two, and on the other ISAs with long jumps these are never reserved. An instruction that reads flags too early is an error. |
 | `cargo test -p model --test claims` | [The code for sequences](target-model.md#how-to-test) |
 | `cargo test -p source-hash`, `cargo test -p proofs` | [Stored proofs](#stored-proofs): each part of a hash changes one at a time. A file is cut off after every character, and each character is replaced. A program is killed again and again while it writes. No other answer than a proof is stored as one. A run ends if it cannot save a contradiction. Cargo watches every crate that a hash covers. |
+| `cargo test -p rules --test combine` | [`combine` rules](rules.md#how-to-test): right and wrong ones, and the same answers as for a `rewrite`. Whole numbers prove one that bits leave open. |
+| `cargo test -p cli --test combine` | A stored proof counts only for its kind of rule |
 | `cargo test -p cli --test proofs` | The stored proofs of the hand-written rules, as above |
 | `cargo test -p cli --test generate` | The way from `vb prove` to the generated code, also with a proof that somebody wrote by hand. `vb prove` fails without its summary if it cannot save, and replaces no file that it cannot read |
 | `vb prove ISA FILE --seconds 60` | The hand-written rules |

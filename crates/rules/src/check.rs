@@ -1,7 +1,7 @@
 //! Refuses rules that cannot become code, whatever they calculate.
 use std::collections::{BTreeSet, HashSet};
 
-use isa_abi::registers::Preservation;
+use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 pub use model::pool_address;
 use model::{Destination, OperandModel, TargetModel, Transfer, Write};
@@ -52,14 +52,20 @@ fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         return Err(format!("`${RESULT}` is the result, not an operand"));
     }
     check_nesting(&rule.pattern, true)?;
+    match &rule.action {
+        // First, because it explains more than the other reasons.
+        Action::Combine(replacement) => check_combine(model, &rule.pattern, replacement)?,
+        Action::Select(_) | Action::Rewrite(_) => {}
+    }
     check_fixed(model, rule)?;
     if let Some(condition) = &rule.condition {
         bound.check_number(condition)?;
     }
     match &rule.action {
-        Action::Rewrite(node) => {
+        Action::Rewrite(node) | Action::Combine(node) => {
             if rule.into.is_some() {
-                return Err("a rewrite cannot choose a register".into());
+                let kind = rule.action.kind();
+                return Err(format!("a {kind} cannot choose a register"));
             }
             check_nesting(node, true)?;
             bound.check_rewrite(node, &Kept::of(model, &rule.pattern))?;
@@ -103,8 +109,10 @@ fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         }
     };
     rule.pattern.visit(&mut add);
-    if let Action::Rewrite(node) = &rule.action {
-        node.visit(&mut add);
+    match &rule.action {
+        Action::Rewrite(node) | Action::Combine(node) => node.visit(&mut add),
+        // Instructions name registers themselves, and flags are among them.
+        Action::Select(_) => {}
     }
     match registers.iter().find(|register| register.width != 32) {
         Some(register) => Err(format!(
@@ -135,6 +143,77 @@ fn check_nesting(node: &Node, is_root: bool) -> Result<(), String> {
         return Err("a branch needs a label such as `@l`".into());
     }
     operands.iter().try_for_each(|o| check_nesting(o, false))
+}
+
+/// What a `combine` rule may have, besides what holds for every rule. docs/rules.md has the
+/// same list with the reasons. The pass that applies these rules relies on all of it.
+fn check_combine(model: &TargetModel, pattern: &Node, replacement: &Node) -> Result<(), String> {
+    let mut refused = None;
+    let mut refuse = |reason: String| {
+        refused.get_or_insert(reason);
+    };
+    for (side, is_pattern) in [(pattern, true), (replacement, false)] {
+        side.visit(&mut |node| match node {
+            Node::Fixed(register) => refuse(format!(
+                "a `combine` rule cannot use {}, because it applies before the compiler chooses \
+                 registers and stack addresses",
+                name(model, *register)
+            )),
+            Node::Symbol(symbol) => refuse(format!(
+                "a `combine` rule cannot use the symbol `@{symbol}`, because a rule cannot \
+                 calculate with its address"
+            )),
+            Node::Operation(Operation::Copy, _) => refuse(
+                "a `combine` rule cannot use `copy`, because LLVM has no operation for it".into(),
+            ),
+            Node::Operation(Operation::Value, _) if is_pattern => refuse(
+                "the pattern of a `combine` rule cannot have `value`, because it would match \
+                 every constant of the program"
+                    .into(),
+            ),
+            _ => {}
+        });
+    }
+    if let Some(reason) = refused {
+        return Err(reason);
+    }
+
+    let root = |node: &Node| match node {
+        Node::Operation(operation, _) => Some(*operation),
+        _ => None,
+    };
+    let is_branch = |node: &Node| root(node) == Some(Operation::Branch);
+    if is_branch(pattern) != is_branch(replacement) {
+        return Err("a branch must be the outermost operation on both sides".into());
+    }
+    let accesses = |node: &Node| {
+        let (mut loads, mut stores) = (0, 0);
+        node.visit(&mut |node| match root(node) {
+            Some(Operation::Load { .. }) => loads += 1,
+            Some(Operation::Store(_)) => stores += 1,
+            _ => {}
+        });
+        (loads, stores)
+    };
+    let wanted = accesses(pattern);
+    // `check_nesting` refuses a store inside of another operation.
+    // Also a load in the address of another one is inside of an operation.
+    let outermost = usize::from(matches!(root(pattern), Some(Operation::Load { .. })));
+    if wanted.0 > outermost {
+        return Err(
+            "a load must be the outermost operation of the pattern of a `combine` rule, because \
+             the program can store something between the load and the operations around it"
+                .into(),
+        );
+    }
+    if wanted != accesses(replacement) {
+        return Err(
+            "the replacement of a `combine` rule must have the same load or store as the \
+             pattern, once, and no other"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Names that a pattern binds.
@@ -203,10 +282,17 @@ impl Names {
 }
 
 /// Whether a step of a proof can use this expression: it is about the inputs of the rule
-/// and the values that its instructions write, each of which has only one value.
-pub fn check_step_value(model: &TargetModel, rule: &Rule, value: &Node) -> Result<(), String> {
+/// and the values that its instructions write, each of which has only one value. `unknown`
+/// has the names that the proof itself has given so far.
+pub fn check_step_value(
+    model: &TargetModel,
+    rule: &Rule,
+    unknown: &[String],
+    value: &Node,
+) -> Result<(), String> {
     let mut names = Names::of(&rule.pattern)?;
     names.registers.extend(rule.written().map(String::from));
+    names.registers.extend(unknown.iter().cloned());
     let mut missing = None;
     value.visit(&mut |node| match node {
         Node::Register(name) if !names.registers.contains(name) => missing = Some(name.clone()),
@@ -272,6 +358,20 @@ fn check_steps(
     let mut values = bound.registers.clone();
     let mut kept = Kept::of(model, &rule.pattern);
     let name = |register| name(model, register);
+    // The prologue of a function saves what the register has at the start. The compiler
+    // stops if it reads a register that any rule changes, even one that it did not use.
+    let return_address = match model.abi.registers.return_address {
+        ReturnAddress::Register(register) => Some(register),
+        ReturnAddress::Stack { .. } => None,
+    };
+    let in_between = |register| {
+        format!(
+            "{} has the return address, and a rule cannot use it for a value in between. Pass \
+             the value in a new `$name` instead",
+            name(register)
+        )
+    };
+    let mut holds_result = false;
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
         let form = &model.syntax.forms[step.form];
@@ -289,6 +389,11 @@ fn check_steps(
                 Some(Place::Virtual(value)) if !values.contains(value) => {
                     return error(format!("`${value}` has no value yet"));
                 }
+                Some(Place::Fixed(register))
+                    if holds_result && Some(*register) == return_address =>
+                {
+                    return error(in_between(*register));
+                }
                 Some(Place::Fixed(register)) => kept.check(*register).or_else(error)?,
                 _ => {}
             }
@@ -303,6 +408,9 @@ fn check_steps(
         for (register, access) in &facts.implicit {
             if access.read {
                 let register = *register;
+                if holds_result && Some(register) == return_address {
+                    return error(in_between(register));
+                }
                 let explain =
                     |reason| error(format!("it reads {} by itself: {reason}", name(register)));
                 kept.check(register).or_else(explain)?;
@@ -368,11 +476,16 @@ fn check_steps(
                 continue;
             }
             let role = model.abi.registers.get(*register);
-            let is_free = role.is_some_and(|role| {
-                role.preservation == Preservation::Caller || register.width == 1
+            let is_free = role.is_some_and(|role| match role.preservation {
+                Preservation::Caller => true,
+                Preservation::Callee => register.width == 1,
+                Preservation::Reserved => false,
             });
             if Some(*register) == rule.into {
                 has_result = true;
+            } else if Some(*register) == return_address {
+                let reason = in_between(*register);
+                return error(format!("it changes {}. {reason}", name(*register)));
             } else if !is_free {
                 return error(format!("it changes {}", name(*register)));
             }
@@ -380,6 +493,8 @@ fn check_steps(
             // leaves there.
             kept.registers.insert(*register);
         }
+        // Whatever wrote it above can only be the result of the rule.
+        holds_result |= has_result && rule.into == return_address;
     }
     if has_result != operation.has_value() {
         return Err(match has_result {

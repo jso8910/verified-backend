@@ -2,14 +2,18 @@
 //! pseudo-instruction for each rule whose instructions must stay together.
 //!
 //! Without rules the tables are empty, and selecting an instruction fails.
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashSet},
+};
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
+    cost::RuleCost,
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     pseudo::Pseudo,
-    register_name,
+    refuse_combines, register_name,
     registers::{Overlap, Registers},
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -78,6 +82,7 @@ pub(crate) fn describe(
     let mut seen = HashSet::new();
     let mut pseudos = RulePseudos::new();
     let rules = rule_set.map_or(&[][..], |set| &set.rules);
+    refuse_combines(rules)?;
     let copying = Copying::all(model, rules)?;
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
@@ -271,7 +276,11 @@ impl Copying {
         let needs_copy = operands.any(|operand| {
             matches!(operand, Operand::Register { input: Some(a), output: Some(b) } if a != b)
         });
-        if matches!(rule.action, Action::Rewrite(_)) || rule.is_pseudo(model) || needs_copy {
+        let has_instructions = match rule.action {
+            Action::Select(_) => true,
+            Action::Rewrite(_) | Action::Combine(_) => false,
+        };
+        if !has_instructions || rule.is_pseudo(model) || needs_copy {
             return Ok(None);
         }
         let registers = Registers::new(model, rule)?;
@@ -505,10 +514,10 @@ fn emit_inc(
     note: &str,
 ) -> Result<String, String> {
     let mut arrays = Arrays::default();
-    let rules = rule_set.map_or(Ok(vec![]), |set| set.by_priority(model))?;
+    let rules = rule_set.map_or(Ok(vec![]), |set| set.with_costs(model))?;
     let mut rows = vec![];
-    for rule in &rules {
-        let row = emit_rule(model, rule, pseudos.get(&rule.name), &mut arrays);
+    for (cost, rule) in &rules {
+        let row = emit_rule(model, rule, cost, pseudos.get(&rule.name), &mut arrays);
         rows.push(row.map_err(|error| format!("rule `{}`: {error}", rule.name))?);
     }
     let rows = arrays.add("Rule", rows);
@@ -536,7 +545,7 @@ fn emit_inc(
             operation_name(operation.swapped()),
             operation_name(opposite),
         ));
-        let indexes = (0..rules.len()).filter(|&index| rules[index].serves(operation));
+        let indexes = (0..rules.len()).filter(|&index| rules[index].1.serves(operation));
         by_operation.push(arrays.add("uint16_t", indexes.map(|index| index.to_string())));
     }
     let opcodes = OPERATIONS.iter().filter_map(|(_, operation, opcode)| {
@@ -558,9 +567,24 @@ fn emit_inc(
     ))
 }
 
+/// The numbers in the order of `RuleCost` in `Rules.h`. The table has `IsRewrite` already.
+fn emit_cost(cost: &RuleCost) -> String {
+    let RuleCost {
+        covered: Reverse(covered),
+        fixed: Reverse(fixed),
+        is_rewrite: _,
+        cycles,
+        registers,
+        bytes,
+        flags,
+    } = cost;
+    format!("{{{covered}, {fixed}, {cycles}, {registers}, {bytes}, {flags}}}")
+}
+
 fn emit_rule(
     model: &TargetModel,
     rule: &Rule,
+    cost: &RuleCost,
     pseudo: Option<&RulePseudo>,
     arrays: &mut Arrays,
 ) -> Result<String, String> {
@@ -589,9 +613,10 @@ fn emit_rule(
         steps.push(format!("{{{}, {operands}, {unread}}}", step.form));
     }
     let steps = arrays.add("RuleStep", steps);
-    let replacement = match &rule.action {
-        Action::Rewrite(node) => emit_tree(model, node, &layout, arrays)?,
-        Action::Select(_) => "{}".into(),
+    let (is_rewrite, replacement) = match &rule.action {
+        Action::Rewrite(node) => (true, emit_tree(model, node, &layout, arrays)?),
+        Action::Select(_) => (false, "{}".into()),
+        Action::Combine(_) => unreachable!("`RuleSet::by_priority` refuses them"),
     };
     let (opcode, bytes) = pseudo.map_or(("0", 0), |pseudo| (&pseudo.opcode, pseudo.bytes));
     let into = match rule.into {
@@ -615,16 +640,17 @@ fn emit_rule(
     }
     let overlaps = arrays.add("RuleOverlap", overlaps);
     Ok(format!(
-        "{{{}, {opcode}, {bytes}, {}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
-         {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}}}",
+        "{{{}, {opcode}, {bytes}, {is_rewrite}, {moves_sp}, {into}, {changed}, {}, {}, {}, {}, {}, {}, \
+         {pseudo_operands}, {overlaps}, {pattern}, {condition}, {steps}, {replacement}, \
+         {}}}",
         names::string(&rule.name),
-        matches!(rule.action, Action::Rewrite(_)),
         layout.slots.inputs,
         layout.constants.len(),
         layout.symbols.len(),
         layout.labels.len(),
         layout.slots.result.unwrap_or(usize::from(NO_SLOT)),
         layout.slots.names.len(),
+        emit_cost(cost),
     ))
 }
 
@@ -1445,6 +1471,55 @@ mod tests {
             .map(|name| table.find(&format!("{{\"{name}\", ")));
         let places = places.collect::<Option<Vec<_>>>().expect("all are there");
         assert!(places.is_sorted(), "{names:?}\n{table}");
+    }
+
+    /// The numbers are calculated by hand.
+    #[test]
+    fn the_numbers_of_a_rule_are_in_the_table() {
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let model = TargetModel::derive(&machine, &abi).unwrap();
+        let rules = "
+            select one
+              (sub (sub $a 1) $a)
+              MUL rd=$t rm=$a rs=$a
+              SUBS_R rd=$dst rn=$t rm=$a
+
+            select other
+              (sub $a $b)
+              UMULL rdlo=$t rdhi=$dst rm=$a rs=$b
+
+            rewrite another
+              (add $a $a)
+              (shl $a 1)
+
+            select pool
+              (eq $a $b)
+              LDR_I_PCREL rd=$t offset=pool(0x12345)
+              CMP_R rn=$a rm=$t
+              MOV_I_COND rd=$a -> $dst imm=1 cond=eq
+
+            select copy
+              (copy $a)
+              MOV_R rd=$dst rm=$a
+            ";
+        let rules = marked(&model, rules);
+        let mut files = crate::emit(&model, abi.elf.machine, Some(&rules), "").unwrap();
+        let text = files.remove("Rules.inc").unwrap();
+        // Covered, fixed, cycles, additional registers, bytes and flags.
+        for (name, numbers) in [
+            ("one", "{3, 2, 4, 0, 8, 4}"),
+            ("other", "{1, 0, 4, 1, 4, 0}"),
+            ("another", "{1, 1, 0, 0, 0, 0}"),
+            // With the word near the code.
+            ("pool", "{1, 0, 5, 1, 16, 4}"),
+        ] {
+            let row = text.split(&format!("{{\"{name}\", ")).nth(1).unwrap();
+            // A row ends with its numbers.
+            let end = row.split("}}").next().unwrap();
+            assert!(format!("{end}}}").ends_with(numbers), "{name}: {row}");
+        }
+        // LLVM only gets the size of the instructions.
+        assert!(text.contains("{\"pool\", P_RULE0, 12, "), "{text}");
     }
 
     /// The compiler marks these as dead. The branch reads only one of four flags.

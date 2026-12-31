@@ -36,8 +36,8 @@ use crate::{
         StackPointer, milliseconds,
     },
     proved::{
-        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction, preview,
-        prove, set_of,
+        Marked, NotAgain, NotChanged, NotProved, ProvedRule, Rules, View, contradiction,
+        only_selection, preview, prove, set_of,
     },
     review::{differences, endless, missing, no_list, objections, review},
     tools::{
@@ -568,6 +568,7 @@ impl<'m> Run<'m> {
             };
             (Reason::Format, error + hint)
         })?;
+        only_selection(rules.iter().map(|(_, rule)| rule)).map_err(|e| (Reason::Format, e))?;
         let most = self.settings.submission_rules;
         match rules.len() > most {
             true => {
