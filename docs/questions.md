@@ -88,4 +88,21 @@ The coordinator noticed it on 31 December, because a new program fails if Google
 
 It is a small change in `isa-spec`, and Lanai's rules are proved again. It should come before a run on Lanai whose results count.
 
-The next one is Q410.
+## Four details of choosing by cost in the compiler: Q410
+
+**Q410: Are these four details OK?** **Waits:** merging the part of the compiler that chooses by [the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions) (C1, branch `costs-3`), probably from the evening of 31 December. The agent that builds it asked, and the coordinator checked the places in the code. Nothing has been measured yet. Until the answer, the branch gets the recommended options, each in one place, and is not merged.
+
+1. **Reading and writing the stack frame after register allocation.** If some way needs no further register, the compiler keeps no place on the stack for one (`mayNeedScavenger` in `FrameLowering.cpp`). A cheaper way could need one after all.
+   - **(a, recommended)** If there is a way without a further register, the compiler takes the cheapest of those. This is always safe, and the work list can say the same.
+   - **(b)** Only in functions without such a place. This saves a few cycles in rare cases, but the work list must then show both cases.
+2. **A `rewrite` whose result no rule can write for some constants,** although other rules cover the operation. Today, the set of rules is refused, because the compiler tries nothing else after a rewrite. With the search, it takes another way.
+   - **(a, recommended)** This way does not count, as [already decided for rewrites that go in circles](decisions.md#choosing-by-the-cost-of-whole-expressions). It is an error only if no other way is left. `vb work-list` still warns about a rewrite that is never used. More sets of rules are then accepted, and three checks are not needed any more.
+   - **(b)** The set of rules is refused as today, although the compiler would work.
+3. **The finished compiler reaches the limit of steps** before it has found any way for the outermost operation. Decided is that it takes the best way so far, and stops only if there is none.
+   - **(a, recommended)** It then follows no more rewrites and compares nothing further, but still looks for a rule with instructions for each operation that has none yet. So fewer programs fail to compile, and it still ends quickly.
+   - **(b)** It stops with an error at once.
+4. **Few free registers after register allocation.** The cheapest way for one operand can use up the registers that the next one needs.
+   - **(a, recommended)** If the search finds no way, it searches once more, and then prefers ways with few registers over cheap ones. The work list does the same. So everything that compiles today still does.
+   - **(b)** No second search. A set of rules that works today could then stop working.
+
+The next one is Q411.

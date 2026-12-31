@@ -147,7 +147,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q402 to Q409](questions.md). The practice run of phase C waits for Q402 (the visible half) and Q405 (the prompts), and the comparison of the next compiler versions for Q403. The others are about names of tools, limits and the budget, and the last one about flags on Lanai.
+Open: [Q402 to Q410](questions.md). The practice run of phase C waits for Q402 (the visible half) and Q405 (the prompts), and the comparison of the next compiler versions for Q403. The others are about names of tools, limits and the budget, Q409 is about flags on Lanai, and merging the choice by cost (C1) waits for Q410.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
