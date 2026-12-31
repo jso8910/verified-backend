@@ -14,7 +14,9 @@ use isa_spec::syntax::ResolvedSyntax;
 use sim::{Options, Simulator};
 use source_hash::Hash;
 
-use crate::{at, check, folder_of, unseen};
+use source_hash::files::folder_of;
+
+use crate::{at, check, unseen};
 
 mod compare;
 mod list;

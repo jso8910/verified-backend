@@ -123,23 +123,61 @@ impl Lock {
         }
     }
 
-    /// Saves proofs beside the locked rule file, as [`ProofFile::save`] does. It is an error if
-    /// somebody has replaced the rule file, as a run does with its whole folder. Its proofs are
-    /// new too then, and can have a contradiction that must not get lost.
+    /// For the proofs beside the locked rule file, in the file `path`. `old` is what the caller
+    /// has read there after it got the lock, or `None` if there was no file.
+    pub fn saver(&self, path: &Path, old: Option<&ProofFile>) -> Saver<'_> {
+        Saver {
+            lock: self,
+            path: path.into(),
+            // `ProofFile::read` refuses a file with any other text.
+            last: old.map(ToString::to_string),
+        }
+    }
+}
+
+/// Saves proofs beside a locked rule file, as [`ProofFile::save`] does. See [`Lock::saver`].
+pub struct Saver<'l> {
+    lock: &'l Lock,
+    path: PathBuf,
+    /// The text of the file with the proofs when this program read or saved it last.
+    last: Option<String>,
+}
+
+impl Saver<'_> {
+    /// It is an error if somebody has replaced the rule file, as a run does with its whole
+    /// folder, or changed the file with the proofs. Git and rsync replace only files that
+    /// differ, so the rule file can stay. The new proofs can have a contradiction that must
+    /// not get lost.
     ///
     /// One gap stays open: if somebody replaces the files in the very short time between the
     /// check and the end of the saving, this replaces their proofs.
-    pub fn save(&self, proofs: &ProofFile, path: &Path) -> Result<(), String> {
-        let explain = |error: io::Error| format!("cannot write {}: {error}", path.display());
-        if !self.is_current().map_err(explain)? {
-            return Err(format!(
-                "somebody has replaced or removed {} since this `vb prove` began, so it has not \
-                 saved its answers in {}. Call `vb prove` again",
-                self.rules.display(),
-                path.display()
-            ));
+    pub fn save(&mut self, proofs: &ProofFile) -> Result<(), String> {
+        let path = self.path.display();
+        let explain = |error: io::Error| format!("cannot write {path}: {error}");
+        let replaced = if !self.lock.is_current().map_err(explain)? {
+            &self.lock.rules
+        } else if !self.is_last().map_err(explain)? {
+            &self.path
+        } else {
+            proofs.save(&self.path).map_err(explain)?;
+            self.last = Some(proofs.to_string());
+            return Ok(());
+        };
+        Err(format!(
+            "somebody has replaced or removed {} since this `vb prove` began, so it has not \
+             saved its answers in {path}. Call `vb prove` again",
+            replaced.display()
+        ))
+    }
+
+    /// Whether the file with the proofs still has the text of the last time.
+    fn is_last(&self) -> io::Result<bool> {
+        let last = self.last.as_ref().map(String::as_bytes);
+        match fs::read(&self.path) {
+            Ok(now) => Ok(last == Some(&now)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(last.is_none()),
+            Err(error) => Err(error),
         }
-        proofs.save(path).map_err(explain)
     }
 }
 
@@ -379,7 +417,7 @@ pub struct Task<'t> {
 /// Proves the rules that have no valid proof. Calls `report` after each rule. It is an
 /// error if the rules, or those in the old file, come from more than one run.
 ///
-/// Whoever saves the result must do so as a whole, with [`Lock::save`]. `save_now` gets
+/// Whoever saves the result must do so as a whole, with [`Saver::save`]. `save_now` gets
 /// a file that must be saved the same way at once, after each contradiction: the old file,
 /// where only the rules with a contradiction have a new answer. So nothing hides it if the
 /// run stops before its end. That needs an old file which is not out of date. Without one,
@@ -863,7 +901,7 @@ select last
         let error = store_contradictions(&path, &model, &all).unwrap_err();
         assert!(error.contains("`vb prove` may be at work"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), proved.to_string());
-        lock.save(&proved, &path).unwrap();
+        lock.saver(&path, Some(&proved)).save(&proved).unwrap();
         drop(lock);
         store_contradictions(&path, &model, &all).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), expected.to_string());
@@ -879,9 +917,10 @@ select last
         }
     }
 
-    /// Q382. Only the locked file counts, whatever the text is.
+    /// Q382 and Q482. Of the rules, only the locked file counts, whatever its text is. Of the
+    /// proofs, only the text does.
     #[test]
-    fn saves_only_beside_the_locked_file() {
+    fn saves_only_over_what_it_knows() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tests/replaced");
         let folder = Path::new(folder);
         let _ = fs::remove_dir_all(folder);
@@ -890,18 +929,18 @@ select last
             ["rules", "proofs", "other"].map(|e| folder.join("a").with_extension(e));
         let proved = proved_file();
         let marked = contradicted(&proved, "sum", Answer::Wrong);
-        let saved = || ProofFile::read(&fs::read_to_string(&path).unwrap()).unwrap();
+        let late = with(&proved, "sum", Answer::Unknown);
         let write = |path: &Path, text: &str| fs::write(path, text).unwrap();
         type Change<'c> = &'c dyn Fn();
-        let changes: [(&str, bool, Change); 5] = [
-            ("nothing", true, &|| {}),
+        let changes: [(&str, Option<&str>, Change); 11] = [
+            ("nothing", None, &|| {}),
             // It is still the file that is locked, and each proof has the hash of its rule.
-            ("another text in the same file", true, &|| write(&rules, "")),
-            ("the same text in another file", false, &|| {
+            ("another text in the same file", None, &|| write(&rules, "")),
+            ("the same text in another file", Some("a.rules"), &|| {
                 write(&other, RULES);
                 fs::rename(&other, &rules).unwrap();
             }),
-            ("a copy that keeps the time", false, &|| {
+            ("a copy that keeps the time", Some("a.rules"), &|| {
                 let time = fs::metadata(&rules).unwrap().modified().unwrap();
                 fs::remove_file(&rules).unwrap();
                 write(&rules, RULES);
@@ -912,28 +951,79 @@ select last
                     .set_modified(time)
                     .unwrap();
             }),
-            ("no file", false, &|| fs::remove_file(&rules).unwrap()),
+            ("no file", Some("a.rules"), &|| {
+                fs::remove_file(&rules).unwrap();
+            }),
+            // Q482. The rule file stays, and only the text of the proofs counts.
+            ("a contradiction in the proofs", Some("a.proofs"), &|| {
+                marked.save(&path).unwrap();
+            }),
+            ("the same length and time", Some("a.proofs"), &|| {
+                let time = fs::metadata(&path).unwrap().modified().unwrap();
+                let text = proved.to_string();
+                let changed = text.replacen("proved", "PROVED", 1);
+                assert_eq!(changed.len(), text.len());
+                write(&path, &changed);
+                let file = File::options().write(true).open(&path).unwrap();
+                file.set_modified(time).unwrap();
+            }),
+            ("a line more", Some("a.proofs"), &|| {
+                write(&path, &format!("{proved}\n"));
+            }),
+            ("text that is none", Some("a.proofs"), &|| {
+                fs::write(&path, [0xff]).unwrap();
+            }),
+            ("no proofs", Some("a.proofs"), &|| {
+                fs::remove_file(&path).unwrap();
+            }),
+            ("the same proofs in another file", None, &|| {
+                fs::remove_file(&path).unwrap();
+                proved.save(&path).unwrap();
+            }),
         ];
-        for (what, is_saved, change) in changes {
+        let saved = || fs::read(&path).ok();
+        for (what, replaced, change) in changes {
             write(&rules, RULES);
             let lock = Lock::of(&rules).unwrap();
+            let _ = fs::remove_file(&path);
             // The first save is before the change, and the others are after it.
-            lock.save(&proved, &path).unwrap();
-            assert_eq!(saved(), proved, "{what}");
+            let mut saver = lock.saver(&path, None);
+            saver.save(&proved).unwrap();
+            assert_eq!(saved(), Some(proved.to_string().into()), "{what}");
             change();
-            marked.save(&path).unwrap();
-            for _ in 0..2 {
-                let result = lock.save(&proved, &path);
-                assert_eq!(result.is_ok(), is_saved, "{what}: {result:?}");
-                assert_eq!(&saved(), if is_saved { &proved } else { &marked }, "{what}");
-                if let Err(error) = result {
-                    assert!(
-                        error.contains("a.rules since this `vb prove` began"),
-                        "{error}"
-                    );
-                    assert!(error.ends_with("Call `vb prove` again"), "{error}");
-                }
+            let changed = saved();
+            for new in [&late, &proved] {
+                let result = saver.save(new);
+                let Some(replaced) = replaced else {
+                    assert_eq!(result, Ok(()), "{what}");
+                    assert_eq!(saved(), Some(new.to_string().into()), "{what}");
+                    continue;
+                };
+                assert_eq!(saved(), changed, "{what}");
+                let error = result.unwrap_err();
+                let expected = format!("{replaced} since this `vb prove` began");
+                assert!(error.contains(&expected), "{what}: {error}");
+                assert!(error.ends_with("Call `vb prove` again"), "{error}");
             }
+        }
+
+        // Before the first save, what was read counts.
+        write(&rules, RULES);
+        let lock = Lock::of(&rules).unwrap();
+        for (read, now) in [
+            (Some(&proved), Some(&marked)),
+            (Some(&proved), None),
+            (None, Some(&proved)),
+        ] {
+            let _ = fs::remove_file(&path);
+            if let Some(now) = now {
+                now.save(&path).unwrap();
+            }
+            let result = lock.saver(&path, read).save(&proved);
+            assert!(result.unwrap_err().contains("a.proofs since"));
+            assert_eq!(saved(), now.map(|now| now.to_string().into()));
+            lock.saver(&path, now).save(&late).unwrap();
+            assert_eq!(saved(), Some(late.to_string().into()));
         }
     }
 

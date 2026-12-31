@@ -295,7 +295,8 @@ fn a_killed_run_has_stored_the_contradiction() {
 }
 
 /// Q382. A run replaces its whole folder while `vb prove` is at work on the files in it. The new
-/// ones stay as they are, with a contradiction that the old ones did not have.
+/// ones stay as they are, with a contradiction that the old ones did not have. The same if only
+/// the file with the proofs is replaced (Q482).
 #[test]
 fn replaced_files_are_not_overwritten() {
     let text = fs::read_to_string(hand_written::rule_file("or1k")).unwrap();
@@ -308,19 +309,25 @@ fn replaced_files_are_not_overwritten() {
     let wrong = rule("select sub").replace("(sub ", "(add ");
     // Nobody can prove it, so there is time to replace the files.
     let slow = rule("rewrite clmul");
+    // What is replaced.
+    const FOLDER: &str = "or1k.rules";
+    const PROOFS: &str = "or1k.proofs";
     let (before, at_once) = ("add", "this contradicts the stored answer");
     thread::scope(|scope| {
-        for (name, rules, signal, is_replaced) in [
-            ("before-the-first-save", vec![add, slow], before, true),
-            ("between-two-saves", vec![&wrong, slow], at_once, true),
+        for (name, rules, signal, replaced) in [
+            ("before-the-first-save", vec![add, slow], before, FOLDER),
+            ("between-two-saves", vec![&wrong, slow], at_once, FOLDER),
             (
                 "before-a-contradiction",
                 vec![add, slow, &wrong],
                 before,
-                true,
+                FOLDER,
             ),
-            ("not-replaced", vec![&wrong, slow], at_once, false),
+            ("only-proofs-before", vec![add, slow], before, PROOFS),
+            ("only-proofs-between", vec![&wrong, slow], at_once, PROOFS),
+            ("not-replaced", vec![&wrong, slow], at_once, ""),
         ] {
+            let is_replaced = !replaced.is_empty();
             scope.spawn(move || {
                 let rules = rules.join("\n\n");
                 let folder = write_rules_of("or1k", &format!("replaced-{name}"), &rules);
@@ -343,7 +350,7 @@ fn replaced_files_are_not_overwritten() {
                 let mut lines = lines.by_ref().map(Result::unwrap);
                 let is_there = lines.any(|line| line.contains(signal));
                 let first = read();
-                if is_replaced {
+                if replaced == FOLDER {
                     // Like `write_whole`. The rules have the same text.
                     let old = folder.with_extension("old");
                     let _ = fs::remove_dir_all(&old);
@@ -351,6 +358,8 @@ fn replaced_files_are_not_overwritten() {
                     write_rules_of("or1k", &format!("replaced-{name}"), &rules);
                     fs::write(&proofs, &marked).unwrap();
                     fs::remove_dir_all(&old).unwrap();
+                } else if is_replaced {
+                    fs::write(&proofs, &marked).unwrap();
                 }
                 let printed = lines.collect::<Vec<_>>().join("\n");
                 let output = running.wait_with_output().unwrap();
@@ -361,6 +370,7 @@ fn replaced_files_are_not_overwritten() {
                 // What was saved before it.
                 assert_eq!(first != forged, signal == at_once, "{name}: {first}");
                 let says_it = error.contains("somebody has replaced or removed")
+                    && error.contains(&format!("{replaced} since"))
                     && error.contains("Call `vb prove` again");
                 assert_eq!(says_it, is_replaced, "{name}: {error}");
                 // The summary says that everything is stored.

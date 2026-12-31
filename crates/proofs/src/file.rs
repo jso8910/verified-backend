@@ -3,13 +3,13 @@
 use std::{
     collections::BTreeSet,
     fmt::{self, Display, Formatter},
-    fs::{self, File},
-    io::{self, Write},
+    io,
     path::Path,
 };
 
 use prover::{Decision, Method};
 use rules::stack_pointer::StackPointer;
+use source_hash::files::replace;
 
 use crate::{Steps, Versions};
 
@@ -433,20 +433,7 @@ impl ProofFile {
         entries
             .try_for_each(Entry::check_steps)
             .map_err(io::Error::other)?;
-        let mut name = path.file_name().unwrap_or_default().to_owned();
-        name.push(format!(".{}.new", std::process::id()));
-        let new = path.with_file_name(name);
-        let written = File::create(&new).and_then(|mut file| {
-            file.write_all(self.to_string().as_bytes())?;
-            // Otherwise the new name could be on the disk before the content.
-            file.sync_all()
-        });
-        let replaced = written.and_then(|()| fs::rename(&new, path));
-        if replaced.is_err() {
-            // The first error says more than one about this file.
-            let _ = fs::remove_file(&new);
-        }
-        replaced
+        replace(path, &self.to_string())
     }
 }
 

@@ -546,7 +546,7 @@ fn is_copy(rule: &Rule) -> bool {
 
 /// Writes a file completely or not at all, and it is on the disk afterwards.
 fn write_file(path: &Path, text: &str) -> Result<(), String> {
-    let written = programs::replace(path, text);
+    let written = source_hash::files::replace(path, text);
     written.map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
