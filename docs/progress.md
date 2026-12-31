@@ -1150,6 +1150,7 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("I agree on all the Qs"): Q327 a to Q332 a (both parts of Q330), [the areas of the optimization harness](decisions.md#areas-of-the-optimization-harness), which may be built beside phase B, and Q333 a to Q338 a, [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions), with a condition for Q336: a fixed limit of steps, and tests with rules that go in circles or keep growing.
 - 30 December 2026, passed on by vb-advisor ("on 330: if this is the case, the areas of the other agents have to be accessible to the agents"): [all agents can read the lists of all areas](decisions.md#areas-of-the-optimization-harness). This changes the decision of 29 December.
 - 30 December 2026, passed on by vb-advisor ("can we make it explicit that, in addition to quality and correctness, speed of work is also a high priority?"): [speed of work](decisions.md#order-of-the-work-and-long-tests).
+- 30 December 2026, 21:45, the designer's own message ("yes"): `AGENTS.md` says this too, and asks for the tests that a change can affect instead of the complete `cargo test`.
 
 ## 5. Merged pull requests
 

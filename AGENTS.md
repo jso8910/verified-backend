@@ -38,6 +38,7 @@ This holds for every agent and subagent, so repeat it in the instructions of eac
 
 ## Rules
 
+- **Speed of work is a high priority, together with correctness and quality.** Never weaken a proof, a check or a needed test to be faster. But do nothing that neither the task, a merge nor a decision needs: no test that passed on the same code, no complete test where the affected ones are enough, no extra measurement, no polishing. Do not wait idle: hand over, or go on with an independent part. If a rule or a step costs much time and protects little, say so.
 - The rule-writing LLM submits data through the tool: rules, instruction sequences and choices from fixed lists. It never writes C++, TableGen or Rust, and never edits files. This limit does not apply to agents developing the tool itself.
 - Never start a full run of an LLM harness unless the designer tells you to start that run. Then run it yourself, and analyse all of its output. Otherwise, test with the scripted client, and with [small runs](docs/harnesses.md#how-to-test) that have a small fixed budget.
 - Keep the instructions for rule-writing LLMs in `prompts/`, never in Rust code. Keep [the overview of what an LLM does](docs/deterministic-or-llm.md) current.
@@ -50,4 +51,4 @@ This holds for every agent and subagent, so repeat it in the instructions of eac
 - Comment non-obvious logic, invariants and correctness assumptions. Keep documentation clear, concise and current, in the same change as the behavior.
 - Every part of the project has a document in docs/, listed in [docs/architecture.md](docs/architecture.md), with the sections "What it does", "How it works", "What is trusted" and "How to test". Add or update it in the same change as the code. When a planned part is built, describe what exists, and update its state.
 - Keep [docs/attribution.md](docs/attribution.md) current for every new source, idea, dependency or borrowed code. Never invent missing credits.
-- Run `cargo fmt --check` and `cargo test` before handing off, and report what actually ran.
+- Run `cargo fmt --check` and [the tests that the change can affect](docs/decisions.md#order-of-the-work-and-long-tests) before handing off, and report what actually ran.
