@@ -1,4 +1,5 @@
-//! What the harnesses share of a run: its files, its state and what follows from its log.
+//! What the harnesses share of a run: its files, its state, the calls of its agents, the
+//! checks of a rule, the compiler and its end. A harness adds its own part with [`Harness`].
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

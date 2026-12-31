@@ -80,7 +80,7 @@ Built as functions: `work_list`, `find_instructions`, `check`, `submit_rule`, `r
 
 #### The state of a run
 
-Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
+Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, from many threads. What the optimization harness will need too is in `shared.rs`, in the type `Shared`: the log, the rules, their checks and proofs, the compiler and the end of a run. `Run` is this type with the work list and the search, and one lock protects all of its state. It knows nothing about LLMs, MCP or HTTP. [Decisions](decisions.md#details-of-the-selection-harness) has the reasons.
 
 **The log is all that a run needs on disk:** `$VB_RUNS/RUN/log.jsonl`, or `~/Research/compiler/vb-runs/RUN/log.jsonl` if `VB_RUNS` is not set. Beside it, [the search](#the-search-runs-first) saves its result, so that it need not run again. Nothing trusts that file. Each line of the log is a JSON object with its number, the time and an event:
 

@@ -1,7 +1,8 @@
 //! The state of a run, in which LLMs write the rules of an ISA, and the tools that
 //! they use for it. There is no LLM and no server in this crate.
 //!
-//! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
+//! - [`Run`] is the state. It starts, continues and answers the calls of the tools. Its part
+//!   that does not depend on the selection harness is in `shared`.
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
 //! - `answers` compares each new answer of the prover with the earlier ones.

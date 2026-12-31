@@ -1,4 +1,5 @@
-//! A run: its folder, its rules, its agents and the answers of the tools.
+//! A run of the selection harness: its work list, who works on which entries, and how
+//! agents change the rules. [`crate::shared`] has the rest.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
