@@ -158,7 +158,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q516](questions.md#q516-does-a-no-to-removing-a-rule-also-forbid-to-replace-it). Q402 to Q515 are answered ([section 4](#4-decisions)). The next question is Q517.
+Open: [Q516](questions.md#q516-does-a-no-to-removing-a-rule-also-forbid-to-replace-it) and [Q517](questions.md#q517-what-does-the-compiler-do-if-a-limit-stops-it-inside-a-larger-expression). Q402 to Q515 are answered ([section 4](#4-decisions)). The next question is Q518.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
