@@ -1,0 +1,4 @@
+(mulhu $a $b)
+(mulhs $a $b)
+(remu $a $b)
+(rems $a $b)
