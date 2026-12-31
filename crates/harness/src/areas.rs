@@ -236,7 +236,7 @@ fn outermost(rule: &Rule) -> Option<&'static str> {
 /// same outermost operation, or only this old rule (Q350). It has the whole text of the old one,
 /// because the author can replace it by one with the same name while the orchestrator thinks.
 /// No operation has a space in its name.
-fn question(model: &TargetModel, part: Part, rule: &Rule) -> Option<String> {
+pub fn question(model: &TargetModel, part: Part, rule: &Rule) -> Option<String> {
     match part {
         Part::Old => Some(format!("old {}", rule.text(model))),
         Part::New => outermost(rule).map(String::from),

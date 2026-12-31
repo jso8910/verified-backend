@@ -124,7 +124,8 @@ pub struct Work<'m> {
     callers: BTreeMap<u64, String>,
     /// By the line of the call, so in the order in which they arrived.
     submissions: BTreeMap<u64, Submission>,
-    /// The open ones, with the line that asked.
+    /// The open ones, with the line that asked. Each rule has its own, and [`Work::together`]
+    /// says which ones the orchestrator sees as one.
     questions: BTreeMap<u64, (u64, Question)>,
     /// How many there were.
     asked: u64,
@@ -293,7 +294,7 @@ enum Item {
     Ended(u64),
     Decided {
         submission: u64,
-        rule: String,
+        rules: Vec<String>,
         is_allowed: bool,
     },
     Appeal {
@@ -306,6 +307,8 @@ enum Item {
     NobodyAnswers,
     // Only for the orchestrator.
     Question(u64),
+    /// This agent has reported a problem (Q524).
+    Reported(String),
     /// No agent works on it any more.
     AreaEnded {
         area: String,
@@ -345,9 +348,10 @@ pub struct OpenQuestion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "about", rename_all = "snake_case")]
 pub enum Subject {
-    /// Whether a new rule that fits no list belongs to the idea of the note.
+    /// Whether new rules that fit no list belong to the idea of the note. All of them have the
+    /// same outermost operation, and one answer holds for all (Q523).
     NewRule {
-        rule: String,
+        rules: Vec<String>,
         note: Note,
     },
     /// Whether the idea may replace or remove this accepted rule.
@@ -1466,9 +1470,7 @@ impl<'m> Optimization<'m> {
     /// All that the orchestrator has not answered, the oldest first.
     pub fn questions(&self) -> Result<Vec<OpenQuestion>, String> {
         let state = self.state()?;
-        let questions = state.own.questions.keys();
-        let questions = questions.filter_map(|number| state.own.question(self.model, *number));
-        Ok(questions.collect())
+        Ok(state.own.shown_questions(self.model))
     }
 
     /// The orchestrator answers one of them. The reason is only for the log.
@@ -1724,6 +1726,7 @@ impl<'m> Optimization<'m> {
             let lines = own.map(|(call, submission)| SubmissionLine {
                 submission: submission.number,
                 note: submission.note.name.clone(),
+                rules: submission.new_names(),
                 state: state.own.shown(*call),
                 question: state.own.lost_question(*call),
             });
@@ -2029,7 +2032,7 @@ impl<'m> Optimization<'m> {
             }
         };
         let (open, most) = (
-            own.open_questions(agent),
+            own.open_questions(self.model, agent),
             self.harness.options().open_questions,
         );
         if open >= most {
@@ -2038,7 +2041,7 @@ impl<'m> Optimization<'m> {
             return Err(own.nobody_answers().map_or_else(wait, Into::into));
         }
         let question = own.asked_by(agent, about, &arguments.text);
-        let checked = self.is_short_question(own, &question);
+        let checked = self.is_short_question(own, &[(own.asked + 1, &question)]);
         checked.inspect_err(|_| notes.limit = Some(Limit::ShownCharacters))?;
         let happened = Happened::Asked {
             call,
@@ -2595,32 +2598,44 @@ impl<'m> Optimization<'m> {
         let Progress::Asking { parts } = to else {
             return Ok(());
         };
-        let open = own.open_questions(&own.submissions[&call].agent);
-        let (new, most) = (parts.len(), self.harness.options().open_questions);
-        if open + new > most {
+        let agent = &own.submissions[&call].agent;
+        let new = parts.iter().map(|(edit, part)| Question::Rule {
+            submission: call,
+            edit: *edit,
+            part: *part,
+        });
+        let new: Vec<_> = (own.asked + 1..).zip(new).collect();
+        let open = own.open_questions(self.model, agent);
+        let all = own
+            .questions_of(agent)
+            .map(|(number, question)| (*number, question));
+        let all = all.chain(new.iter().map(|(number, question)| (*number, question)));
+        let all = own.together(self.model, all);
+        let (new, most) = (all.len() - open, self.harness.options().open_questions);
+        // More rules for an open question are no new one.
+        if new > 0 && open + new > most {
             let values: [(&str, &dyn std::fmt::Display); 3] =
                 [("new", &new), ("open", &open), ("most", &most)];
             let wait = || fill("too many questions", &values);
             let why = own.nobody_answers().map_or_else(wait, Into::into);
             return Err((Reason::TooManyQuestions, why));
         }
-        for (edit, part) in parts.iter().copied() {
-            let submission = call;
-            let question = Question::Rule {
-                submission,
-                edit,
-                part,
-            };
-            self.is_short_question(own, &question)
+        let has_new = |questions: &&Vec<(u64, &Question)>| {
+            questions
+                .last()
+                .is_some_and(|(number, _)| *number > own.asked)
+        };
+        for questions in all.iter().filter(has_new) {
+            self.is_short_question(own, questions)
                 .map_err(|why| (Reason::Limit, why))?;
         }
         Ok(())
     }
 
     /// One that is too long alone could never be shown. Its text says how to make it shorter.
-    fn is_short_question(&self, own: &Work, question: &Question) -> Result<(), String> {
+    fn is_short_question(&self, own: &Work, questions: &[(u64, &Question)]) -> Result<(), String> {
         let most = self.settings.shown_characters;
-        let shown = own.shown_question(self.model, own.asked + 1, question);
+        let shown = own.shown_question(self.model, questions);
         // With the brackets around the news.
         let length = shown.map_or(0, |shown| {
             shown_length(&News::Question(Box::new(shown))) + 2
@@ -3216,14 +3231,14 @@ impl<'m> Work<'m> {
             }
             Item::Decided {
                 submission,
-                rule,
+                rules,
                 is_allowed,
             } => {
                 let what = match is_allowed {
                     true => "news in scope",
                     false => "news outside",
                 };
-                let rules = quoted(std::slice::from_ref(rule));
+                let rules = quoted(rules);
                 fill(what, &[("number", &number(submission)), ("rules", &rules)])
             }
             Item::Appeal {
@@ -3254,23 +3269,96 @@ impl<'m> Work<'m> {
                 ];
                 fill("news accepted", &values)
             }
-            Item::Question(question) => {
-                return Some(News::Question(Box::new(self.question(model, *question)?)));
+            Item::Question(number) => {
+                let questions = self.together_with(model, *number);
+                // The others come with the first one. One that joins later is no news, because
+                // the answer holds for it too.
+                questions.first().filter(|(first, _)| first == number)?;
+                let shown = self.shown_question(model, &questions)?;
+                return Some(News::Question(Box::new(shown)));
+            }
+            Item::Reported(agent) => {
+                let area = quoted(&[self.area_of(agent).into()]);
+                let agent = quoted(std::slice::from_ref(agent));
+                fill("news reported", &[("agent", &agent), ("area", &area)])
             }
         }))
     }
 
-    /// How many questions of this agent the orchestrator has not answered.
-    fn open_questions(&self, agent: &str) -> usize {
-        let questions = self.questions.values().map(|(_, question)| question);
-        let of_agent = questions.filter(|question| {
+    fn questions_of(&self, agent: &str) -> impl Iterator<Item = (&u64, &Question)> {
+        let questions = self.questions.iter();
+        let questions = questions.map(|(number, (_, question))| (number, question));
+        questions.filter(move |(_, question)| {
             agent
                 == match question {
                     Question::Rule { submission, .. } => &self.submissions[submission].agent,
                     Question::Asked { agent, .. } => agent,
                 }
-        });
-        of_agent.count()
+        })
+    }
+
+    /// How many answers of the orchestrator this agent waits for.
+    fn open_questions(&self, model: &TargetModel, agent: &str) -> usize {
+        let questions = self.questions_of(agent);
+        let questions = questions.map(|(number, question)| (*number, question));
+        self.together(model, questions).len()
+    }
+
+    /// Those that the orchestrator sees as one question, and answers together: new rules of one
+    /// idea with the same outermost operation (Q523), if their notes have the same text, because
+    /// a yes only holds for that (Q424). Each has the number of its first one. Old logs have
+    /// one number for each rule, so the numbers stay as they were.
+    fn together<'a>(
+        &self,
+        model: &TargetModel,
+        questions: impl Iterator<Item = (u64, &'a Question)>,
+    ) -> Vec<Vec<(u64, &'a Question)>> {
+        let mut all: Vec<(_, Vec<_>)> = vec![];
+        for (number, question) in questions {
+            let key = match question {
+                Question::Rule {
+                    submission,
+                    edit,
+                    part: Part::New,
+                } => {
+                    let submission = &self.submissions[submission];
+                    let rule = submission.rule(*edit, Part::New);
+                    let about = rule.and_then(|rule| areas::question(model, Part::New, &rule));
+                    about.map(|about| (&submission.idea, &submission.note.text, about))
+                }
+                _ => None,
+            };
+            match all
+                .iter_mut()
+                .find(|(other, _)| key.is_some() && *other == key)
+            {
+                Some((_, questions)) => questions.push((number, question)),
+                None => all.push((key, vec![(number, question)])),
+            }
+        }
+        all.into_iter().map(|(_, questions)| questions).collect()
+    }
+
+    fn all_together(&self, model: &TargetModel) -> Vec<Vec<(u64, &Question)>> {
+        let questions = self.questions.iter();
+        self.together(
+            model,
+            questions.map(|(number, (_, question))| (*number, question)),
+        )
+    }
+
+    /// With this one itself. Nothing if it is not open.
+    fn together_with(&self, model: &TargetModel, number: u64) -> Vec<(u64, &Question)> {
+        let mut all = self.all_together(model).into_iter();
+        let found = all.find(|questions| questions.iter().any(|(other, _)| *other == number));
+        found.unwrap_or_default()
+    }
+
+    /// Everything that the orchestrator still has to answer.
+    fn shown_questions(&self, model: &TargetModel) -> Vec<OpenQuestion> {
+        let all = self.all_together(model).into_iter();
+        all.filter_map(|questions| self.shown_question(model, &questions))
+            .collect()
     }
 
     fn asked_by(&self, agent: &str, about: Asked, text: &str) -> Question {
@@ -3282,18 +3370,13 @@ impl<'m> Work<'m> {
         }
     }
 
-    /// `None` if it is not open.
-    fn question(&self, model: &TargetModel, number: u64) -> Option<OpenQuestion> {
-        self.shown_question(model, number, &self.questions.get(&number)?.1)
-    }
-
-    /// The same for one that nobody has asked yet.
+    /// As one, see [`Self::together`]. Nobody needs to have asked them yet.
     fn shown_question(
         &self,
         model: &TargetModel,
-        number: u64,
-        question: &Question,
+        questions: &[(u64, &Question)],
     ) -> Option<OpenQuestion> {
+        let (number, question) = *questions.first()?;
         let (agent, subject) = match question {
             Question::Rule {
                 submission,
@@ -3304,7 +3387,25 @@ impl<'m> Work<'m> {
                 let rule = submission.rule(*edit, *part)?.text(model);
                 let note = submission.note.clone();
                 let subject = match part {
-                    Part::New => Subject::NewRule { rule, note },
+                    Part::New => {
+                        let mut rules = vec![];
+                        for (_, question) in questions {
+                            if let Question::Rule {
+                                submission,
+                                edit,
+                                part,
+                            } = question
+                            {
+                                let rule = self.submissions[submission].rule(*edit, *part)?;
+                                let rule = rule.text(model);
+                                // A second submission can have the same one.
+                                if !rules.contains(&rule) {
+                                    rules.push(rule);
+                                }
+                            }
+                        }
+                        Subject::NewRule { rules, note }
+                    }
                     Part::Old => Subject::OldRule {
                         rule,
                         wants_to: match submission
@@ -3382,8 +3483,14 @@ impl<'m> Work<'m> {
     }
 
     /// After a change of what is in scope: the submissions that need no answer any more go on.
-    fn look_again(&mut self, model: &TargetModel) {
+    fn look_again(&mut self, model: &TargetModel, line: u64) {
         self.generation += 1;
+        let first = |own: &Self| -> BTreeSet<u64> {
+            let all = own.all_together(model).into_iter();
+            all.filter_map(|questions| Some(questions.first()?.0))
+                .collect()
+        };
+        let before = first(self);
         let calls: Vec<_> = self.submissions.keys().copied().collect();
         for call in calls {
             if !matches!(self.submissions[&call].state, Progress::Asking { .. }) {
@@ -3423,6 +3530,11 @@ impl<'m> Work<'m> {
                 }
             }
         }
+        // If the first rule of a question needs no answer any more, the others go on under
+        // another number, which the orchestrator does not know yet.
+        for number in first(self).difference(&before) {
+            self.tell_orchestrator(line, Item::Question(*number));
+        }
     }
 
     fn add(&mut self, model: &TargetModel, line: u64, event: &Event) {
@@ -3436,7 +3548,7 @@ impl<'m> Work<'m> {
                 self.arrived(agent);
                 self.callers.insert(line, agent.clone());
                 if let Call::Report(report) = call {
-                    self.add_report(agent, report);
+                    self.add_report(line, agent, report);
                 }
                 if matches!(call, Call::SubmitChange(_) | Call::WriteNotes(_)) {
                     self.calls.insert(line, call.clone());
@@ -3523,7 +3635,7 @@ impl<'m> Work<'m> {
                 // Without areas, the round ends next, and its open questions stay as they are.
                 match self.areas.areas() {
                     Some([]) => self.generation += 1,
-                    _ => self.look_again(model),
+                    _ => self.look_again(model, line),
                 }
             }
             Happened::ReportBegan { agent } => {
@@ -3734,7 +3846,7 @@ impl<'m> Work<'m> {
         self.forget_end(call, u64::MAX);
         self.tell_orchestrator(line, Item::Accepted(call));
         // Its rules have an author now, and the old ones have none any more.
-        self.look_again(model);
+        self.look_again(model, line);
     }
 
     /// Whether nobody reads the answer to this open call, because the process has stopped since,
@@ -3822,7 +3934,7 @@ impl<'m> Work<'m> {
         }
         self.areas.take_over(old, new);
         self.ask_again();
-        self.look_again(model);
+        self.look_again(model, line);
     }
 
     /// What agents of earlier rounds left that belongs to this area now: submissions with a
@@ -3895,6 +4007,21 @@ impl<'m> Work<'m> {
     }
 
     fn decided(&mut self, model: &TargetModel, line: u64, question: u64, is_allowed: bool) {
+        let mut rules = BTreeMap::<_, Vec<_>>::new();
+        for (_, question) in self.together_with(model, question) {
+            if let Question::Rule {
+                submission,
+                edit,
+                part,
+            } = question
+                && let Some(rule) = self.submissions[submission].rule(*edit, *part)
+            {
+                rules
+                    .entry(*submission)
+                    .or_default()
+                    .push(rule.name.clone());
+            }
+        }
         let Some((_, question)) = self.questions.remove(&question) else {
             return;
         };
@@ -3905,19 +4032,22 @@ impl<'m> Work<'m> {
                 part,
             } => {
                 let submission = &self.submissions[&call];
-                let rule = submission.judged(|submission| {
+                submission.judged(|submission| {
                     let edit = submission.edits[edit];
                     let idea = (submission.idea, submission.note);
                     self.areas.decide(model, idea, (edit, part), is_allowed);
-                    edit.rule(part).cloned()
                 });
-                let rule = rule.expect("the question is about it");
-                let item = Item::Decided {
-                    submission: call,
-                    rule: rule.name,
-                    is_allowed,
-                };
-                (submission.agent.clone(), Some(item))
+                let agent = submission.agent.clone();
+                // Of the same idea, so of the same agent.
+                for (submission, rules) in rules {
+                    let item = Item::Decided {
+                        submission,
+                        rules,
+                        is_allowed,
+                    };
+                    self.tell(&agent, line, item);
+                }
+                (agent, None)
             }
             Question::Asked {
                 agent,
@@ -3940,7 +4070,7 @@ impl<'m> Work<'m> {
         if let Some(item) = item {
             self.tell(&agent, line, item);
         }
-        self.look_again(model);
+        self.look_again(model, line);
     }
 }
 
@@ -3968,6 +4098,10 @@ impl SubmitChangeArguments {
 }
 
 impl Submission {
+    fn new_names(&self) -> Vec<String> {
+        self.new.iter().map(|(_, rule)| rule.name.clone()).collect()
+    }
+
     /// Whether this agent may see its steps, what the answers say about them, and its facts:
     /// only the author, and whoever has the submission from it ("Facts and the proof helper" in
     /// docs/decisions.md). Only this decides it.

@@ -54,7 +54,7 @@ Every accepted rule that goes away, because a new one replaces it or because it 
 
 ### submit_change.note
 
-The name of the note that explains the idea. Write it before with `write_notes`.
+The name of the note that explains the idea. It must exist already: call `write_notes` first, and wait for its answer before you call this.
 
 ### accept
 
@@ -170,7 +170,7 @@ A smaller limit than the normal one, in weighted tokens.
 
 ### wait_for_news
 
-Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
+Waits until something is new: an agent has ended, there is a question, a change was accepted, or an agent has reported a problem. Returns at once if no agent works. `working` has the areas whose agents still work. If `has_more` is true, not everything fitted into this answer, and the next call returns the rest.
 
 ### change_areas
 

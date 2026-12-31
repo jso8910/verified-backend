@@ -212,7 +212,7 @@ fn the_orchestrator_hears_what_is_new() {
 /// The server waits for all calls, so each of these must wake one that waits.
 #[test]
 fn waiting_always_ends() {
-    let ends: [(&str, fn(&Optimization), &str); 5] = [
+    let ends: [(&str, fn(&Optimization), &str); 6] = [
         ("news", |run| end(run, 0), "`sums`"),
         ("stopped", |run| run.stop_waiting(), "the run stops"),
         (
@@ -233,6 +233,7 @@ fn waiting_always_ends() {
             },
             "area_too_large",
         ),
+        ("report", |run| report(run, "a"), "has reported a problem"),
     ];
     for (name, act, expected) in ends {
         let (run, _) = begin(model("toymin"), &format!("waiting-{name}"));
@@ -254,6 +255,39 @@ fn waiting_always_ends() {
         let after = call(&run, "o", "wait_for_news", json!({}));
         assert!(after.is_err(), "{name}: {after:?}");
     }
+}
+
+fn report(run: &Optimization, agent: &str) {
+    let arguments = json!({ "kind": "general", "text": "secret text" });
+    call(run, agent, "report_problem", arguments).unwrap();
+}
+
+/// Q524: one line for each report, without its text, once and also after a restart.
+#[test]
+fn the_orchestrator_hears_of_reports() {
+    let model = model("toymin");
+    let (run, folder) = begin(model, "news-reports");
+    two_agents(&run);
+    // Not its own ones.
+    report(&run, "o");
+    report(&run, "a");
+    let expected =
+        json!(["The agent `a` of the area `sums` has reported a problem. `overview` shows it"]);
+    assert_eq!(wait(&run)["news"], expected);
+    drop(run);
+    // Nobody knows whether it has arrived.
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    assert_eq!(wait(&run)["news"], expected);
+    let all = call(&run, "o", "overview", json!({})).unwrap();
+    assert_eq!(all["reports"][1]["text"], "secret text", "{all}");
+    drop(run);
+    let run = resume(model, &folder, options()).unwrap();
+    run.lead_with(LEADING);
+    report(&run, "b");
+    let news = wait(&run)["news"].clone();
+    assert_eq!(news.as_array().unwrap().len(), 1, "{news}");
+    assert!(news[0].as_str().unwrap().contains("`shifts`"), "{news}");
 }
 
 /// What nobody has reacted to comes again, after a kill and for the next orchestrator.

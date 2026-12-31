@@ -71,10 +71,10 @@ fn a_rule_inside_brings_nothing_else() {
     let both = format!("{DOUBLE}\n\n{XOR_XOR}");
     assert_eq!(state(&run, "b", &both, json!([])), "waits_for_orchestrator");
     assert!(!run.work().unwrap());
-    let Subject::NewRule { rule, .. } = only_question(&run, false) else {
+    let Subject::NewRule { rules, .. } = only_question(&run, false) else {
         panic!("about the other rule");
     };
-    assert!(rule.contains("xor_xor"));
+    assert!(rules[0].contains("xor_xor"));
     work(&run);
     assert_eq!(state(&run, "b", &both, json!([])), "refused");
     assert_eq!(state(&run, "b", DOUBLE, json!([])), "waits_for_proof");
@@ -103,10 +103,10 @@ fn an_allowed_note_opens_nothing_else() {
     // Another operation. The allowed rule beside it does not help.
     let both = format!("{XOR_XOR}\n\n{OR_SAME}");
     assert_eq!(state(&run, "a", &both, json!([])), "waits_for_orchestrator");
-    let Subject::NewRule { rule, .. } = only_question(&run, false) else {
+    let Subject::NewRule { rules, .. } = only_question(&run, false) else {
         panic!("about a new rule");
     };
-    assert!(rule.contains("or_or"));
+    assert!(rules[0].contains("or_or"));
     // An accepted rule, also if the new one gets its name.
     let old = id(&run, "a", "xor_constant");
     let renamed = XOR_XOR.replace("xor_xor", "xor_constant");
@@ -559,8 +559,8 @@ fn no_answer_depends_on_what_others_do() {
             // Before `a` submits the same rule.
             7 => {
                 let first = &run.questions().unwrap()[0];
-                assert!(matches!(&first.subject, Subject::NewRule { rule, .. }
-                    if rule.contains("xor_xor")));
+                assert!(matches!(&first.subject, Subject::NewRule { rules, .. }
+                    if rules[0].contains("xor_xor")));
                 run.decide(first.question, true, "a reason").unwrap();
             }
             15 => run.take_over("b", "c").unwrap(),

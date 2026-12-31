@@ -39,6 +39,8 @@ mod in_steps;
 mod leading;
 #[path = "optimization/measuring.rs"]
 mod measuring;
+#[path = "optimization/questions.rs"]
+mod one_question;
 #[path = "common/times.rs"]
 mod times;
 use base::{
@@ -488,10 +490,10 @@ fn the_orchestrator_decides_what_fits_no_list() {
     let [xor, or] = &asked[..] else {
         panic!("{asked:?}");
     };
-    let Subject::NewRule { rule, note: about } = &xor.subject else {
+    let Subject::NewRule { rules, note: about } = &xor.subject else {
         panic!("{xor:?}");
     };
-    assert!(rule.contains("xor_xor") && about.text == "the note of a");
+    assert!(rules.len() == 1 && rules[0].contains("xor_xor") && about.text == "the note of a");
     assert_eq!((xor.agent.as_str(), xor.area.as_str()), ("a", "sums"));
     run.decide(xor.question, true, "a secret reason").unwrap();
     assert!(run.decide(xor.question, false, "").is_err());
@@ -503,8 +505,8 @@ fn the_orchestrator_decides_what_fits_no_list() {
     work(&run);
     let heard = news(&run, "a");
     let expected = [
-        "submission 1: `xor_xor` is in scope",
-        "submission 1: `or_or` is outside of your area",
+        "submission 1, in scope: `xor_xor`",
+        "submission 1, outside of your area: `or_or`",
         "submission 1 is refused",
     ];
     assert_eq!(heard, expected);
@@ -820,17 +822,17 @@ fn continues_wherever_it_was_killed() {
         // The orchestrator gets every open question again, and answers as before.
         for question in questions(&run) {
             let is_allowed = match &question.subject {
-                Subject::NewRule { rule, .. } => rule.contains("xor_xor"),
+                Subject::NewRule { rules, .. } => rules[0].contains("xor_xor"),
                 _ => false,
             };
             run.decide(question.question, is_allowed, "").unwrap();
         }
         work(&run);
         for question in questions(&run) {
-            let Subject::NewRule { rule, .. } = &question.subject else {
+            let Subject::NewRule { rules, .. } = &question.subject else {
                 panic!("{question:?}");
             };
-            run.decide(question.question, rule.contains("xor_xor"), "")
+            run.decide(question.question, rules[0].contains("xor_xor"), "")
                 .unwrap();
         }
         work(&run);

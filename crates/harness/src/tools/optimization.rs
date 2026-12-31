@@ -463,6 +463,9 @@ pub struct ListedSubmissions {
 pub struct SubmissionLine {
     pub submission: u64,
     pub note: String,
+    /// The names of the new ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
     pub state: SubmissionState,
     /// See [`SubmissionDetails::question`].
     #[serde(skip_serializing_if = "Option::is_none")]
