@@ -11,7 +11,7 @@ use std::{
 use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use isa_spec::syntax::ResolvedSyntax;
-use sim::{Options, Reason, Simulator};
+use sim::{Exit, Options, Reason, Simulator};
 use source_hash::Hash;
 
 use crate::{at, check, folder_of, unseen};
@@ -20,12 +20,14 @@ mod compare;
 mod list;
 mod named;
 mod stored;
+mod time;
 
 pub use compare::{
     Changed, Compared, Comparison, Group, GroupMeans, List, Measured, Ratios, Totals,
 };
 pub use list::{LEVELS, Linked, Outcome, Program, Rules};
 pub use named::{Named, named};
+pub use time::{Time, Timed};
 
 /// What most of the time of a group of programs goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +260,23 @@ impl<'a> Measure<'a> {
         options: Options,
         expected: Option<&Result<Vec<u8>, String>>,
     ) -> Result<Stored, Failure> {
+        let (_, exit) = self.checked(file, options, expected)?;
+        Ok(Stored {
+            output: hash_of(&[&exit.output]),
+            cost: Cost {
+                steps: exit.steps,
+                cycles: exit.cycles,
+            },
+        })
+    }
+
+    /// Runs a linked program, whether its result is known or not, and checks how it ended.
+    fn checked(
+        &self,
+        file: &[u8],
+        options: Options,
+        expected: Option<&Result<Vec<u8>, String>>,
+    ) -> Result<(sim::Program<'_>, Exit), Failure> {
         let program = self.simulator.load(file);
         let program = program.map_err(|error| Failure::new(Problem::NotBuilt, error))?;
         let exit = program.run_with(options).map_err(|failure| {
@@ -275,13 +294,7 @@ impl<'a> Measure<'a> {
             };
             Failure::new(problem, error)
         })?;
-        Ok(Stored {
-            output: hash_of(&[&exit.output]),
-            cost: Cost {
-                steps: exit.steps,
-                cycles: exit.cycles,
-            },
-        })
+        Ok((program, exit))
     }
 }
 

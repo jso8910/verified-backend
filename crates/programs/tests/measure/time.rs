@@ -1,0 +1,325 @@
+//! Which marks the cycles belong to. The marks are written here, because no compiler does it yet.
+use std::collections::{BTreeMap, HashMap};
+
+use programs::measure::{Time, Timed};
+use sim::{Exit, Simulator};
+use toy_isas::{asm::Toy, toymixed};
+
+use super::*;
+
+/// Where the code of [`linked`] is in memory and in the file.
+const CODE: u32 = 0x10000;
+const CODE_IN_FILE: usize = 0x1000;
+/// The numbers of its sections.
+const TEXT: u16 = 1;
+const DATA_SECTION: u16 = 3;
+
+/// The file with these local symbols, each with its section.
+fn with_symbols(mut file: Vec<u8>, symbols: &[(u32, u16, &str)]) -> Vec<u8> {
+    const SECTIONS: usize = 0x2220;
+    const SYMBOLS: usize = SECTIONS + 40 * 5;
+    const NAMES: usize = SECTIONS + 40 * 7;
+    // Copies a section to the end of the file, with more behind it.
+    let mut extend = |header: usize, more: &[u8]| {
+        let number = |at: usize| u32::from_le_bytes(file[at..][..4].try_into().unwrap());
+        let (from, size) = (number(header + 16) as usize, number(header + 20));
+        file.resize(file.len().next_multiple_of(4), 0);
+        let to = file.len() as u32;
+        file.extend_from_within(from..from + size as usize);
+        file.extend(more);
+        put(&mut file, header + 16, &[to, size + more.len() as u32]);
+        size
+    };
+    let names: String = symbols
+        .iter()
+        .map(|(.., name)| format!("{name}\0"))
+        .collect();
+    let mut name = extend(NAMES, names.as_bytes());
+    let mut entries = vec![];
+    for (address, section, text) in symbols {
+        for word in [name, *address, 0, u32::from(*section) << 16] {
+            entries.extend(word.to_le_bytes());
+        }
+        name += text.len() as u32 + 1;
+    }
+    extend(SYMBOLS, &entries);
+    file
+}
+
+/// With marks in the code, at these distances from its start.
+fn marked(file: Vec<u8>, marks: &[(u32, &str)]) -> Vec<u8> {
+    let names: Vec<_> = marks
+        .iter()
+        .map(|(_, name)| format!("$rule.{name}"))
+        .collect();
+    let symbols = marks.iter().zip(&names);
+    let symbols: Vec<_> = symbols
+        .map(|((offset, _), name)| (CODE + offset, TEXT, &**name))
+        .collect();
+    with_symbols(file, &symbols)
+}
+
+/// Counts from 3 down to 0, and calculates a square each time.
+fn squares() -> Vec<u8> {
+    let mut file = linked();
+    let code = [
+        0x0030_0293, // li t0, 3
+        0xfff2_8293, // addi t0, t0, -1
+        0x0252_8333, // mul t1, t0, t0
+        0xfe02_9ce3, // bnez t0, -8
+        0x1000_07b7, // lui a5, 0x10000
+        0x0007_a223, // sw zero, 4(a5)
+        0x0000_0013, // nop
+        0,           // no instruction
+    ];
+    put(&mut file, CODE_IN_FILE, &code);
+    file
+}
+
+fn recording() -> Options {
+    Options {
+        records_executed: true,
+        ..Options::steps(1000)
+    }
+}
+
+/// Runs a file for RV32IM.
+fn time_of(file: &[u8], options: Options) -> Result<Time, String> {
+    let (machine, abi) = rv32im();
+    let program = Simulator::new(&machine, &abi).unwrap().load(file).unwrap();
+    Time::of(&program, file, &program.run_with(options).unwrap())
+}
+
+fn time(marks: &[(&str, u64)], unmarked: u64) -> Time {
+    let marked: BTreeMap<_, _> = marks.iter().map(|(n, c)| ((*n).to_owned(), *c)).collect();
+    Time {
+        cycles: marked.values().sum::<u64>() + unmarked,
+        marked,
+        unmarked,
+    }
+}
+
+/// The costs are those in docs/instruction-costs.md.
+#[test]
+fn each_mark_gets_the_cycles_of_its_instructions() {
+    let marks = [
+        (0, "constant"),
+        (8, "mul"),
+        (12, "branch"),
+        (16, "constant"),
+        (24, "never"),
+    ];
+    let found = time_of(&marked(squares(), &marks), recording()).unwrap();
+    // The branch is taken twice. `addi` and `sw` have no mark.
+    let marks = [
+        ("constant", 1 + 1),
+        ("mul", 3 * 3),
+        ("branch", 3 + 3 + 1),
+        ("never", 0),
+    ];
+    assert_eq!(found, time(&marks, 3 + 2));
+    assert_eq!(found.cycles, 23);
+
+    assert_eq!(time_of(&squares(), recording()), Ok(time(&[], 23)));
+    // Other symbols are no marks.
+    let other = with_symbols(squares(), &[(CODE, TEXT, "$x"), (CODE, TEXT, "rule.a")]);
+    assert_eq!(time_of(&other, recording()), Ok(time(&[], 23)));
+}
+
+#[test]
+fn wrong_marks_are_errors() {
+    let error = |file: &[u8]| time_of(file, recording()).unwrap_err();
+    for (marks, expected) in [
+        (
+            vec![(4, "a"), (4, "b")],
+            "the marks a and b are both at 0x10004",
+        ),
+        (
+            vec![(4, "a"), (4, "a")],
+            "the marks a and a are both at 0x10004",
+        ),
+        // Inside an instruction.
+        (
+            vec![(6, "a")],
+            "the mark a at 0x10006: no instruction starts there",
+        ),
+        (
+            vec![(28, "a")],
+            "the mark a at 0x1001c: no instruction starts there",
+        ),
+        (
+            vec![(0x9000, "a")],
+            "the mark a at 0x19000: no instruction starts there",
+        ),
+    ] {
+        assert_eq!(error(&marked(squares(), &marks)), expected);
+    }
+    // A number that is also an instruction, and a symbol without a section.
+    for (address, section) in [(0x11000, DATA_SECTION), (CODE, 0)] {
+        let mut file = squares();
+        put(&mut file, 0x2000, &[0x0000_0013]);
+        let file = with_symbols(file, &[(address, section, "$rule.a")]);
+        assert_eq!(
+            error(&file),
+            format!("the mark a at {address:#x} is not in code")
+        );
+    }
+    let unrecorded = time_of(&squares(), Options::steps(1000));
+    assert_eq!(
+        unrecorded.unwrap_err(),
+        "the run did not record its instructions"
+    );
+}
+
+/// The last four bytes of `movi32` can look like another instruction.
+#[test]
+fn a_mark_inside_a_long_instruction_is_an_error() {
+    let (toy, abi) = (Toy::new(toymixed::machine()), toymixed::abi());
+    let inner = toy.encode("CADD", &[5, 6]);
+    assert_eq!(inner.len(), 2);
+    let number = u16::from_le_bytes([inner[0], inner[1]]);
+    let code = toy.encode("MOVI32", &[5, number.into()]);
+    assert_eq!((code.len(), &code[2..4]), (6, &*inner));
+    let mut file = squares();
+    file[CODE_IN_FILE..][..6].copy_from_slice(&code);
+    file[CODE_IN_FILE + 6..][..2].copy_from_slice(&inner);
+    // The ELF machine.
+    file[18..20].copy_from_slice(&abi.elf.machine.to_le_bytes());
+
+    let simulator = Simulator::new(toy.machine, &abi).unwrap();
+    let time_of = |marks: &[_], ran: &[u32]| {
+        let file = marked(file.clone(), marks);
+        let executed = ran.iter().map(|offset| (CODE + offset, 1));
+        let exit = Exit {
+            status: 0,
+            output: vec![],
+            steps: 2,
+            cycles: 2,
+            executed: Some(executed.collect::<HashMap<_, _>>()),
+        };
+        Time::of(&simulator.load(&file).unwrap(), &file, &exit)
+    };
+    assert_eq!(time_of(&[(6, "a")], &[0, 6]), Ok(time(&[("a", 1)], 1)));
+    let inside = |other| {
+        Err(format!(
+            "the mark a at 0x10002 is inside {other} at 0x10000"
+        ))
+    };
+    assert_eq!(time_of(&[(2, "a")], &[0, 6]), inside("the instruction"));
+    assert_eq!(time_of(&[(0, "b"), (2, "a")], &[]), inside("the mark b"));
+}
+
+/// Two sets of rules that make these files at `-O2`. The second one is the one with marks.
+fn sets(place: &Place, files: &[(&str, Vec<u8>, Vec<u8>)]) -> [Rules; 2] {
+    ["normal", "marked"].map(|name| {
+        let rules = place.rules(name, &[], (10, 100));
+        let folder = place.0.join(name).join("made").join(LEVELS[0]);
+        fs::create_dir_all(&folder).unwrap();
+        for (program, normal, marked) in files {
+            let file = if name == "normal" { normal } else { marked };
+            fs::write(folder.join(program), file).unwrap();
+        }
+        rules
+    })
+}
+
+/// In the order of the list, each with its group.
+#[test]
+fn each_program_has_its_time() {
+    let place = Place::new("times");
+    let list = List {
+        groups: vec![
+            group("first", Arithmetic::Integer, &["a", "wrong"]),
+            group("second", Arithmetic::FloatingPoint, &["b"]),
+        ],
+        others: vec![program("c"), program("missing")],
+    };
+    let mut wrong = squares();
+    // `sw a5, 4(a5)`, so the exit status is not 0.
+    put(&mut wrong, CODE_IN_FILE + 20, &[0x00f7_a223]);
+    let short = || invented((10, 100));
+    let [rules, with_marks] = sets(
+        &place,
+        &[
+            ("a", squares(), marked(squares(), &[(8, "mul")])),
+            ("wrong", wrong.clone(), marked(wrong, &[(8, "mul")])),
+            ("b", short(), marked(short(), &[(0, "nop"), (4, "nop")])),
+            ("c", short(), short()),
+        ],
+    );
+    let (machine, abi) = rv32im();
+    let measure = Measure::new(&machine, &abi).unwrap();
+    let results = place.0.join("results.txt");
+    let (measure, _) = measure.with_file(&results).unwrap();
+    let measure = measure.saving_every(Duration::ZERO);
+    let mut times = measure
+        .times(&list, &rules, &with_marks)
+        .unwrap()
+        .into_iter();
+    let mut next = || times.next().unwrap();
+    let good = |group, time| Timed {
+        group,
+        time: Ok(time),
+    };
+    let failed = |timed: Timed, group, problem, text: &str| {
+        let failure = timed.time.unwrap_err();
+        assert_eq!((timed.group, failure.problem), (group, problem));
+        assert!(failure.text.starts_with(text), "{}", failure.text);
+    };
+    assert_eq!(next(), good(Some(0), time(&[("mul", 9)], 14)));
+    failed(
+        next(),
+        Some(0),
+        Problem::WrongResult,
+        "wrong at -O2: exit status ",
+    );
+    assert_eq!(next(), good(Some(1), time(&[("nop", 2)], 8)));
+    assert_eq!(next(), good(None, time(&[], 10)));
+    failed(next(), None, Problem::NotBuilt, "missing at -O2: Clang: ");
+    assert!(times.next().is_none());
+
+    assert_eq!(measure.results(), Results::default());
+    assert!(!results.exists());
+
+    let twice = List {
+        groups: vec![list.groups[0].clone(), list.groups[0].clone()],
+        others: vec![],
+    };
+    assert!(measure.times(&twice, &rules, &with_marks).is_err());
+}
+
+/// Everything that is loaded counts, also if this run does not need it.
+#[test]
+fn marks_that_change_the_program_are_errors() {
+    /// The third program header: `.data` and `.bss`.
+    const SEGMENT: usize = 52 + 2 * 32;
+    let changes: [(&str, usize, u32); 5] = [
+        ("code", CODE_IN_FILE + 24, 0x0010_0013),
+        ("data", 0x2000, 1),
+        ("size", SEGMENT + 20, 0x18),
+        ("flags", SEGMENT + 24, 4),
+        ("entry", 24, CODE + 4),
+    ];
+    let place = Place::new("changed");
+    let list = List {
+        groups: vec![],
+        others: vec![program("p")],
+    };
+    let times = |file: Vec<u8>, marks: &[_]| {
+        let [rules, with_marks] = sets(&place, &[("p", squares(), marked(file, marks))]);
+        with(|measure| measure.times(&list, &rules, &with_marks))
+    };
+    assert!(times(squares(), &[(0, "a")]).unwrap()[0].time.is_ok());
+    for (what, at, word) in changes {
+        let mut file = squares();
+        assert_ne!(file[at..][..4], word.to_le_bytes(), "{what}");
+        put(&mut file, at, &[word]);
+        let error = times(file, &[(0, "a")]).unwrap_err();
+        assert_eq!(error, "p at -O2: the marks change the program", "{what}");
+    }
+    let error = times(squares(), &[(2, "a")]).unwrap_err();
+    assert_eq!(
+        error,
+        "p at -O2: the mark a at 0x10002: no instruction starts there"
+    );
+}

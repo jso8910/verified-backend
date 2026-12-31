@@ -604,6 +604,24 @@ Claude Code can do this with `--tools "Agent"` and a definition of the subagent 
 
 Once by hand, on 31 December 2026, with a real compiler for trials on RV32IM: `crc32`, `sha256` and `sort` of `tests/c`, with and without the rule `shl_constant`. The size and the executed instructions were the same as from [`compile`](#compiling-a-program) in all 12 cases. No other ISA was tried, and this is not a test that stays.
 
+##### Where the time goes
+
+**State: only the counting is built, and nothing uses it.** No compiler writes the marks yet, so it was tested only with invented programs. What a rule-writing LLM will see is [open](questions.md) (Q428 to Q432).
+
+**What it does.** `Measure::times` in `crates/programs/src/measure/time.rs` runs the programs of a list at `-O2`, the level that decides about speed. For each one, it gives the cycles of each mark, the cycles without a mark, and all cycles. These are raw numbers without shares or means. A mark is a local symbol `$rule.NAME` at an instruction, and counts for this one instruction. If none of its instructions ran, it has 0 cycles.
+
+**How it works:**
+
+- The caller gives the programs, as for every measurement, and two sets of rules: the normal one, and the same one with marks. The library functions need marks too, otherwise their cycles have none.
+- **Marks must not change a program.** Both linked files are compared: the address, size, access rights and content of everything that is loaded, and the entry point. Only the file with marks runs, and its output is checked as always.
+- **A wrong mark, or a changed program, is an error for the whole list,** because it is a mistake of the compiler. Wrong are two marks at one address, and a mark where no instruction starts. One case is not found: a mark at data between instructions, or inside an instruction that never ran, if the bytes there look like an instruction. It has 0 cycles, and changes no other number.
+- A program that fails, for example because of a limit, does not stop the others.
+- The results stay in memory, and never get into the file with results. They have no names of programs, only the order of the list and the index of the group. Only an error names its program.
+
+**What is trusted.** No proof depends on it. A mark at the wrong instruction gives a wrong number, and nothing here can notice it.
+
+**How to test.** `cargo test -p programs --test measure time::`, without LLVM. The marks are written into invented files, and the cycles are calculated by hand.
+
 #### What needs care
 
 - **Rules influence each other**, also in different areas. So the comparison is always with all rules accepted so far.

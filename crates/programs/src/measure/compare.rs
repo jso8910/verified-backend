@@ -152,7 +152,7 @@ impl Measured {
 impl List {
     /// All programs, each with the index of its group. Fails if a group has no programs, or
     /// if two groups have the same name.
-    fn programs(&self) -> Result<Vec<(Option<usize>, &Program)>, String> {
+    pub(super) fn programs(&self) -> Result<Vec<(Option<usize>, &Program)>, String> {
         let mut names = BTreeSet::new();
         for group in &self.groups {
             if group.programs.is_empty() {

@@ -19,6 +19,9 @@ use programs::{
 };
 use sim::Options;
 
+#[path = "measure/time.rs"]
+mod time;
+
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../sim/tests/data");
 
 fn rv32im() -> (Machine, Abi) {
