@@ -91,13 +91,18 @@ pub struct Group {
     /// From the last agent, for the next one.
     pub note: Option<String>,
     pub failures: usize,
+    /// How many of its agents were replaced because their conversation got too long, also if the
+    /// session was lost before the note. A crash before the note is only in `failures`.
+    pub too_long: usize,
     /// How many agents it had.
     pub agents: usize,
     pub is_ended: bool,
     pub told: Told,
+    /// The same for the message that its work is not done.
+    pub reminded: Told,
 }
 
-/// Whether an agent of a place was told that the limit is near.
+/// Whether an agent of a place got a message that comes once.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Told {
     #[default]
@@ -115,6 +120,8 @@ pub struct Agent {
     pub system: String,
     pub first_message: String,
     pub session: Option<String>,
+    /// All its later processes are only for the note.
+    pub is_too_long: bool,
     pub count: Count,
     pub silence: u64,
 }
@@ -206,6 +213,7 @@ impl Progress {
                     system,
                     first_message,
                     session: None,
+                    is_too_long: false,
                     count: Count::default(),
                     silence: 0,
                 };
@@ -217,13 +225,18 @@ impl Progress {
                     let place = agent.place;
                     self.report = self.report.filter(|report| *report == place);
                     let group = self.groups.entry(place).or_default();
-                    if group.told == Told::Next {
-                        group.told = Told::Yes;
+                    for told in [&mut group.told, &mut group.reminded] {
+                        if *told == Told::Next {
+                            *told = Told::Yes;
+                        }
                     }
                 }
             }
             RunnerEvent::LimitNear { round, group, .. } => {
                 self.groups.entry((round, group)).or_default().told = Told::Next;
+            }
+            RunnerEvent::Reminded { round, group, .. } => {
+                self.groups.entry((round, group)).or_default().reminded = Told::Next;
             }
             RunnerEvent::BudgetDivided {
                 budget,
@@ -245,15 +258,23 @@ impl Progress {
                 self.waits.count += 1;
                 self.waits.again += again;
             }
+            RunnerEvent::TooLong { agent } => {
+                if let Some(agent) = self.agents.get_mut(&agent) {
+                    agent.is_too_long = true;
+                }
+            }
             RunnerEvent::Replaced { agent, note } => {
                 if let Some(group) = self.group_of(&agent) {
                     group.agent = None;
                     group.note = note;
+                    group.too_long += 1;
                 }
             }
             RunnerEvent::Lost { agent, .. } => {
+                let is_too_long = self.agents.get(&agent).is_some_and(|a| a.is_too_long);
                 if let Some(group) = self.group_of(&agent) {
                     group.agent = None;
+                    group.too_long += usize::from(is_too_long);
                 }
             }
             RunnerEvent::Failed { agent, .. } => {

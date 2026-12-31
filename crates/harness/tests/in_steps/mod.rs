@@ -149,7 +149,13 @@ fn remainders_are_proved_in_steps() {
 fn an_optimization_starts_with_the_steps_of_its_run() {
     let model = rv32im();
     let folder = folder("optimization-in-steps");
-    let run = start_in_steps(model, &folder, LIMIT);
+    // All rules in one submission.
+    let settings = Settings {
+        submission_rules: 100,
+        ..alone(LIMIT)
+    };
+    let run = Run::start(model, &folder, RUN, settings).unwrap();
+    assign_all(&run, "a");
     let (rems, proof) = rems();
     let known = known(model).into_iter();
     let others = known.filter(|(text, _)| text.lines().nth(1).unwrap().trim() != "(rems $a $b)");

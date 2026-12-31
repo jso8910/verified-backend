@@ -237,6 +237,9 @@ fn a_result_has_every_program() {
     };
     let programs = ["first group/first", "second group/second", "third"];
     assert_eq!(first.programs.as_ref().unwrap(), &programs);
+    let start = first.numbers.iter();
+    let start: Vec<_> = start.map(|levels| levels.each_ref().map(numbers)).collect();
+    assert_eq!(start, [[expected(OLD.0, OLD.1); 2]; 3]);
     assert!(
         !first
             .not_checked

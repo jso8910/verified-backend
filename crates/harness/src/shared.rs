@@ -427,6 +427,15 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         self.model
     }
 
+    /// Where the log is.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     /// The text of all rules, as a rule file.
     pub fn rules(&self) -> Result<String, String> {
         Ok(self.state()?.rules.text())
@@ -1451,7 +1460,10 @@ fn unanswered(lines: &[Line]) -> Unanswered {
     for line in lines {
         match &line.event {
             Event::Called { call, .. } => {
-                let answer = "the tool stopped before it could answer. Nothing was changed";
+                let answer = match call.leads() {
+                    true => texts::answer("stopped leading"),
+                    false => "the tool stopped before it could answer. Nothing was changed",
+                };
                 let refused = call.is_change().then_some(Reason::Stopped);
                 calls.insert(line.number, (answer.into(), refused.into_iter().collect()));
             }

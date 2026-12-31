@@ -127,3 +127,95 @@ What the report is about: the meaning of an instruction looks wrong (`specificat
 ### report_problem.text
 
 What is wrong, and what would help.
+
+### overview
+
+Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones.
+
+### overview.agent
+
+Only the submissions and reports of this agent.
+
+### overview.submission
+
+Everything about the submission with this number. Also give its agent, because each agent counts its own submissions.
+
+### start_agent
+
+Starts an agent for a new area. If as many agents work as can work at the same time, it starts as soon as one of them has ended. If the list is refused, nothing starts.
+
+### start_agent.name
+
+A short name for the area, of at most 60 letters, digits, `-` and `_`. No other area of the run has it. The agent sees it.
+
+### start_agent.description
+
+Which expressions the area is about, and why they matter. The agent sees it. Never write about the experiments of others.
+
+### start_agent.list
+
+The entries of the area, such as `(mul _ #_)`. Can be empty for an agent that looks for larger patterns.
+
+### start_agent.limit
+
+A smaller limit than the normal one, in weighted tokens.
+
+### wait_for_news
+
+Waits until something is new: an agent has ended, there is a question, or a change was accepted. Returns at once if no agent works. `working` has the areas whose agents still work.
+
+### change_areas
+
+Changes the lists of areas of this round. The agents hear that their lists have changed, but not why. If the new lists are refused, nothing changes.
+
+### change_areas.areas
+
+Only the areas that change.
+
+### change_areas.area
+
+An area with its new list.
+
+### change_areas.name
+
+The name of the area.
+
+### change_areas.list
+
+Its whole new list, also with the entries that stay.
+
+### decide
+
+Answers a question of `wait_for_news`. The agent only hears the answer.
+
+### decide.question
+
+The number of the question.
+
+### decide.answer
+
+`in_scope` or `outside_of_area`. For an area that is too large: `in_scope` after you have changed its list, and `outside_of_area` if the area stays as it is.
+
+### decide.reason
+
+Only for the people who read the log. No agent gets it.
+
+### end_round
+
+Ends the round. Only possible when no agent works any more. Another round needs new areas.
+
+### end_run
+
+Ends the run. Only possible when no agent works any more. Another agent then writes the final report. After this, answer with one short sentence, without another call.
+
+### end_run.note
+
+A short note for the agent that writes the final report, with at most 200 words. It can see all results, submissions, notes and reports. How did you divide the work, and why? What surprised you, or what would you do differently? What should a next run try first? Say what is only your guess.
+
+### write_report
+
+Hands in the final report. Only possible once.
+
+### write_report.text
+
+The whole report, in Markdown.

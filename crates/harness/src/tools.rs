@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rules::work_list::{Entry, Section, State};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{costs::Cost, proved::NotProved};
 
@@ -35,6 +35,15 @@ pub enum Call {
     ReadAllNotes(ReadAllNotesArguments),
     AskOrchestrator(AskOrchestratorArguments),
     Report(ReportArguments),
+    // Of the orchestrator, and some of them of the agent that writes the final report.
+    Overview(OverviewArguments),
+    StartAgent(StartAgentArguments),
+    WaitForNews(WaitForNewsArguments),
+    ChangeAreas(ChangeAreasArguments),
+    Decide(DecideArguments),
+    EndRound(EndRoundArguments),
+    EndRun(EndRunArguments),
+    WriteReport(WriteReportArguments),
 }
 
 /// A tool of a harness: what an LLM sees of it, and how to read a call of it. Two harnesses can
@@ -89,12 +98,33 @@ impl Call {
             Self::WriteNotes(_) => "write_notes",
             Self::ReadNotes(_) | Self::ReadAllNotes(_) => "read_notes",
             Self::AskOrchestrator(_) => "ask_orchestrator",
+            Self::Overview(_) => "overview",
+            Self::StartAgent(_) => "start_agent",
+            Self::WaitForNews(_) => "wait_for_news",
+            Self::ChangeAreas(_) => "change_areas",
+            Self::Decide(_) => "decide",
+            Self::EndRound(_) => "end_round",
+            Self::EndRun(_) => "end_run",
+            Self::WriteReport(_) => "write_report",
         }
     }
 
     /// Whether it asks for a change of the rules.
     pub fn is_change(&self) -> bool {
         is_change(self.tool())
+    }
+
+    /// Whether it divides the work, or ends it.
+    pub(crate) fn leads(&self) -> bool {
+        matches!(
+            self,
+            Self::StartAgent(_)
+                | Self::ChangeAreas(_)
+                | Self::Decide(_)
+                | Self::EndRound(_)
+                | Self::EndRun(_)
+                | Self::WriteReport(_)
+        )
     }
 }
 
@@ -128,6 +158,8 @@ fn schema<Arguments: JsonSchema>() -> Value {
     if let Some(arguments) = arguments.as_object_mut() {
         arguments.remove("title");
         arguments.remove("description");
+        // Left out for a tool without arguments, but then not every client may read it.
+        arguments.entry("properties").or_insert_with(|| json!({}));
     }
     arguments
 }
@@ -491,6 +523,10 @@ pub enum Answer {
     AllNotes(AllNotes),
     Accept(Box<Accepted>),
     Done(Done),
+    NobodyAnswers(NobodyAnswers),
+    RunOverview(Box<RunOverview>),
+    LeaderNews(LeaderNews),
+    RoundEnded(EndedRound),
     WithNews(Box<WithNews>),
 }
 
@@ -774,7 +810,7 @@ mod tests {
         for tool in SELECTION {
             assert!(error.contains(&format!("`{}`", tool.name)), "{error}");
         }
-        let all = [SELECTION, AGENT, ORCHESTRATOR].map(describe);
+        let all = [SELECTION, AGENT, ORCHESTRATOR, REPORTER].map(describe);
         for tool in all.iter().flatten() {
             assert!(tool.description.len() < MOST_CHARACTERS, "{}", tool.name);
             assert_eq!(tool.arguments["type"], "object", "{}", tool.name);

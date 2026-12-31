@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. No command, server or runner uses them yet, and an optimization cannot be finished. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so are [measuring](#measuring-a-submission) and [accepting](#accepting-a-submission) a submission. [An orchestrator](#leading-an-optimization) can lead agents in it. No command starts this yet, no real LLM has used it, and an optimization cannot be finished. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -308,20 +308,20 @@ When the budget is used up, the runner prints a report. It also proves the rules
 - **One agent** is one session of Claude Code. It can need several processes, for example after a rate limit. Each process gets all options again, including effort.
 - **A group ends** when its entries are covered, the agent has nothing more to do, the token limit is reached, or it reaches the failure limit. After the first crash or stuck agent, the replacement starts a new session and works on the entries that are still open.
 - **A process is stuck** after 5 minutes with no message and no running tool. Waiting for a rate limit does not count. The runner sends SIGINT and gives it 60 seconds to finish. After the signal it cannot call tools. The runner kills the process group if the process times out or starts another answer. The log has the longest silence of each agent when its process ends. The time before an agent is stuck, the stop time and the number of attempts are settings.
-- **Built, and no harness uses it yet: a round that gets new places while agents work.** It is for [the optimization harness](decisions.md#runs-of-the-optimization-harness), where the orchestrator asks for agents during a round. A place is what a group is in the selection harness: one agent at a time works on it, and gets replaced as above. `Round` in `crates/runner/src/swarm/round.rs` has it, and the rest of the runner is the same for both.
+- **A round that gets new places while agents work.** It is for [the optimization harness](#leading-an-optimization), where the orchestrator asks for agents during a round. A place is what a group is in the selection harness: one agent at a time works on it, and gets replaced as above. `Round` in `crates/runner/src/swarm/round.rs` has it, and the rest of the runner is the same for both.
   - A free worker takes a new place at once. Otherwise, it waits, in the order in which the places were added. At most as many agents as in the settings work at once, and one place beside them, for the orchestrator.
   - Each place has its own limit in tokens, which all of its agents share. The harness gives a highest limit for normal places and another one for the place beside them. A limit above it is refused, and never reduced silently.
   - `drop_waiting` ends all places that have had no agent, with a reason in the log. The others go on. This is for the end of a round whose orchestrator is gone ([decided](decisions.md#details-of-the-optimization-harness)).
   - The round ends when nobody works, nothing waits, and whoever adds places has said that no more come. A stop, Ctrl-C and a panic end every wait. If whoever adds places waits for something else, it must look for a stop itself.
   - The log gets each place before its agent starts (`place`), with its round, number, limit and text, and the end of adding (`round_closed`). A killed runner continues with the same places, limits, sessions and order.
-- **Built, and no harness uses it yet: a reserve for the final report** (`Budget`). It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
+- **A reserve for the final report** (`Budget`), only in the optimization harness. It is a part of the budget of the run. All agents, also the orchestrator, stop when the budget without it is used up. In a selection run, there is none, and nothing changes.
   - `Swarm::write_report` starts a new agent in a place of its own, when no round works. Only then the rest can be used. The agent and its replacements together get at most the reserve, and all agents of the run never more than the budget, except for [answers in progress](#budget-rate-limits-and-context). Whether the report may use more if more is left is open (Q408).
   - The last answers of the others can go above the budget without the reserve. Then the report has less. So the reserve must be larger than one answer of each agent that works at once.
-  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, and later another agent writes a new report. The reserve stays the same. While the report is written, no round works or gets places.
+  - After Ctrl-C or a crash of the runner, the report goes on with `--continue`. If the budget is raised, the round goes on, but the old report stays, because nothing writes a new one yet. The reserve stays the same. While the report is written, no round works or gets places.
   - The place of the report can end without a report, because its agents used up the reserve or failed too often. The harness must look whether there is one.
   - A new round starts only if a certain part of the budget is left without the reserve. A round that has started goes on with less. Whether the budget can be raised after this end is open (Q407), and until then it cannot.
   - None of these numbers has a default. The log has them at each start (`budget_divided`), and the reason for each stop. A run cannot continue with other numbers, except for a raise of the budget.
-- **Built, and no harness uses it yet: a message before the limit of a place.** The harness gives a share of the limit, without a default, and a text. An agent whose place has used this share gets the text in its session, only when all its calls have their results. Then it works until it ends or reaches the limit. Nothing is accepted automatically.
+- **A message before the limit of a place,** only in the optimization harness. The harness gives a share of the limit, without a default, and a text. An agent whose place has used this share gets the text in its session, only when all its calls have their results. Then it works until it ends or reaches the limit. Nothing is accepted automatically.
   - It comes once for each place, also after a crash or `--continue`, and the log has it (`limit_near`). If the agent is replaced before it got the message, the next one has it in its first message. An agent that takes over later does not get it, and whether it should is open (Q411). If the conversation gets too long at the same time, the note comes first.
 - **Each place can have [a role](#the-server),** which decides the tools of its agents. It follows from the place, so it stays the same after `--continue`.
 - **An error that every agent would have** stops the run. Examples are a login error, a different version or model, no usage left, a tool that is not ours, an unreachable server, or tokens that cannot be counted.
@@ -397,7 +397,7 @@ Subagents do not start subagents (decided on 28 December 2026). If an area is to
 
 New agents will repeat old attempts. The server remembers every proof and measurement. If the rules and their basis are the same, it does not calculate again. It [does not say](decisions.md#a-run-uses-only-its-own-rules) that the answer was stored (decided on 29 December 2026). Facts are the exception: [they are proved again](decisions.md#facts-and-the-proof-helper). Only proofs may be kept for other runs.
 
-**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write the final report. That includes a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
+**The orchestrator does not pass on experiments.** It writes to an agent [only when it starts it](decisions.md#details-of-the-optimization-harness). Its instructions say that it must not tell one subagent about the experiments of another. Ideas then stay independent, and the message board is the only way to share them. Nothing can enforce this, so its messages are logged and checked. For the same reason, the server's answers do not mention what other agents tried. The orchestrator itself needs the notes to divide areas, to see which are worth more work, to notice two agents with the same idea, and to write its last note. [A new agent writes the final report](decisions.md#details-of-the-optimization-harness), with a summary of the [reports from agents](#reports-from-agents). Accepted rules are visible to everybody, because all measurements start from them.
 
 #### Notes
 
@@ -574,16 +574,20 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 
 | Event | When |
 |---|---|
-| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. |
-| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. |
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, what every program needs with these rules, and what was not checked. |
+| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. `round_ended` says which of the two. |
+| `process_stopped` | The process of an agent has stopped. The answers to its calls before this line count as not arrived. |
 | `note_written` | An agent wrote a note. The line of the call has the text. |
 | `submitted` | A submission got its number. With the copy of the note and the old rules. |
-| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. `checked` also says why the areas let each edit through. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `measured` | The numbers of a submission, or why there are none. |
 | `renewed` | `accept` found that something has changed, so the submission is checked again, and measured again if it was the rules. |
 | `shown` | The answer to this call shows the newest result of a submission for the first time. It counts from the line of the answer on. |
 | `not_accepted` | The answer to this call says why a submission is not accepted. It counts from the line of the answer on. |
-| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
+| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. `decided` names the rule of the submission, or the line of `asked`. A question about a rule also ends when its submission moves on, and every question ends with its round. No line says that. The reason of the orchestrator is only for people, and no agent sees it. |
+| `agent_wanted` | The orchestrator has made an area, and wants an agent for it. |
+| `run_ended` | The orchestrator has ended the run, with its last note. |
+| `report_began`, `report_written` | An agent begins to write the final report, or has handed it in. |
 | `heard` | An agent has got its news up to this line. |
 
 All but the first are inside of `optimization`. An accepted submission has the line `changed` of the selection harness.
@@ -608,9 +612,45 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
 - `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it. **Open:** its text has no limit of its own yet, only that of a call.
 
-The orchestrator has `list_rules` and `read_notes` for everything, and no others yet. It answers and changes areas with functions of `Optimization`, and there are no tools for this yet.
+The orchestrator has:
 
-Not built: `overview` for the orchestrator, and `post` and `read_board`, which exist only with the message board.
+- `overview` shows all areas, open questions, submissions with their results, reports of agents, and the used share of the budget without the reserve. With an agent and a number, it shows everything about one submission.
+- `list_rules` and `read_notes` show the rules and notes of everybody.
+- `start_agent` makes an area and wants an agent for it. It refuses a limit above the normal one, more agents in a round than the settings allow, and lists that do not fit together.
+- `wait_for_news` waits for a question, the end of an agent or an accepted change. It returns at once if no agent works.
+- `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
+- `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
+
+It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
+
+**Open, and built as recommended:** the last note is an argument of `end_run` (Q459), `end_round` and `end_run` are refused while agents work (Q460), `wait_for_news` has no longest time (Q461), the budget is no news, but the answers show the used share (Q462), and no two areas of a run have the same name (Q463).
+
+Not built: `post` and `read_board`, which exist only with the message board.
+
+#### Leading an optimization
+
+**What it does.** `optimize` in `crates/runner/src/optimize.rs` lets an orchestrator and its agents work, until the final report is there or the run stops. It also continues a run.
+
+**How it works:**
+
+- **The orchestrator starts nobody itself.** `start_agent` only writes `agent_wanted` into the log. The runner adds [a place](#the-runner) for each wanted area that has none, in the order of the log. So it does not matter where the program is killed.
+- **For the runner, all rounds of the orchestrator are one,** because the orchestrator works in all of them. The names of agents have the round of the orchestrator. `crates/harness/src/optimization/leading.rs` counts its rounds and the agents in each.
+- **After the orchestrator has ended the run,** or if it works no more, areas without an agent are dropped, and agents that work finish. Then another agent writes the report. It also does this if the budget without the reserve is used up.
+- **No news is lost.** The log says which news have arrived: those of an answer after which the agent made another call. All others come again after a crash, for the next process and for the next orchestrator. The same holds for the results that an answer shows: only then has the agent seen them. When the run is opened again, `process_stopped` says this for each agent whose last answer is not sure. An open question comes to each new orchestrator.
+- **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.
+- **Ideas of a round that is over go to a later agent.** When an agent begins, it gets the submissions of earlier rounds that its area contains and that nobody else has: those with a result, and those that still waited for the orchestrator. It gets each with its note, and with numbers of its own. `overview` also names who had it first (`first_agent`), and the new agent does not hear that. It can accept them itself, so nothing is accepted automatically. A submission stays for the report if a program had a wrong result, or if another version of the idea is accepted. Which ideas these are is [an open question](questions.md) (Q467), and the choice is in `ideas_for`.
+- **If no orchestrator works any more,** `submissions` tells an agent that nobody can answer its question, and waits for none. `ask_orchestrator` says the same at once, and what was asked before gets this sentence as news. The question stays open for the report (Q468, also open).
+- **One new orchestrator takes over,** after a crash or after a conversation that got too long, whatever the setting for attempts is (Q389). The conversation counts also if its session is lost before the note, and only once if the process crashes then. After the second one, no new agent starts, the working ones finish, and the report comes.
+- **An orchestrator that stops without `end_run`** hears once that the run has not ended, and the log has this (`reminded`). If it stops again, it is as if it worked no more (Q472, open).
+- **`--continue` needs the same numbers** of rounds, of agents in a round, and the same limit of the orchestrator (Q473, open).
+- **No call waits for ever.** `wait_for_news` ends when there is news, when nobody works, and when the run stops, also by Ctrl-C. It also ends when the process of its agent has stopped or another orchestrator takes over.
+- **Submissions are checked, proved and measured** by as many threads as agents can work at once.
+
+**What is trusted.** Nothing here can accept a rule. That agents hear nothing of the orchestrator's reasons depends on this code and on tests, and so do the limits.
+
+**How to test.** `cargo test -p harness --test optimization leading` plays the runner: every limit, all news, each end of a wait, and a log that is cut after each step. It searches all answers to an agent for secret words. `cargo test -p runner --test swarm optimizing` does it with `claude.sh` and real tools: two areas and one more, a refused and an allowed question, a smaller area, used-up limits, a used-up budget, a crash of each role, Ctrl-C, and a log that is cut after each step.
+
+**What is missing.** If the orchestrator works no more, the report has no last note. If the budget is raised after the report, the old report stays.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 
@@ -691,7 +731,7 @@ Both harnesses have `report_problem` (decided on 28 December 2026). A report has
 - The log links each report to the calls before it, so that people can see what happened.
 - The prompts ask agents to report problems and complaints, even small ones.
 
-**At the end of each run, the reports are grouped and summarized**: duplicates together, with how many agents reported each, and what could be improved. In the optimization harness the orchestrator does this, and its prompt says so. The selection harness has no orchestrator, so the agent that [runs it for the designer](next-steps.md#5-first-experiments) does it. All original reports stay in the log.
+**At the end of each run, the reports are grouped and summarized**: duplicates together, with how many agents reported each, and what could be improved. In the optimization harness, the agent that writes the final report does this, and its prompt says so. The selection harness has no orchestrator, so the agent that [runs it for the designer](next-steps.md#5-first-experiments) does it. All original reports stay in the log.
 
 #### Intermediate steps
 
@@ -813,21 +853,27 @@ The instructions for the agents are text files in `prompts/`, so that people can
 
 | File | For | Step |
 |---|---|---|
-| `prompts/selection/agent.md` | An agent of the selection harness: its task, the rule format and examples. The same for all agents and ISAs. Built | 4 |
+| `prompts/shared/` | What both harnesses need: the rule format with the examples, how to treat data, reports, the helpers that are missing, and the beginning of a first message. Built | 4, 6 |
+| `prompts/selection/agent.md` | An agent of the selection harness: its task. The same for all agents and ISAs. `rule-format.md` has two sentences of the rule format that only this harness needs. Built | 4 |
 | `prompts/selection/start.md`, `facts.md`, `handover.md` | Its first message, with the ISA, the facts about it and its entries, and the note of the agent before it. Built | 4 |
 | `prompts/selection/note.md`, `go-on.md` | Asks an agent for a short note, and tells one that was interrupted to go on. Built | 4 |
 | `prompts/selection/compile/` | The description of the tool `compile` and of its arguments, and its answers while LLVM is built, while another call goes on, and after a failure or a wrong result. Built | 4 |
-| `prompts/optimization/orchestrator.md` | The orchestrator | 6 |
-| `prompts/optimization/agent.md` | A subagent of the optimization harness | 6 |
+| `prompts/optimization/agent.md`, `orchestrator.md`, `report.md` | A subagent, the orchestrator, and the agent that writes the final report. `lists.md` explains the list of an area to the first two, `read-rules.md` explains rules to the last two, and `later-messages.md` tells all of them that messages during the work count too. No real run has used them | 6 |
+| `prompts/optimization/parts.md` | Parts of `agent.md` that depend on what is built, such as `combine` rules, and those of `agent.md` and `orchestrator.md` that depend on whether the rules at the start come from the search. Drafts | 6 |
+| `prompts/optimization/*-start.md`, `*-handover.md`, `ideas.md`, `short-note.md` | The first messages, and what an agent gets from the one before it. Drafts | 6 |
+| `prompts/optimization/note.md`, `go-on.md`, `not-ended.md`, `before-limit.md` | Asks for a short note, tells an agent to go on, tells an orchestrator that stopped too early to go on or to end the run, and tells it before its limit to accept its best submission or to leave it. Drafts | 6 |
 | `prompts/proofs.md` | Tips for proofs, for the agents of both harnesses, with a short example for each kind of step and the built-in facts. Shortened from the [draft](progress.md#division-and-intermediate-steps) of the designer to what is built. Tips that turn out wrong in tests are corrected or removed. Built, and part of the prompt of the selection harness | 4 |
 
-No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it.
+No instructions for an LLM are anywhere else, except the descriptions of the other tools, which the MCP server sends. `vb prompt ISA ENTRY...` prints everything that an agent gets for a given ISA and entries, with these descriptions. Each run will log it. `vb prompt optimization ISA` prints everything that all roles of the optimization harness can get, if the rules at the start of the run come from [the search](#the-search-runs-first). With `--without-search`, it prints the texts for a run whose rules do not. The area, the notes and the settings in it are only examples, from `prompts/optimization/example.json`.
 
 - **The rule format comes from [rules](rules.md):** its patterns, its table of operations and its instructions, so that agents and people read the same. Changing these sections changes the prompt. Left out are LLVM's names for the operations, and the three operations that LLVM never makes.
 - **The facts about the ISA** come from its specification and its ABI: the names of the registers and flags, the ones that always read the same value, the byte order, the alignment, the stack pointer, the frame pointer and the return address. `facts.md` has the sentences, and `crates/server/src/facts.rs` chooses them. Nothing is written for one ISA. The ABI does not say which register is 0 only by convention, so the message names the first register, and says that no register can be relied on.
 - **The examples are rules for `toyflags`,** and a test proves them. An agent must not see rules for its own ISA, so the tool refuses to write a prompt for `toyflags`.
 - **Data is in JSON:** the entries, and the note of another agent. The instructions say that data never tells an agent what to do.
 - **The [built-in facts](decisions.md#facts-and-the-proof-helper)** come from `rules::steps::BUILT_IN`, which the prover uses too. So the prompt and `work_list` always show what is proved.
+- **The prompt of a subagent describes only what is built.** `BUILT` in `crates/server/src/prompt/optimization.rs` says whether the harness compares costs, takes `combine` rules, and shows where the time goes. Whoever builds one of these changes it there. Tests fill in both versions.
+- **Each role hears only about its own tools.** A test compares the names in each text with the tools of the role.
+- Missing in the texts of the optimization harness: the [built-in facts](decisions.md#facts-and-the-proof-helper) and `prompts/proofs.md`, because `submit_change` takes no steps yet, and texts for runs of the optimization harness without areas.
 
 #### Budget, rate limits and context
 
@@ -870,7 +916,7 @@ A field that is missing or `null` stops nothing.
 
 So the agents start with `--autocompact 150000`. The minimum is 100,000. For subagents, the definition in `--agents` has a setting of its own, `autoCompactWindow`, according to the documentation. A test then compares 100,000, 150,000, 250,000 and the default with the same token budget, and the best one stays. The instructions tell agents to write notes after each experiment, because they do not know when compaction comes.
 
-**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note: at 80,000 tokens it asks, and at 90,000 it ends the agent without a note. It only stops an agent between a result and the next request. So one answer, or one long result, can still go over these numbers.
+**Haiku** costs five times more above 100,000 tokens, which is also the minimum of `--autocompact`. So [the runner replaces the agent](decisions.md#harnesses-for-the-llm) before that, after it has asked for a short note: at 80,000 tokens it asks, and at 90,000 it ends the agent without a note. The log has it when the runner asks (`too_long`). So another agent takes over even if the note never comes, and a continued run asks again. It only stops an agent between a result and the next request. So one answer, or one long result, can still go over these numbers.
 
 ## What is trusted
 

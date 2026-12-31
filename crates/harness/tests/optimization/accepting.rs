@@ -4,7 +4,7 @@ use std::sync::Barrier;
 use harness::rules_after;
 
 use super::{
-    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program},
+    measuring::{OLD, OTHERS, RUNS, SMALLER, Test, both, expected, finish, program, wait_for},
     *,
 };
 
@@ -22,7 +22,7 @@ fn measured(run: &Optimization, agent: &str, rules: &str, replaces: Value) -> u6
 }
 
 /// The same while another thread does the work on the submissions.
-fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
+pub fn accept_and_work(run: &Optimization, agent: &str, submission: u64) -> Result<Value, String> {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
@@ -44,7 +44,7 @@ fn accepted(folder: &Path) -> (Vec<String>, usize) {
 }
 
 /// What the stand-in makes if a program has both rules.
-fn together(test: &Test, rules: &str, runs: usize, others: usize) {
+pub fn together(test: &Test, rules: &str, runs: usize, others: usize) {
     let program = program(runs, others, 0);
     test.stand_in.write(&format!("with/{rules}"), program);
 }
@@ -277,10 +277,16 @@ fn a_replacement_needs_an_improvement() {
     assert_eq!(accepted(&test.folder), (vec![], 0));
 }
 
-/// Q391: if the program is killed before the answer, the agent has not seen the worse result.
+/// Q391: if the program is killed before the answer or right after it, nobody knows whether the
+/// agent has seen the worse result, so it has not.
 #[test]
 fn a_lost_answer_has_shown_nothing() {
-    for event in ["\"shown\":{\"call\"", "\"not_accepted\""] {
+    for event in [
+        "\"measured\":{\"submission\"",
+        "\"shown\":{\"call\"",
+        "\"not_accepted\"",
+        "\"answered\":{\"call\"",
+    ] {
         let test = Test::new("lost-answer");
         let run = test.start();
         measured(&run, "a", DOUBLE, json!([]));
@@ -302,7 +308,8 @@ fn a_lost_answer_has_shown_nothing() {
         assert_eq!(answer["is_accepted"], false, "{answer}");
         assert_eq!(reasons(&test.folder).0, [Reason::WorseThanSeen]);
         assert!(answer["measured"]["totals"].is_array(), "{answer}");
-        // This answer arrived.
+        // This answer arrived, because the agent goes on.
+        call(&run, "b", "work_list", json!({})).unwrap();
         drop(run);
         let run = test.resume();
         let answer = accept_and_work(&run, "b", 1).unwrap();
@@ -715,8 +722,9 @@ fn nothing_shows_where_it_was_killed() {
     });
 }
 
-/// Q391: the agent has seen a worse result exactly if the log has the answer that shows it,
-/// which is the one of `accept` or of `work_list`. Otherwise it is shown before it counts.
+/// Q391: the agent has seen a worse result exactly if the log has the answer that shows it, which
+/// is the one of `accept` or of `work_list`, and a later call of the agent. Otherwise it is shown
+/// before it counts.
 #[test]
 fn a_result_is_seen_with_its_answer() {
     for looks in [false, true] {
@@ -740,13 +748,14 @@ fn a_result_is_seen_with_its_answer() {
         let mut counts = [0; 3];
         let end = lines(&test.folder).len();
         kill_after_each(&test, start..=end, |count| {
-            let (mut shown, mut is_seen) = (BTreeSet::new(), false);
+            let (mut shown, mut has_answer, mut is_seen) = (BTreeSet::new(), false, false);
             for line in lines(&test.folder).split_off(start) {
                 match line.event {
                     Event::Optimization(OptimizationEvent::Shown { call, .. }) => {
                         shown.insert(call);
                     }
-                    Event::Answered { call, .. } => is_seen |= shown.contains(&call),
+                    Event::Answered { call, .. } => has_answer |= shown.contains(&call),
+                    Event::Called { .. } => is_seen |= has_answer,
                     _ => {}
                 }
             }
@@ -763,5 +772,99 @@ fn a_result_is_seen_with_its_answer() {
             assert_eq!(answer["measured"].is_object(), !is_seen, "{count}");
         });
         assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
+    }
+}
+
+/// The process of `b` stops right after an answer, also at its normal end. Nobody made a call
+/// after it, so the next process gets everything again, and only once.
+#[test]
+fn an_answer_counts_from_the_next_call_on() {
+    let test = Test::new("just-before");
+    let run = test.start();
+    let refused = submit(&run, "b", WRONG, json!([])).unwrap();
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert_eq!(news(&run, "b"), [""; 0]);
+    run.process_stopped("b").unwrap();
+    let again = news(&run, "b");
+    assert!(
+        again.len() == 1 && again[0].contains("submission 1"),
+        "{again:?}"
+    );
+
+    measured(&run, "a", DOUBLE, json!([]));
+    measured(&run, "b", ADD_SUB, json!([]));
+    together(&test, "double+add_sub", RUNS - 5, OTHERS);
+    accept(&run, "a", 1).unwrap();
+    // The news arrive only once, because `accept` is the next call after them. The numbers have
+    // still arrived nowhere then.
+    let measured = vec!["submission 2 is measured. `work_list` shows the result"];
+    for expected in [measured, vec![]] {
+        let answer = accept_and_work(&run, "b", 2).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        assert_eq!(news(&run, "b"), [""; 0]);
+        run.process_stopped("b").unwrap();
+        assert_eq!(news(&run, "b"), expected);
+    }
+    let answer = accept_and_work(&run, "b", 2).unwrap();
+    assert_eq!(answer["is_accepted"], false, "{answer}");
+    // The same process goes on, however long that takes.
+    let waits = json!({ "submission": 2, "wait": true });
+    call(&run, "b", "work_list", waits).unwrap();
+    let answer = accept_and_work(&run, "b", 2).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+}
+
+/// Every process of `b` stops during its call, whose answer shows a worse result than the one
+/// that `b` saw. So nobody has seen it, also after a restart.
+#[test]
+fn an_answer_to_a_stopped_process_shows_nothing() {
+    for (name, looks) in [("ghost-accept", false), ("ghost-work-list", true)] {
+        let test = Test::new(name);
+        let run = test.start();
+        measured(&run, "a", DOUBLE, json!([]));
+        measured(&run, "b", ADD_SUB, json!([]));
+        together(&test, "double+add_sub", RUNS - 5, OTHERS);
+        accept(&run, "a", 1).unwrap();
+        let has = |text: &str| {
+            fs::read_to_string(log(&test.folder))
+                .unwrap()
+                .contains(text)
+        };
+        let stop = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let accepts = scope.spawn(|| accept(&run, "b", 1).unwrap());
+            wait_for("the renewal", || has("\"renewed\""));
+            run.process_stopped("b").unwrap();
+            let look = || {
+                let arguments = json!({ "submission": 1, "wait": true });
+                call(&run, "b", "work_list", arguments).unwrap()
+            };
+            let shows = looks.then(|| {
+                let shows = scope.spawn(look);
+                wait_for("the call", || has("\"wait\":true"));
+                run.process_stopped("b").unwrap();
+                shows
+            });
+            scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
+            let mut answers = vec![accepts.join().unwrap()];
+            answers.extend(shows.map(|shows| shows.join().unwrap()));
+            stop.store(true, Ordering::Relaxed);
+            for answer in answers {
+                assert!(answer["measured"]["totals"].is_array(), "{answer}");
+            }
+        });
+        let expected = ["submission 1 is measured. `work_list` shows the result"];
+        if !looks {
+            assert_eq!(news(&run, "b"), expected);
+        }
+        drop(run);
+        let run = test.resume();
+        while run.work().unwrap() {}
+        assert_eq!(news(&run, "b"), expected);
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], false, "{answer}");
+        // This answer has shown it.
+        let answer = accept_and_work(&run, "b", 1).unwrap();
+        assert_eq!(answer["is_accepted"], true, "{answer}");
     }
 }

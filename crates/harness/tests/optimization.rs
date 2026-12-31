@@ -4,40 +4,43 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Mutex, MutexGuard, OnceLock, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
 };
 
 use harness::{
-    News, OpenQuestion, Optimization, Options, Run, Settings, Subject,
-    areas::Area,
-    log::{Asked, Event, Limit, Line, OptimizationEvent, Progress, Reason, RunnerEvent},
+    News, OpenQuestion, Optimization, Options, Run, Subject,
+    areas::{Allowed, Area, Decision, Part},
+    log::{
+        Asked, DecidedAbout, Event, Limit, Line, OptimizationEvent, Progress, Reason, RoundEndedBy,
+        RunnerEvent,
+    },
     tools::Call,
 };
 use model::TargetModel;
-use rules::RuleSet;
 use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
 mod accepting;
 #[path = "attacks/optimization.rs"]
 mod attacks;
+#[path = "common/base.rs"]
+mod base;
 #[allow(dead_code)] // This file needs only a few of them.
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "optimization/leading.rs"]
+mod leading;
 #[path = "optimization/measuring.rs"]
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
+use base::{COMMENT, RUN, base, finished_run, options, settings, try_resume, try_start};
 use common::{LIMIT, folder, model, versions};
 use times::time_in;
 
-const RUN: &str = "run";
 const NAME: &str = "faster";
 
 /// Right rules. The first two fit the area `sums`, the next one fits `shifts`, and the last
@@ -52,108 +55,14 @@ const WRONG: &str = "select wrong\n  (add (sub $a $b) $b)\n  MOV rd=$dst ra=$b";
 /// Wrong only for one `$b`, which random inputs do not find.
 const RARE: &str = "select rare\n  (add $a (eq (xor $b 0x1234567) 0x7654321))\n  MOV rd=$dst ra=$a";
 
-/// Stands in the finished run inside of an accepted rule.
-const COMMENT: &str = "; a comment of its author";
-
-/// The proof of the same rule does not need them, but every repetition must use them.
-const STEPS: &str = "  fact same $x\n    (eq $x $x)\n  use same $a\n";
-
 type Target = &'static TargetModel<'static>;
-
-fn settings() -> Settings {
-    Settings::new(LIMIT)
-}
-
-fn options() -> Options {
-    let versions = [("compiler", "1"), ("simulator", "a")];
-    Options {
-        versions: BTreeMap::from(versions.map(|(what, version)| (what.into(), version.into()))),
-        has_areas: true,
-        unfinished: 2,
-        note_characters: 200,
-        measuring: None,
-    }
-}
-
-/// Whoever starts or continues an optimization holds this meanwhile. Each start proves all
-/// accepted rules again, with one thread for each processor. Many tests at once would need
-/// more memory than one process gets from `scripts/heavy.sh`. A test that failed meanwhile
-/// changes nothing for the others.
-fn only_start() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The folder of a finished run of the selection harness, which has all required rules.
-fn finished_run() -> &'static Path {
-    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-    FOLDER.get_or_init(|| {
-        let _only = only_start();
-        let model = model("toymin");
-        let folder = folder("optimization-base");
-        let run = Run::start(model, &folder, RUN, settings()).unwrap();
-        let list = run.work_list().unwrap();
-        let entries: Vec<_> = list.entries.iter().map(|e| e.name.clone()).collect();
-        run.assign("a", &entries).unwrap();
-        let text = fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
-        // The others are only for tests of the compiler.
-        let rules = RuleSet::split(model, &text).unwrap();
-        let rules = rules
-            .iter()
-            .take_while(|(_, rule)| rule.name != "select_masked");
-        let rules: Vec<_> = rules.map(|(text, _)| text.as_str()).collect();
-        let pattern = "  (xor $a $b)\n";
-        let rules = rules.join("\n\n");
-        let rules = rules.replacen(pattern, &format!("{pattern}  {COMMENT}\n"), 1);
-        assert!(rules.contains(COMMENT));
-        let split = RuleSet::split(model, &rules).unwrap();
-        let commented = split.iter().find(|(text, _)| text.contains(COMMENT));
-        let proofs = format!("proof {}\n{STEPS}", commented.unwrap().1.name);
-        let arguments = json!({ "rules": rules, "proofs": proofs });
-        let answer = run.call_json("a", "submit_rule", &arguments).unwrap();
-        let answer = serde_json::to_value(answer).unwrap();
-        assert_eq!(answer["is_done"], true, "{answer}");
-        let missing = run.finish(&folder.join("rules"), &versions(model));
-        assert_eq!(missing, Ok(vec![]));
-        folder
-    })
-}
-
-/// A copy of its log in a new folder.
-fn base(name: &str) -> PathBuf {
-    let folder = folder(&format!("optimization-{name}"));
-    fs::create_dir_all(folder.join(RUN)).unwrap();
-    let log = Path::new(RUN).join("log.jsonl");
-    fs::copy(finished_run().join(&log), folder.join(&log)).unwrap();
-    folder
-}
 
 fn start(model: Target, folder: &Path) -> Optimization<'static> {
     try_start(model, folder, (RUN, NAME), options()).unwrap()
 }
 
-fn try_start(
-    model: Target,
-    folder: &Path,
-    names: (&str, &str),
-    options: Options,
-) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
-    let finished = folder.join("rules");
-    Optimization::start(model, folder, names, &finished, settings(), options)
-}
-
 fn resume(model: Target, folder: &Path, options: Options) -> Result<Optimization<'static>, String> {
-    let _only = only_start();
-    let names = (RUN, NAME);
-    Optimization::resume(
-        model,
-        folder,
-        names,
-        &folder.join("rules"),
-        settings(),
-        options,
-    )
+    try_resume(model, folder, (RUN, NAME), options)
 }
 
 fn area(name: &str, entries: &[&str]) -> Area {
@@ -259,6 +168,15 @@ fn happened(folder: &Path) -> Vec<OptimizationEvent> {
     events.collect()
 }
 
+fn round_ends(folder: &Path) -> Vec<RoundEndedBy> {
+    let ends = happened(folder).into_iter();
+    let ends = ends.filter_map(|event| match event {
+        OptimizationEvent::RoundEnded { by } => Some(by),
+        _ => None,
+    });
+    ends.collect()
+}
+
 /// Of the last answer.
 fn reasons(folder: &Path) -> (Vec<Reason>, Option<Limit>) {
     let lines = lines(folder).into_iter().rev();
@@ -321,12 +239,18 @@ fn a_change_is_checked_and_proved() {
         .into_iter()
         .filter_map(|event| match event {
             OptimizationEvent::Moved {
-                to: Progress::Checked { are_costs_compared },
+                to:
+                    Progress::Checked {
+                        are_costs_compared,
+                        areas,
+                    },
                 ..
-            } => Some(are_costs_compared),
+            } => Some((are_costs_compared, areas)),
             _ => None,
         });
-    assert_eq!(costs.collect::<Vec<_>>(), [false, false]);
+    let in_list = vec![Decision::InScope(Allowed::List)];
+    let expected = [(false, in_list.clone()), (false, in_list)];
+    assert_eq!(costs.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -633,6 +557,42 @@ fn the_orchestrator_decides_what_fits_no_list() {
     run.decide(large.question, false, "").unwrap();
     assert!(news(&run, "a").contains(&"your area stays as it is".into()));
 
+    // The log says what each answer was about, without counting questions.
+    let (mut decided, mut asked, mut asks) = (vec![], vec![], vec![]);
+    for line in lines(&folder) {
+        match line.event {
+            Event::Optimization(OptimizationEvent::Decided { about, .. }) => decided.push(about),
+            Event::Optimization(OptimizationEvent::Asked { .. }) => {
+                let line = line.number;
+                asked.push(DecidedAbout::Asked { line });
+            }
+            Event::Optimization(OptimizationEvent::Moved {
+                submission,
+                to: Progress::Asking { parts },
+                ..
+            }) => {
+                let part = |(edit, part)| DecidedAbout::Rule {
+                    submission,
+                    edit,
+                    part,
+                };
+                asks.extend(parts.into_iter().map(part));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(decided.len(), 5);
+    assert_eq!(decided[..2], asks[..2]);
+    assert!(matches!(
+        asks[1],
+        DecidedAbout::Rule {
+            edit: 1,
+            part: Part::New,
+            ..
+        }
+    ));
+    assert_eq!(decided[2..], asked);
+
     // No reason reaches an agent.
     let text = fs::read_to_string(log(&folder)).unwrap();
     let secret = text.lines().filter(|line| line.contains("a secret reason"));
@@ -685,6 +645,7 @@ fn another_agent_takes_over() {
     assert_eq!(run.news("p", Duration::ZERO).unwrap().len(), 1);
 
     run.end_round().unwrap();
+    assert_eq!(round_ends(&folder), [RoundEndedBy::Runner]);
     let error = call(&run, "c", "work_list", json!({})).unwrap_err();
     assert!(error.contains("round has ended"), "{error}");
     assert!(!run.work().unwrap());

@@ -2,6 +2,7 @@
 //! keeps the budget, and stops and continues them. It contains no text for an LLM.
 //!
 //! - [`Job`] starts or continues a run, until its work is done or its budget is used up.
+//! - [`optimize`] lets an orchestrator and its agents work on an optimization.
 //! - [`Swarm`] decides what each agent does next, and [`Round`] gets new places while agents
 //!   work.
 //! - `process` starts and stops one process, and [`messages`] reads what it prints.
@@ -36,8 +37,9 @@ use server::{Server, serve};
 
 pub mod breakdown;
 pub mod models;
+mod optimize;
 mod progress;
-mod report;
+pub mod report;
 mod swarm;
 mod usage;
 
@@ -45,6 +47,7 @@ pub mod messages;
 pub mod process;
 pub mod tokens;
 
+pub use optimize::{Optimizing, optimize, optimize_until_end};
 pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
@@ -178,6 +181,74 @@ impl Settings {
         })
     }
 
+    /// Whether the right version of Claude Code is installed, and the account pays for it as a
+    /// run needs it. Nothing starts before.
+    pub fn check_client(&self, interrupts: &Interrupts) -> Result<(), String> {
+        self.check_installed()?;
+        self.check_usage(interrupts)
+    }
+
+    fn check_installed(&self) -> Result<(), String> {
+        let Settings {
+            program,
+            version,
+            cache,
+            ..
+        } = self;
+        process::check_setpriv()?;
+        let installed = process::version(program, *cache)?;
+        if installed != *version {
+            return Err(format!(
+                "{} is version {installed} of Claude Code, and not {version}",
+                program.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
+        let Settings { program, cache, .. } = self;
+        process::check_usage(program, *cache, process::USAGE_TIME, || {
+            interrupts.count() > 0
+        })
+    }
+
+    /// Whether a run with these events can continue with these settings. One without
+    /// [`RunnerEvent::Began`] can.
+    pub fn check_compatibility(&self, events: &[RunnerEvent]) -> Result<(), String> {
+        let began = Progress::new(events).began;
+        began.map_or(Ok(()), |began| self.check_began(&began))
+    }
+
+    /// Results of different versions, models or effort levels cannot be compared. An old log
+    /// without the effort could have any.
+    fn check_began(&self, before: &Began) -> Result<(), String> {
+        let Settings {
+            version,
+            model,
+            cache,
+            effort,
+            only_required,
+            search,
+            ..
+        } = self;
+        let now = Began {
+            version: version.clone(),
+            model: model.clone(),
+            cache: cache.name().into(),
+            effort: Some(effort.name().into()),
+            only_required: *only_required,
+            search: *search,
+        };
+        // The report says which value the run had, so it must be the same for all of it.
+        match before == &now {
+            true => Ok(()),
+            false => Err(format!(
+                "the run started with {before:?}, and cannot continue with {now:?}"
+            )),
+        }
+    }
+
     /// The optional entries that agents get because of the search.
     fn optional(&self, run: &Run) -> Result<BTreeSet<String>, String> {
         match self.only_required {
@@ -299,7 +370,7 @@ impl Interrupts {
     /// solver is a library, so it ends with the program.
     ///
     /// The run can go on, as after SIGKILL: the log is complete after each line.
-    fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
+    pub fn end_at_second<T>(&self, act: impl FnOnce() -> T) -> T {
         let is_done = AtomicBool::new(false);
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -331,6 +402,35 @@ impl Interrupts {
             *count += read;
         }
         *count
+    }
+}
+
+/// The weighted tokens of all agents until now.
+fn spent(run: &impl Record, weights: &Weights) -> Result<f64, String> {
+    let progress = Progress::new(&run.runner_events()?);
+    Ok(weights.of(progress.tokens(|_| true)))
+}
+
+/// After [`Stop::Run`]: a tool crashed, for example. The log stays right and has all tokens, so
+/// the run can go on from it, but only if agents have worked since `before`. Otherwise the same
+/// would happen for ever.
+fn open_again<R: Record>(
+    run: R,
+    reason: String,
+    before: f64,
+    weights: &Weights,
+    resume: impl FnOnce() -> Result<R, String>,
+) -> Result<R, String> {
+    // Somebody must look at it first.
+    if run.wrong_program().is_some() {
+        return Err(reason);
+    }
+    // Its log must be closed before it is opened again.
+    drop(run);
+    let run = resume()?;
+    match spent(&run, weights)? > before {
+        true => Ok(run),
+        false => Err(reason),
     }
 }
 
@@ -418,8 +518,7 @@ impl<'a> Job<'a> {
     pub fn start(&self) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
-            self.check_client()?;
-            self.check_usage(&interrupts)?;
+            self.settings.check_client(&interrupts)?;
             if self.entries.is_some() {
                 // Before the search, which can take long. Rules change no names.
                 self.check_names(&WorkList::new(
@@ -447,8 +546,7 @@ impl<'a> Job<'a> {
     pub fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
         let interrupts = Interrupts::listen()?;
         interrupts.end_at_second(|| {
-            self.check_client()?;
-            self.check_usage(&interrupts)?;
+            self.settings.check_client(&interrupts)?;
             let run = self.resume_run()?;
             let progress = Progress::new(&run.runner_events()?);
             // Agents would change what a run of `vb run search` measures.
@@ -459,7 +557,7 @@ impl<'a> Job<'a> {
                     self.name
                 )
             })?;
-            self.check_compatibility(began)?;
+            self.settings.check_began(began)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
             self.search(&run, &interrupts)?;
             let entries = self.entries(&run)?;
@@ -479,14 +577,7 @@ impl<'a> Job<'a> {
             return Err(INTERRUPTED_RUN.into());
         }
         // The search can take long, so the first answer may be wrong now.
-        self.check_usage(interrupts)
-    }
-
-    fn check_usage(&self, interrupts: &Interrupts) -> Result<(), String> {
-        let Settings { program, cache, .. } = &self.settings;
-        process::check_usage(program, *cache, process::USAGE_TIME, || {
-            interrupts.count() > 0
-        })
+        self.settings.check_usage(interrupts)
     }
 
     fn resume_run(&self) -> Result<Run<'a>, String> {
@@ -504,53 +595,6 @@ impl<'a> Job<'a> {
         match &self.compiler {
             Some(compiler) => run.with_compiler(compiler.clone()),
             None => run,
-        }
-    }
-
-    fn check_client(&self) -> Result<(), String> {
-        let Settings {
-            program,
-            version,
-            cache,
-            ..
-        } = &self.settings;
-        process::check_setpriv()?;
-        let installed = process::version(program, *cache)?;
-        if installed != *version {
-            return Err(format!(
-                "{} is version {installed} of Claude Code, and not {version}",
-                program.display()
-            ));
-        }
-        Ok(())
-    }
-
-    /// Results of different versions, models or effort levels cannot be compared. An old log
-    /// without the effort could have any.
-    fn check_compatibility(&self, before: &Began) -> Result<(), String> {
-        let Settings {
-            version,
-            model,
-            cache,
-            effort,
-            only_required,
-            search,
-            ..
-        } = &self.settings;
-        let now = Began {
-            version: version.clone(),
-            model: model.clone(),
-            cache: cache.name().into(),
-            effort: Some(effort.name().into()),
-            only_required: *only_required,
-            search: *search,
-        };
-        // The report says which value the run had, so it must be the same for all of it.
-        match before == &now {
-            true => Ok(()),
-            false => Err(format!(
-                "the run started with {before:?}, and cannot continue with {now:?}"
-            )),
         }
     }
 
@@ -586,7 +630,7 @@ impl<'a> Job<'a> {
     ) -> Result<Outcome, String> {
         self.finish_with(run, |run, is_retry| {
             if is_retry {
-                self.check_usage(interrupts)?;
+                self.settings.check_usage(interrupts)?;
                 self.record_start(run, budget, None)?;
             }
             run.prepare_compiler()?;
@@ -603,8 +647,8 @@ impl<'a> Job<'a> {
         let weights = &self.settings.weights;
         let mut is_retry = false;
         let (is_budget_used, missing) = loop {
+            let before = spent(&run, weights)?;
             let progress = Progress::new(&run.runner_events()?);
-            let before = weights.of(progress.tokens(|_| true));
             if let Some(is_budget_used) = progress.finishing {
                 break (is_budget_used, run.finish(self.rules, &self.versions)?);
             }
@@ -625,17 +669,8 @@ impl<'a> Job<'a> {
                     return Err(INTERRUPTED_RUN.into());
                 }
                 Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
-                // Somebody must look at it first.
-                Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
-                    // A tool crashed, for example. The log stays right and has all
-                    // tokens. It must be closed before it is opened again.
-                    drop(run);
-                    run = self.resume_run()?;
-                    let progress = Progress::new(&run.runner_events()?);
-                    if weights.of(progress.tokens(|_| true)) <= before {
-                        return Err(reason);
-                    }
+                    run = open_again(run, reason, before, weights, || self.resume_run())?;
                     is_retry = true;
                 }
             }
@@ -858,6 +893,37 @@ mod tests {
             assert_eq!(times.get(), 1);
             assert!(!job.rules.exists());
         });
+    }
+
+    /// The same for an optimization, whose loop is another one.
+    #[test]
+    fn an_optimization_with_an_error_continues_too() {
+        for (name, tokens_until, times_expected, expected) in [
+            ("until_end", 9, 3, Ok(Err(Stop::BudgetUsed))),
+            ("until_no_progress", 1, 2, Err("a tool crashed".to_owned())),
+        ] {
+            with_job(name, |job| {
+                let times = Cell::new(0);
+                let ended = optimize::until_end(
+                    new_run(job),
+                    || job.resume_run(),
+                    &job.settings.weights,
+                    |run, is_retry| {
+                        assert_eq!(is_retry, times.get() > 0);
+                        times.set(times.get() + 1);
+                        if times.get() <= tokens_until {
+                            use_tokens(run, times.get());
+                        }
+                        Ok(Err(match times.get() {
+                            3 => Stop::BudgetUsed,
+                            _ => Stop::Run("a tool crashed".into()),
+                        }))
+                    },
+                );
+                assert_eq!(ended.map(|(_, ended)| ended), expected);
+                assert_eq!(times.get(), times_expected);
+            });
+        }
     }
 
     /// Not even if its agents used tokens in the meantime.

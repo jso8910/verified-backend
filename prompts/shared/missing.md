@@ -1,0 +1,2 @@
+- `compare`: you compare two sequences of instructions with each other.
+- `search`: a tool that looks for sequences of instructions, for example of three, or for the constants in one.

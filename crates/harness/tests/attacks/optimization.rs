@@ -181,6 +181,7 @@ fn texts_for_the_orchestrator_stay_texts() {
     let model = model("toymin");
     let decided = OptimizationEvent::Decided {
         question: 1,
+        about: DecidedAbout::Asked { line: 1 },
         is_allowed: true,
         reason: String::new(),
     };
@@ -312,7 +313,7 @@ fn an_agent_gets_nothing_of_the_orchestrator() {
     let open = run.questions().unwrap();
     let own = describe(AGENT);
     let attack = |agent: &str| {
-        // Those that are decided, but not built yet, and what the runner does itself.
+        // Those of the other roles, and what the runner does itself.
         for name in [
             "overview",
             "start_agent",

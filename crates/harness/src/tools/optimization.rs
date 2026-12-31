@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{CHECK, COMPILE, Call, CurrentRule, FIND_INSTRUCTIONS, RuleId, Tool, schema};
-use crate::texts::tool as text;
+use crate::{News, OpenQuestion, texts::tool as text};
 
 /// The tools of an agent that looks for better rules, in the order in which it needs them.
 pub const AGENT: &[Tool] = &[
@@ -57,20 +57,216 @@ pub const AGENT: &[Tool] = &[
     ),
 ];
 
-/// Those of the orchestrator that only look at something. The others start agents or answer
-/// questions, and whoever starts the agents has them.
+const OVERVIEW: Tool = tool!(Overview(OverviewArguments), "overview", text("overview"));
+
+const LIST_ALL_RULES: Tool = tool!(
+    ListAllRules(ListAllRulesArguments),
+    "list_rules",
+    text("list_rules.orchestrator")
+);
+
+const READ_ALL_NOTES: Tool = tool!(
+    ReadAllNotes(ReadAllNotesArguments),
+    "read_notes",
+    text("read_all_notes")
+);
+
+/// The tools of the orchestrator. None of them submits or accepts a rule. The runner starts the
+/// agents that it wants.
 pub const ORCHESTRATOR: &[Tool] = &[
+    OVERVIEW,
+    LIST_ALL_RULES,
+    READ_ALL_NOTES,
     tool!(
-        ListAllRules(ListAllRulesArguments),
-        "list_rules",
-        text("list_rules.orchestrator")
+        StartAgent(StartAgentArguments),
+        "start_agent",
+        text("start_agent")
     ),
     tool!(
-        ReadAllNotes(ReadAllNotesArguments),
-        "read_notes",
-        text("read_all_notes")
+        WaitForNews(WaitForNewsArguments),
+        "wait_for_news",
+        text("wait_for_news")
+    ),
+    tool!(
+        ChangeAreas(ChangeAreasArguments),
+        "change_areas",
+        text("change_areas")
+    ),
+    tool!(Decide(DecideArguments), "decide", text("decide")),
+    tool!(EndRound(EndRoundArguments), "end_round", text("end_round")),
+    tool!(EndRun(EndRunArguments), "end_run", text("end_run")),
+];
+
+/// The tools of the agent that writes the final report.
+pub const REPORTER: &[Tool] = &[
+    OVERVIEW,
+    LIST_ALL_RULES,
+    READ_ALL_NOTES,
+    tool!(
+        WriteReport(WriteReportArguments),
+        "write_report",
+        text("write_report")
     ),
 ];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OverviewArguments {
+    #[serde(default)]
+    #[schemars(description = text("overview.agent"))]
+    pub agent: Option<String>,
+    #[serde(default)]
+    #[schemars(description = text("overview.submission"))]
+    pub submission: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartAgentArguments {
+    #[schemars(description = text("start_agent.name"))]
+    pub name: String,
+    #[schemars(description = text("start_agent.description"))]
+    pub description: String,
+    #[schemars(description = text("start_agent.list"))]
+    pub list: Vec<String>,
+    #[serde(default)]
+    #[schemars(description = text("start_agent.limit"))]
+    pub limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForNewsArguments {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeAreasArguments {
+    #[schemars(description = text("change_areas.areas"))]
+    pub areas: Vec<ChangedArea>,
+}
+
+/// Its description stays, because the agent has it already.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(description = text("change_areas.area"))]
+pub struct ChangedArea {
+    #[schemars(description = text("change_areas.name"))]
+    pub name: String,
+    #[schemars(description = text("change_areas.list"))]
+    pub list: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecideArguments {
+    #[schemars(description = text("decide.question"))]
+    pub question: u64,
+    #[schemars(description = text("decide.answer"))]
+    pub answer: Choice,
+    #[schemars(description = text("decide.reason"))]
+    pub reason: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    InScope,
+    OutsideOfArea,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndRoundArguments {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EndRunArguments {
+    #[schemars(description = text("end_run.note"))]
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteReportArguments {
+    #[schemars(description = text("write_report.text"))]
+    pub text: String,
+}
+
+/// The answer of `ask_orchestrator` if no orchestrator works any more.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NobodyAnswers {
+    pub question: &'static str,
+}
+
+/// The state of an optimization, for the orchestrator and for the final report.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RunOverview {
+    /// Counts from 1.
+    pub round: usize,
+    /// How many more rounds there can be.
+    pub rounds_left: usize,
+    /// How many more agents can start in this round.
+    pub agents_left: usize,
+    pub used_percent_of_budget: u64,
+    /// Of all rounds.
+    pub areas: Vec<AreaState>,
+    pub open_questions: Vec<OpenQuestion>,
+    /// The newest ones, if there are too many for an answer.
+    pub submissions: Vec<SubmissionOf>,
+    pub submissions_left_out: usize,
+    pub reports: Vec<ReportOf>,
+    pub reports_left_out: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AreaState {
+    pub name: String,
+    pub round: usize,
+    /// As it is now. Empty after its round.
+    pub list: Vec<String>,
+    pub limit: u64,
+    /// The last one that worked on it.
+    pub agent: Option<String>,
+    /// Why no agent works on it any more.
+    pub has_ended: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SubmissionOf {
+    pub agent: String,
+    /// Who had the idea, if its agent has it from an earlier round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_agent: Option<String>,
+    pub area: String,
+    #[serde(flatten)]
+    pub line: SubmissionLine,
+    /// See [`MeasuredChange`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub totals: Vec<Means>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReportOf {
+    pub agent: String,
+    #[serde(flatten)]
+    pub report: ReportArguments,
+}
+
+/// The answer of `wait_for_news`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LeaderNews {
+    pub news: Vec<News>,
+    /// The areas on which an agent works, or for which one will start.
+    pub working: Vec<String>,
+    pub used_percent_of_budget: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EndedRound {
+    pub is_done: bool,
+    /// 0 also if too little of the budget is left for another one.
+    pub rounds_left: usize,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -246,12 +442,18 @@ pub struct SubmissionLine {
     pub submission: u64,
     pub note: String,
     pub state: SubmissionState,
+    /// See [`SubmissionDetails::question`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SubmissionDetails {
     pub submission: u64,
     pub state: SubmissionState,
+    /// If it waits for the orchestrator, but none works any more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<&'static str>,
     /// Why it is refused, or empty.
     pub refused: Vec<String>,
     /// Why it is not measured, although it is proved.
