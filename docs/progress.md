@@ -28,7 +28,7 @@ Each fact has one home, and this page links to it. Sections 1 and 2 are rewritte
 The most important rules in short. Each link has the designer's own words.
 
 - **[The task](#the-prompt):** build everything in [next steps](next-steps.md). After phase A, write a summary, and go straight on with phase B (changed on 29 December 2026, before: stop). No full run of an LLM harness without the designer's order for that run, and [no small one before the review of B2](#start-of-b4-and-b5).
-- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
+- **The designer decides.** New questions go in [questions](questions.md), with checked facts, options and a recommendation. Only [small details](decisions.md#small-details-that-the-coordinator-may-settle) are an exception. An answer goes in [decisions](decisions.md) at once, and to the agents word for word. The chat "vb-advisor" [may pass on answers](decisions.md#the-chat-that-may-pass-on-decisions), with four exceptions.
 - **Agents:** Opus 5.6 with medium effort, and high effort for the prover, its review, and what decides whether a rule is accepted. Each has a worktree of its own. A task names the sections of decisions.md that it needs, not the whole file. The rules at the top of `AGENTS.md` hold for everybody.
 - **[Large conversations](#four-changes-to-the-workflow) are expensive:** an agent with more than about 200,000 tokens gets no new piece of work. A fresh one gets a short handover.
 - **A merge** needs a review by another agent, and [the short tests](decisions.md#order-of-the-work-and-long-tests). Prover, wrong programs and merges are also checked by the coordinator.
@@ -143,7 +143,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q358 to Q365](questions.md#the-compiler-pass-for-combine-rules-q358-to-q365) about the compiler pass for `combine` rules, [Q366](questions.md#the-ten-new-programs-in-the-short-tests-q366) about the new programs in the short tests, and [Q367](questions.md#too-many-steps-while-choosing-rules-q367) about the limit of steps when rules are chosen. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q368](questions.md#the-breakdown-of-a-run-with-a-contradiction-q368) about the breakdown of a run with a contradiction, and [Q369 and Q370](questions.md#the-tool-compile-q369-and-q370) about `compile`. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -920,6 +920,22 @@ Before that: "we want to use 100% by tomorrow morning. we need to think of usefu
 - **The goal is about 100% at 9:00,** used evenly. This replaces the stop rule for the week. "Not burning tokens", the care about 100% before 7:30 to 8:00 and the limit of five hours still count.
 - **The pace** (advice of vb-advisor): 78% at 22:00, 82% at 0:00, 86% at 2:00, 90% at 4:00, 94% at 6:00, 97% at 7:30. More than 2 points above: no new extra agent, or one pauses at its next handover. More than 2 points below: the next useful work starts, within the approved numbers. From about 7:00, short tasks, and each agent saves its work often.
 
+### Small details
+
+30 December 2026, about 23:28, the designer's own message:
+
+> New exception to the rule about design decisions, please add it to AGENTS.md and docs/decisions.md:
+>
+> The coordinator may settle a small detail itself if all of these hold:
+>
+> 1. It is easy to change later: one small change, no LLM run has to be repeated, and nothing is lost.
+> 2. It does not affect what counts as proved, which rules or programs are accepted, or what we claim or publish.
+> 3. It does not affect budgets, LLM runs, their prompts, the benchmark, the unseen ISA, the hidden half, or the limits of the computers.
+> 4. It does not change or loosen an existing decision.
+> 5. The coordinator and the agent that raised it recommend the same option.
+>
+> If in doubt, ask me. Subagents still ask the coordinator. Mark each one as "chosen by Claude" with its date, and send me a list once a day with one line for each. I can change any of them.
+
 ## 4. Decisions
 
 In the order in which the designer made them, since this work began:
@@ -1158,6 +1174,8 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, passed on by vb-advisor ("Qs are good"): Q344 a, [a rule that was refused, but is needed](decisions.md#areas-of-the-optimization-harness), Q345 a and Q346 a, [the 10 minutes for one pattern](decisions.md#the-search-inside-a-run).
 - 30 December 2026, 22:35, the designer's own message: "Start two more runs with Sonnet 5.6 on toymin, one with medium effort and one with low. Use the same 21 entries, search results, budget and other settings as runs 2 and 3. Then compare all four runs on toymin by rule length, cycles, cost and time." [The comparison](harnesses.md#four-runs-on-toymin-compared).
 - 30 December 2026, passed on by vb-advisor ("all sounds good" to "Should I tell vb-build that you choose option a for Q347 through Q357?"), a for all: Q347 and Q349, [the prompt](decisions.md#what-the-prompt-says), Q348, Q353 and Q354, [the warning about unused rules, the stochastic search and names of options](decisions.md#the-search-inside-a-run), Q350 to Q352, [areas](decisions.md#areas-of-the-optimization-harness), and Q355 to Q357, [contradictions in a run](decisions.md#stored-proofs). This starts no run with an LLM.
+- 30 December 2026, the designer's own message: [the coordinator may settle small details](decisions.md#small-details-that-the-coordinator-may-settle), if five conditions hold.
+- 30 December 2026, passed on by vb-advisor ("all new Qs are good" to "Should I tell vb-build that you choose option a for Q358 through Q366, and for Q367 option a in the tool and b in the finished compiler?"): Q358 a to Q365 a, [the pass for `combine` rules](decisions.md#details-of-the-pass-for-combine-rules), Q366 a, [the new programs in the short tests](decisions.md#order-of-the-work-and-long-tests), Q367 a in the tool and b in the finished compiler, [the limit of steps](decisions.md#choosing-by-the-cost-of-whole-expressions). Claude had recommended a for both parts of Q367.
 
 ## 5. Merged pull requests
 
