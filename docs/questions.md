@@ -26,4 +26,16 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(c)** All are checked, but for at most 5 seconds in one answer. A warning that was not checked is left out. On ARM, agents then often don't hear about a rule that is really not needed.
 - **(d)** The warning stays as it is today.
 
-The next one is Q385.
+## The search for the cheapest instructions: Q385 and Q386
+
+**#112 waits for both.** Its corrections are built with the recommended answers, and are not merged before you answer. The next parts of the cost search follow after that. The runs of stage 4 don't need them. Another answer is one small change. The measurements come from the agent that corrects #112, and I have not repeated them.
+
+**Q385: What counts as one step for the limit of 1,000,000 steps?** Q367 a decided the number, but not what a step is. The limit stops the search in the tool when rewrites make expressions grow without end. The entry then stays undecided, and never gets a wrong cost.
+- **(a, recommended)** Each operation that the search looks at, and each rule that fits there and is tried. With rules made to grow, each search ended after at most 10 seconds, and all of them together needed at most 0.88 GB of memory. The limit is reached earlier than with b, so an entry can stay undecided more often. No measurement says yet whether that happens with real rules.
+- **(b)** Only each operation. The same kind of test then ran into the memory limit of 4 GB. Its data was also stored less compactly at that time, so not all of the difference comes from the way of counting.
+
+**Q386: What does a `select` or a comparison cost if rewrites only turn it into another one and back?** Example: one rewrite turns `a < b` into `(a < b) ? 1 : 0`, another one turns that back, and no rule writes either of them. Q374 a says that the last resort counts, which is a branch and a copy, but not whose. No real rules with such a circle are known, but nobody has searched for them yet.
+- **(a, recommended)** Each operation takes its own last resort. The result does not depend on where the search starts, and the compiler needs nothing new.
+- **(b)** The cheapest last resort in the circle counts for all of them. This can be cheaper. But then a rewrite can lead to a last resort, and the compiler must do exactly the same.
+
+The next one is Q387.
