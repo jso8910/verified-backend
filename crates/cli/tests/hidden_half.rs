@@ -1,17 +1,23 @@
-//! Tests the choice of the hidden half, only with invented groups.
+//! Tests the choice of the hidden half, and the command that writes the visible one, only with
+//! invented groups.
 use std::{
+    env,
     fs::{self, Permissions},
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, exit},
 };
 
-use cli::benchmark::read;
+use cli::benchmark::{read, visible};
 
 #[path = "../examples/hidden-half/choose.rs"]
+#[allow(dead_code, reason = "the tests never use the real paths")]
 mod choose;
-use choose::{RANDOM_BYTES, create_locked, once, pairs, sha256, split};
+#[path = "../examples/visible-half/write.rs"]
+mod write;
+use choose::{RANDOM_BYTES, create_locked, hash_line, once, pairs, sha256, split};
+use write::{Files, open_once};
 
 /// Four integer groups and one that is left over, three with floating point, two that
 /// have only long programs, and one that is too short.
@@ -183,4 +189,259 @@ fn only_one_of_several_starts_chooses() {
         let hash = fs::read_to_string(&hash).unwrap();
         assert!(hash.starts_with(&sha256(&unlock(&secret))));
     }
+}
+
+/// The names that a choice with [`RANDOM`] hides.
+const HIDDEN: [&str; 5] = ["i1", "i4", "f2", "long f", "f3"];
+const VISIBLE: &str = "f1\ni2\ni3\ni5\nlong i\n";
+
+const RANDOM: [u8; RANDOM_BYTES] = {
+    let mut random = [0xab; RANDOM_BYTES];
+    random[0] = 0b10110;
+    random
+};
+
+/// A folder in which the invented groups are chosen, for the command `visible-half`.
+fn chosen(name: &str) -> (PathBuf, Files) {
+    let (secret, hash) = files(name);
+    once(INVENTED, &secret, &hash, &RANDOM).unwrap();
+    let folder = hash.parent().unwrap().to_path_buf();
+    fs::write(folder.join("benchmark.txt"), INVENTED).unwrap();
+    let files = Files::in_test_folder(&folder);
+    assert_eq!((&files.secret, &files.hash), (&secret, &hash));
+    (folder, files)
+}
+
+const TEST_FOLDER: &str = "VISIBLE_HALF_TEST_FOLDER";
+
+/// Not a test of its own: [`start`] starts this, to see all that the command prints.
+#[test]
+fn the_command_in_a_process_of_its_own() {
+    let Some(folder) = env::var_os(TEST_FOLDER) else {
+        return;
+    };
+    let folder = Path::new(&folder);
+    let list = fs::read_to_string(folder.join("benchmark.txt")).unwrap();
+    if let Err(error) = write::run(&list, &Files::in_test_folder(folder)) {
+        // As if `main` returned it.
+        eprintln!("Error: {error:?}");
+        exit(1);
+    }
+}
+
+/// Runs the command. Gives whether it succeeded, and its output without the path of the folder.
+/// Whatever happens, the output says nothing about the choice, and the secret file is locked.
+fn start(folder: &Path) -> (bool, String) {
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "the_command_in_a_process_of_its_own",
+            "--nocapture",
+        ])
+        .env(TEST_FOLDER, folder)
+        .env("RUST_BACKTRACE", "0")
+        .output()
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8(text).unwrap();
+    // The path can have anything in it.
+    let text = text.replace(folder.to_str().unwrap(), "FOLDER");
+    let names = PAIRS.iter().flatten().copied();
+    for secret in names.chain(["abab", "16ab", "Hidden:", "Seed"]) {
+        assert!(!text.contains(secret), "{secret} is in the output: {text}");
+    }
+    assert!(has_no_permissions(&folder.join("secret/half.txt")));
+    assert!(!folder.join("visible-half.new").exists());
+    (output.status.success(), text)
+}
+
+/// The command stops with this error, and writes nothing.
+fn fails(folder: &Path, expected: &str) {
+    let (succeeded, text) = start(folder);
+    assert!(!succeeded && text.contains(expected), "{text}");
+    assert!(!text.contains("is written"), "{text}");
+    assert!(!folder.join(write::NAME).exists());
+}
+
+/// Replaces the secret file, and the public hash too.
+fn replace(files: &Files, text: &str) {
+    fs::remove_file(&files.secret).unwrap();
+    let mut file = create_locked(&files.secret).unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+    fs::write(&files.hash, hash_line(text, &files.secret).unwrap()).unwrap();
+}
+
+/// What the choice wrote. The file is locked again afterwards.
+fn secret_text(files: &Files) -> String {
+    let mut text = String::new();
+    let mut file = open_once(&files.secret).unwrap();
+    file.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn only_the_visible_names_are_written() {
+    let (folder, files) = chosen("visible");
+    let before = secret_text(&files);
+    let (succeeded, text) = start(&folder);
+    assert!(succeeded, "{text}");
+    let printed: Vec<_> = text.lines().filter(|l| l.contains("FOLDER")).collect();
+    let expected = "FOLDER/visible-half.txt is written. Commit it with: \
+        git add tests/visible-half.txt && \
+        git commit -m \"Add the visible half of the benchmark\" && git push";
+    // The first line of a test begins with its name.
+    assert!(
+        matches!(printed[..], [line] if line.ends_with(expected)),
+        "{text}"
+    );
+
+    let written = fs::read_to_string(&files.visible).unwrap();
+    let (comments, names): (Vec<_>, Vec<_>) = written.lines().partition(|l| l.starts_with('#'));
+    assert_eq!(names, VISIBLE.lines().collect::<Vec<_>>());
+    assert_eq!(comments.len(), 2);
+    assert!(HIDDEN.iter().all(|name| !written.contains(name)));
+    // How the optimization harness reads it. `long i` has no program that can be measured.
+    let groups = visible(INVENTED, &written).unwrap();
+    let groups: Vec<_> = groups.iter().map(|group| group.name).collect();
+    assert_eq!(groups, ["i3", "i5", "i2", "f1"]);
+
+    // The second start changes nothing, and does not need the secret file.
+    fs::remove_file(&files.hash).unwrap();
+    let (succeeded, text) = start(&folder);
+    assert!(!succeeded && text.contains("FOLDER/visible-half.txt exists already"));
+    assert_eq!(fs::read_to_string(&files.visible).unwrap(), written);
+    assert_eq!(secret_text(&files), before);
+}
+
+#[test]
+fn a_wrong_or_missing_hash_writes_nothing() {
+    let (folder, files) = chosen("wrong hash");
+    let right = fs::read_to_string(&files.hash).unwrap();
+    let changed = if right.starts_with('0') { "1" } else { "0" };
+    let wrong = format!("{changed}{}", &right[1..]);
+    for hash in [wrong.as_str(), "", right.trim_end()] {
+        fs::write(&files.hash, hash).unwrap();
+        fails(
+            &folder,
+            "Error: the secret file does not have the public hash",
+        );
+    }
+    fs::remove_file(&files.hash).unwrap();
+    fails(&folder, "Error: FOLDER/half.sha256");
+}
+
+#[test]
+fn wrong_halves_write_nothing() {
+    let (folder, files) = chosen("wrong halves");
+    let right = secret_text(&files);
+    let halves = "the two halves do not have exactly one group of each pair of the list";
+    let format = "the secret file does not have the format of the draw";
+    for (from, to, expected) in [
+        // Missing in one half or the other.
+        ("\ni4\n", "\n", halves),
+        ("\ni3\n", "\n", halves),
+        // Twice, with and without another one missing.
+        ("\ni4\n", "\ni4\ni4\n", halves),
+        ("\ni3\n", "\ni2\n", halves),
+        ("\ni4\n", "\ni1\n", halves),
+        // In both halves.
+        ("\ni3\n", "\ni4\n", halves),
+        ("\ni3\n", "\ni3\ni4\n", halves),
+        // Both of one pair in one half, and both of another in the other.
+        (
+            "i4\nf2\nlong f\nf3\n\nVisible:\ni2\ni3\nf1",
+            "i4\ni3\nlong f\nf3\n\nVisible:\ni2\nf2\nf1",
+            halves,
+        ),
+        // Unknown, or too short to count.
+        ("\ni4\n", "\ni6\n", halves),
+        ("\ni3\n", "\ntoo short\n", halves),
+        ("\ni3\n", "\ni3\ni6\n", halves),
+        ("Visible:", "Other:", format),
+        ("Hidden:", "Other:", format),
+    ] {
+        let wrong = right.replacen(from, to, 1);
+        assert_ne!(wrong, right);
+        replace(&files, &wrong);
+        fails(&folder, &format!("Error: {expected}"));
+    }
+    replace(&files, "");
+    fails(&folder, &format!("Error: {format}"));
+    // The same with the right halves works, so the errors above come from the changes.
+    replace(&files, &right);
+    assert!(start(&folder).0);
+}
+
+/// The hash is right, but the pairs are not those of today's list.
+#[test]
+fn another_list_writes_nothing() {
+    let (folder, _) = chosen("another list");
+    let list = folder.join("benchmark.txt");
+    // Now `i1` and `i3` are neighbours.
+    let other = INVENTED.replace("i1 10000 10000 10000", "i1 10000 90000 30001");
+    fs::write(&list, other).unwrap();
+    fails(&folder, "Error: the two halves do not have");
+    fs::write(&list, "integer: a\n").unwrap();
+    fails(&folder, "Error: no programs: a");
+}
+
+#[test]
+fn a_secret_file_that_is_no_text_writes_nothing() {
+    let (folder, files) = chosen("no text");
+    fs::remove_file(&files.secret).unwrap();
+    let mut file = create_locked(&files.secret).unwrap();
+    file.write_all(b"i1\xff\n").unwrap();
+    fails(&folder, "Error: the secret file cannot be read as text");
+}
+
+/// It has no permissions again before anybody reads it, so a kill while the command reads,
+/// checks or writes leaves nothing open.
+#[test]
+fn the_secret_file_is_locked_before_it_is_read() {
+    let (_, files) = chosen("read");
+    let mut file = open_once(&files.secret).unwrap();
+    assert!(has_no_permissions(&files.secret));
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert!(text.contains("\nHidden:\n"));
+}
+
+/// Then somebody may have read it, or the command was killed while it opened the file.
+#[test]
+fn a_secret_file_with_permissions_is_not_opened() {
+    let (folder, files) = chosen("permissions");
+    for mode in [0o400, 0o200, 0o004, 0o600] {
+        fs::set_permissions(&files.secret, Permissions::from_mode(mode)).unwrap();
+        let error = write::run(INVENTED, &files).unwrap_err().to_string();
+        assert!(error.contains("has permissions, but should have none"));
+        let found = files.secret.metadata().unwrap().permissions().mode();
+        assert_eq!(found & 0o777, mode);
+        assert!(!files.visible.exists());
+    }
+    // Neither is another file that a link leads to.
+    fs::set_permissions(&files.secret, Permissions::from_mode(0)).unwrap();
+    let moved = folder.join("moved");
+    fs::rename(&files.secret, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &files.secret).unwrap();
+    fails(&folder, "Error: FOLDER/secret/half.txt is not a file");
+}
+
+/// A file that a stopped start left, or a link that leads nowhere.
+#[test]
+fn nothing_is_replaced() {
+    let (_, files) = chosen("left over");
+    let new = files.visible.with_extension("new");
+    for path in [&new, &files.visible] {
+        std::os::unix::fs::symlink("nowhere", path).unwrap();
+        let error = write::run(INVENTED, &files).unwrap_err().to_string();
+        assert_eq!(error, format!("{} exists already", path.display()));
+        fs::remove_file(path).unwrap();
+    }
+    // A folder that cannot be written.
+    let folder = files.visible.parent().unwrap();
+    fs::set_permissions(folder, Permissions::from_mode(0o500)).unwrap();
+    let result = write::run(INVENTED, &files);
+    fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err() && !files.visible.exists() && !new.exists());
+    assert!(has_no_permissions(&files.secret));
 }

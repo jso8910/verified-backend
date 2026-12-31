@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -20,6 +20,22 @@ const WARNING: &str = "\
 # verified-backend must not read it before the last run. If you see this by accident,
 # stop here and report it. See \"Test programs\" in docs/decisions.md.
 ";
+
+/// What stands before the names of each half, one in each line.
+const HIDDEN: &str = "Hidden:\n";
+const VISIBLE: &str = "\n\nVisible:\n";
+
+/// Only its hash is public.
+pub const HASH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/hidden-half.sha256"
+);
+
+/// The secret file. Nobody reads it, except the example `visible-half`, once.
+pub fn secret_path() -> Result<PathBuf> {
+    let home = std::env::home_dir().context("no home directory")?;
+    Ok(home.join(".local/share/verified-backend-hidden-half/hidden-half.txt"))
+}
 
 /// The hidden groups and the visible ones. Each pair has a bit of the seed.
 pub fn split<'a>(pairs: &[Pair<'a>], seed: &[u8]) -> [Vec<&'a str>; 2] {
@@ -52,22 +68,33 @@ pub fn once(list: &str, secret: &Path, hash: &Path, random: &[u8; RANDOM_BYTES])
     let [hidden, visible] = split(&pairs, seed).map(|names| names.join("\n"));
     let text = format!(
         "{WARNING}\nSHA-256 of tests/benchmark.txt: {}\nSeed: {}\nAgainst guessing: {}\n\n\
-         Hidden:\n{hidden}\n\nVisible:\n{visible}\n",
+         {HIDDEN}{hidden}{VISIBLE}{visible}\n",
         sha256(list),
         hexadecimal(seed),
         hexadecimal(unguessable),
     );
     secret_file.write_all(text.as_bytes())?;
     secret_file.sync_all()?;
-    // The format of `sha256sum --check`.
-    let name = secret.file_name().context("no name")?.display();
-    writeln!(hash_file, "{}  {name}", sha256(&text))?;
+    hash_file.write_all(hash_line(&text, secret)?.as_bytes())?;
     hash_file.sync_all()?;
     // The names of new files are in their folders.
     for path in [secret, hash] {
         File::open(path.parent().context("no folder")?)?.sync_all()?;
     }
     Ok(())
+}
+
+/// The hidden groups and the visible ones in the text that [`once`] wrote.
+pub fn halves(text: &str) -> Option<[Vec<&str>; 2]> {
+    let (_, names) = text.split_once(&format!("\n\n{HIDDEN}"))?;
+    let (hidden, visible) = names.split_once(VISIBLE)?;
+    Some([hidden, visible].map(|names| names.lines().collect()))
+}
+
+/// The public file about a secret file with this text, in the format of `sha256sum --check`.
+pub fn hash_line(text: &str, secret: &Path) -> Result<String> {
+    let name = secret.file_name().context("no name")?.display();
+    Ok(format!("{}  {name}\n", sha256(text)))
 }
 
 /// A new file that nobody can open without `chmod`, so also not by accident. It has no
