@@ -121,6 +121,12 @@ pub trait Work: Sync {
         None
     }
 
+    /// How many agents may take over this place, after a failure or a conversation that got too
+    /// long. Without it, [`Settings::attempts`] limits the failures, and nothing the others.
+    fn replacements(&self, _: Place) -> Option<usize> {
+        None
+    }
+
     /// Which tools the agents of this place have. A server with only one list needs none.
     fn role(&self, _: Place) -> Option<Role> {
         None
@@ -351,8 +357,14 @@ impl<'a, R: Record> Swarm<'a, R> {
                 break W::LIMIT_USED.into();
             }
             let group = self.state().progress.group(place);
-            if group.failures >= self.settings.attempts {
-                break "its agents failed too often".into();
+            match work.replacements(place) {
+                Some(most) if group.failures + group.too_long > most => {
+                    break "no other agent may take over".into();
+                }
+                None if group.failures >= self.settings.attempts => {
+                    break "its agents failed too often".into();
+                }
+                _ => {}
             }
             let agent = match group.agent {
                 Some(agent) => agent,

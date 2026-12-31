@@ -91,6 +91,8 @@ pub struct Group {
     /// From the last agent, for the next one.
     pub note: Option<String>,
     pub failures: usize,
+    /// How many of its agents had a conversation that got too long.
+    pub too_long: usize,
     /// How many agents it had.
     pub agents: usize,
     pub is_ended: bool,
@@ -249,6 +251,7 @@ impl Progress {
                 if let Some(group) = self.group_of(&agent) {
                     group.agent = None;
                     group.note = note;
+                    group.too_long += 1;
                 }
             }
             RunnerEvent::Lost { agent, .. } => {

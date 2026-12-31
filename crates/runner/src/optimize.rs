@@ -425,6 +425,11 @@ impl Work for Team<'_, '_, '_> {
         is_orchestrator.then(optimization::not_ended)
     }
 
+    /// One new orchestrator, whatever [`Settings::attempts`] says (Q389).
+    fn replacements(&self, place: Place) -> Option<usize> {
+        (self.swarm.kind(place) == Some(Kind::Outside)).then_some(1)
+    }
+
     fn role(&self, place: Place) -> Option<Role> {
         Some(match self.swarm.kind(place) {
             Some(Kind::Outside) => Role::Orchestrator,

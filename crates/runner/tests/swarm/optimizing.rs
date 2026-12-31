@@ -376,6 +376,65 @@ fn each_role_can_crash() {
     assert_eq!(reports(&test), ["the report"]);
 }
 
+/// The end of the second orchestrator is the last one, for both reasons in each order and
+/// whatever the setting for attempts is. An agent that works finishes, and no other starts.
+#[test]
+fn only_one_orchestrator_takes_over() {
+    let crash = [&*print(&[begun("session")]), "exit 1\n"].concat();
+    let too_long = long(900);
+    for (name, attempts, first, second) in [
+        ("optimizing_crash_crash", 2, &crash, &crash),
+        ("optimizing_crash_long", 2, &crash, &too_long),
+        ("optimizing_long_crash", 2, &too_long, &crash),
+        ("optimizing_long_long", 2, &too_long, &too_long),
+        ("optimizing_one_attempt", 1, &crash, &crash),
+        ("optimizing_three_attempts", 3, &crash, &crash),
+    ] {
+        let mut test = test(name);
+        test.settings.attempts = attempts;
+        test.settings.agents = 1;
+        test.settings.conversation = Some(Conversation {
+            note_at: 800,
+            end_at: 900,
+        });
+        let starts = [
+            &*start_agent("sums", &["(add _ _)"]),
+            &start_agent("shifts", &["(shl _ _)"]),
+            "wait_for sums\n",
+            first,
+        ];
+        test.step(ORCHESTRATOR, 0, &starts.concat());
+        test.step("round1-group1-agent2", 0, second);
+        let works = "touch \"$steps/sums\"\nwait_for ended\n";
+        test.step(SUMS, 0, &[works, &*finished("done")].concat());
+        test.step("round1-group4-agent1", 0, &write_report());
+        let works_no_more = "the orchestrator works no more".to_string();
+        thread::scope(|scope| {
+            // The first agent works until the second area is dropped.
+            scope.spawn(|| {
+                wait_until(|| test.ends().contains(&works_no_more));
+                fs::write(test.steps().join("ended"), "").unwrap();
+            });
+            assert_eq!(work(&test, &OPTIONS), Ok(Ok(())), "{name}");
+        });
+        let agents = [
+            ORCHESTRATOR,
+            SUMS,
+            "round1-group1-agent2",
+            "round1-group4-agent1",
+        ];
+        assert_eq!(test.agents(), agents, "{name}");
+        let ends = [
+            "no other agent may take over",
+            "the orchestrator works no more",
+            DONE,
+            DONE,
+        ];
+        assert_eq!(test.ends(), ends, "{name}");
+        assert_eq!(reports(&test), ["the report"], "{name}");
+    }
+}
+
 /// It hears once that the run goes on. The second time, its place ends as it is.
 #[test]
 fn an_orchestrator_does_not_stop_by_accident() {
