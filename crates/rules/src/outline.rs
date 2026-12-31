@@ -94,7 +94,7 @@ fn depth(node: &Node) -> usize {
 
 /// Whether `other` with swapped operands is the same as `operation`.
 fn fits_swapped(operation: Operation, other: Operation) -> bool {
-    (operation.commutes() || operation.swapped() != operation) && operation.swapped() == other
+    operation.can_swap() && operation.swapped() == other
 }
 
 /// The compiler has a similar function, `match_node` in compiler.rs. That one compares a
