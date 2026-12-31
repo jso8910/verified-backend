@@ -103,7 +103,9 @@ fn a_proof_for_another_version_of_the_isa_does_not_count() {
     }
     let (machine, abi) = Box::leak(Box::new((machine, abi)));
     let other = Box::leak(Box::new(TargetModel::derive(machine, abi).unwrap()));
-    let error = Run::resume(other, &folder, RUN, settings()).err().unwrap();
+    let error = Run::resume(other, &folder, RUN, &folder.join("rules"), settings())
+        .err()
+        .unwrap();
     assert!(error.contains("the rule `add`"), "{error}");
 }
 

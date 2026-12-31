@@ -165,7 +165,7 @@ A test is only useful if the expected result does not come from the code that it
 
 ### Programs
 
-- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
+- **[C programs](../tests/c)**, one for each topic, at four optimization levels. Agents can compile them too, with [`compile`](harnesses.md#compiling-a-program). Each must also give the same object file with `-g`, and with `-gline-tables-only`, as without them.
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
@@ -313,7 +313,8 @@ The tests of the tests are:
 
 - `cargo test -p cli --test unseen` checks the fixed output and exit status, the
   detailed warning, failures and crashes, core dumps and signals, the folder rules,
-  links and copies of protected files, generated files and their warnings, links in the
+  links and copies of protected files, generated files and their warnings, also
+  those of the tool `compile` with a stand-in for LLVM, links in the
   folders that `generate` empties, the search in an empty folder, and the public
   end-to-end script's early refusal and hidden errors. Stubs of Cargo, CMake and Ninja
   print names of the ISA, fail or crash at each step, and nothing may be on the terminal or
