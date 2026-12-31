@@ -628,6 +628,29 @@ On 30 December 2026, with the designer's permission (Q224). Haiku 5.5 with mediu
 
 **Changed since then** ([decided](decisions.md#details-of-the-selection-harness) on 30 December 2026): the prompt, the answers and the order of the groups, for each of these points. No LLM has worked with the changes yet.
 
+### The run with only the search
+
+On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](https://github.com/jso8910/verified-backend/pull/88), 60 seconds for each proof. Other work ran on the computer, so the times are too long.
+
+| ISA | Rules | Required entries | Optional entries | Without an answer | Time | Of it, second proofs and choice |
+|---|---|---|---|---|---|---|
+| toyshort | 337 | 43 of 54 | 0 of 51 | 0 | 86 s | 29 s |
+| toymin | 461 | 44 | 10 | 1 | 176 s | 57 s |
+| toymixed | 767 | 50 | 17 | 0 | 740 s | 502 s |
+| toyflags | 402 | 50 | 0 | 0 | 137 s | 44 s |
+| RV32IM | 599 | 50 | 17 | 0 | 295 s | 83 s |
+| OpenRISC | 381 | 50 | 23 | 8 | 593 s | 33 s |
+
+- **Every rule was proved twice, and none was wrong.** All six runs ended normally, and each log is complete.
+- **What stays open:** mostly storing and loading near the stack pointer and the frame pointer. On toyshort, also copies and additions with the stack pointer, and the return address. On toymin, also loading signed bytes and half-words, for which no one or two instructions fit. Nothing with three instructions was tried.
+- **Rules for these entries were found, but not taken.** [Larger patterns](search.md#larger-patterns) are only counted. With them, five ISAs would have all 54 required entries, and toymin 48. [Q310](questions.md#larger-patterns-in-a-run-q310) asks about this.
+- **Without an answer:** on OpenRISC, multiplying by certain constants with `MULI` and one addition or similar. On toymin, one rule for addresses, which the tool cannot prove for its relocations.
+- **Two rules were left out,** both on toymixed. They need a copy of a register that no rule makes. The answer is right, but finding these two took most of the 502 seconds.
+- **Checking many rules together is slow on toymixed,** about 20 seconds each time, and the run did it about 20 times (both estimated from the times and from samples of a running program). The time goes into the work list, where it explains which rule hides another one. A run with an LLM does this for each submission, so it is made faster before the first full one.
+- **Not looked at:** between 6,004 and 56,653 sequences per ISA fit none of the constants that were tried. They were not compared.
+
+What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.

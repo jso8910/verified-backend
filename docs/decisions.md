@@ -1567,7 +1567,7 @@ Decided on 30 December 2026, passed on by vb-advisor (Q295 to Q297). Not built. 
 | 5 | [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN), a neural network, and [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP), filters | 8-bit and fixed-point arithmetic |
 
 - **As for all others,** each program runs on all eight ISAs before it joins, and the documentation names its license.
-- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is looked for, because it may be a gap on our side.
+- **Why does the newest version of micro-ecc not compile?** Our compiler says "unable to translate instruction: call". The cause is known since 30 December 2026: three macros with [empty inline assembly](#empty-inline-assembly), which our compiler does not support yet. The benchmark uses version 1.1, which has none on our ISAs.
 - **Our `memcpy`, `memset` and `memmove` copy words,** in C, when both addresses are aligned. Until now they copy single bytes, so a rule that only makes this loop faster could look very good, although a program with a real library has no such loop. This comes before the lengths are measured.
 - **Floating-point groups count like all others,** and every report names the integer mean first.
 
