@@ -165,6 +165,11 @@ pub fn go_on() -> &'static str {
     text!("go-on")
 }
 
+/// Tells an orchestrator that stopped without ending the run to go on or to end it.
+pub fn not_ended() -> &'static str {
+    text!("not-ended")
+}
+
 /// Tells an agent, before its limit, to accept its best submission or to leave it.
 pub fn before_limit() -> Result<String, String> {
     filled(text!("before-limit"), &[])
@@ -215,6 +220,10 @@ pub fn all_prompts(model: &TargetModel, rules: StartingRules) -> Result<String, 
             ask_for_note().into(),
         ),
         ("All, after an interruption", go_on().into()),
+        (
+            "Orchestrator, if it stops without ending the run",
+            not_ended().into(),
+        ),
     ];
     for (title, part) in parts {
         let _ = writeln!(text, "########## {title} ##########\n\n{part}");

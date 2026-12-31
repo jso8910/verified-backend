@@ -10,7 +10,7 @@ use std::{
 };
 
 use harness::{Leading, Optimization, log::RunnerEvent};
-use serde_json::json;
+use serde_json::{Value, json};
 use server::{
     Prompt, Role,
     optimization::{self, Before, StartingRules},
@@ -63,6 +63,7 @@ pub fn optimize(
 ) -> Result<Result<(), Stop>, String> {
     let events = run.runner_events()?;
     settings.check_compatibility(&events)?;
+    check_options(&events, options)?;
     let before_limit = optimization::before_limit()?;
     let (whole, previous) =
         Progress::new(&events).budget_for_resume(options.budget.whole, options.raise_budget_to)?;
@@ -141,6 +142,9 @@ pub(crate) fn until_end<R: Record>(
     }
 }
 
+/// The name of the settings of an optimization in [`RunnerEvent::Began`].
+const OPTIONS: &str = "optimization";
+
 /// [`RunnerEvent::Began`] with the settings of an optimization.
 fn began(
     run: &Optimization,
@@ -154,17 +158,43 @@ fn began(
         ..
     } = &mut began
     {
-        settings.options["optimization"] = json!({
-            "rounds": options.rounds,
-            "agents_in_a_round": options.agents_in_a_round,
-            "orchestrator_limit": options.orchestrator_limit,
-            "before_limit_share": options.before_limit_share,
-            "reserve": options.budget.reserve,
-            "for_a_round": options.budget.for_a_round,
-            "starting_with_search": options.starting == StartingRules::WithSearch,
-        });
+        settings.options[OPTIONS] = own_options(options);
     }
     began
+}
+
+fn own_options(options: &Optimizing) -> Value {
+    json!({
+        "rounds": options.rounds,
+        "agents_in_a_round": options.agents_in_a_round,
+        "orchestrator_limit": options.orchestrator_limit,
+        "before_limit_share": options.before_limit_share,
+        "reserve": options.budget.reserve,
+        "for_a_round": options.budget.for_a_round,
+        "starting_with_search": options.starting == StartingRules::WithSearch,
+    })
+}
+
+/// A run goes on with the numbers that it started with. Q473 is open: which ones may change
+/// goes here.
+fn check_options(events: &[RunnerEvent], options: &Optimizing) -> Result<(), String> {
+    let before = events.iter().find_map(|event| match event {
+        RunnerEvent::Began { settings, .. } => settings.as_ref(),
+        _ => None,
+    });
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let now = own_options(options);
+    for name in ["rounds", "agents_in_a_round", "orchestrator_limit"] {
+        let (before, now) = (&before.options[OPTIONS][name], &now[name]);
+        if before != now {
+            return Err(format!(
+                "the run started with {name} {before}, and cannot continue with {now}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The server waits for all calls at its end, so none may wait for news then, also after a
@@ -387,6 +417,12 @@ impl Work for Team<'_, '_, '_> {
             share: self.options.before_limit_share,
             text: self.before_limit,
         })
+    }
+
+    /// Q472 is open: what happens if the orchestrator stops without `end_run`.
+    fn not_done(&self, place: Place) -> Option<&str> {
+        let is_orchestrator = self.swarm.kind(place) == Some(Kind::Outside);
+        is_orchestrator.then(optimization::not_ended)
     }
 
     fn role(&self, place: Place) -> Option<Role> {
