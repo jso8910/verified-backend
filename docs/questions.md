@@ -6,60 +6,14 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Contradictions after a run continues: Q308
+## Additional register classes in the trial compiler: Q315
 
-**Waits:** nothing yet. It should be built before the first full run with an LLM.
+**Waits:** nothing yet. It should be answered before runs whose results count. #76 is merged without it, and names the gap.
 
-**Q308: What happens if the prover gives two different answers about the stack pointer in one run?** Example: a run asks whether the result of a rule may be in the stack pointer, and the solver says "no", with an example. Then the run stops and continues, all rules are proved again, and the same prover says "yes". One answer must be wrong, so the prover has a mistake. Today nobody notices, and only the log has both answers. The same case is decided for [`vb prove`](decisions.md#stored-proofs) (`contradicted` in the file, Q214 and Q246), and a run already [ends for good](harnesses.md#the-search-runs-first) if a rule is wrong that was proved before. Source: the author of `run-proofs`, from `Rules::restore` in `crates/harness/src/proved.rs`. Claude checked the decisions, but not the code.
+**Q315: What does `vb trial-rules` do if the trial compiler has a register class that the present rules do not need?** This is the opposite of [Q309](decisions.md#harnesses-for-the-llm). It happens when a rule is removed after LLVM was built: Lanai has 7 classes with all hand-written rules, and 6 without the comparisons. The final compiler would then have only the 6. The programs stay correct, but LLVM could choose other registers in a trial, so its measured cycles could differ a little from those of the final compiler. Nobody has seen yet that this really changes a program. The final measurements use the final compiler, so they are not affected. Source: the author of #76, who tried it with Lanai. Claude has not repeated it.
 
-- **(a, recommended)** The run ends for good, as after the other contradictions in a run, and you hear about it. It is a small piece of its own, because the log must also say which version of the prover gave each answer.
-- **(b)** The run goes on. "No" stays, so the rule is used safely, and the file with the proofs says `contradicted`.
-- **(c)** Nothing is built in the run. The evaluation afterwards finds it in the log.
+- **(a)** It accepts this, and only the documentation says so.
+- **(b)** It refuses, and LLVM must be built again. A build is then useless as soon as such a rule is removed. This needs more work, because `vb generate --for-trials` keeps old classes on purpose.
+- **(c, recommended)** It accepts this, and prints a warning that the cycles may differ from the final compiler.
 
-## Register classes and the trial compiler: Q309
-
-**Waits:** the last piece of [the trial compiler](decisions.md#harnesses-for-the-llm) (#76), and so its first use in a run.
-
-**Q309: What does `vb trial-rules` do if the new rules need a register class that the trial compiler was not built with?** The trial compiler reads rules from a small library, so that LLVM is not built again. But rules can also add a register class, for example "all registers that both instructions can use". The final compiler then has this class, and the trial compiler does not. The review showed with `llvm-tblgen` that an extra class can change LLVM's table for counting how many registers are in use. That could change which registers LLVM chooses, and so the measured cycles. It did not show that the code of a program really changes. The programs would still be correct. In all sets of rules that were compared, on all eight ISAs, both compilers have the same classes. Source: the review of #76, point 3. Claude has read it, but not repeated it.
-
-- **(a, recommended)** It stops and says that LLVM must be built again, as it already does for a new pseudo-instruction. With the rules of today this would never happen, as far as the reviewer could calculate.
-- **(b)** Nothing changes, and the documentation names the possible difference.
-- **(c)** It goes on, and the comparison of the two compilers also gets a set of rules with such a class. It then shows whether the code differs, but only for this set.
-
-## Larger patterns in a run: Q310
-
-**Waits:** the first full run with an LLM, because the search decides what is left for the agents.
-
-**Q310: Does a run also take the proved rules for larger patterns?** Today it takes every rule for one operation, and only counts the larger ones ([decided](decisions.md#the-search-inside-a-run), Q268). An example is `load32 (add $a #c)`, one instruction that adds and loads. [The run with only the search](harnesses.md#the-run-with-only-the-search) shows the effect. I gave its rules together with the larger patterns to `vb work-list`:
-
-| ISA | Larger patterns | Required entries covered now | With them |
-|---|---|---|---|
-| toyshort | 18 | 43 of 54 | 54 |
-| toymin | 9 | 44 | 48 |
-| toymixed | 18 | 50 | 54 |
-| toyflags | 11 | 50 | 54 |
-| RV32IM | 15 | 50 | 54 |
-| OpenRISC | 12 | 50 | 54 |
-
-The entries that they cover are mostly about storing and loading near the stack pointer. No optional entry is covered in addition. Without them, an LLM pays for rules that the search has already found and proved. With them, no required entry is left for the LLM on five of the six ISAs, so a run there only shows what it does with optional entries. Nobody has measured how the larger patterns change the speed of the compiled programs.
-
-- **(a, recommended)** All of them, proved a second time like the others. **ARM is asked again:** it had [2,106 of them](search.md#larger-patterns-and-sequences), and [checking many rules together is slow](harnesses.md#the-run-with-only-the-search).
-- **(b)** Only those that cover an entry which is open without them. This also works for ARM, but the compiler then lacks good rules that the search already has.
-- **(c)** None, as now. They stay a number in the report, and the LLM finds these rules itself.
-
-**Q311: How much time do all proofs of one pattern get together?** The limit is [decided, and the number is not](decisions.md#the-search-inside-a-run). In the run, with 60 seconds for each proof, the slowest pattern with an answer for everything needed 105 seconds (`mul $a #c` on RV32IM, added up from the second proofs). On OpenRISC, the same pattern has 8 rules without an answer, which use up about 8 minutes. On ARM, it [took 33 minutes](search.md) with single instructions alone.
-
-- **(a, recommended)** 10 minutes. This would have changed nothing in the six runs, and stops the case on ARM.
-- **(b)** 5 minutes. It would have stopped the search for this pattern on OpenRISC, perhaps before it found all of the rules that it has now.
-- **(c)** No limit for now.
-
-## Unused functions in the benchmark: Q312
-
-**Waits:** the last measurement of the lengths of the programs, and so the draw of the hidden half. Porting the ten new programs goes on.
-
-**Q312: Does the linker leave out functions that a benchmark program never calls (`--gc-sections`)?** We count the size of the whole `.text` section, and today everything stays in. This matters more with the new programs, because they are libraries: Monocypher has 111 KB on RV32IM (measured by the agent that adds it), and its test uses only a part. Usual embedded projects leave unused functions out: [Embench's own instructions](https://github.com/embench/embench-iot/blob/master/doc/README.md), [Arduino](https://github.com/arduino/ArduinoCore-avr/blob/master/platform.txt) and [the Raspberry Pi Pico SDK](https://github.com/raspberrypi/pico-sdk/blob/master/src/rp2_common/pico_standard_link/CMakeLists.txt) have this option (checked on 30 December 2026). Our compiler is already called with `-ffunction-sections`, which it needs.
-
-- **(a, recommended)** Yes, for all programs. The numbers for size then say something about code that is used. Sizes measured before are not comparable any more.
-- **(b)** No. Size also counts code that never runs.
-
-The next one is Q313.
+The next one is Q316.

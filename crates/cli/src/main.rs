@@ -253,7 +253,7 @@ fn dispatch_public(scope: &Scope<'_>, arguments: &[&str], question_limit: Durati
             rules,
             rest @ ..,
         ] => {
-            // Before anything can fail.
+            // Before anything else can fail.
             trial::remove_old(Path::new(library)).map_err(Error::msg)?;
             let (source, others, isas) = rule_source(rules, rest)?;
             let ([], &[isa]) = (&others[..], isas) else {
