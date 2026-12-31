@@ -971,6 +971,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, 22:21 | The coordinator | Searched the code for a git command, and left out the protected folders, but not the file `crates/cli/tests/unseen.rs`. It saw one line of this file, with this git command and no detail of the ISA. Its searches leave out this file too from now on. | No |
 | 30 December 2026, reported at 23:19 | The agent for the tool `compile` (#101) | A search printed lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that the lines had no details of the ISA. | No |
 | 30 December 2026, 20:12 and 22:15 to 22:19, reported on 31 December at about 0:55 | The same agent | Corrects the row above, which said too little. For a joined version, it also opened parts of `crates/cli/tests/unseen.rs` on purpose, and edited the file: a general helper moved from the test into shared code. A second small edit is not remembered. Whether these parts said anything about the ISA is **not known**: the agent is not sure any more. This was before the coordinator told all agents to leave this file alone. | It knows of no change because of it, but cannot confirm that. The general protection of builds changed in the same step, which was its task. |
+| 31 December 2026, reported at 0:51 | The reviewer of the cost search (#112) | Tried one `git diff` that named `docs` without leaving out the protected folder. The command was refused before it ran, so it saw nothing. | No |
 
 ## Stand-in rules †
 

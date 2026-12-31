@@ -18,4 +18,12 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** An agent that does nothing else reads the file and answers only yes or no.
 - **(c)** Nobody checks, and the log says "not known".
 
-The next one is Q384.
+## The warning about rules that are never used: Q384
+
+**Q384: How often is this warning checked, now that the time is known?** **Waits:** nothing tonight. The first runs of stage 4 use the warning of today. Q348 a says that the warning "it is never used" only comes if the work list stays as good without the rule, and that the time is measured first. An agent measured it on 31 December, on this computer while other work ran: one check takes about 0.7 seconds on toymin, 0.4 on OpenRISC, and 5 on ARM, at most 9. The hand-written rules have 6, 15 and 19 such warnings, so checking all of them takes about 4, 6 and 110 seconds. RV32IM and Lanai were not measured. A warning that is wrong today does little harm: `remove_rule` makes the same check, and refuses if an entry needs the rule. But an agent can waste calls on it.
+- **(a)** After each change, all warnings are checked. They are always right, but an answer on ARM can take up to two minutes longer.
+- **(b, recommended)** Only the warnings that are new in an answer are checked. On ARM that takes 5 to 9 seconds for each, and there are usually few. `work_list` shows the remembered result, which another change can make outdated. That does little harm, because `remove_rule` always checks again.
+- **(c)** All are checked, but for at most 5 seconds in one answer. A warning that was not checked is left out. On ARM, agents then often don't hear about a rule that is really not needed.
+- **(d)** The warning stays as it is today.
+
+The next one is Q385.
