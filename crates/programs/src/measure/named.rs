@@ -36,10 +36,13 @@ pub fn named(names: &[(&str, &str)], target: &Target, tools: &Tools) -> Result<V
             known.push(Known::new(suite.name(), programs, left_out, large, target)?);
         }
     }
-    let found = in_parallel(names, |(suite, name)| {
+    let numbered: Vec<_> = names.iter().enumerate().collect();
+    let found = in_parallel(&numbered, |(number, (suite, name))| {
         let mut known = known.iter();
         let known = known.find(|known| known.suite == *suite);
-        known.expect("it was read above").get(name, target, tools)
+        known
+            .expect("it was read above")
+            .get(name, *number, target, tools)
     });
     found.into_iter().collect()
 }
@@ -69,7 +72,14 @@ impl Known {
         })
     }
 
-    fn get(&self, name: &str, target: &Target, tools: &Tools) -> Result<Named, String> {
+    /// `number` keeps the files apart if the caller gives a name twice.
+    fn get(
+        &self,
+        name: &str,
+        number: usize,
+        target: &Target,
+        tools: &Tools,
+    ) -> Result<Named, String> {
         let suite = self.suite;
         let mut programs = self.programs.iter();
         let program = programs.find(|program| program.name == name);
@@ -82,7 +92,7 @@ impl Known {
             }
         }
         // Otherwise, a rule that changes the output could look good.
-        let expected = program.expected(tools, &format!("{suite}-"));
+        let expected = program.expected(tools, &format!("{number}-{suite}-"));
         let expected = expected.ok_or("nothing says what a program should print");
         let is_large = self.large.iter().any(|l| l.name == name && l.needs_more());
         let texts = |options: &[&str]| options.iter().map(|option| option.to_string()).collect();
@@ -140,7 +150,7 @@ mod tests {
             };
             let lists = [("Left out", LEFT_OUT)];
             let known = Known::new("Suite", programs.clone(), &lists, HUGE, &target).unwrap();
-            let get = |name| known.get(name, &target, &tools);
+            let get = |name| known.get(name, 0, &target, &tools);
             match (isa, get("small").unwrap()) {
                 ("or1k", Named::LeftOut(why)) => assert_eq!(
                     why,

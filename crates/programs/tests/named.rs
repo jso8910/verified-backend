@@ -9,8 +9,11 @@ use programs::{
     suites::{Suite, lists::Target},
 };
 
-fn of(names: &[(&str, &str)]) -> Result<Vec<Named>, String> {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("named");
+/// Each test needs its own folder. Otherwise, one could run a file that another is writing.
+fn of(folder: &str, names: &[(&str, &str)]) -> Result<Vec<Named>, String> {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("named")
+        .join(folder);
     let tools = Tools::new("/nonexistent".into(), "none".to_owned(), folder).unwrap();
     let isas = ["rv32im".to_owned()];
     let target = Target {
@@ -24,15 +27,24 @@ fn of(names: &[(&str, &str)]) -> Result<Vec<Named>, String> {
 
 #[test]
 fn only_the_named_programs_are_there() {
-    // Not in the order of the folder.
-    let found = of(&[("C", "sort"), ("C", "long_branch"), ("C", "crc32")]).unwrap();
+    // Not in the order of the folder, and one of them twice.
+    let found = of(
+        "found",
+        &[
+            ("C", "sort"),
+            ("C", "long_branch"),
+            ("C", "crc32"),
+            ("C", "sort"),
+        ],
+    )
+    .unwrap();
     let found = found.into_iter().map(|named| match named {
         Named::Program(program) => program,
         Named::LeftOut(why) => panic!("{why}"),
     });
     let found: Vec<_> = found.collect();
     let names: Vec<_> = found.iter().map(|program| &*program.name).collect();
-    assert_eq!(names, ["sort", "long_branch", "crc32"]);
+    assert_eq!(names, ["sort", "long_branch", "crc32", "sort"]);
     for program in &found {
         let file = Path::new(PROGRAMS).join(format!("{}.c", program.name));
         assert_eq!(program.files, [file]);
@@ -44,7 +56,7 @@ fn only_the_named_programs_are_there() {
         };
         assert_eq!(program.clang, far);
     }
-    assert_eq!(of(&[]).unwrap().len(), 0);
+    assert_eq!(of("found", &[]).unwrap().len(), 0);
 }
 
 #[test]
@@ -57,7 +69,7 @@ fn unknown_names_are_errors() {
         (("Invented", "sort"), "there is no suite Invented"),
         (("c", "sort"), "there is no suite c"),
     ] {
-        assert_eq!(of(&[("C", "sort"), name]).unwrap_err(), error);
+        assert_eq!(of("unknown", &[("C", "sort"), name]).unwrap_err(), error);
     }
 }
 
