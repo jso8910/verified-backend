@@ -10,6 +10,7 @@ use super::{accepting::accept_and_work, *};
 
 #[path = "../common/measured.rs"]
 mod measured;
+pub use measured::compiler::machine_number;
 use measured::compiler::{PROGRAM, StandIn};
 pub use measured::{OTHERS, RUNS, program};
 
@@ -134,7 +135,7 @@ pub fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
     show(run, agent, submission)
 }
 
-fn numbers(result: &ProgramResult) -> (u64, u64) {
+pub fn numbers(result: &ProgramResult) -> (u64, u64) {
     match result {
         ProgramResult::Numbers { cycles, bytes, .. } => (*cycles, *bytes),
         other => panic!("{other:?}"),

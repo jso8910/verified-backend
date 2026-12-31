@@ -281,8 +281,7 @@ fn an_agent_hears_that_its_submission_waits_later() {
 }
 
 /// Only `accept` starts the measurement of a rule that has waited. It is refused once with the
-/// numbers, because the agent has seen none. This uses a `select` rule, because no compiler
-/// applies `combine` rules yet.
+/// numbers, because the agent has seen none.
 #[test]
 fn accept_measures_a_rule_that_has_waited() {
     let test = Test::new("asked");
