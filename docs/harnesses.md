@@ -711,6 +711,106 @@ On 30 December 2026, as the designer ordered, without an LLM. The tool of [#88](
 
 What this does not show: nothing was compiled with these rules, so it says nothing about the speed or size of programs.
 
+### The three small runs
+
+On 30 December 2026, from 22:06 to 22:28, as the designer ordered (Q323), with [these settings](next-steps.md#stages). The coordinator read what every agent thought, called and submitted. Run 1 used the tool at eca8f2e3, and runs 2 and 3 at bbb705ae.
+
+**Every entry that was given to an agent is covered by proved rules, each at the first attempt.** No required entry is left open in any of the three runs. No submitted rule was wrong, and each proof had an answer in time.
+
+| | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| Model, ISA | Haiku 5.5, OpenRISC | Haiku 5.5, `toymin` | Opus 5.6, `toymin` |
+| Search first | no | yes, 470 rules | yes, the same 470 |
+| Entries that were open at the start, and are covered now | 54 of 54 | 21 of 21 | 21 of 21 |
+| Agents | 5 | 4 | 4 |
+| Submissions, of them accepted | 8, 7 | 9, 6 | 14, 12 |
+| Rules by agents at the end | 44 | 19 | 37 |
+| Weighted tokens, of 5,000,000 | 280,082 | 286,398 | 346,214 |
+| Cost at API prices | 2.8 cents | 2.9 cents | 138 cents |
+| Time from the first to the last line of the log | 30 s | 251 s | 612 s |
+
+The times say little about the models: other work ran on the computer, and in runs 2 and 3 the search is included.
+
+**Run 1: Haiku manages OpenRISC alone.** Five agents were enough for nine groups of entries. General rules for loads and stores covered three groups with stack frames, and optional comparisons, the ninth group, no longer needed an agent once the branches had rules. This is the first run with an LLM on a real ISA.
+
+**Runs 2 and 3: both models fill all gaps of the search.** Of the 21 entries, 6 are required: loading signed bytes and half-words, and loads and stores of them far from the stack pointer or the frame pointer. The other 15 are optional. So Opus covers no entry that Haiku does not, for about 48 times the price. By [the rule for stage 4](next-steps.md#stages) (Q325), its model is Haiku.
+
+**Opus's rules are shorter where many instructions are needed.** Instructions of the shortest rule for the general case, with rewrites counted in full:
+
+| Entry | Haiku | Opus |
+|---|---|---|
+| `ctls` | 35 | 21 |
+| `ctlz` | 32 | 21 |
+| `bitreverse` | 31 | 27 |
+| `cttz` | about 24 | 18 |
+| `ctpop` | 21 | 19 |
+| `bswap` | 9 | 9 |
+| `select` on `eq` | 6 | 6 |
+| `select` on `ltu`, and on `lts` | 5 | 5 |
+
+Opus also wrote shorter rules for constants and zero in `select`, with 2 to 5 instructions, and Haiku wrote none. This matters more for [the optimization harness](#optimization-harness) than here.
+
+**What the logs show:**
+
+- **Four of the six refusals have the same reason:** a rule wrote the same name twice, such as `$t`. The prompt does not say that this is not allowed. The other two gave `LUI` an operand that it does not have. Each agent corrected its rule in the next try.
+- **A warning is wrong.** In run 1, it said that eight plain rules such as `(load8u $a)` are never used, because the rules with an offset always come first. The agent tried to remove them, and the tool refused, rightly: they are needed if an offset does not fit in the instruction. The check behind the warning looks only at the pattern itself, and not at an address that is an addition with a large constant.
+- **Six of the nine Haiku agents still wrote about a "tight" budget of 0.50 dollars,** although the prompt says that this limit is only a safety net. No Opus agent did, with its limit of 20 dollars.
+- **Haiku asked `find_instructions` for operations by the names of entries,** such as `load8s`. Instructions are described with other names. The answer lists those, so this cost one short call each time.
+- **Nobody reported a problem or missed a helper,** and nobody gave up an entry.
+
+**What this does not show:**
+
+- Each combination ran once. So it shows no difference between the models for certain.
+- Nothing was compiled with these rules. They say nothing about the speed or size of programs.
+- 26 optional entries of `toymin` stay open, such as `mul` and `divu`. No agent got them, [as decided](decisions.md#the-search-inside-a-run), and LLVM's own replacement is used. In run 1, all 51 optional ones stay open for the same reason, although the search finds instructions for 23 of them on OpenRISC.
+- The search tries only one and two instructions.
+
+### Four runs on `toymin` compared
+
+On 30 December 2026, the designer also ordered two runs with Sonnet 5.6, with medium and with low effort, and a comparison of all four runs on `toymin`. They ran from 22:37 to 22:45, once each. The tool (bbb705ae), the 21 entries, the budget and the 470 rules of the search are the same in all four. Only what belongs to the model differs: its price, the weight of tokens from the cache, and for Haiku a limit for long conversations.
+
+**All four cover all 21 entries. Opus's rules are clearly shorter for counting bits, and cost 48 times as much as Haiku's.**
+
+| | Haiku 5.5, medium | Sonnet 5.6, low | Sonnet 5.6, medium | Opus 5.6, medium |
+|---|---|---|---|---|
+| Entries covered | 21 of 21 | 21 of 21 | 21 of 21 | 21 of 21 |
+| Cost at API prices | **2.9 cents** | 33.9 cents | 41.4 cents | 138.5 cents |
+| Weighted tokens | 286,398 | 169,325 | 206,744 | 346,214 |
+| Submissions, of them refused | 9, 3 | 11, 0 | 11, 1 | 14, 2 |
+| Rules by agents | 19 | 26 | 31 | 37 |
+| Time of the whole run | 251 s | 232 s | 301 s | 613 s |
+| Time while agents worked, with their proofs | 139 s | 97 s | 91 s | 376 s |
+| Time of all answers of the model, added | 134 s | 81 s | 97 s | 348 s |
+
+**Lengths and cycles.** On `toymin`, [every instruction costs one cycle](instruction-costs.md#toy-isas) (`toymin` has no processor), so both numbers are always the same. They come from the compiler's own choice of rules, with rewrites counted in full:
+
+| Entry | Haiku, medium | Sonnet, low | Sonnet, medium | Opus, medium |
+|---|---|---|---|---|
+| `load8s`, `load16s` | 3 | 3 | 3 | 3 |
+| the same, far from the stack or frame pointer (four entries) | 6 | 6 | 5 | 5 |
+| `abs`, `cmps`, `cmpu` | 3 | 3 | 3 | 3 |
+| `avgceilu` | 4 | 4 | 4 | 4 |
+| `ctlz` | 32 | 32 | 32 | **21** |
+| `ctlznz` | 32 | 32 | 32 | **19** |
+| `cttz` | 24 | 24 | 24 | **18** |
+| `cttznz` | 24 | 24 | 24 | **16** |
+| `ctls` | 35 | 36 | 35 | **21** |
+| `ctpop` | 21 | 21 | 21 | **19** |
+| `bswap` | 9 | 9 | 9 | 9 |
+| `bitreverse` | 31 | 30 | 30 | **27** |
+| `select` on `eq` | 6 | 6 | 6 | 6 |
+| `select` on `ltu`, on `lts` | 5 | 5 | 5 | 5 |
+| **All 21 entries, added** | 267 | 267 | 262 | **205** |
+| `select` with a constant or zero, 18 cases added | 120 | 113 | 89 | 88 |
+
+- **Opus used another method for counting zeros:** it halves the range step by step, and looks up the last bits in a small table inside a constant. The other three fill the number with ones and count them, with the well-known masks. Between Haiku and Opus, this makes 52 of the 62 instructions.
+- **More effort helped Sonnet only with special cases:** rules for constants in `select`, and far loads. For the general cases, both efforts gave the same lengths, except for one instruction in `ctls`. One run each can't show whether this holds in general.
+- **Sonnet made the fewest mistakes.** Its only refusal was a rewrite that used `ctpop` before that had a rule. No Sonnet agent wrote a name twice, which was the reason for all four refusals of Haiku in runs 1 and 2.
+- **Sonnet used the fewest tokens, but not the least money,** because a token of Haiku costs a twentieth.
+- Neither Sonnet run had a wrong rule, a proof without an answer, or a report of a problem.
+
+**What this does not show:** the limits of the three small runs hold here too. The added numbers count each entry once, but programs use some of them much more often than others, and no program was compiled. The 18 cases are `eq`, `ne`, `ltu`, `lts`, `gtu` and `gts`, each compared with 0, compared with 5, or with 0 as the second value; which ones to count was the coordinator's choice. The times also depend on other work on the computer, mostly those with proofs. The program that counted is not in the repository.
+
 ## Experiment: areas or a message board
 
 Which one finds better rules is a question of its own, and worth a section if this project becomes a paper or an article. It is not clear in advance: a board spreads good ideas, but all agents may follow the first one, and separate agents may find more different ones.
