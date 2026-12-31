@@ -476,7 +476,7 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
 - **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
 
-## Starting and continuing an optimization run: Q451 to Q454, Q475 and Q481
+## Starting and continuing an optimization run: Q451 to Q454, Q475, Q481, Q483 and Q484
 
 **Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
 
@@ -500,7 +500,7 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
 - **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
 
-**Q475: Does continuing an optimization look at the log of its run again?** An optimization starts from the rules of a run. If the prover later contradicts itself about one of these rules, the log of the run says so. A new optimization, also one with `--from`, then refuses to start. But `--continue` never opens that log (read in the code by the reviewer and by the coordinator, not tried). The rules of the optimization are proved again in every case.
+**Q475: Does continuing an optimization look at the log of its run again?** An optimization starts from the rules of a run. If the prover later contradicts itself about one of these rules, the log of the run says so. A new optimization, also one with `--from`, then refuses to start. But `--continue` never opens that log (read in the code by the reviewer and by the coordinator, not tried). The rules of the optimization are proved again in every case. One more case, found on 31 December: if the optimization cannot write its own log, for example because the disk is full, only the original run hears of the contradiction. A later `--continue` then notices it only with (a).
 
 - **(a, recommended)** Yes. `--continue` refuses for the same reason as a start.
 - **(b)** No. Only what the optimization itself has found counts.
@@ -514,6 +514,16 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
   4. Edits that were allowed only because another rule needed them are counted only for accepted submissions.
 - **(b)** The same, but waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
 - **(c)** Something else for one of them.
+
+**Q483: Which logs does the start of an optimization look at for contradictions?** If an optimization finds that the prover contradicts itself about a rule of the original run, it writes this in its own log and [marks the rule in the original run](decisions.md#stored-proofs) (Q317). If the program is killed between the two, the original run does not know it. A new optimization from this run then starts with the wrong rule: the strict reviewer showed this with a test on 31 December. The next start should complete what is missing. **Waits:** the merge of the start of an optimization run (`run-optimization`), where (a) is being built.
+
+- **(a, recommended)** Every start looks at the logs of all optimizations of this run. If one has a contradiction about a rule of the run, the start marks the rule there and refuses. `--continue` looks only at its own log, and at that of the original run if Q475 says so.
+- **(b)** Only a start with `--from OTHER` looks, and only at the log of OTHER. A normal start can still use the wrong rule after such a crash.
+
+**Q484: What does a start do if it cannot read one of these logs?** This matters only with (a) of Q483. **Waits:** the same merge.
+
+- **(a, recommended)** It refuses, names the file, and says that nobody knows whether a rule is contradicted. So a damaged log of one optimization blocks new ones from the same run until somebody repairs or moves it.
+- **(b)** It prints a warning and goes on.
 
 ## Steps of a proof in `submit_rule`: Q455 to Q457, Q465, Q466 and Q478
 
@@ -658,4 +668,4 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q483.
+The next one is Q485.
