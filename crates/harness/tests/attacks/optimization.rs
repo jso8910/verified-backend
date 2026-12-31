@@ -804,8 +804,6 @@ fn stocked_submissions_do_not_hold_up_others() {
 
 /// Of the rules of others, "visible are only the rule and its cost".
 #[test]
-#[ignore = "succeeds: `list_rules` shows the text of a rule with the comments inside of it, so \
-            its author can tell everybody something (Q433)"]
 fn a_comment_in_a_rule_reaches_nobody() {
     let folder = base("attack-comment");
     let run = with_agents(model("toymin"), &folder);

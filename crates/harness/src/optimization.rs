@@ -1138,12 +1138,13 @@ impl<'m> Optimization<'m> {
 
     fn whole_submission(&self, state: &State<'m, Improvement<'m>>, call: u64) -> Answer {
         let submission = &state.own.submissions[&call];
-        let replaces = submission.replaced.iter().map(|old| tools::CurrentRule {
+        let replaced = submission.replaced.iter().zip(&submission.old);
+        let replaces = replaced.map(|(old, rule)| tools::CurrentRule {
             id: RuleId {
                 name: old.name.clone(),
                 number: old.number,
             },
-            text: old.text.clone(),
+            text: without_comments(self.model, rule),
         });
         Answer::WholeSubmission(Box::new(WholeSubmission {
             details: self.details_in(state, call),
@@ -1272,11 +1273,14 @@ impl<'m> Optimization<'m> {
                     Some(owner.into())
                 }
             };
-            Some(ListedRule {
-                cost: self.catalog.costs.of_rule(view.rule),
-                rule: current(view),
-                is_in,
-            })
+            let is_author = agent.is_some_and(|(agent, _)| own.has_written(agent, view.text));
+            let plain = without_comments(self.model, view.rule);
+            let cost = self.catalog.costs.of_rule(view.rule);
+            let mut rule = current(view);
+            if !is_author {
+                rule.text = plain;
+            }
+            Some(ListedRule { cost, rule, is_in })
         });
         let wanted: Vec<_> = wanted.collect();
         let count = wanted.len();
@@ -1480,8 +1484,9 @@ impl<'m> Optimization<'m> {
             };
             if view.number != id.number {
                 // Together, they could get very long.
-                let length = view.text.chars().count();
-                let shown = if length <= left { view.text } else { "..." };
+                let text = without_comments(self.model, view.rule);
+                let length = text.chars().count();
+                let shown = if length <= left { &text } else { "..." };
                 left = left.saturating_sub(length);
                 let values: [(&str, &dyn std::fmt::Display); 3] =
                     [("name", name), ("number", &view.number), ("text", &shown)];
@@ -1758,7 +1763,7 @@ impl<'m> Optimization<'m> {
         }
         let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
         // An outdated one only needs its checks.
-        if count >= most && submission.outdated(&state.rules).is_none() {
+        if count >= most && submission.outdated(self.model, &state.rules).is_none() {
             let error = fill("too many", &[("count", &count), ("most", &most)]);
             return Err((Reason::TooMany, error));
         }
@@ -1953,7 +1958,7 @@ impl<'m> Optimization<'m> {
                 areas: Some(decisions.to_vec()),
             });
         }
-        if let Some(why) = submission.outdated(rules) {
+        if let Some(why) = submission.outdated(self.model, rules) {
             return Ok(refusal([why]));
         }
         let new = &submission.new;
@@ -2272,6 +2277,16 @@ impl<'m> Work<'m> {
         found.map_or(&[], |area| &area.entries)
     }
 
+    /// Whether this agent, or one that it follows, has submitted exactly this accepted rule.
+    fn has_written(&self, agent: &str, text: &str) -> bool {
+        let mut own = self.submissions.values();
+        own.any(|submission| {
+            submission.is_accepted
+                && submission.agent == agent
+                && submission.new.iter().any(|(new, _)| new == text)
+        })
+    }
+
     /// The line of the call of a submission.
     fn submission(&self, agent: &str, number: u64) -> Result<u64, String> {
         let mut all = self.submissions.iter();
@@ -2536,10 +2551,10 @@ impl<'m> Work<'m> {
                     Asked::AreaTooLarge => Subject::AreaTooLarge { text },
                     Asked::RefusedIdea { submission } => {
                         let submission = &self.submissions[submission];
-                        let old = submission.replaced.iter();
+                        let old = submission.old.iter();
                         Subject::RefusedIdea {
                             rules: submission.text.clone(),
-                            replaces: old.map(|old| old.text.clone()).collect(),
+                            replaces: old.map(|old| without_comments(model, old)).collect(),
                             outside: submission.outside(match &submission.state {
                                 Progress::Refused { areas, .. } => areas.as_deref()?,
                                 _ => return None,
@@ -3178,12 +3193,13 @@ impl Submission {
     }
 
     /// Why it cannot replace or remove one of its rules any more.
-    fn outdated(&self, rules: &Rules) -> Option<(Reason, String)> {
+    fn outdated(&self, model: &TargetModel, rules: &Rules) -> Option<(Reason, String)> {
         self.replaced.iter().find_map(|old| {
             let name = &old.name;
             match rules.views().find(|view| view.rule.name == *name) {
                 None => Some((Reason::NoSuchRule, fill("no rule", &[("name", name)]))),
-                Some(View { number, text, .. }) if number != old.number => {
+                Some(View { number, rule, .. }) if number != old.number => {
+                    let text = without_comments(model, rule);
                     let values: [(&str, &dyn std::fmt::Display); 3] =
                         [("name", name), ("number", &number), ("text", &text)];
                     Some((Reason::Outdated, fill("outdated", &values)))
@@ -3251,6 +3267,12 @@ impl From<Owner> for PatternIsIn {
             Owner::Nobody => Self::NoArea,
         }
     }
+}
+
+/// An accepted rule as everybody except its author sees it. A comment would be a way to tell
+/// all agents something (Q433).
+fn without_comments(model: &TargetModel, rule: &Rule) -> String {
+    rule.text(model).trim_end().into()
 }
 
 fn quoted(names: &[String]) -> String {

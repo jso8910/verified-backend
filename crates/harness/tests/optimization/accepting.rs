@@ -439,6 +439,70 @@ fn a_change_can_get_bad_because_of_others() {
     assert_eq!(accepted(&test.folder), (vec!["add_sub".into()], 1));
 }
 
+/// Q433: every answer to others leaves the comments out, and the author and the rule file keep
+/// them.
+#[test]
+fn only_the_author_sees_the_comments_of_an_accepted_rule() {
+    let test = Test::new("comments");
+    let run = test.start();
+    run.begin("o", None).unwrap();
+    let old = id(&run, "a", "shl_constant");
+    let rule = |run: &Optimization, agent: &str| {
+        let arguments = match agent {
+            "o" => json!({}),
+            _ => json!({ "others": true }),
+        };
+        let all = call(run, agent, "list_rules", arguments).unwrap();
+        let mut rules = all["rules"].as_array().unwrap().iter();
+        let found = rules.find(|rule| rule["id"]["name"] == "shl_constant");
+        found.unwrap()["text"].as_str().unwrap().to_owned()
+    };
+    let plain = rule(&run, "b");
+    let (first, rest) = plain.split_once('\n').unwrap();
+    let commented = format!("{first}\n  {COMMENT}\n{rest}");
+    // Faster because of what is added.
+    measured(
+        &run,
+        "a",
+        &format!("{commented}\n\n{ADD_SUB}"),
+        json!([old]),
+    );
+    let waiting = format!("{plain}\n\n{DOUBLE}");
+    measured(&run, "b", &waiting, json!([old]));
+    let answer = accept(&run, "a", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+
+    let check = |run: &Optimization, author: &str| {
+        assert_eq!(rule(run, author), commented);
+        assert_eq!(rule(run, "b"), plain);
+        assert_eq!(rule(run, "o"), plain);
+        assert!(run.rules().unwrap().contains(&commented));
+    };
+    check(&run, "a");
+    // The two answers that show the new version of a rule.
+    for error in [
+        accept(&run, "b", 1).unwrap_err(),
+        submit(&run, "b", &waiting, json!([old])).unwrap_err(),
+    ] {
+        assert!(error.contains("number 1 now"), "{error}");
+        assert!(
+            error.contains(&plain) && !error.contains(COMMENT),
+            "{error}"
+        );
+    }
+    // The old rule in a submission.
+    let new = id(&run, "b", "shl_constant");
+    measured(&run, "b", &waiting, json!([new]));
+    let shown = show(&run, "b", 2);
+    assert_eq!(shown["replaces"][0]["text"], json!(plain), "{shown}");
+
+    drop(run);
+    let run = test.resume();
+    check(&run, "a");
+    run.take_over("a", "c").unwrap();
+    check(&run, "c");
+}
+
 /// Nobody can overwrite what another agent has just accepted.
 #[test]
 fn two_changes_of_the_same_rule() {

@@ -1050,7 +1050,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     run.change_areas(areas()).unwrap();
     run.begin("a", Some("sums")).unwrap();
     let rules = call(&run, "a", "list_rules", json!({ "others": true })).unwrap();
-    assert!(rules.to_string().contains(COMMENT) && !rules.to_string().contains("same"));
+    assert!(!rules.to_string().contains(COMMENT) && !rules.to_string().contains("same"));
     drop(run);
     drop(resume(model, &folder, options()).unwrap());
     let text = fs::read_to_string(log(&folder)).unwrap();

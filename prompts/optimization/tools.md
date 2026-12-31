@@ -30,7 +30,7 @@ Only rules whose left side fits this, with `_` for any value and `#_` for any co
 
 ### list_rules.others
 
-Also show the accepted rules outside of your area.
+Also show the accepted rules outside of your area. Comments are only shown in rules that you have written yourself.
 
 ### list_rules.orchestrator
 
