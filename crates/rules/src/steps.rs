@@ -201,6 +201,10 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
     for Block { line, below } in blocks {
         let number = line.0;
         match first_word(&line.1) {
+            // It would be refused below the case too.
+            Some("then") if !proof.cases.is_empty() => {
+                return Err(format!("line {number}: {THEN_IN_CASE}"));
+            }
             Some(word) if word != "case" && !proof.cases.is_empty() => {
                 return Err(format!(
                     "line {number}: `{word}` is for one case, below its `case`, or for all of \
@@ -750,7 +754,11 @@ mod tests {
                 "line 5: r: `$q` is used before",
             ),
             (used, "case 1\n    then 1", "line 5: r: `then` below a case"),
-            (used, "case 1\n  then 1", "line 5: `then` is for one case"),
+            (
+                used,
+                "case 1\n  then 1",
+                "line 5: `then` below a case is not built yet, only above the first one",
+            ),
             (fact, "then 1", "line 3: f: `then` is no step of a fact"),
             // Other steps.
             (fact, "unknown $q 1", "line 3: f: `unknown` is no step of a"),
