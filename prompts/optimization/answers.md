@@ -368,7 +368,7 @@ the limit must be at least 1 and at most {{most}}
 
 ### agents work
 
-agents still work on these areas: list_areas. Wait for them with `wait_for_news`
+agents still work on these areas: {{areas}}. Wait for them with `wait_for_news`
 
 ### nothing started
 
