@@ -9,12 +9,17 @@ use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, is_from_outsi
 /// The optimization levels: the first is for speed and the second for size.
 pub const LEVELS: [&str; 2] = ["-O2", "-Os"];
 
+/// Every measured program and its library functions are compiled with this option. Clang leaves
+/// out frame pointers by itself only for processors in a list of its own, and our targets are not
+/// in it. Without the option, the numbers would show this default and not the rules.
+pub const OMIT_FRAME_POINTER: &str = "-fomit-frame-pointer";
+
 #[derive(Clone, Debug)]
 pub struct Program {
     pub name: String,
     /// The C files.
     pub files: Vec<PathBuf>,
-    /// Options for Clang, besides the level.
+    /// Options for Clang, besides the level and [`OMIT_FRAME_POINTER`].
     pub clang: Vec<String>,
     /// Options for the linker.
     pub linker: Vec<String>,
@@ -32,7 +37,7 @@ pub struct Rules {
     /// Clang's options that load the rules.
     pub options: Vec<String>,
     /// The object files of the functions that programs can call. The caller compiles them
-    /// with these rules, always at `-O2`.
+    /// with these rules, always at `-O2` and with [`OMIT_FRAME_POINTER`].
     pub library: Vec<PathBuf>,
 }
 
@@ -116,7 +121,8 @@ pub(super) fn built(
     // Programs and their files can have the same names.
     let prefix = format!("{index}{level}-");
     let options = rules.options.iter().chain(&program.clang);
-    let options: Vec<_> = [level].into_iter().chain(options.map(|o| &**o)).collect();
+    let always = [level, OMIT_FRAME_POINTER].into_iter();
+    let options: Vec<_> = always.chain(options.map(|o| &**o)).collect();
     let mut objects = vec![];
     for (number, file) in program.files.iter().enumerate() {
         let prefix = format!("{prefix}{number}-");

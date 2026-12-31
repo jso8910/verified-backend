@@ -66,6 +66,8 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 
 `generate` writes a complete target for LLVM, Clang and LLD: assembler, disassembler, linker support and C compiler. The parts of a target are listed in [llvm/README.md](llvm/README.md). The compiler needs rules for the target's instructions. The only complete sets of rules so far are [hand-written](tests/unproved-rules), with [stored proofs](docs/prover.md#stored-proofs) beside them. `generate` needs `--rules DIR --allow-hand-written` for them, and `--allow-unproved` too for OpenRISC, where one rule has no proof.
 
+**Use `-fomit-frame-pointer` with the compiler, together with `-O2` or `-Os`.** Clang leaves out frame pointers by itself only for processors in a list of its own, and generated targets are not in it. Without the option, each function sets up a frame pointer, which costs time, size and a register. All [measured programs](docs/harnesses.md#measuring-a-change) are compiled with it.
+
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
 `--show-unseen-details` is the option for authorized readers. It

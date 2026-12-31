@@ -91,6 +91,7 @@ checks! {
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
+    without_frame_pointer: |t| run::check_without_frame_pointer(t.isa, t.model, t.tools);
     unused_functions: |t| run::check_unused(t.tools);
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     mix_options: |t| mixes::check_options(t.isa, t.model, t.tools);

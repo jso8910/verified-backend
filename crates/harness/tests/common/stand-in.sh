@@ -59,6 +59,14 @@ library)
     cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
     ;;
 clang)
+    # Programs and library functions, for agents and for measurements, all need this option.
+    case " $* " in
+    *" -fomit-frame-pointer "*) ;;
+    *)
+        echo "-fomit-frame-pointer is missing" >&2
+        exit 1
+        ;;
+    esac
     to=$(after -o "$@")
     case $to in
     */library-*)

@@ -27,7 +27,7 @@ mod time;
 pub use compare::{
     Changed, Compared, Comparison, Group, GroupMeans, List, Measured, Ratios, Totals,
 };
-pub use list::{LEVELS, Linked, Outcome, Program, Rules};
+pub use list::{LEVELS, Linked, OMIT_FRAME_POINTER, Outcome, Program, Rules};
 pub use named::{Named, named};
 pub use time::{Time, Timed};
 
