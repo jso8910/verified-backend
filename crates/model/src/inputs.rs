@@ -21,7 +21,7 @@ use crate::context::{constant_value, mix, visit};
 
 /// How often one input changes. A count and no time, so that the same rule always gets the
 /// same answer.
-const CHANGES: u64 = 4000;
+const CHANGES: u64 = 200;
 
 /// Whether every assumption is true in this state. What the example does not say has no
 /// value, so nothing that depends on it is true.
