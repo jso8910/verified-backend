@@ -218,6 +218,8 @@ pub struct Compiler<'a> {
     solver: Solver,
     /// The conditions that [`Compiler::split`] has built.
     conditions: RefCell<HashMap<Asked, Condition>>,
+    /// For a test: [`Compiler::why_hidden`] asks the solver even if an example is enough.
+    asks_everything: bool,
 }
 
 /// Everything that a condition on constants depends on.
@@ -645,6 +647,11 @@ impl<'a> Compiler<'a> {
         self.solver.set_limit(limit);
     }
 
+    #[cfg(test)]
+    pub fn ask_everything(&mut self) {
+        self.asks_everything = true;
+    }
+
     pub fn new(model: &'a TargetModel, rules: &'a RuleSet) -> Result<Self, String> {
         let is_passing = |rule: &&Rule| {
             let is_branch = matches!(rule.pattern, Node::Operation(Operation::Branch, _));
@@ -662,6 +669,7 @@ impl<'a> Compiler<'a> {
             rules: prepared.collect::<Result<_, _>>()?,
             solver: Solver::new(model),
             conditions: RefCell::default(),
+            asks_everything: false,
         })
     }
 
@@ -823,17 +831,32 @@ impl<'a> Compiler<'a> {
         let Some(mut path) = path else {
             return Ok(Some("no constants meet its conditions".into()));
         };
-        for (number, other) in self.rules[..index].iter().enumerate() {
+        let others = self.rules[..index].iter().enumerate();
+        let others = others.filter(|(_, other)| {
             // Later, when that one cannot apply any more, this one still can.
             let is_earlier = other.latest < prepared.latest;
-            if !other.rule.serves(*root)
-                || other.rule.into.is_some()
-                || !is_wide(other.rule)
-                || is_earlier
-            {
-                continue;
-            }
-            for found in other.matches(&tree)? {
+            other.rule.serves(*root)
+                && other.rule.into.is_none()
+                && !is_earlier
+                && is_wide(other.rule)
+        });
+        let others: Vec<_> = others
+            .map(|(number, other)| (number, other.matches(&tree)))
+            .collect();
+        // Most rules have an example that every earlier rule leaves to them. Then the loop
+        // below would also end without a reason, after many questions to the solver. If
+        // there is none, or a rule cannot be compared, only the loop decides.
+        let is_left = |example: &Constants| {
+            others.iter().all(|(number, matches)| {
+                let applies = |found: &Match| self.holds(found, Some(*number), example);
+                matches.as_ref().is_ok_and(|all| !all.iter().any(applies))
+            })
+        };
+        if !self.asks_everything && path.examples().any(is_left) {
+            return Ok(None);
+        }
+        for (number, matches) in others {
+            for found in matches? {
                 match self.split_by_rule(path, number, &found)? {
                     [_, Some(rest)] => path = rest,
                     [_, None] if self.can_reverse(index)? => return Ok(None),
@@ -919,22 +942,8 @@ impl<'a> Compiler<'a> {
         rule: Option<usize>,
         question: &str,
     ) -> Result<[Option<Path>; 2], String> {
-        let applies = |constants: &Constants| {
-            rule.is_none_or(|index| {
-                let rule = self.rules[index].rule;
-                rule.applies(self.model, constants).unwrap_or(false)
-            })
-        };
         // For known values of the program's constants.
-        let holds = |example: &Constants| {
-            let is_met = |c: &Number| c.evaluate(example).is_ok_and(|value| value != 0);
-            let constants = found.constants.iter().map(|(name, number)| {
-                let value = number.evaluate(example).ok()?;
-                Some((name.clone(), value))
-            });
-            let constants: Option<Constants> = constants.collect();
-            found.conditions.iter().all(is_met) && constants.as_ref().is_some_and(applies)
-        };
+        let holds = |example: &Constants| self.holds(found, rule, example);
         let is_known = !found.constants.values().any(Number::has_constants);
         if is_known && found.conditions.is_empty() {
             return Ok(match holds(path.example()) {
@@ -944,6 +953,24 @@ impl<'a> Compiler<'a> {
         }
         let condition = self.condition(found, rule, path.example().len())?;
         self.solver.split(path, &condition, holds, question)
+    }
+
+    /// Whether these constants meet the conditions of a match, and a rule, if there is one,
+    /// applies to the constants that it found.
+    fn holds(&self, found: &Match, rule: Option<usize>, example: &Constants) -> bool {
+        let is_met = |c: &Number| c.evaluate(example).is_ok_and(|value| value != 0);
+        let applies = |constants: &Constants| {
+            rule.is_none_or(|index| {
+                let rule = self.rules[index].rule;
+                rule.applies(self.model, constants).unwrap_or(false)
+            })
+        };
+        let constants = found.constants.iter().map(|(name, number)| {
+            let value = number.evaluate(example).ok()?;
+            Some((name.clone(), value))
+        });
+        let constants: Option<Constants> = constants.collect();
+        found.conditions.iter().all(is_met) && constants.as_ref().is_some_and(applies)
     }
 
     /// What [`Self::split`] asks for this many unknown constants. It is large for some

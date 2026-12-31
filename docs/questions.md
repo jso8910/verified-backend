@@ -6,14 +6,67 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## A rule whose result is the return address: Q339
+## The compiler pass for `combine` rules: Q358 to Q365
 
-**Waits:** nothing. The stricter answer is built, in [#99](https://github.com/jso8910/verified-backend/pull/99), and can be changed later.
+A planner prepared this part of step 6. It read the code, but built nothing. The decisions so far are in [combining](decisions.md#combining-). Every recommendation is Claude's.
 
-You decided that a rule must not use the register with the return address for a value in between (Q216), because the compiler then stops at every function with a call. One case is not clear: a rule writes its final result to this register, and a later instruction of the same rule reads it back. The compiler accepts this case (tried by the author of #99, not checked by anybody else yet).
+**Needed soon** (about 31 December, 3:00, for the piece that applies the rules): Q358 to Q360.
 
-**Q339: Is such a rule refused too?**
-- **(a, recommended)** Yes. The words of your decision cover it, the error says what to do instead (use a new `$name`), and no rule of our public ISAs needs it.
-- **(b)** No, only what the compiler really cannot handle is refused.
+**Q358: May a `combine` rule change how the address or the value of a `volatile` access is calculated?** The access itself always stays the same one, with the same size, because [the proof demands it](prover.md). Selection rules and `rewrite` rules already do this.
+- **(a, recommended)** Yes. Otherwise code for registers of devices gets no better addresses.
+- **(b)** No. The pass leaves such accesses alone, as some of LLVM's own rules for loads do.
 
-The next one is Q340.
+**Q359: What does the pass do with an access that has less alignment than the ISA requires?** This should never happen in a program from C, because an earlier pass splits such accesses (`needsSplit` in `LegalizerInfo.cpp`). A proof for such an ISA assumes the right alignment.
+- **(a, recommended)** It checks, and leaves the access as it is.
+- **(b)** The compiler stops with an internal error.
+- **(c)** Nothing checks it, and only tests look for the case.
+
+**Q360: May a rule change a part of a stack address, such as the `+ 8` in "local variable + 8"?** Today, instruction selection puts such an offset directly into the load or store. After a change by a rule, it might not find it any more.
+- **(a, recommended)** No. The whole address counts as one operand.
+- **(b)** Yes, like every other addition.
+
+**Needed later:** Q361 to Q364 when the pass compares costs, and Q365 in the last piece.
+
+**Q361: A value is used in several places. What does the pass compare before it changes something?** Example with invented costs: a shift costs 2, an addition 1, and "shift and add" 1. `a + (b << 1)` and `c + (b << 1)` cost 2 together. If the pass looks only at the shift, it can turn it into something that costs 1, and then the program costs 3.
+- **(a, recommended)** The sum of the value itself, if it stays, and of everything that uses it.
+- **(b)** A shared value alone, without its uses. This is faster, but makes the mistake above.
+- **(c)** It never changes a value that is used several times.
+
+**Q362: An ISA has no multiplication instruction. Does a rule that makes `x * 5` from a shift and an addition work there?** An earlier pass has already made a call of a library function from the multiplication, so the new pass never sees it.
+- **(a, recommended)** Not in this part of the work. The tool says that the rule has no effect, and the documents name it.
+- **(b)** Such rules also run before that earlier pass. This is a part of its own, because values there can have other sizes than 32 bits.
+
+**Q363: A rule makes an operation for which no selection rule exists. Who notices?** Without a check, the compiler can fail later.
+- **(a, recommended)** Both: `vb generate` refuses the rule, and the pass makes no step to an expression whose cost it does not know.
+- **(b)** Only the pass. Then nobody notices a rule that is never used.
+- **(c)** Only `vb generate`.
+
+**Q364: Several `combine` rules fit. Which one is taken, and do the random tests look at the costs?** For random tests, it is decided that they choose among all rules that fit, but not whether costs count.
+- **(a, recommended)** First LLVM's own rules, then ours: the one with the cheapest result, then the order in the file. The random tests ignore costs, up to a small number of steps for each function, so that they try all rules.
+- **(b)** The first one in the file that makes the code cheaper. The random tests also take only those. This is faster, but tests many rules never.
+
+**Q365: Where does a run write that it switches off one of LLVM's rules, and where does this hold?** It is decided that it needs a written reason, and holds only for this ISA and run.
+- **(a, recommended)** A line in the rule file, with the name and the reason. It holds only in the pass where our rules work too.
+- **(b)** The same line, but LLVM's rule is switched off in the earlier pass too.
+- **(c)** A file of its own.
+
+One more question comes after a measurement: how many steps the pass may make in one function.
+
+## The ten new programs in the short tests: Q366
+
+**Waits:** the merge of the ten new benchmark programs, from about 31 December, 0:30, and after it the draw of the hidden half.
+
+**Q366: Which of the ten new programs run in the short version of `mc`?** [The decision](decisions.md#order-of-the-work-and-long-tests) names only GCC's tests and TACLeBench. The times are those of the simulator on the server, without compiling and QEMU, calculated from the log of a complete run.
+- **(a, recommended, built like this)** All ten at `-O2` on every ISA. Each other level runs on only one ISA, by the same rule as for the other programs. This takes about 2 minutes on the slowest ISAs, and 7.5 minutes for all eight together.
+- **(b)** The four longest (CMSIS-DSP, CMSIS-NN, micro-ecc and Monocypher) also take turns at `-O2`. This takes 3 to 4 minutes for all eight, but finds a mistake in them later on most ISAs.
+- **(c)** All programs at every level: 21 minutes for all eight.
+
+## Too many steps while choosing rules: Q367
+
+**Waits:** the end of part 2 of choosing by the cost of whole expressions, from about 31 December, 2:00.
+
+**Q367: What happens when the search for the cheapest rules reaches its fixed number of steps?** [Your condition for Q336](decisions.md#choosing-by-the-cost-of-whole-expressions) asks for such a number, but does not say what happens then. The limit of 20 rewrites inside each other is not enough: with two bad rewrites that turn a subtraction into two subtractions, one subtraction took 51 seconds. With the hand-written rules, the most steps for one expression were 122, or 18,590 if the tool handles four unknown constants at once. The agent measured both on five ISAs.
+- **(a, recommended)** It is an error, with a clear message. The compiler stops, and in the work list the entry stays undecided. So no program is compiled in another way than the tool predicted. The limit is 1,000,000 steps in the tool at first. The number for the compiler comes when that part is built and measured.
+- **(b)** The compiler takes the best way that it has found so far. Then every program compiles, but near the limit the tool can predict something else than the compiler does.
+
+The next one is Q368.

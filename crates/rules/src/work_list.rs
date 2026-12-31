@@ -1630,6 +1630,17 @@ mod tests {
 
     use super::*;
 
+    fn hand_written_rules(model: &TargetModel) -> RuleSet {
+        let file = hand_written::rule_file(&model.machine.name);
+        let text = std::fs::read_to_string(file).unwrap();
+        let mut rules = RuleSet::parse(model, &text).unwrap();
+        for rule in &mut rules.rules {
+            // No test here depends on the right answers.
+            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
+        }
+        rules
+    }
+
     #[test]
     fn says_which_comparisons_an_entry_is_for() {
         for (comparison, names) in COMPARISONS.into_iter().zip([
@@ -1648,12 +1659,7 @@ mod tests {
     fn needed_rules_do_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
-        let mut rules = RuleSet::parse(&model, &text).unwrap();
-        for rule in &mut rules.rules {
-            // All of them write it once, if at all.
-            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
-        }
+        let rules = hand_written_rules(&model);
         let start = "toymin: the solver has no answer, because the time for one question ran out";
 
         let mut compiler = Compiler::new(&model, &rules).unwrap();
@@ -1676,18 +1682,38 @@ mod tests {
         assert!(error.starts_with(start), "{error}");
     }
 
+    /// The solver is not asked whether a rule is hidden if an example shows that it is not.
+    /// Here it is asked anyway: it must agree with the rules about every example that it
+    /// finds, and nothing in the list may change.
+    #[test]
+    fn examples_and_the_solver_find_the_same_hidden_rules() {
+        for (machine, abi) in [
+            (toy_isas::toymin::machine(), toy_isas::toymin::abi()),
+            (toy_isas::toyflags::machine(), toy_isas::toyflags::abi()),
+            (toy_isas::toyshort::machine(), toy_isas::toyshort::abi()),
+            (toy_isas::toymixed::machine(), toy_isas::toymixed::abi()),
+            (isa_riscv::machine(), isa_riscv::abi::ilp32()),
+            (isa_lanai::machine(), isa_lanai::abi::abi()),
+            (isa_or1k::machine(), isa_or1k::abi::abi()),
+            (isa_arm::machine(), isa_arm::abi::aapcs32()),
+        ] {
+            let model = TargetModel::derive(&machine, &abi).unwrap();
+            let rules = hand_written_rules(&model);
+            let list = WorkList::decided(&model, &rules).unwrap();
+            let mut compiler = Compiler::new(&model, &rules).unwrap();
+            compiler.ask_everything();
+            let asked = WorkList::decided_by(&compiler).unwrap();
+            assert_eq!(format!("{list:#?}"), format!("{asked:#?}"));
+        }
+    }
+
     /// Here only the entries have no answer, and not the warnings. So there is a list, but
     /// it says that entries are open although the rules cover them.
     #[test]
     fn a_decided_list_does_not_depend_on_time() {
         let (machine, abi) = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
         let model = TargetModel::derive(&machine, &abi).unwrap();
-        let text = std::fs::read_to_string(hand_written::rule_file("toymin")).unwrap();
-        let mut rules = RuleSet::parse(&model, &text).unwrap();
-        for rule in &mut rules.rules {
-            // All of them write it once, if at all.
-            rule.moves_sp = Some(crate::stack_pointer::StackPointer::May);
-        }
+        let rules = hand_written_rules(&model);
         let list = WorkList::decided(&model, &rules).unwrap();
         assert_eq!(list.errors().count(), 0);
 

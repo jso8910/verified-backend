@@ -68,6 +68,11 @@ impl Path {
     pub fn example(&self) -> &Constants {
         &self.examples[0]
     }
+
+    /// Some of these values, at least one.
+    pub fn examples(&self) -> impl Iterator<Item = &Constants> {
+        self.examples.iter().map(|example| &**example)
+    }
 }
 
 /// What is known, and what is asked.

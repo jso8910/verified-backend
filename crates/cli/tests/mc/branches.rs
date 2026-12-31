@@ -12,6 +12,10 @@ use crate::{
     tools::Tools,
 };
 
+/// Which rules of [`test_rules`] share a pseudo-instruction, and which do not.
+const SHARING: [&str; 2] = ["test_branch_short_eq", "test_branch_long_ne"];
+const NOT_SHARING: [&str; 2] = ["test_branch_plain_eq", "test_branch_register_ne"];
+
 /// No test needs more code than this between two places.
 const MAX_REACH: i64 = 1 << 21;
 
@@ -238,7 +242,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
     let ir = format!("@memory = global i32 0\n{}", functions.collect::<String>());
     for level in ["-O0", "-O2"] {
         let arguments = [level, "-verify-machineinstrs"];
-        let name = format!("copies{level}.ll");
+        let name = format!("branch-copies{level}.ll");
         let program = run::compile(tools, &name, &ir, &arguments, &[]);
         let memory = program.symbol("memory").unwrap();
         let mut caller = program.caller();
@@ -251,7 +255,7 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
             }
         }
     }
-    let input = tools.path("copies-O2.ll");
+    let input = tools.path("branch-copies-O2.ll");
     let run = tools.llc(&["-O2", "-stop-after=branch-relaxation", "-o", "-"], &input);
     run.succeeded();
     let rules = numbers.all_in(&run.output);
@@ -260,6 +264,93 @@ fn check_copies(numbers: &RuleNumbers, tools: &Tools) {
         "{}",
         run.output
     );
+}
+
+/// The kinds of functions in [`check_sharing`]: a branch forward, one backward, and one
+/// forward over other branches.
+const KINDS: [&str; 3] = ["forward", "backward", "over_branches"];
+
+/// Branches at their limits whose rules share a pseudo-instruction, but have different
+/// sizes, and some whose opposite has another pseudo-instruction. Each store is one short
+/// instruction, so every distance occurs.
+fn check_sharing(numbers: &RuleNumbers, tools: &Tools) {
+    let [short, long] = SHARING.map(|rule| numbers.of(rule).0);
+    assert_eq!(short, long);
+    let [plain, other] = NOT_SHARING.map(|rule| numbers.of(rule).0);
+    assert_ne!(plain, other);
+
+    let mut ir = "@memory = global i32 0\n".to_owned();
+    let mut cases = vec![];
+    let store = "  store volatile i32 %x, ptr %p\n";
+    // LLVM can turn these around too, and all are between the first one and its target.
+    let others = (0..8).map(|i| {
+        format!(
+            "  %c{i} = icmp ne i32 %sum, {}\n  br i1 %c{i}, label %next{i}, label %store{i}\n\
+             store{i}:\n{store}  br label %next{i}\nnext{i}:\n",
+            20 + i
+        )
+    });
+    let others: String = others.collect();
+    for number in [80, 81] {
+        for comparison in ["eq", "ne"] {
+            for count in 80..150 {
+                let condition = format!(
+                    "  %sum = add i32 %x, {number}\n  %c = icmp {comparison} i32 %sum, 5\n"
+                );
+                for kind in KINDS {
+                    let name = format!("{kind}_{number}_{comparison}_{count}");
+                    let start = format!("define i32 @{name}(i32 %x, ptr %p) {{\n");
+                    let (between, count) = match kind {
+                        "over_branches" => (&*others, count - 60),
+                        _ => ("", count),
+                    };
+                    let stores = store.repeat(count);
+                    ir += &match kind {
+                        "backward" => format!(
+                            "{start}  br label %loop\nloop:\n{stores}{condition}  \
+                             br i1 %c, label %loop, label %end\nend:\n  ret i32 2\n}}\n"
+                        ),
+                        _ => format!(
+                            "{start}{condition}  br i1 %c, label %far, label %near\n\
+                             near:\n{between}{stores}  ret i32 2\nfar:\n  ret i32 1\n}}\n"
+                        ),
+                    };
+                    cases.push((name, kind, number, comparison));
+                }
+            }
+        }
+    }
+    for level in ["-O0", "-O2"] {
+        let file = format!("sharing{level}.ll");
+        let arguments = [level, "-verify-machineinstrs"];
+        let program = run::compile(tools, &file, &ir, &arguments, &[]);
+        let memory = program.symbol("memory").unwrap();
+        let mut caller = program.caller();
+        for (name, kind, number, comparison) in &cases {
+            // The sum is 5, then something else, and then a number that the longer rule
+            // compares with before the right one.
+            for sum in [5, 87, 1] {
+                let branches = (sum == 5) == (*comparison == "eq");
+                // This loop would never end.
+                if branches && *kind == "backward" {
+                    continue;
+                }
+                let x = (sum - number) as u32;
+                let found = run::call(&program, &mut caller, name, &[x, memory]);
+                let expected = if branches { 1 } else { 2 };
+                assert_eq!(found[0], expected, "{level}: {name}, sum {sum}");
+            }
+        }
+        let run = tools.llc(
+            &[level, "-stop-after=branch-relaxation", "-o", "-"],
+            &tools.path(&file),
+        );
+        run.succeeded();
+        let used = numbers.all_in(&run.output);
+        for rule in SHARING.iter().chain(&NOT_SHARING) {
+            assert!(used.contains(rule), "{level}: {rule} is not used");
+        }
+    }
 }
 
 /// Words whose loads are before the common target of many long jumps. The code
@@ -323,6 +414,9 @@ pub fn check(isa: &str, model: &TargetModel, tools: &Tools) {
     check_words(tools);
     if isa == "toyshort" {
         check_copies(RuleNumbers::get(isa, model), tools);
+    }
+    if rules::has_test_rules(isa) {
+        check_sharing(RuleNumbers::get(isa, model), tools);
     }
     let mut rng = StdRng::seed_from_u64(0);
     let constants: Vec<u32> = (0..80).map(|_| rng.random()).collect();

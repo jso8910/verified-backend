@@ -8,7 +8,11 @@
 use std::path::Path;
 
 use anyhow::{Error, Result, bail};
-use cli::{generate::generate, rule_files::RuleSource, unseen::PUBLIC};
+use cli::{
+    generate::{self, generate},
+    rule_files::RuleSource,
+    unseen::PUBLIC,
+};
 use model::QUESTION_LIMIT;
 
 #[path = "../../../tests/hand_written.rs"]
@@ -46,7 +50,6 @@ fn generate_with_test_rules(directory: &str) -> Result<()> {
         let (set, _) = test_rules::all_rules(model);
         let note = "UNPROVED: nothing has proved these rules. Use them only in tests.";
         let files = emit::emit(model, machine_number, Some(&set), note).map_err(Error::msg)?;
-        emit::write(&Path::new(directory).join(&model.names.id), &files)?;
-        Ok(())
+        generate::write(&PUBLIC, &Path::new(directory).join(&model.names.id), files)
     })
 }

@@ -8,7 +8,7 @@ Goal: given an ISA specification and an ABI, produce an LLVM backend. Rust code 
 
 - **The deterministic parts:** `vb generate` writes complete LLVM targets for RV32IM, ARM7TDMI, OpenRISC, Lanai and four toy ISAs. Their compilers pass [many tests](#what-is-tested). Their rules are hand-written. 638 of the 639 are proved.
 - **The prover** decides with Z3 whether a rule is right for all inputs.
-- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It has not been tried on a real ISA.
+- **Most of the harness in which an LLM writes rules.** In [a practice run](docs/harnesses.md#the-practice-run), Haiku 5.5 wrote proved rules for everything that a small toy ISA needs, and the compiler with these rules passed our tests. It also did so on OpenRISC, a real ISA, but no program has been compiled with those rules yet ([the small runs](docs/harnesses.md#the-three-small-runs)).
 
 What is missing:
 
@@ -69,9 +69,9 @@ The OpenRISC compiler needs [a chip with some optional instructions](docs/unsupp
 A command that names an unseen ISA prints only `passed` or `not passed` and
 returns the matching exit status. This also applies to `work-list --json`.
 `--show-unseen-details` is the option for authorized readers. It
-prints the warning before any details. The public end-to-end script and
-`generate` refuse unseen targets. Writing their files to `target/unseen-isa` is
-decided, but not built.
+prints the warning before any details. `generate` writes an unseen target only to
+`target/unseen-isa`, and refuses it with `--rules`. The public end-to-end script
+hides everything about them, but cannot build a compiler for them yet.
 See [unseen ISA tests](docs/testing.md#unseen-isas).
 
 ## What is tested

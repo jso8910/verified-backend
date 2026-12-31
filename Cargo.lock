@@ -240,6 +240,9 @@ dependencies = [
  "isa-spec",
  "model",
  "rules",
+ "serde",
+ "serde_json",
+ "source-hash",
  "toy-isas",
 ]
 
@@ -373,6 +376,7 @@ dependencies = [
  "isa-riscv",
  "isa-spec",
  "model",
+ "proofs",
  "prover",
  "rand",
  "rules",
@@ -953,6 +957,7 @@ dependencies = [
  "harness",
  "model",
  "nix",
+ "proofs",
  "prover",
  "rules",
  "rustix",
@@ -1093,6 +1098,7 @@ dependencies = [
  "isa-riscv",
  "isa-spec",
  "model",
+ "proofs",
  "prover",
  "rand",
  "rmcp",

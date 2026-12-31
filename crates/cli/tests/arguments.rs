@@ -230,7 +230,7 @@ fn names_rules_that_passed_only_near_their_numbers() {
     assert!(text.contains(&named), "{text}");
 
     fs::write(file, narrow).unwrap();
-    let proved = vb(&["prove", "toymin", file, "--seconds", "60"]);
+    let proved = vb(&["prove", "toymin", file, "--seconds", "60", "--again"]);
     let text = String::from_utf8(proved.stdout).unwrap();
     assert!(proved.status.success(), "{text}");
     let named = format!("\n  random inputs, no error: {notice}\n");
@@ -311,8 +311,10 @@ fn starts_and_continues_a_run() {
     };
     let options = |options: &str| {
         let start = ["run", "selection", "toymin", "test", "--claude", claude];
+        // A search would cover `add`, and then no agent starts.
+        let start = start.into_iter().chain(["--without-search"]);
         let options = options.split_whitespace();
-        let mut command = command(&start.into_iter().chain(options).collect::<Vec<_>>());
+        let mut command = command(&start.chain(options).collect::<Vec<_>>());
         command.env("VB_RUNS", &folder).current_dir(&folder);
         command.output().unwrap()
     };

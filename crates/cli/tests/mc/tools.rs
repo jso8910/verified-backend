@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicUsize},
 };
 
+use cli::unseen;
 use isa_abi::Abi;
 use isa_spec::{
     bit::BitPattern,
@@ -66,7 +67,9 @@ impl<'a> Tools<'a> {
         let mut abi = model.abi.clone();
         abi.elf.machine = machine_number;
         let path = |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("no {name}")));
-        let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&model.names.id);
+        let temporary = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let folder = unseen::folder_for_tests(&model.machine.name, temporary);
+        let directory = folder.join(&model.names.id);
         let triple = format!("{}-unknown-elf", model.names.triple);
         Self {
             tools: programs::Tools::new(path("VB_BIN"), triple, directory).unwrap(),

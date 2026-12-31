@@ -1310,7 +1310,12 @@ fn the_question_is_about_the_result() {
     };
     steps.push(steps[2].clone());
     let error = ask(&twice).expect_err("it is not a rule");
-    assert!(error.contains("`$dst` has a value already"), "{error}");
+    let what = "`$dst` has a value already";
+    assert!(error.contains(what), "{error}");
+    let mut set = RuleSet::parse(&model, number).unwrap();
+    set.rules[0] = twice;
+    let error = prover::mark_missing(&model, &mut set, LIMIT).unwrap_err();
+    assert!(error.contains(what), "{error}");
 }
 
 /// The compiler never puts a result in the stack pointer that gets there in unsafe

@@ -605,6 +605,7 @@ mod tests {
 
     #[test]
     fn usage_accepts_the_observed_subscription_answer() {
+        let _turn = take_turns();
         let program = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/claude.sh"));
         let result = check_usage(program, CacheTime::FiveMinutes, USAGE_TIME, || false);
         assert_eq!(result, Ok(()));

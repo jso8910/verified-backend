@@ -27,8 +27,12 @@ mod client;
 mod common;
 #[path = "../../../tests/hand_written.rs"]
 mod hand_written;
+#[path = "../../harness/tests/common/saved.rs"]
+mod saved;
+#[path = "swarm/search.rs"]
+mod search_first;
 use client::Client;
-use common::{LIMIT, folder, model, path};
+use common::{LIMIT, folder, model, path, versions};
 
 const RUN: &str = "run";
 /// The version that `claude.sh` prints.
@@ -64,6 +68,8 @@ fn settings() -> Settings {
         stop_time: LONG,
         commit: None,
         only_required: false,
+        // Tests of the search switch it on.
+        search: false,
         open: Open { group_size: 10 },
     }
 }
@@ -112,9 +118,13 @@ impl Test {
         self.folder.join("steps")
     }
 
+    /// The program finds this script beside itself. It is a link, because nobody can start a
+    /// copy while a process that another test starts still has it open for writing.
     fn script_usage(&mut self, script: &str) {
         let program = self.folder.join("claude.sh");
-        fs::copy(settings().program, &program).unwrap();
+        if !program.exists() {
+            std::os::unix::fs::symlink(settings().program, &program).unwrap();
+        }
         fs::write(self.folder.join("usage.sh"), script).unwrap();
         self.settings.program = program;
     }
@@ -146,6 +156,7 @@ impl Test {
             logs: &self.folder,
             name: RUN,
             rules: &self.folder.join("rules"),
+            versions: versions(model("toymin")),
             harness: self.harness.clone(),
             settings: self.settings.clone(),
             entries: (!self.entries.is_empty()).then(|| self.entries.clone()),
@@ -161,17 +172,7 @@ impl Test {
     }
 
     fn resume_with_budget(&self, raise_to: Option<f64>) -> Result<Outcome, String> {
-        // Another test may start a process now, which has the open files of this one until
-        // its program starts. For that moment, somebody seems to use the log.
-        let start = Instant::now();
-        loop {
-            match self.job(|job| job.resume_with_budget(raise_to)) {
-                Err(error) if error.contains("another program uses") && start.elapsed() < LONG => {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
+        self.job(|job| job.resume_with_budget(raise_to))
     }
 
     fn log(&self) -> String {
@@ -1294,7 +1295,10 @@ fn a_run_that_stops_before_its_first_agent_continues() {
     assert!(matches!(&test.events()[..], [RunnerEvent::Began { .. }]));
     let run = harness::Run::resume(model("toymin"), &test.folder, RUN, test.harness.clone());
     let rules = test.folder.join("rules");
-    let error = run.unwrap().finish_search(LIMIT, &rules).unwrap_err();
+    let error = run
+        .unwrap()
+        .finish_search(LIMIT, &rules, &versions(model("toymin")))
+        .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
     test.entries = entries;
     test.resume().unwrap();
@@ -1624,7 +1628,9 @@ fn stack_frames_go_on_without_the_general_loads_and_stores() {
 fn optional_groups(test: &Test) -> (Vec<usize>, Vec<String>) {
     let list = work_list();
     let rounds = test.pick(|event| match event {
-        RunnerEvent::Round { round: 0, groups } => Some(groups),
+        RunnerEvent::Round {
+            round: 0, groups, ..
+        } => Some(groups),
         _ => None,
     });
     let is_optional = |group: &usize| {
@@ -1678,7 +1684,9 @@ fn optional_entries_need_an_agent_only_while_they_are_errors() {
     let why = "all entries are covered, or optional and no error any more";
     assert_eq!(optional_groups(&test), (vec![], vec![why.to_owned()]));
     let second = test.pick(|event| match event {
-        RunnerEvent::Round { round: 1, groups } => Some(groups.concat()),
+        RunnerEvent::Round {
+            round: 1, groups, ..
+        } => Some(groups.concat()),
         _ => None,
     });
     let is_broken = |name: &String| broken.iter().any(|entry| entry.name == *name);
@@ -1728,6 +1736,7 @@ fn runner_in_another_process() {
             if program.exists() {
                 test.settings.program = program;
             }
+            test.settings.search = name == search_first::INTERRUPTED;
             if name.starts_with(LONG_PROOF) {
                 test.harness = harness::Settings::new(10 * LONG);
             }
@@ -2330,6 +2339,8 @@ fn real(name: &str, entries: usize, budget: f64) -> Test {
         settings: Settings {
             agents: 1,
             attempts: 1,
+            // These runs are about the runner, and their logs are from before the search.
+            search: false,
             // It pauses for a limit with a time. Otherwise, nobody wants to wait here.
             retry_after: LONG,
             give_up_after: LONG,
