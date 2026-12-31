@@ -4,7 +4,7 @@ mod common;
 mod facts;
 mod unknown;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use prover::{Answer, InSteps, solve_in_steps};
 use rules::{
@@ -33,6 +33,7 @@ fn prove_changed(
     limit: Duration,
     change: impl FnOnce(&mut Proof),
 ) -> Result<InSteps, String> {
+    let (text, steps) = (rule, proof);
     target.with(|model| {
         let set = RuleSet::parse(model, rule).expect(rule);
         let mut proofs = steps::proofs(model, proof).expect(proof);
@@ -40,7 +41,11 @@ fn prove_changed(
             panic!("one rule at a time: {rule}");
         };
         change(proof);
-        solve_in_steps(model, rule, About::Rule, proof, false, limit)
+        let start = Instant::now();
+        let result = solve_in_steps(model, rule, About::Rule, proof, false, limit);
+        // Only a test that fails shows this.
+        println!("{text}\n{steps}\n{result:?} after {:?}\n", start.elapsed());
+        result
     })
 }
 

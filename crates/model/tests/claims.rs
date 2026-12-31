@@ -657,15 +657,21 @@ fn values_that_nobody_compared_are_not_equal() {
                 ..Help::default()
             };
             let conclusion = equal(left.clone(), right.clone());
+            let asked = Cell::new(0);
             let verdict = semantics.prove_with(
                 &[&sequence],
                 &[],
                 help,
                 &conclusion,
                 Duration::ZERO,
-                &|claim, _| Ok(Some(claim.check(LIMIT).unwrap())),
+                &|claim, _| {
+                    asked.set(asked.get() + 1);
+                    Ok(Some(claim.check(LIMIT).unwrap()))
+                },
             );
             let verdict = verdict.unwrap();
+            // With the steps. If that shows nothing, also without them.
+            assert_eq!(asked.get(), if is_right { 1 } else { 2 }, "{conclusion:?}");
             match is_right {
                 true => assert_eq!(verdict, Verdict::Proved, "{conclusion:?}"),
                 false => assert!(is_refuted(&verdict), "{conclusion:?}: {verdict:?}"),
