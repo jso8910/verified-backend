@@ -285,3 +285,42 @@ fn every_rule_must_be_where_it_is_from() {
     drop(try_after(&test, "next", "third").unwrap());
     resume("next").unwrap();
 }
+
+/// Q317, at `--continue`: the run hears of it, also if this was not possible at first.
+#[test]
+fn the_run_hears_of_a_contradiction_at_continue() {
+    let test = Test::new("continue-contradicted");
+    let proofs = copy_files(&test);
+    drop(test.start());
+    let own = log_of(&test.folder, NAME);
+    say_the_opposite(&own);
+    let folder = test.folder.join(RUN);
+    let of_run = folder.join("log.jsonl");
+    let resume = || {
+        let names = (RUN, NAME);
+        let run = try_resume(model("toymin"), &test.folder, names, test.options.clone());
+        run.map(|_| ()).unwrap_err()
+    };
+    let locked = harness::log::Log::open(&folder).unwrap();
+    let error = resume();
+    let rules = contradicted(&own);
+    assert_eq!(rules.len(), 1);
+    for part in [
+        "another program uses this run",
+        "run does not know this yet",
+        &rules[0],
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(contradicted(&of_run), [""; 0]);
+    drop(locked);
+    // The second time, everything is there already.
+    for _ in 0..2 {
+        let error = resume();
+        assert!(!error.contains("Also"), "{error}");
+        assert_eq!(contradicted(&of_run), rules);
+        let text = fs::read_to_string(&proofs).unwrap();
+        assert_eq!(text.matches("wrong contradicted").count(), 1, "{text}");
+    }
+    assert_eq!(contradicted(&own), rules);
+}

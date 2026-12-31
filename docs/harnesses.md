@@ -527,7 +527,7 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 **`--from RUN/OTHER`** starts with the rules that `OTHER` had accepted when it stopped. It must be an optimization of the same `RUN`, and one that has not ended normally. The rules are proved again. The log says where it started, because its result does not count in comparisons.
 
-If the prover now gives another answer than the log of `OTHER` has, nothing starts. The contradiction goes into the log of `OTHER` and into the log that the rule is from: that of `RUN`, together with its `ISA.proofs`, or that of an earlier optimization.
+**A contradiction about one of the first rules** goes into the log of the optimization, which stops for everybody, and then into the log that the rule is from: that of `RUN`, together with its `ISA.proofs`, or that of an earlier optimization ([decided](decisions.md#stored-proofs), Q317). It does not matter whether it is found by `--from`, by `--continue` or by an agent's work. The name of the rule does not count. If another program uses that log, the error says so and has the rule, and the next `--continue` tries again.
 
 **`--continue`** goes on with the same optimization. It refuses if one of these has changed since the start, and names it: the generated compiler, LLVM, the simulator, the ISA with its costs, or the programs. Old and new measurements must not be mixed. Each of them has a hash in the log:
 

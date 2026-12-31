@@ -175,6 +175,12 @@ pub trait Harness<'m>: Default {
         notes: &mut Notes,
     ) -> Result<Answer, String>;
 
+    /// After a contradiction in the log: whoever has the same rule must know it too. Returns
+    /// what was not possible, to follow the reason.
+    fn tell_origins(&self, _: &TargetModel) -> String {
+        String::new()
+    }
+
     /// Refuses a text that is over a limit which only this harness has. The log does not get
     /// it either.
     fn is_short(&self, _: &Call) -> Result<(), (Limit, String)> {
@@ -778,6 +784,21 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         }
     }
 
+    /// See [`State::not_again`]. Then others hear of it, and what was not possible belongs to
+    /// the reason for everybody.
+    fn not_again(&self, state: &mut State<'m, H>, why: NotAgain) -> String {
+        let is_wrong = matches!(why, NotAgain::Wrong(_));
+        let mut reason = state.not_again(self.model, why);
+        if is_wrong {
+            let told = self.harness.tell_origins(self.model);
+            if let Some(End::Contradicted(end)) = &mut state.history.end {
+                end.push_str(&told);
+            }
+            reason += &told;
+        }
+        reason
+    }
+
     /// Ends the run without its result, because the prover may have a mistake. Returns
     /// what everybody gets as an answer from now on.
     pub(crate) fn stop(&self, why: Vec<Contradiction>) -> String {
@@ -787,7 +808,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
                 if let Some(End::Contradicted(first)) = &state.history.end {
                     return first.clone();
                 }
-                state.not_again(self.model, NotAgain::Wrong(why))
+                self.not_again(&mut state, NotAgain::Wrong(why))
             }
             // The run has to be continued. The rule is not in it, whatever happens then.
             Err(error) => format!("{}. Also, {error}", reason_of(&why).unwrap_or_default()),
@@ -1139,7 +1160,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         self.reach(Step::ProvedAgain);
         let mut state = self.state()?;
         let folder = files_of(folder, isa, &self.name);
-        let (rules, questions) = proved.map_err(|why| state.not_again(self.model, why))?;
+        let (rules, questions) = proved.map_err(|why| self.not_again(&mut state, why))?;
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());
         }
