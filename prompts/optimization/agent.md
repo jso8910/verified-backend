@@ -63,7 +63,7 @@ Your area can change while you work. The next answer of a tool then tells you.
 
 Use `ask_orchestrator` in two cases, and go on while you wait:
 
-- A rule was refused because it fits another list, but it really belongs to your idea. You can ask once for each idea.
+- A rule was refused because it fits another list, but it really belongs to your idea. You can ask once for each idea, but not about a submission with a rule that the orchestrator itself has refused. Then submit the other rules alone.
 - Your area is too large for one agent. Then the orchestrator can give a part of it to another one.
 
 You can see the accepted rules of other agents and their costs, because the compiler uses them. You cannot see what others try.

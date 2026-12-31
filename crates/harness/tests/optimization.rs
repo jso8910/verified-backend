@@ -506,20 +506,11 @@ fn the_orchestrator_decides_what_fits_no_list() {
     assert!(ask(2).unwrap_err().contains("not refused as outside"));
     // The orchestrator itself refused this one.
     assert!(ask(1).unwrap_err().contains("already decided"));
-    // Beside a rule that a list refuses, the agent can ask about both. This is what the tool
-    // does today. Its texts say that there is no second question about a rule that the
-    // orchestrator refused, and C6 part 4 looks at that.
+    // Also not beside a rule that a list refuses (Q449).
     let mixed = submit(&run, "a", &format!("{OR_SAME}\n\n{DOUBLE}"), json!([])).unwrap();
     assert_eq!(mixed["state"], "refused", "{mixed}");
-    ask(4).unwrap();
-    let [appeal] = &questions(&run)[..] else {
-        panic!("one question");
-    };
-    let Subject::RefusedIdea { outside, .. } = &appeal.subject else {
-        panic!("{appeal:?}");
-    };
-    assert_eq!(outside, &["or_or", "double"]);
-    run.decide(appeal.question, false, "").unwrap();
+    assert!(ask(4).unwrap_err().contains("`or_or`. There is no second"));
+    assert_eq!(questions(&run), []);
     news(&run, "a");
     note(&run, "a", "doubles", "text");
     let arguments = json!({ "rules": DOUBLE, "note": "doubles" });
@@ -592,7 +583,7 @@ fn the_orchestrator_decides_what_fits_no_list() {
             _ => {}
         }
     }
-    assert_eq!(decided.len(), 5);
+    assert_eq!(decided.len(), 4);
     assert_eq!(decided[..2], asks[..2]);
     assert!(matches!(
         asks[1],

@@ -1379,6 +1379,14 @@ impl<'m> Optimization<'m> {
                 if !decisions.iter().any(is_by_list) {
                     return Err(fill("decided already", &[("number", &number)]));
                 }
+                let denied =
+                    submission.judged(|submission| own.areas.denied(self.model, submission));
+                if !denied.is_empty() {
+                    let rules = quoted(&denied.into_iter().collect::<Vec<_>>());
+                    let values: [(&str, &dyn std::fmt::Display); 2] =
+                        [("number", &number), ("rules", &rules)];
+                    return Err(fill("appeal decided", &values));
+                }
                 if own.areas.has_appeal(&submission.idea) {
                     return Err(text("asked before").into());
                 }

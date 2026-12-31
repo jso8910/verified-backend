@@ -373,6 +373,20 @@ impl Areas {
         }
     }
 
+    /// The names of the rules that the orchestrator itself has refused, also if the list of
+    /// another area refuses the same edit. There is no appeal against that (Q449).
+    pub fn denied(&self, model: &TargetModel, submission: &Submission) -> BTreeSet<String> {
+        let parts = submission.edits.iter().flat_map(|edit| {
+            let rules = [Part::Old, Part::New].map(|part| Some((*edit, part, edit.rule(part)?)));
+            rules.into_iter().flatten()
+        });
+        let denied = parts.filter(|(edit, part, rule)| {
+            let decision = self.check_rule(model, submission, *edit, *part, rule);
+            decision == Decision::Refused(Refused::Orchestrator)
+        });
+        denied.map(|(_, _, rule)| rule.name.clone()).collect()
+    }
+
     /// Whether the agent wrote the old rule, and may do this without a question (Q342).
     fn is_by_author(&self, agent: &str, edit: Edit, part: Part) -> bool {
         let Some(old) = edit.rule(Part::Old) else {

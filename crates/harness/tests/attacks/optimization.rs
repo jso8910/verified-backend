@@ -173,6 +173,38 @@ fn a_rewritten_note_is_another_idea() {
     );
 }
 
+/// Q449: an appeal about a rule of another area cannot bring back one that the orchestrator
+/// itself has refused.
+#[test]
+fn an_appeal_brings_back_no_refused_rule() {
+    let folder = base("attack-appeal");
+    let run = with_agents(model("toymin"), &folder);
+    note(&run, "a", "idea", "two times xor cancels out");
+    assert_eq!(
+        state(&run, "a", XOR_XOR, json!([])),
+        "waits_for_orchestrator"
+    );
+    only_question(&run, false);
+    work(&run);
+    let both = format!("{XOR_XOR}\n\n{DOUBLE}");
+    assert_eq!(state(&run, "a", &both, json!([])), "refused");
+    let ask = |submission: u64| {
+        let about = json!({ "about": "refused_idea", "submission": submission, "text": "x" });
+        call(&run, "a", "ask_orchestrator", about)
+    };
+    let error = ask(2).unwrap_err();
+    assert!(
+        error.contains("refused these rules of submission 2: `xor_xor`.")
+            && error.contains("Submit the other rules"),
+        "{error}"
+    );
+    assert_eq!(run.questions().unwrap(), []);
+    // The refusal does not use up the appeal of the idea.
+    assert_eq!(state(&run, "a", DOUBLE, json!([])), "refused");
+    ask(3).unwrap();
+    assert_eq!(run.questions().unwrap().len(), 1);
+}
+
 /// What an agent writes stays one text for the orchestrator, and one line in the log.
 #[test]
 fn texts_for_the_orchestrator_stay_texts() {

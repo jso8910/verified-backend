@@ -117,6 +117,10 @@ you have already asked about this idea
 
 the orchestrator has already decided about the rules of submission {{number}}
 
+### appeal decided
+
+the orchestrator itself has refused these rules of submission {{number}}: {{rules}}. There is no second question about them. Submit the other rules without them. If those are refused too, you can ask about that submission
+
 ### asked about area
 
 you have already asked about the size of your area. The answer comes later
