@@ -187,10 +187,12 @@ fn outermost(rule: &Rule) -> Option<&'static str> {
 }
 
 /// What the orchestrator's answer about a rule holds for, besides the idea: new rules with the
-/// same outermost operation, or only this old rule (Q350). No operation has a space in its name.
-fn question(part: Part, rule: &Rule) -> Option<String> {
+/// same outermost operation, or only this old rule (Q350). It has the whole text of the old one,
+/// because the author can replace it by one with the same name while the orchestrator thinks.
+/// No operation has a space in its name.
+fn question(model: &TargetModel, part: Part, rule: &Rule) -> Option<String> {
     match part {
-        Part::Old => Some(format!("old {}", rule.name)),
+        Part::Old => Some(format!("old {}", rule.text(model))),
         Part::New => outermost(rule).map(String::from),
     }
 }
@@ -282,15 +284,15 @@ impl Areas {
     }
 
     /// One decision for each edit, without costs.
-    pub fn check(&self, submission: &Submission) -> Vec<Decision> {
+    pub fn check(&self, model: &TargetModel, submission: &Submission) -> Vec<Decision> {
         let edits = submission.edits.iter();
         edits
-            .map(|edit| self.check_edit(submission, *edit))
+            .map(|edit| self.check_edit(model, submission, *edit))
             .collect()
     }
 
-    fn check_edit(&self, submission: &Submission, edit: Edit) -> Decision {
-        let check = |part, rule| self.check_rule(submission, edit, part, rule);
+    fn check_edit(&self, model: &TargetModel, submission: &Submission, edit: Edit) -> Decision {
+        let check = |part, rule| self.check_rule(model, submission, edit, part, rule);
         match edit {
             Edit::Remove(old) => check(Part::Old, old),
             // Only an added rule can be in scope because another one needs it.
@@ -309,7 +311,14 @@ impl Areas {
     }
 
     /// The lists come first, so a change of them always counts.
-    fn check_rule(&self, submission: &Submission, edit: Edit, part: Part, rule: &Rule) -> Decision {
+    fn check_rule(
+        &self,
+        model: &TargetModel,
+        submission: &Submission,
+        edit: Edit,
+        part: Part,
+        rule: &Rule,
+    ) -> Decision {
         if !self.state.is_on {
             return Decision::InScope(Allowed::AreasAreOff);
         }
@@ -320,7 +329,7 @@ impl Areas {
             };
         }
         let decided = self.state.decided.get(submission.idea);
-        let decided = question(part, rule).and_then(|question| decided?.get(&question));
+        let decided = question(model, part, rule).and_then(|question| decided?.get(&question));
         match (self.is_by_author(submission.agent, edit, part), decided) {
             // Also if the orchestrator refused the idea (Q351).
             (true, _) => Decision::InScope(Allowed::Author),
@@ -416,10 +425,17 @@ impl Areas {
 
     /// The orchestrator's answer about a part of a [`Decision::Ask`] and its rule. For a
     /// new rule, it holds for all versions with the same outermost operation until the end of
-    /// the round. For an old one, only for that rule, until it changes. False if there is one
+    /// the round. For an old one, only for that version of it, until it changes. False if there is one
     /// already.
-    pub fn decide(&mut self, idea: &str, part: Part, rule: &Rule, is_allowed: bool) -> bool {
-        let Some(question) = question(part, rule) else {
+    pub fn decide(
+        &mut self,
+        model: &TargetModel,
+        idea: &str,
+        part: Part,
+        rule: &Rule,
+        is_allowed: bool,
+    ) -> bool {
+        let Some(question) = question(model, part, rule) else {
             return false;
         };
         let decided = self.state.decided.entry(idea.into()).or_default();
@@ -448,9 +464,11 @@ impl Areas {
     /// An error if something is undecided, or if the areas, answers or authors changed since
     /// [`Self::check`], for example during a long proof. Then nothing is recorded. So the
     /// caller must accept the rules only after this, and let nothing change in between. It
-    /// must also start again if the costs changed, because they are not looked at here.
+    /// must also start again if the costs changed, or if an old rule is no longer the accepted
+    /// one with its name, because neither is looked at here.
     pub fn record(
         &mut self,
+        model: &TargetModel,
         submission: &Submission,
         decisions: &[Decision],
     ) -> Result<(), String> {
@@ -460,7 +478,7 @@ impl Areas {
         if !self.state.is_on {
             return Ok(());
         }
-        let checked = self.check(submission);
+        let checked = self.check(model, submission);
         let mut both = checked.iter().zip(decisions);
         if !both.all(|(checked, decision)| can_follow(checked, decision)) {
             return Err("the areas have changed, so check the submission again".into());
@@ -489,7 +507,7 @@ impl Areas {
         for old in rules(Part::Old) {
             self.state.authors.remove(&old.name);
             // The new version can have the same name, and is another rule.
-            if let Some(question) = question(Part::Old, old) {
+            if let Some(question) = question(model, Part::Old, old) {
                 for decided in self.state.decided.values_mut() {
                     decided.remove(&question);
                 }
