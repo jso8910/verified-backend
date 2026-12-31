@@ -6,6 +6,35 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
+## Choosing by the cost of whole expressions: Q333 to Q338
+
+**Waits:** the second and third piece of [this part](decisions.md#choosing-by-the-cost-of-whole-expressions) (C1 of step 6), in a day or less. The first piece is being built and needs no answer. Later, the measurements of `combine` rules need the second piece. The facts come from the decisions and from the code of the next version (branch `joint-i`), read on 30 December 2026.
+
+**Q333: One search or two?** [Costs](harnesses.md#costs) says that the compiler and the server use the same code for costs. But the compiler is C++ and knows the constants of a program, and the server is Rust and needs an answer for all constants. Our Rust code forbids `unsafe`, so it cannot call C++. Today, the choice of a rule [exists twice](work-list.md#how-it-is-decided) for the same reason, and a test compares both on 600 random expressions for each ISA.
+- **(a, recommended)** The numbers, how they are added and the order come from one place, in Rust, and go into the compiler's table. Only the search exists twice, as today, and the test also compares the costs. A difference between the two would give a slower program or a wrong work list, but never a wrong program.
+- **(b)** One search in C++, in a separate program that the server starts. Most of the present Rust code for it would be written again, and `cargo test` would need a C++ compiler.
+- **(c)** Allow `unsafe` for this, so that one side can call the other.
+
+**Q334: How are the additional registers of a whole expression counted?**
+- **(a, recommended)** Added up over its rules, like cycles, bytes and flags. Then the best parts always give the best whole, and the search finds it. The sum can be larger than what is needed at the same time. It only counts between ways with equal cycles.
+- **(b)** The number needed at the same time. This is more exact, but the search becomes harder and slower.
+
+**Q335: What does "most operations, constants and symbols covered" compare?**
+- **(a, recommended)** The outermost rules of the two ways, as today.
+- **(b)** The sum over the whole expression. It is nearly always equal, so the order of the file would decide.
+
+**Q336: What if rewrites lead back to each other?** Today the compiler would not end, so the harness refuses such rules at once. When costs are compared, the compiler can always end, because going in a circle is never cheaper.
+- **(a, recommended)** Such a way does not count, and neither does one that needs more rewrites than the limit. It is only an error if no other way is left. **This loosens a check:** some rules that are refused today would be allowed. Wrong programs cannot come from it, because each rewrite is proved.
+- **(b)** The refusals stay as they are. More rules may then be refused than today, because more rewrites are looked at.
+
+**Q337: What does a `select` or a comparison cost if it has no rule of its own?** The compiler then uses a branch around a copy.
+- **(a, recommended)** It stays a last resort, as today, and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
+- **(b)** It is compared with the rules, and can win.
+
+**Q338: Do fixed numbers and registers in a pattern still count?** Today, "most fixed values and registers" comes directly after "most operations, constants and symbols", so `(add $a 1)` goes before `(add $a #c)`. The new order from Q281 doesn't mention it. It only matters if cycles, registers, bytes and flags are all equal.
+- **(a, recommended)** It stays there, as the second half of point 5. Then the more special rule wins, whatever the order of the file.
+- **(b)** It is dropped, and the order of the file decides.
+
 ## The areas of the optimization harness: Q327 to Q332
 
 **Waits:** the module for [the areas](decisions.md#areas-of-the-optimization-harness) (part C7 of step 6), from now on. Its plan is written, and one agent can build it. No run needs it yet. The facts come from the decisions and the code of main, read on 30 December 2026.
@@ -39,4 +68,4 @@ Every recommendation is Claude's and not a decision. Work that does not depend o
 - **(b)** Entries may be deeper than two operations. This changes Q287.
 - **(c)** An entry can also name a smallest number of operations. This is a new form.
 
-The next one is Q333.
+The next one is Q339.

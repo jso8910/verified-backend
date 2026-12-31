@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q327 to Q332](questions.md#the-areas-of-the-optimization-harness-q327-to-q332), the areas of the optimization harness, which part C7 waits for. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+Open: [Q327 to Q332](questions.md#the-areas-of-the-optimization-harness-q327-to-q332), the areas of the optimization harness, which part C7 waits for, and [Q333 to Q338](questions.md#choosing-by-the-cost-of-whole-expressions-q333-to-q338), choosing by cost, which the second piece of part C1 waits for. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
