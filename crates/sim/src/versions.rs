@@ -2,7 +2,12 @@
 use std::collections::HashMap;
 
 use isa_abi::Abi;
-use isa_spec::{bit::Bit, evaluator::Runner, machine::Machine};
+use isa_spec::{
+    bit::Bit,
+    evaluator::Runner,
+    instruction_semantics::{Effect, read_register_field, register_field},
+    machine::Machine,
+};
 use rand::{prelude::*, rngs::StdRng};
 
 use crate::{
@@ -180,6 +185,19 @@ fn single_instructions_do_the_same() {
     for (machine, abi) in machines() {
         compare_instructions(&machine, abi);
     }
+}
+
+/// None of our ISAs has an instruction that writes a register and then uses its old
+/// value directly, so this makes one.
+#[test]
+fn registers_are_written_together() {
+    let (mut machine, abi) = machines().remove(0);
+    let mut instructions = machine.isa.instructions.iter_mut();
+    let add = instructions.find(|i| i.name == "add").unwrap();
+    let write =
+        |to, from| Effect::write_register(register_field(to), read_register_field(from, 32));
+    add.effects = vec![write("ra", "rb"), write("rb", "ra")];
+    compare_instructions(&machine, abi);
 }
 
 /// A program could change it, so it is read again at every step.
