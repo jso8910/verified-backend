@@ -166,4 +166,11 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
    - **(a, recommended)** As now. The cost was 2 cents, and nobody can say for certain beforehand that an entry is impossible.
    - **(b)** None if the first agent says that no instruction can do it.
 
-The next one is Q417.
+## Notes for an agent that takes over: Q417
+
+**Q417: Which notes does an agent get that takes over an area in the middle of a round?** [The table](harnesses.md#notes) says "all notes about the area". The new part of the optimization harness gives it only the notes of the agents that it follows. This is the same as long as each area has one agent. It differs only with the setting for several agents in one area. **Waits:** nothing, until that setting is used.
+
+- **(a, recommended)** Only the notes of the agents that it follows. Two agents in one area should have independent ideas, and other notes would mix them. The table then says this.
+- **(b)** All notes about the area, as the table says.
+
+The next one is Q418.
