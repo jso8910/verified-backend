@@ -1100,7 +1100,7 @@ For example, `(mul $a 5)` to `(add (shl $a 2) $a)` on ARM: with a selection rule
 Decided on 28 December 2026, for two more cases:
 
 - **A rule of the LLM and one of LLVM's undo each other.** The number of combining steps has a limit. When it is reached, combining stops, and the program is still correct. Our tests fail then, so that somebody notices and fixes the rule. Such a conflict must not reach the final compiler. Decided on 29 December 2026:
-  - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first.
+  - A submission that reaches the limit cannot be accepted. The agent sees which rules undo each other, and the expression where it happens. It can change its own rule, or switch off LLVM's rule by name in the same submission. It should try to narrow its own rule first. Not built. It is built before the first run on RV32IM.
   - **Switching off is [postponed](#built-only-if-a-run-shows-the-need)** (31 December 2026). Until then, the agent narrows its own rule or leaves it, and the answer does not advise to switch off.
   - Switching off a rule of LLVM needs no proof, but a written reason, and goes through the same tests and benchmarks as any other change. It applies only to this ISA and run, can be undone later, and is listed in the final report.
   - It uses LLVM's own way to disable a combining rule by name. `llvm/fixed.patch` does not change.

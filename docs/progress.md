@@ -159,7 +159,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q533](questions.md#q533-what-if-a-combine-rule-and-one-of-llvms-rules-undo-each-other) (rules that undo each other) is open, and no merge waits for it. Q402 to Q532 are answered ([section 4](#4-decisions)). The next question is Q533.
+No question is open. Q402 to Q532 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q533.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
