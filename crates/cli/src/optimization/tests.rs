@@ -247,7 +247,18 @@ fn starts_and_continues_up_to_the_agents() {
     refused("r/a", "--continue");
     let error = parse("r/a", "").unwrap().let_agents_work(&run).unwrap_err();
     assert!(error.contains("not built yet"), "{error}");
+    // Agents of another model have worked on it.
+    let began = harness::log::RunnerEvent::Began {
+        version: "1.2".into(),
+        model: "claude-another-1".into(),
+        cache: "5m".into(),
+        variables: vec![],
+        settings: None,
+    };
+    run.record_runner(began).unwrap();
     drop(run);
+    let error = refused("r/a", "--continue");
+    assert!(error.contains("claude-another-1"), "{error}");
     drop(open("r/b", "--from r/a").unwrap());
     let first = |name: &str| {
         let log = fs::read_to_string(logs.join("r").join(name).join("log.jsonl")).unwrap();

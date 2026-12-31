@@ -17,7 +17,7 @@ use programs::{
     stem,
     suites::{Suite, lists::Target},
 };
-use runner::{Budget, Open, Settings};
+use runner::{Budget, Interrupts, Open, Settings};
 use source_hash::Hash;
 
 use super::run::{COMMAND, RULES, agent_settings, no_more, positive, raised_budget, seconds, take};
@@ -58,7 +58,6 @@ pub struct Options {
     /// A stopped optimization of the same run. This one starts with the rules that it accepted.
     from: Option<String>,
     /// Its limit of an entry is the one of an area.
-    #[allow(dead_code, reason = "the agents are not built yet")]
     settings: Settings,
     harness: harness::Settings,
     unfinished: usize,
@@ -156,6 +155,20 @@ impl Options {
         machine_number: u16,
         visible: &[Group],
     ) -> Result<String, String> {
+        let interrupts = Interrupts::listen()?;
+        interrupts.end_at_second(|| {
+            // Everything else takes much longer.
+            self.settings.check_client(&interrupts)?;
+            self.start(model, machine_number, visible)
+        })
+    }
+
+    fn start(
+        &self,
+        model: &TargetModel,
+        machine_number: u16,
+        visible: &[Group],
+    ) -> Result<String, String> {
         let logs = default_folder()?;
         // Before the programs, which take a while.
         log_of(&logs, &self.run)?;
@@ -192,7 +205,7 @@ impl Options {
             measuring: Some(measuring),
         };
         let (run, name, settings) = (&*self.run, &*self.name, self.harness.clone());
-        match &self.from {
+        let opened = match &self.from {
             _ if self.is_continued => {
                 Optimization::resume(model, logs, (run, name), finished, settings, options)
             }
@@ -201,7 +214,11 @@ impl Options {
                 Optimization::start_after(model, logs, names, finished, settings, options)
             }
             None => Optimization::start(model, logs, (run, name), finished, settings, options),
-        }
+        }?;
+        // Only an optimization that agents have worked on names a client.
+        self.settings
+            .check_compatibility(&opened.runner_events()?)?;
+        Ok(opened)
     }
 
     fn let_agents_work(&self, _: &Optimization) -> Result<String, String> {

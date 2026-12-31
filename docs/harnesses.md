@@ -539,7 +539,9 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 
 **Not decided yet:** the format of `tests/visible-half.txt` (Q451), what a rule from `OTHER` has as its origin (Q452), whether `--from` may use an optimization that ended normally (Q453), and what counts as the same compiler (Q454).
 
-**What is missing:** the client, its version, the model, the effort and the cache time are not checked yet when it continues, and the report does not say yet that a result after `--from` does not count.
+The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
+
+**What is missing:** the report does not say yet that a result after `--from` does not count.
 
 ##### Measuring a submission
 
