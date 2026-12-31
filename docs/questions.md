@@ -16,4 +16,16 @@ You decided that a rule must not use the register with the return address for a 
 - **(a, recommended)** Yes. The words of your decision cover it, the error says what to do instead (use a new `$name`), and no rule of our public ISAs needs it.
 - **(b)** No, only what the compiler really cannot handle is refused.
 
-The next one is Q340.
+## Words near the code in the size of a rule: Q340
+
+**Waits:** nothing. It should be answered before [choosing by cost](decisions.md#choosing-by-the-cost-of-whole-expressions) is merged, so that the order of the rules changes only once.
+
+The number of bytes decides between ways with equally many cycles and additional registers. `Rule::bytes` adds up only the instructions (read in the code of `joint-i`). The word that a rule with `pool(...)` loads, such as `LDR rd=$dst offset=pool(c)` on ARM, isn't counted. The compiler uses one word for equal values within reach. So a use really costs between 0 and 4 bytes, and sometimes a jump around the words.
+
+**Q340: Does such a word count?**
+- **(a, recommended)** Yes, 4 bytes for each `pool(...)` of a rule. This is exact for a word that is used once, and too high for a shared one. Otherwise, such a load looks smaller than it is.
+- **(b)** No, as today.
+
+Nobody has checked yet whether (a) changes the order of any hand-written rule.
+
+The next one is Q341.
