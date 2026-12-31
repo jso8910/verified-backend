@@ -173,6 +173,10 @@ It was looked at again, but the tool had a problem, which says nothing about its
 
 Its rules do not have to wait because of their costs now, but the orchestrator would have to answer questions about them, and too many of your questions are open. It goes on by itself when fewer are open
 
+### held without answers
+
+Its rules do not have to wait because of their costs now, but the orchestrator would have to answer questions about them first, and no orchestrator works any more. So do not wait for it, and go on with other ideas
+
 ### accept not worthwhile
 
 Submission {{number}} waits, so it cannot be accepted. Nothing of it is proved now. `work_list` with this number shows why

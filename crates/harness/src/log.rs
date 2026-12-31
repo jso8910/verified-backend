@@ -411,15 +411,13 @@ pub enum Progress {
     },
     /// It passed all checks, but at least one of its rules is not worth a proof with the
     /// accepted rules, or nobody knows. **Nothing is proved.** It is looked at again whenever
-    /// the accepted rules change, and if it waits for room for its questions, also after answers.
+    /// the accepted rules, the areas or the open questions change.
     Waiting {
         /// Those that are not cheaper. Empty if only `held` is the reason.
         costs: Vec<ComparedSides>,
-        /// Why it could not go on when it was looked at again, for its agent: the tool failed, or
-        /// the orchestrator would get too many questions. A waiting submission is not refused for
-        /// that.
+        /// Why it could not go on when it was looked at again. It is not refused for that.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        held: Option<String>,
+        held: Option<Held>,
     },
     /// Everything except the proofs is right.
     Checked {
@@ -444,6 +442,16 @@ pub enum Progress {
         /// If the areas refused it.
         areas: Option<Vec<Decision>>,
     },
+}
+
+/// Why a submission keeps waiting, apart from its costs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// The tool failed or had no answer, for this reason.
+    Tool(String),
+    /// The orchestrator would get too many questions.
+    Questions,
 }
 
 /// What the programs say about a submission.

@@ -11,7 +11,7 @@ use std::{
 use harness::{
     areas::{Allowed, Decision, Part, Refused},
     log::{
-        Asked, ComparedProgram, Count, DecidedAbout, Event, LevelRatios, Line, Measurement,
+        Asked, ComparedProgram, Count, DecidedAbout, Event, Held, LevelRatios, Line, Measurement,
         OptimizationEvent as Happened, Optimizes, ProgramResult, Progress as State, Reason,
         RunnerEvent, Tokens, word,
     },
@@ -1045,8 +1045,11 @@ impl Submission<'_> {
             }
             (State::Checking | State::Checked { .. }, _) => "in the checks",
             (State::Asking { .. }, _) => "waits for the orchestrator",
-            (State::Waiting { costs, .. }, _) if costs.is_empty() => {
+            (State::Waiting { held, .. }, _) if *held == Some(Held::Questions) => {
                 "waits without a proof, until fewer questions are open"
+            }
+            (State::Waiting { held, .. }, _) if held.is_some() => {
+                "waits without a proof, because the tool had a problem when it looked again"
             }
             (State::Waiting { .. }, _) => "waits without a proof, because of its costs",
             (State::Proving, _) => "in the proof",
