@@ -234,4 +234,22 @@ All three come from [the runs on three real ISAs](harnesses.md#three-real-isas).
    - **(a, recommended, also by the author)** This warning gets a limit of its own, 2,000 steps for one rule. If it is reached, there is no warning. The hand-written rules of the eight ISAs need at most 681 steps for it, and the slow example needs 12,734 (measured by the author). How much time the limit saves is not measured, because it is not built. It changes no entry and no accepted rule, but agents see these warnings too.
    - **(b)** Leave it.
 
-The next one is Q424.
+## Two attacks on the optimization harness that still succeed: Q424, Q425
+
+**Waits:** nothing now. Both are needed before the first run whose results count, because it waits until all attacks fail. An agent that did not write the harness [found them](decisions.md#attacks-on-the-harness), with tests that fail until this is built (`optimization-attacks`). Neither makes a wrong rule count as proved. Eleven other attacks fail as they should.
+
+**Q424: Does the orchestrator's yes still hold if the agent changes the text of its note?** It decides once for each idea, and this holds for all versions with the same outermost operation. But the tool knows an idea only by the name of its note. In the test, the orchestrator allowed "two times xor cancels out". Then the agent rewrote the note, and another rule with `xor` went to the proof without a question. How often agents change notes is not known.
+
+- **(a, recommended, also by the author)** The yes holds only for the text that the orchestrator saw. After a change, the next rule that needs an answer asks again. That costs one more question for each changed note. The prompt then says that results belong in another note.
+- **(b)** Leave it. Only rules with the same outermost operation can use it, and the log shows it.
+- **(c)** A note cannot change after its first question. Then agents need more notes, because they cannot add to one.
+
+**Q425: How much may one agent send to the orchestrator?** Now there is no limit for the number of questions. In the test, 40 questions and one long text gave 119,729 characters in one answer, so one agent can use up much of the orchestrator's budget. Q421 asks only about the length of one question.
+
+- **(a, recommended, also by the author)** Two limits, both settings. First, at most 100,000 characters for the orchestrator at once, as in `work_list`, and the rest comes with its next call. Second, a highest number of open questions for each agent, and I propose 5. Nothing was measured for this number, so the practice run should show whether it fits.
+- **(b)** Only the 100,000 characters at once. This is less code, but one agent can still use up the budget over time.
+- **(c)** No limit. Only the agent's own limit of tokens stops it.
+
+With (a), an agent can still ask again under a new name after each no. I would look at this in the practice run first, because a limit for each round could also stop honest work.
+
+The next one is Q426.
