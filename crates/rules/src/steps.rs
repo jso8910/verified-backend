@@ -53,8 +53,9 @@ pub enum Step {
         name: String,
         value: Node,
     },
-    /// The solver shows that the pattern has this value, and that what replaces the pattern
-    /// has it too. For a branch, the value stands for whether it is not 0.
+    /// With several, B1 to Bn, the solver shows that the pattern is equal to B1, each of them
+    /// to the next one, and Bn to what replaces the pattern. For a branch, a value stands for
+    /// whether it is not 0.
     Then {
         value: Node,
     },
@@ -228,10 +229,6 @@ fn proof(model: &TargetModel, rule: &str, blocks: &[Block]) -> Result<Proof, Str
                 })?;
                 if let Some((below, _)) = below.first() {
                     return Err(format!("line {below}: nothing can be below this step"));
-                }
-                let is_then = |step: &Step| matches!(step, Step::Then { .. });
-                if is_then(&step) && proof.steps.iter().any(is_then) {
-                    return Err(format!("line {number}: a second `then` is not built yet"));
                 }
                 proof.steps.push(step);
             }

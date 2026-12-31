@@ -32,8 +32,8 @@ fn select(rule: &str, steps: &str) -> Answer {
     )
 }
 
-/// Whole numbers know the law about products, but not `xor`. Bits know `xor`, but do not find
-/// the law in time.
+/// The law about products and the one about sums are easy one by one, but not together. Whole
+/// numbers do not help, because they do not know `xor`.
 const PRODUCT: &str = "(mul (add $a 1) $b)
  (add (xor (mul $a $b) $b) (shl (and (mul $a $b) $b) 1))";
 
@@ -54,6 +54,55 @@ fn a_rule_that_needs_a_step_in_between() {
         "  then (add (xor (mul $a $b) $b) (shl (and (mul $a $b) $b) 2))",
     ] {
         is_wrong(&rewrite(&wrong, step), "");
+    }
+}
+
+/// Both sides are sums without carries, and between them is the law about products.
+#[test]
+fn a_rule_that_needs_two_steps_in_between() {
+    let sum = |x: &str, y: &str| format!("(add (xor {x} {y}) (shl (and {x} {y}) 1))");
+    let (p, m) = ("(mul $a $b)", "(mul (add $a 1) $b)");
+    let rule = format!("(add {} $c)\n {}", sum(p, "$b"), sum(m, "$c"));
+    let (first, second) = (format!("(add (add {p} $b) $c)"), format!("(add {m} $c)"));
+    let both = format!("  then {first}\n  then {second}");
+    assert_eq!(rewrite(&rule, &both), Answer::Proved);
+    // The second one alone leaves too much to one step.
+    let text = format!("rewrite r\n {rule}");
+    let alone = format!("proof r\n  then {second}");
+    let result = prove_changed(toymin(), &text, &alone, SHORT, |_| {});
+    is_unknown(&result.unwrap().answer, "the step from the pattern to");
+    let wrong = rule.replace("$c) 1", "$c) 2");
+    is_wrong(&rewrite(&wrong, &both), "");
+}
+
+/// Each step must be right, also one between two others, and the answer says which is not.
+#[test]
+fn every_step_counts() {
+    let rule = "(add $a #c)\n (sub $a #(-c))";
+    let [right, right_too, wrong] = ["(add #c $a)", "(sub (add $a 1) (sub 1 #c))", "(add $a 1)"];
+    for (steps, expected) in [
+        (vec![right, right_too], None),
+        (vec![right, right, right_too, right], None),
+        (vec![wrong, right], Some(("the pattern", 0))),
+        // These two are wrong in the same way, so the step between them is right.
+        (vec![right, wrong, wrong, right], Some(("`(add #c $a)`", 1))),
+        (
+            vec![right, right_too, wrong],
+            Some(("`(sub (add $a 1) (sub 1 #c))`", 2)),
+        ),
+    ] {
+        let proof = steps.iter().map(|step| format!("  then {step}\n"));
+        let answer = rewrite(rule, &String::from_iter(proof));
+        match expected {
+            None => assert_eq!(answer, Answer::Proved, "{steps:?}"),
+            Some((from, to)) => {
+                let to = steps[to];
+                is_unknown(&answer, &format!("the step from {from} to `{to}` is wrong"));
+            }
+        }
+        let wrong_rule = rule.replace("-c", "1 - c");
+        let proof = steps.iter().map(|step| format!("  then {step}\n"));
+        is_wrong(&rewrite(&wrong_rule, &String::from_iter(proof)), "");
     }
 }
 
