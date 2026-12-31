@@ -121,6 +121,11 @@ pub trait Work: Sync {
         None
     }
 
+    /// The round in the names of the agents of this place. Counts from 0.
+    fn round_in_name(&self, place: Place) -> Result<usize, Stop> {
+        Ok(place.0)
+    }
+
     /// How many agents may take over this place, after a failure or a conversation that got too
     /// long. Without it, [`Settings::attempts`] limits the failures, and nothing the others.
     fn replacements(&self, _: Place) -> Option<usize> {
@@ -440,7 +445,8 @@ impl<'a, R: Record> Swarm<'a, R> {
     ) -> Result<Option<String>, Stop> {
         let (round, group) = place;
         let number = before.agents + 1;
-        let agent = format!("round{}-group{}-agent{number}", round + 1, group + 1);
+        let shown = work.round_in_name(place)? + 1;
+        let agent = format!("round{shown}-group{}-agent{number}", group + 1);
         let mut prompt = work.assign(&agent, place, left, before.note.as_deref())?;
         // The one before it can have used most of the limit. Then this one hears it at once.
         if let Some(text) = self.tell_before_limit(work, place, limit)? {

@@ -425,6 +425,13 @@ impl Work for Team<'_, '_, '_> {
         is_orchestrator.then(optimization::not_ended)
     }
 
+    /// The runner has one round for the whole run, so the orchestrator's rounds are counted by
+    /// the log. The group is different in all of them.
+    fn round_in_name(&self, place: Place) -> Result<usize, Stop> {
+        let text = self.swarm.text(place).unwrap_or_default();
+        self.run.round_of(self.job(place, &text)).map_err(Stop::Run)
+    }
+
     /// One new orchestrator, whatever [`Settings::attempts`] says (Q389).
     fn replacements(&self, place: Place) -> Option<usize> {
         (self.swarm.kind(place) == Some(Kind::Outside)).then_some(1)

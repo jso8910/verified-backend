@@ -376,6 +376,36 @@ fn each_role_can_crash() {
     assert_eq!(reports(&test), ["the report"]);
 }
 
+/// Each name has the round in which its agent began, also those of the second orchestrator
+/// and of the report.
+#[test]
+fn names_have_the_real_round() {
+    let test = test("optimizing_names");
+    let first = [
+        &*print(&[begun("session")]),
+        &start_agent("sums", &["(add _ _)"]),
+        WAIT_FOR_ALL,
+        "call end_round '{}'\n",
+        &start_agent("shifts", &["(shl _ _)"]),
+        "exit 1\n",
+    ];
+    test.step(ORCHESTRATOR, 0, &first.concat());
+    let second = "round2-group1-agent2";
+    test.step(second, 0, &[WAIT_FOR_ALL, &*end_run()].concat());
+    let report = "round2-group4-agent1";
+    test.step(report, 0, &write_report());
+    let options = Optimizing {
+        rounds: 2,
+        ..OPTIONS
+    };
+    assert_eq!(work(&test, &options), Ok(Ok(())));
+    let mut agents = test.agents();
+    agents.sort();
+    let expected = [ORCHESTRATOR, SUMS, second, "round2-group3-agent1", report];
+    assert_eq!(agents, expected);
+    assert_eq!(reports(&test), ["the report"]);
+}
+
 /// The end of the second orchestrator is the last one, for both reasons in each order and
 /// whatever the setting for attempts is. An agent that works finishes, and no other starts.
 #[test]

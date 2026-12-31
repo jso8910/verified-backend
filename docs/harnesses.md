@@ -634,7 +634,7 @@ Not built: `post` and `read_board`, which exist only with the message board.
 **How it works:**
 
 - **The orchestrator starts nobody itself.** `start_agent` only writes `agent_wanted` into the log. The runner adds [a place](#the-runner) for each wanted area that has none, in the order of the log. So it does not matter where the program is killed.
-- **For the runner, all rounds of the orchestrator are one,** because the orchestrator works in all of them. `crates/harness/src/optimization/leading.rs` counts its rounds and the agents in each.
+- **For the runner, all rounds of the orchestrator are one,** because the orchestrator works in all of them. The names of agents have the round of the orchestrator. `crates/harness/src/optimization/leading.rs` counts its rounds and the agents in each.
 - **After the orchestrator has ended the run,** or if it works no more, areas without an agent are dropped, and agents that work finish. Then another agent writes the report. It also does this if the budget without the reserve is used up.
 - **No news is lost.** The log says which news have arrived: those of an answer after which the agent made another call. All others come again after a crash, for the next process and for the next orchestrator. An open question comes to each new orchestrator.
 - **After an error of the whole run,** such as a tool that crashed, `optimize_until_end` opens the run again from its log. It gives up if no agent used a token since the last time, or if a program had a wrong result.

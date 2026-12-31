@@ -245,6 +245,20 @@ impl<'m> Optimization<'m> {
         Ok(self.state()?.own.worker(job))
     }
 
+    /// The round to which this work belongs, from 0. The final report belongs to the last one
+    /// that had agents, and the orchestrator to the one of now.
+    pub fn round_of(&self, job: Job) -> Result<usize, String> {
+        let state = self.state()?;
+        let lead = &state.own.lead;
+        let mut wanted = lead.wanted.iter().rev();
+        let found = match job {
+            Job::Orchestrator => return Ok(lead.rounds),
+            Job::Area(name) => wanted.find(|wanted| wanted.area.name == name),
+            Job::Report => wanted.next(),
+        };
+        Ok(found.map_or(0, |wanted| wanted.round))
+    }
+
     /// The last note of the orchestrator, after it has ended the run.
     pub fn last_note(&self) -> Result<Option<String>, String> {
         Ok(self.state()?.own.lead.ended.clone())
