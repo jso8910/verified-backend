@@ -696,6 +696,14 @@ Decided on 30 December 2026, passed on by vb-advisor (Q281, Q282). Not built. [C
 
 A `rewrite` costs as much as the best instructions for its result, so it needs no place of its own.
 
+**Details** (Q333 to Q338, 30 December 2026, passed on by vb-advisor):
+
+- **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
+- **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+- **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
+- **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
+- **A `select` or a comparison without a rule of its own stays a last resort,** and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
+
 - **A value that is used several times** costs 0, because it may be in a register anyway. A rule may still cover it if that costs no more. For example, `a + (b << 2)` and `c + (b << 2)` can be two instructions that shift and add. They cost as much as two additions, and the shift alone becomes unnecessary. This is a rule of thumb, and not always the best for a function.
 - **Measured on `tests/c` by the same unit of work:** how this and counting the full cost at each use change the programs, and what happens at `-Os` if the size comes before the cycles. The second one is only a measurement: the order above holds at all levels until the designer has seen the numbers and decides.
 - **No run waits for this change,** although it changes which rules the compiler takes. If it is merged after a run, the programs of that run are compiled and measured again with the same rules before anything is compared, as [after a corrected mistake](#order-of-the-work-and-long-tests).
@@ -778,6 +786,12 @@ Decided on 29 December 2026. Built.
 ## Order of the work, and long tests
 
 Decided on 29 December 2026.
+
+- **Speed of work is a high priority, together with correctness and quality** (30 December 2026, passed on by vb-advisor). The designer's words: "can we make it explicit that, in addition to quality and correctness, speed of work is also a high priority?" What this means is chosen by Claude:
+  - Nobody weakens a proof, a check or a needed test to be faster.
+  - But nobody does what neither the task, a merge nor a decision needs: no test that passed on the same code, no complete test where the affected ones are enough, no additional measurement, no polishing.
+  - Nobody waits idle: they hand over, or go on with an independent part.
+  - If a rule or a step costs much time and protects little, the agent that sees it says so. Claude collects this for the designer, with a proposal.
 
 - **What comes before phase B is a fixed list,** with the state of each item in [progress](progress.md#before-phase-b).
   - [Large structures](#large-structures-passed-by-value) and [Csmith](#test-programs) moved beside phase B later on the same day. Neither can make a wrong rule count as proved, but a mistake that Csmith would find comes to light later.
@@ -1201,7 +1215,7 @@ Decided on 29 December 2026, with approval of [the design of both harnesses](har
 Decided on 29 December 2026, with approval of [the plan for phase B](progress.md#plan-for-phase-b):
 
 - **Parts of phase B may start before phase A is done,** but only with a place for a writer that no work of phase A needs. The end of phase A stays the same.
-- **Four parts of phase C may start beside phase B** (Q280, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The last one waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
+- **Five parts of phase C may start beside phase B** (Q280 and Q327, 30 December 2026, passed on by vb-advisor), with places for writers that phase B does not need: the cost of whole expressions, `combine` rules in the rule format and the prover, `combine` rules in the compiler, [the areas](#areas-of-the-optimization-harness), and the measurement for [`search_sequence`](next-steps.md#proposal-search_sequence-also-searches-for-operations). The first three are strict. The measurement waits for the draw of [the hidden half](#test-programs), so that nobody looks at programs that are hidden later.
 - **The effort follows the risk** (29 December 2026). The check that accepts a rule, [intermediate steps](harnesses.md#intermediate-steps), and what [the proof helper](#facts-and-the-proof-helper) may show are as strict as the prover. For the rest, one review and fast tests are enough.
 - **Tests of these parts** (29 December 2026): while an agent works, `cargo test` only for its own crates, and the full tests once before the merge. The end-to-end tests run only if the generated compiler changes.
 - **Only a separate trial build reads rules from a file.** `vb generate` leaves this code out unless it gets an option for trials, so the final compiler can use only the rules that are built in.
@@ -1441,6 +1455,12 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - A rule belongs to an entry if its left side fits it, also with swapped operands where the order does not matter.
 - An entry is more specific if everything that fits it fits the other one too. If two entries overlap otherwise, the server names a pattern that fits both, and accepts the lists once an entry for exactly this common part exists.
 - It is the same for `select` and `combine` rules, so an agent can submit both together.
+- **An entry only has operations, `_` and `#_`** (Q328, the same day). The server refuses anything else with a clear error. In a rule, a number fits `#_`, and a symbol only `_`.
+- **A comparison also fits the swapped one with swapped operands** (Q329): a rule for `(gtu $b $a)` fits `(ltu _ _)`.
+- **An area may have an empty list** (Q332), for an agent that works on larger patterns. It asks the orchestrator for each idea. The orchestrator's instructions warn about general entries such as `(add _ _)`.
+- **Rules move to another agent only through the lists** (Q331). If an agent crashes, its rules that fit no list go to the agent that takes over its area.
+
+**All agents can read the lists of all areas,** always as they are now (30 December 2026, passed on by vb-advisor). The designer's words: "the areas of the other agents have to be accessible to the agents". This changes the first version, in which the lists were hidden. How it is done is chosen by Claude: a tool shows the entries, and says for a pattern whether it is in the agent's own area, in another one or in none. It shows no names of agents, and no descriptions, because these can contain ideas.
 
 **Who decides whether a rule is in scope:**
 
@@ -1452,7 +1472,7 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 - **The orchestrator decides once for each idea.** This holds for all versions whose left side has the same outermost operation. Other rules under the same note are checked again.
 - **An agent that thinks that a refusal by the server is wrong** can ask the orchestrator once for each idea. If the orchestrator agrees, it changes the areas, so that the server's lists stay right.
-- **The agent only hears "in scope" or "outside of your area":** no reason, no name of another area, and not whether somebody tried it. The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
+- **For a rule, the agent only hears "in scope" or "outside of your area":** no reason of the orchestrator, no name of another area, and not whether somebody tried it. The lists themselves [are visible](#areas-of-the-optimization-harness). The orchestrator answers with a fixed choice and not with free text, so it cannot reveal anything by accident. Its reason goes into the log.
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
@@ -1466,6 +1486,8 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 
 - This only holds for adding a rule. Replacing or removing rules of another area is still refused.
 - Once accepted, the added rule belongs to the area that its operation belongs to. Its author can no longer change it alone.
+  - If it fits no list, it is allowed without the orchestrator, and belongs to its author until the end of the round (Q330.1, 30 December 2026, passed on by vb-advisor).
+- A rule that the orchestrator allowed counts as inside the area, so it can also bring a needed rule with it (Q330.2, the same day).
 - If its new owner wants to change or remove it, the measurement shows the effect on all programs, as always. The answer may say that accepted rules depend on it.
 
 **These restrictions are a trial, and not final.** They may turn out to be too complicated, or make the results worse.

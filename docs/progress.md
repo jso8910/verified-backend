@@ -142,7 +142,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Open: [Q327 to Q332](questions.md#the-areas-of-the-optimization-harness-q327-to-q332), the areas of the optimization harness, which part C7 waits for, and [Q333 to Q338](questions.md#choosing-by-the-cost-of-whole-expressions-q333-to-q338), choosing by cost, which the second piece of part C1 waits for. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
+No question is open. **The draw of the hidden half waits** for [the new programs and memory functions](decisions.md#more-programs-for-the-benchmark), and then for the designer's own message.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1147,6 +1147,9 @@ In the order in which the designer made them, since this work began:
 - 30 December 2026, about tests again, passed on by vb-advisor: "also we don't need to run complete tests on everything! incremental tests are often fine". [Tests that fit the change](decisions.md#order-of-the-work-and-long-tests).
 - 30 December 2026, 21:35, the designer's own message: "Q323 a. Start run 1 as soon as everything it needs is merged. Start runs 2 and 3 as soon as #97 is merged too." [The three runs](next-steps.md#stages).
 - 30 December 2026, passed on by vb-advisor ("yes those qs are good"): Q324 a and Q325 a, [stage 4 and its model](next-steps.md#stages), and Q326 a, [an entry that was only partly searched](decisions.md#the-search-inside-a-run).
+- 30 December 2026, passed on by vb-advisor ("I agree on all the Qs"): Q327 a to Q332 a (both parts of Q330), [the areas of the optimization harness](decisions.md#areas-of-the-optimization-harness), which may be built beside phase B, and Q333 a to Q338 a, [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions), with a condition for Q336: a fixed limit of steps, and tests with rules that go in circles or keep growing.
+- 30 December 2026, passed on by vb-advisor ("on 330: if this is the case, the areas of the other agents have to be accessible to the agents"): [all agents can read the lists of all areas](decisions.md#areas-of-the-optimization-harness). This changes the decision of 29 December.
+- 30 December 2026, passed on by vb-advisor ("can we make it explicit that, in addition to quality and correctness, speed of work is also a high priority?"): [speed of work](decisions.md#order-of-the-work-and-long-tests).
 
 ## 5. Merged pull requests
 
