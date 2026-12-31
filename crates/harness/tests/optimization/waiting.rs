@@ -538,18 +538,14 @@ fn a_combine_rule_can_bring_the_rule_that_it_needs() {
     let (test, run) = start_with_areas("needed");
     with_the_needed_rule(&run);
     work(&run);
-    // No compiler applies `combine` rules yet, so only the measurement after the proofs fails.
-    let is_proved = |run: &Optimization| {
-        let shown = show(run, "b", 1);
-        assert_eq!(shown["state"], "not_measured", "{shown}");
-        let rules = shown["results"].as_array().unwrap();
-        assert_eq!(rules.len(), 2, "{shown}");
-        assert!(
-            rules.iter().all(|rule| rule["is_proved"] == true),
-            "{shown}"
-        );
-    };
-    is_proved(&run);
+    let shown = show(&run, "b", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    let rules = shown["results"].as_array().unwrap();
+    assert_eq!(rules.len(), 2, "{shown}");
+    assert!(
+        rules.iter().all(|rule| rule["is_proved"] == true),
+        "{shown}"
+    );
     // Two with both rules, and one without the other one.
     let spent = happened(&test.folder).into_iter().filter_map(|event| {
         let OptimizationEvent::Compared { comparisons, .. } = event else {
@@ -561,8 +557,31 @@ fn a_combine_rule_can_bring_the_rule_that_it_needs() {
     // The log knows why it is allowed.
     drop(run);
     let run = test.resume();
-    work(&run);
-    is_proved(&run);
+    let answer = accept_and_work(&run, "b", 1).unwrap();
+    assert_eq!(answer["is_accepted"], true, "{answer}");
+    let listed = call(&run, "b", "list_rules", json!({})).unwrap();
+    let listed = listed["rules"].as_array().unwrap();
+    let regrouped = listed.iter().find(|rule| rule["id"]["name"] == "regrouped");
+    assert_eq!(
+        regrouped.unwrap()["cost"],
+        "Pattern: 3 cycles and 12 bytes, replacement: 2 cycles and 8 bytes"
+    );
+}
+
+/// Without the other rule, no rule covers an operation of the replacement at all.
+#[test]
+fn a_combine_rule_can_need_a_new_operation() {
+    let (_test, run) = start_with_areas("new-operation");
+    let average = "select average\n  (avgflooru $a $b)\n  AND rd=$t ra=$a rb=$b\n  \
+                   XOR rd=$u ra=$a rb=$b\n  SRLI rd=$v ra=$u shamt=1\n  ADD rd=$dst ra=$t rb=$v";
+    let long = "combine long\n  (sub (sub (sub (add (add (add $a $b) $c) $b) $b) $b) $c)\n  \
+                (avgflooru $a $a)";
+    // It fits no list, so the orchestrator is asked if nothing needs it.
+    let answer = submit(&run, "b", average, json!([])).unwrap();
+    assert_eq!(answer["state"], "waits_for_orchestrator", "{answer}");
+    let both = format!("{long}\n\n{average}").replace("average", "other");
+    let answer = submit(&run, "b", &both, json!([])).unwrap();
+    assert_eq!(answer["state"], "waits_for_proof", "{answer}");
 }
 
 /// Then it needs no rule of another area, whether it is worthwhile or not.

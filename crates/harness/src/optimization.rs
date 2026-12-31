@@ -62,8 +62,8 @@ use crate::{
     },
     unnoticed::{Unnoticed, cost_objections},
     worthwhile::{
-        ComparedSides, Costs, KnownCosts, ShownCosts, compare, costs_of_sides, is_combine,
-        is_rewrite, lost_costs,
+        ComparedSides, Costs, KnownCosts, Need, ShownCosts, compare, costs_of_sides, is_combine,
+        is_rewrite, lost_costs, need,
     },
 };
 
@@ -3016,28 +3016,21 @@ impl<'m> Optimization<'m> {
             let without = set_of(&selection(&without));
             let others = combining.iter().filter(|other| other.name != rule);
             let others: Vec<_> = others.copied().collect();
-            for ComparedSides {
-                rule: by, costs, ..
-            } in spent.compare(self.model, &without, &others)?
-            {
-                match costs {
-                    Costs::Worthwhile => {}
-                    // This does not show that it is needed (Q549).
-                    Costs::Unknown => {}
-                    Costs::Undecided { why, .. } => {
+            for without in spent.compare(self.model, &without, &others)? {
+                let by = without.rule.clone();
+                let mut with = costs.iter().filter(|one| one.rule == by);
+                match with.next().map(|with| need(with, &without)) {
+                    None | Some(Need::None) => {}
+                    Some(Need::Shown) => needs.needed.push(Needed {
+                        rule: rule.clone(),
+                        by,
+                    }),
+                    Some(Need::Unknown(why)) => {
                         let (by, rule) = (format!("`{by}`"), format!("`{rule}`"));
                         let values: [(&str, &dyn std::fmt::Display); 3] =
                             [("by", &by), ("rule", &rule), ("why", &why)];
                         needs.unknown.push(fill("unknown need", &values));
                     }
-                    Costs::Dearer { .. }
-                    | Costs::NotCheaper { .. }
-                    | Costs::PartlyCheaper { .. }
-                    | Costs::NoCost { .. }
-                    | Costs::NoRule { .. } => needs.needed.push(Needed {
-                        rule: rule.clone(),
-                        by,
-                    }),
                 }
             }
         }
