@@ -180,22 +180,22 @@ pub fn pairs<'a>(groups: &[Group<'a>]) -> Result<Vec<Pair<'a>>, String> {
 /// groups. Programs that are too short or too long are left out, and so are groups that have no
 /// others.
 ///
-/// **No error says which groups are missing,** because those are the hidden ones. If a name is
-/// wrong, that is no secret.
+/// **No error has a name or a line of the file,** only numbers (Q451). The missing groups are the
+/// hidden ones, and nobody knows what a wrong file has.
 pub fn visible<'a>(list: &'a str, names: &str) -> Result<Vec<Group<'a>>, String> {
     let mut groups = read(list)?;
     let pairs = pairs(&groups)?;
-    let lines = names.lines().map(str::trim_end);
-    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let lines = (1..).zip(names.lines().map(str::trim_end));
+    let lines = lines.filter(|(_, line)| !line.is_empty() && !line.starts_with('#'));
     let mut chosen = HashSet::new();
-    for line in lines {
+    for (number, line) in lines {
         if !pairs.iter().flatten().any(|name| *name == line) {
             return Err(format!(
-                "no group of the benchmark that counts is named: {line}"
+                "line {number} is not the name of a group of the benchmark that counts"
             ));
         }
         if !chosen.insert(line) {
-            return Err(format!("listed twice: {line}"));
+            return Err(format!("line {number} has a group again"));
         }
     }
     let is_chosen = |name: &&&str| chosen.contains(**name);
@@ -250,10 +250,10 @@ fn only_the_visible_groups_are_measured() {
     assert_eq!(found("a\n"), pairs(1));
     assert_eq!(found("a\nb, too\nc\n"), pairs(1));
     assert_eq!(found("a\nb, too\nc\nd\n"), pairs(2));
-    assert_eq!(found("a\nc\na\n"), Err("listed twice: a".into()));
+    assert_eq!(found("a\nc\na\n"), Err("line 3 has a group again".into()));
     for wrong in ["e", "tiny", "Embench a", " a"] {
-        let error = format!("no group of the benchmark that counts is named: {wrong}");
-        assert_eq!(found(&format!("a\nc\n{wrong}\n")), Err(error));
+        let error = "line 4 is not the name of a group of the benchmark that counts";
+        assert_eq!(found(&format!("a\n\nc\n{wrong}\n")), Err(error.into()));
     }
 }
 
