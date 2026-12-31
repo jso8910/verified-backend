@@ -132,8 +132,12 @@ fn remainders_are_proved_in_steps() {
     // Without the use of the fact, the same prover has no answer. Nothing says that they are
     // wrong.
     let folder = folder("remainders-without-use");
-    let run = start_in_steps(model, &folder, Duration::from_secs(1));
+    let run = start_in_steps(model, &folder, LIMIT);
     add_needed(&run);
+    drop(run);
+    // Only this rule gets a short limit. The others need their time on a busy computer.
+    let short = alone(Duration::from_secs(1));
+    let run = Run::resume(model, &folder, RUN, &folder.join("rules"), short).unwrap();
     let used = REMS_PROOF.lines().filter(|line| line.contains("use "));
     let without = used.fold(rems_proof, |proof, line| proof.replace(line, ""));
     let answer = problem(&run, &rems, &without);
@@ -168,6 +172,16 @@ fn a_restart_needs_the_same_steps() {
     let other = text.replace(last, "use division $b $a");
     fs::write(log(&folder), other).unwrap();
     assert!(resume(Duration::from_secs(2)).is_err());
+    // Steps for a rule that the change does not add.
+    let steps = r#""steps":{"rems":"#;
+    assert_eq!(text.matches(steps).count(), 1);
+    let more = r#""steps":{"none":"  use x 1\n","rems":"#;
+    fs::write(log(&folder), text.replace(steps, more)).unwrap();
+    let error = resume(LIMIT).err().unwrap();
+    assert!(
+        error.contains("steps for `none`, which is not added"),
+        "{error}"
+    );
     fs::write(log(&folder), text).unwrap();
     assert!(names(&resume(LIMIT).unwrap()).contains(&"rems".into()));
 }
