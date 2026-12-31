@@ -14,6 +14,7 @@ use rand::{prelude::*, rngs::StdRng};
 
 use crate::{Device, Exit, Program, load::Region};
 
+#[derive(Clone)]
 pub struct State<'a> {
     program: &'a Program<'a>,
     /// The lowest 64 bits of each register, by identifier. Behind them are the other

@@ -193,6 +193,14 @@ fn width(expr: &Expr) -> Option<u8> {
     (width <= 64).then_some(width as u8)
 }
 
+/// The number of a register that depends on nothing.
+fn register_number(expr: &Expr) -> Option<u128> {
+    match *expr {
+        Expr::Const { value, width } => Some(BitWord::new(value, width).value),
+        _ => None,
+    }
+}
+
 /// The operation, the width for [`calculate`], the operands, and `c` if it is a number
 /// that belongs to the operation.
 type Operation<'e> = (Op, u8, Vec<&'e Expr>, Option<u64>);
@@ -295,6 +303,11 @@ impl Translator<'_> {
         Some(to)
     }
 
+    /// A narrower address would wrap around differently.
+    fn address(&mut self, expr: &Expr) -> Option<Place> {
+        (width(expr)? == 32).then(|| self.expr(expr))?
+    }
+
     fn expr(&mut self, expr: &Expr) -> Option<Place> {
         let bits = width(expr)?;
         match expr {
@@ -304,9 +317,7 @@ impl Translator<'_> {
             }
             // A register whose number depends on others is left to isa-spec.
             Expr::ReadRegister { register, .. } => {
-                let Expr::Const { value, .. } = **register else {
-                    return None;
-                };
+                let value = register_number(register)?;
                 if value == self.pc.0 {
                     return Some(self.constants.place(self.pc.1));
                 }
@@ -321,7 +332,7 @@ impl Translator<'_> {
         }
         let place = match expr {
             Expr::ReadMemory { address, width } => {
-                let address = self.expr(address)?;
+                let address = self.address(address)?;
                 self.step(Op::Load, (width / 8) as u8, [address; 3])?
             }
             Expr::Concat(values) => {
@@ -476,9 +487,7 @@ pub fn translate(
             Effect::WriteRegister {
                 register, value, ..
             } => {
-                let Expr::Const { value: to, .. } = *register else {
-                    return None;
-                };
+                let to = register_number(register)?;
                 write = Some((to, t.expr(value)?));
             }
             Effect::WriteMemory {
@@ -487,7 +496,7 @@ pub fn translate(
                 width,
                 ..
             } => {
-                let address = t.expr(address)?;
+                let address = t.address(address)?;
                 let value = t.expr(value)?;
                 t.act(Op::Store, (width / 8) as u8, address, value);
             }

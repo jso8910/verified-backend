@@ -76,29 +76,39 @@ fn both_versions_run_a_linked_c_program() {
     assert_eq!(program.run_both(stopped), program.run_with(stopped));
 }
 
+/// Instructions with a comma between them: names, and their numbers or the label `loop`.
+fn instructions(text: &str) -> Vec<(&str, Vec<Arg<'static>>)> {
+    let instruction = |text| {
+        let mut words = str::split_whitespace(text);
+        let name = words.next().unwrap();
+        let argument = |word| match word {
+            "loop" => To("loop"),
+            number => Value(number.parse().unwrap()),
+        };
+        (name, words.map(argument).collect())
+    };
+    text.split(',').map(instruction).collect()
+}
+
+/// Its instructions in front of the label `loop`, and those behind it.
+fn load_loop(machine: Machine, abi: &Abi, before: &str, body: &str) -> Program<'static> {
+    let before = (!before.is_empty()).then(|| instructions(before));
+    let (before, body) = (before.unwrap_or_default(), instructions(body));
+    let [mut items, body] = [&before, &body].map(|instructions| -> Vec<_> {
+        let items = instructions.iter();
+        items
+            .map(|(name, arguments)| Inst(name, arguments))
+            .collect()
+    });
+    items.push(Label("loop"));
+    items.extend(body);
+    load(&Toy::new(machine), abi, &items)
+}
+
 /// A loop with loads, stores and a branch that depends on random values. It never
 /// ends, so both versions run it up to the limit. Branches have delay slots on some.
 #[test]
 fn both_versions_run_a_loop_on_every_isa() {
-    let run = |machine: Machine, abi: Abi, program: &[Item]| {
-        let toy = Toy::new(machine);
-        let program = load(&toy, &abi, program);
-        let failure = program.run_both(Options::steps(3000)).unwrap_err();
-        assert_eq!(failure.reason, Reason::StepLimit, "{failure}");
-    };
-    /// `NAME VALUE... -> LABEL`, separated by commas.
-    fn loop_of(text: &str) -> Vec<(&str, Vec<Arg<'static>>)> {
-        let instruction = |text| {
-            let mut words = str::split_whitespace(text);
-            let name = words.next().unwrap();
-            let argument = |word| match word {
-                "loop" => To("loop"),
-                number => Value(number.parse().unwrap()),
-            };
-            (name, words.map(argument).collect())
-        };
-        text.split(',').map(instruction).collect()
-    }
     let same = "ADD 1 1 2, SW 1 -8 14, XOR 2 2 1, LW 3 -8 14, ADD 2 2 3";
     let (toymin, toyflags, toyshort, toymixed);
     toymin = format!("{same}, BLT 1 2 loop, XOR 1 1 3, J loop");
@@ -126,19 +136,51 @@ fn both_versions_run_a_loop_on_every_isa() {
         ((isa_arm::machine(), isa_arm::abi::aapcs32()), arm),
     ];
     for ((machine, abi), text) in programs {
-        let instructions = loop_of(text);
         // The stores of toyshort are above the stack pointer.
-        let mut items = match &*machine.name {
-            "toyshort" => vec![Inst("ADDSP", &[Value(-8)])],
-            _ => vec![],
+        let before = match &*machine.name {
+            "toyshort" => "ADDSP -8",
+            _ => "",
         };
-        items.push(Label("loop"));
-        items.extend(
-            instructions
-                .iter()
-                .map(|(name, arguments)| Inst(name, arguments)),
-        );
-        run(machine, abi, &items);
+        let failure = load_loop(machine, &abi, before, text).run_both(Options::steps(3000));
+        let failure = failure.unwrap_err();
+        assert_eq!(failure.reason, Reason::StepLimit, "{failure}");
+    }
+}
+
+/// Delay slots with a store to a device, which isa-spec runs, and with a new stack
+/// pointer, after which an interrupt comes. The limit comes after each instruction of the loop.
+#[test]
+fn both_versions_do_the_same_in_delay_slots() {
+    let toyflags = (
+        "LUI 4 0, ORI 4 4 12288",
+        "ADD 1 1 2, CMP 1 2, BLT loop, SB 1 0 4, SUBI 14 14 8, XOR 2 2 1, J loop, ADDI 14 14 8",
+    );
+    let or1k = (
+        "MOVHI 6 0, ORI 6 6 12288",
+        "ADD 3 3 4, SFLTS 3 4, BF loop, SB 0 6 3, ADDI 1 1 -8, XOR 4 4 3, J loop, ADDI 1 1 8",
+    );
+    // Its branches have absolute addresses. The return address is on the stack.
+    let lanai = (
+        "ADD_RI_LO 0 12288 13",
+        "ADD_R 9 10 9, SUBS_R 9 10 12, BLT 4100, STB_SPLS_ZERO 9 13, SUB_RI_LO 4 4 4, \
+         XOR_R 10 9 10, BT 4100, ADD_RI_LO 4 4 4",
+    );
+    let programs = [
+        ((toyflags::machine(), toyflags::abi()), toyflags),
+        ((isa_or1k::machine(), isa_or1k::abi::abi()), or1k),
+        ((isa_lanai::machine(), isa_lanai::abi::abi()), lanai),
+    ];
+    for ((machine, abi), (before, body)) in programs {
+        let program = load_loop(machine, &abi, before, body);
+        for steps in (1..=24).chain([3000]) {
+            let options = Options {
+                has_interrupts: true,
+                ..Options::steps(steps)
+            };
+            let failure = program.run_both(options).unwrap_err();
+            assert_eq!(failure.reason, Reason::StepLimit, "{failure}");
+            assert!(steps < 24 || !failure.output.is_empty(), "{failure}");
+        }
     }
 }
 

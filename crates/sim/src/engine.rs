@@ -46,10 +46,9 @@ impl<'a> Engine<'a> {
             if let Some(cycles) = fast.step(state) {
                 return Ok(cycles);
             }
-            if fast.in_delay_slot() {
-                // Waits for Q372: isa-spec's runner does not know the jump.
-                let message = "waits for Q372: isa-spec cannot take over in a delay slot";
-                return Err(Reason::Step(message.into()));
+            // In a delay slot, isa-spec must know the jump that waits.
+            if let Some(transfer) = fast.take_transfer() {
+                self.runner.set_transfer(transfer);
             }
         }
         let step = self.runner.step(state);

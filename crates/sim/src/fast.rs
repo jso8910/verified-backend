@@ -5,7 +5,10 @@
 //! every step.
 use std::collections::HashMap;
 
-use isa_spec::{evaluator::PreparedInstruction, machine::Endianness};
+use isa_spec::{
+    evaluator::{PreparedInstruction, Transfer},
+    machine::Endianness,
+};
 
 use crate::{
     Program,
@@ -89,14 +92,12 @@ impl<'a> Fast<'a> {
         self.program.machine.instruction_alignment.trailing_zeros()
     }
 
-    /// Whether a jump waits for its delay slots.
-    pub fn in_delay_slot(&self) -> bool {
-        self.transfer.is_some()
-    }
-
-    #[cfg(test)]
-    pub fn forget_transfer(&mut self) {
-        self.transfer = None;
+    /// The jump that waits for its delay slots, if there is one. Then it only waits at
+    /// the caller.
+    pub fn take_transfer(&mut self) -> Option<Transfer> {
+        let (slots, target) = self.transfer.take()?;
+        let target = (target != NOWHERE).then_some(target.into());
+        Some(Transfer { slots, target })
     }
 
     /// Runs the instruction at the PC, and returns its cycles. `None` if isa-spec must

@@ -28,7 +28,7 @@ let exit = program.run_with_interrupts(max_steps)?;
 
 - **Translation** (`translate.rs`): the first time that an instruction runs, it becomes a flat list of steps with 64-bit numbers. What the address and the encoding decide is calculated then.
 - **The loop** (`fast.rs`) runs these steps. Stores, registers and the program counter only change after all steps have worked.
-- **All unusual cases go to `isa-spec`** (`engine.rs`), from an unchanged state: errors, cases that the manual does not define, stores to a device, and instructions that need more than 64 bits. So every error message comes from there.
+- **All unusual cases go to `isa-spec`** (`engine.rs`), from an unchanged state: errors, cases that the manual does not define, stores to a device, and instructions that need more than 64 bits. In a delay slot, `isa-spec` also gets the jump that waits for it. So every error message comes from there.
 - **Code that the program can change** also goes to `isa-spec`, which reads it again at every step.
 
 `Program::run_both` runs both versions side by side, and compares registers, loads, stores, output and cycles after every instruction. If they differ, `isa-spec` counts. The error has the instruction and the registers before it.
@@ -79,8 +79,9 @@ The simulator, the evaluator of `isa-spec` and the ISA specification. The fast v
 
 - each operation, with all numbers of up to 4 bits and special ones of 32 and 64 bits
 - random instructions of every form of all eight ISAs, in random states
-- one loop on each ISA, and the RISC-V program
+- random jumps with random instructions in their delay slots, also with errors, undefined cases and the limit there
+- one loop on each ISA, another with a device and interrupts in delay slots, and the RISC-V program
 
-`scripts/e2e.sh ISA mc` compares them for all of our own C programs too. With `VB_COMPARE_VERSIONS=1`, it does so for all programs, which takes about ten times as long.
+`scripts/e2e.sh ISA mc` compares them for all of our own C programs too. With `VB_COMPARE_VERSIONS=1`, it does so for all programs, which takes about ten times as long. If a large program reaches its limit of time that way, the test says how far it was compared, and runs it again as usual.
 
 `scripts/sim-fixture.sh` builds the RISC-V program again.
