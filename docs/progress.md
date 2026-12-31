@@ -157,7 +157,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-Nothing is open since 31 December 2026: Q402 to Q499 are answered ([section 4](#4-decisions)). The next question is Q500.
+Open: [Q500 and Q501](questions.md), about three small changes of the runner. Q402 to Q499 are answered ([section 4](#4-decisions)). The next question is Q502.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 

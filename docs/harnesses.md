@@ -126,7 +126,7 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 
 Steps 5 and 6 ask the solver for which constants the rules apply. Each question has the limit that `question_limit` of the target's model sets, 60 seconds by default. If one has no answer, nothing changes, and the answer says that the time ran out. The tool never calls an entry open or broken for this reason.
 
-**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a `check` with `run` 64 KiB and 50 instructions, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `run_instructions`, `report_characters` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
+**Limits,** all settings of a run ([decided](decisions.md#attacks-on-the-harness)): all arguments of a call have at most 128 KiB together, with the name of the tool, a submission or a `check` has at most 64 KiB, with the names of the rules that it replaces, and 50 rules, a `check` with `run` 64 KiB and 50 instructions, a report 10,000 characters, and an agent 4 calls at once. A call over a limit gets an error at once, which says what the limit is. The line in the log has its name as `limit`, for every tool: `call_bytes`, `submission_bytes`, `submission_rules`, `run_instructions`, `report_characters`, `note_characters`, `question_characters`, `submissions` or `calls_at_once` ([decided](decisions.md#harnesses-for-the-llm)).
 
 **[A refusal names all problems](decisions.md#details-of-the-selection-harness), as far as they are known then:**
 
@@ -595,7 +595,7 @@ The client, its version and the usage of the account are checked first. Once age
 
 ##### Accepting a submission
 
-**What it does.** `accept NUMBER` applies one measured submission to the accepted rules, exactly as it was measured, or says why not. Nothing else changes the rules of an optimization. Its author can do this, or the agent that has taken over.
+**What it does.** `accept NUMBER` applies one measured submission to the accepted rules, exactly as it was measured, or says why not. Nothing else changes the rules of an optimization. Its author can do this, the agent that has taken over, or the agent of a later round that got the idea.
 
 **When it is refused,** with the most serious reason first. `decide` in `crates/harness/src/accepting.rs` is one function without side effects:
 

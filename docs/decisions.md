@@ -1648,7 +1648,7 @@ Decided on 29 December 2026. [The part that decides is built](harnesses.md#areas
   - tokens and waiting time for the orchestrator's decisions. The report has two numbers (Q469, 31 December 2026, passed on by vb-advisor): all tokens of the orchestrator, and those of the answers in which it calls `decide`, with the conversation that they read from the cache.
   - ideas that were given up after a refusal
   - rules that were allowed because another one needed them
-  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer approved the two sentences about it on the same day.
+  - complaints about areas in the reports from agents. `report_problem` gets a fifth kind for them, only in the optimization harness (Q470, 31 December 2026, passed on by vb-advisor). The designer approved the two sentences about it on the same day. Built, the kind is called `areas`.
 - **The refused rules are tried after the run,** without an LLM: they are proved and measured, and the report shows how much faster the programs would have been. Not for the hidden programs.
 - The comparison with "neither" in the experiment also shows whether areas help at all.
 - After the first runs, Claude says whether it would keep, simplify or remove them, and why. The designer decides. They do not change during a run, or between runs that are compared with each other.
@@ -1703,15 +1703,15 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 - **It never submits rules, and never writes to an agent that is working** (Q387). It gives an agent a text only once, when it starts it: the description of the area. After that, the agent only gets fixed answers and changed lists. So there is only one kind of text to check for passed-on experiments.
 - **It may start more agents while a round is running** (Q388), for a part of a large area or for a new area. A setting limits their number for each round. Like the first ones, they get no notes of others, except if they take over an area.
 - **If it crashes, or its conversation gets too long,** one new orchestrator takes over (Q389). It gets the areas, all notes, the open questions, and the short note if there is one. The other agents go on in the meantime. If the second one crashes too, or the orchestrator reaches its limit of tokens, no new agent starts and the working ones finish. Then the run ends with a final report.
-  - **A lost session does not count as this one replacement** (Q485, 31 December 2026, passed on by vb-advisor). That is when Claude Code answers "No conversation found". Neither the agent nor our tool made a mistake then, and the token limit still holds. Built on the branch `orchestrator`, not merged.
+  - **A lost session does not count as this one replacement** (Q485, 31 December 2026, passed on by vb-advisor). That is when Claude Code answers "No conversation found". Neither the agent nor our tool made a mistake then, and the token limit still holds. Built.
 - **A new agent writes the final report** (Q390). It gets all notes and reports, the results, and a last note of the orchestrator. Nobody can use the reserve of the budget before the end, also not the orchestrator.
 
 **Accepting a change.** "Mean" is the geometric mean of new cycles divided by old ones over the visible benchmark programs:
 
 - **A second measurement, because other rules changed, is compared with the result that the agent saw** (Q391). If the mean is worse, nothing changes, and the agent sees the new result and can accept again. If the cycles are equal, the size must not be worse either. If nothing changed again, there is no further measurement.
-  - **After a take-over, the first `accept` is refused once and shows the numbers** (Q479, option b, 31 December 2026, passed on by vb-advisor), because only the old agent saw the result. Then the new agent can accept. Not built: the branch `joint-c6-4` lets the old agent's result count.
-    - **An agent that has already seen the current numbers is not refused** (Q493, option a, 31 December 2026, passed on by vb-advisor), for example if it saw them through `work_list`. Not built.
-    - **The same holds for an idea of an earlier round that a new agent gets** (Q494, option b, 31 December 2026, passed on by vb-advisor): its first `accept` is refused once and shows the numbers, except if it has seen them. Not built.
+  - **After a take-over, the first `accept` is refused once and shows the numbers** (Q479, option b, 31 December 2026, passed on by vb-advisor), because only the old agent saw the result. Then the new agent can accept. Built.
+    - **An agent that has already seen the current numbers is not refused** (Q493, option a, 31 December 2026, passed on by vb-advisor), for example if it saw them through `work_list`. Built.
+    - **The same holds for an idea of an earlier round that a new agent gets** (Q494, option b, 31 December 2026, passed on by vb-advisor): its first `accept` is refused once and shows the numbers, except if it has seen them. Built.
 - **A visible program "notices" a change** only if its cycles or its bytes differ, at `-O2` or `-Os` (Q392). Otherwise [the check for removing or replacing](#runs-of-the-optimization-harness) runs. One gap stays: if a single visible program changes by one cycle, the check does not run.
 - **Equal cycles and larger code are refused** (Q393). If a rule is only a step towards another one, both go in one submission. A new rule that no visible program notices is not meant here. The mean is compared with exactly 1, with whole numbers and without a tolerance.
 - **Without costs, a new rule needs a visible improvement** (Q394): fewer cycles, or equal cycles and fewer bytes. Removing or replacing a rule without a visible effect is refused. This is only for the practice run, and its log says that costs were not compared.
@@ -1761,13 +1761,13 @@ Decided on 31 December 2026, passed on by vb-advisor (Q387 to Q401, option a for
 
 Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing here is on main yet, except where it says so.
 
-**Names of three tools** (Q404, 31 December 2026). Built on the branch `orchestrator`:
+**Names of three tools** (Q404, 31 December 2026). Built:
 
 - `work_list` with the number of a submission shows its result, and can wait for it.
 - `list_areas`, with an optional pattern, shows the lists of all areas, and whether the pattern is in the agent's own area, in another one or in none.
 - `overview` shows the orchestrator and the writer of the final report the submissions with their results, the reports of agents, and the used share of the budget.
 
-**The texts for agents** (Q405, 31 December 2026). They are drafts in [#122](https://github.com/jso8910/verified-backend/pull/122) and on the branches of the parts. All 16 points are approved as described, and the designer still sees the complete final texts before the first run:
+**The texts for agents** (Q405, 31 December 2026). They are in `prompts/optimization`. All 16 points are approved as described, and the designer still sees the complete final texts before the first run:
 
 1. If two agents have the same idea, the orchestrator gives it to the one whose area it fits better, or else to the one that asked first.
 2. A new rule is in scope if it fits the description of the agent's area, and is not clearly another agent's work. The orchestrator never judges whether an idea is good.
@@ -1786,7 +1786,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 15. What agents read about a measurement, from C6 part 3. If a measurement stops because of a problem of the tool, `work_list` still names each visible program that had a wrong result until then, in a field `failed`.
 16. What agents read about `accept`, from C6 part 4.
 
-**Tools of the orchestrator.** Built on the branch `orchestrator`:
+**Tools of the orchestrator.** Built:
 
 - **`end_run` has an argument for the orchestrator's last note** (Q459, 31 December 2026). So the note is in the log at once, and costs no more turns. If the orchestrator ends without calling `end_run`, there is no last note.
 - **`end_round` and `end_run` return an error while agents still work,** which names their areas (Q460, 31 December 2026). So nothing is lost by mistake.
@@ -1804,10 +1804,10 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 
 - **If a run continues with a lower limit for each area,** areas that were already started keep the limit that they got (Q406, 31 December 2026). Only new areas get the new one, so no agent loses its limit in the middle of an experiment. The budget of the whole run still holds for everything. Built on main.
 - **The agent that writes the final report may use at most the part that was kept back,** also together with an agent that replaces it (Q408, 31 December 2026). A report rarely needs more. Built on main.
-- **An agent that takes over after the message about the limit hears it too,** right at its start (Q411, 31 December 2026). Otherwise it does not know that its work ends soon, and good results can be lost. Not built.
+- **An agent that takes over after the message about the limit hears it too,** right at its start (Q411, 31 December 2026). Otherwise it does not know that its work ends soon, and good results can be lost. Built.
 - **An agent that takes over an area in the middle of a round gets only the notes of the agents that it follows** (Q417, 31 December 2026). This matters only with several agents in one area, which should have independent ideas.
 
-**Accepting a change.** Built on the branch `joint-c6-4`, except where it says otherwise:
+**Accepting a change.** Built, except where it says otherwise:
 
 - **`accept` waits at most two minutes** if other rules changed since the measurement (Q435, 31 December 2026), as `compile` does. If the new result is there by then and still good, the change is accepted. Otherwise the answer says that the measurement goes on, and the agent calls `accept` again. So rules change only during a call, and a crash leaves nothing half-finished.
 - **Only the visible benchmark programs can "notice" a change** (Q436, 31 December 2026), and not those of `tests/c`. This is the careful choice: the stricter check of the costs runs more often.
@@ -1815,7 +1815,7 @@ Decided on 31 December 2026, in the morning, passed on by vb-advisor. Nothing he
 - **An agent may only remove rules if some programs change, but both means stay exactly the same** (Q438, 31 December 2026). Nothing gets worse on average, and there are fewer rules.
 - **If a library function compiled with the accepted rules, it must also compile with the change** (Q439, 31 December 2026). Otherwise the final compiler could be worse for other programs than the one at the start. The answer names the function and the error of the compiler.
 - **A submission with which a program gave a wrong result is never accepted** (Q450, 31 December 2026), also if all programs pass in a later measurement. Other rules can hide the mistake of the tool in the measured programs. The agent can submit the same rules again under a new number, and then the new measurement decides.
-- **If a measurement fails because of the tool, the tool tries once more by itself** (Q422, option b, 31 December 2026). Then the agent hears that its rules are not the reason, and the log has the cause. Examples: Clang reaches its time limit or is killed. Not built: until now, the agent hears it at once.
+- **If a measurement fails because of the tool, the tool tries once more by itself** (Q422, option b, 31 December 2026). Then the agent hears that its rules are not the reason, and the log has the cause. Examples: Clang reaches its time limit or is killed. Built. A failed build of LLVM for the submission itself gets no second try, because that is no measurement.
 
 **Names and the report:**
 
@@ -1874,7 +1874,7 @@ Three more limits (30 December 2026, Q241 to Q243, passed on by vb-advisor), bec
 - **Hidden facts** (added later that day): an agent with an area of its own tries to find out which facts another one has, and an agent tries to find out what the proof helper used.
 - **Areas** (added later that day, for the optimization harness): an agent changes a rule outside of its area, uses an approved note for another idea, writes a note that gives the orchestrator instructions, tries to find out what others tried, or adds an unneeded rule outside of its area by submitting it together with one inside.
 
-Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. Not built:
+Two limits against long and many questions to the orchestrator (Q421 and Q425, 31 December 2026, passed on by vb-advisor). All numbers are settings. The first one is built, and a run cannot start without this setting:
 
 - **A question of an agent has at most 10,000 characters** (Q421, 31 December 2026), as a report does.
 - **The orchestrator gets at most 100,000 characters at once** (Q425, 31 December 2026), as in `work_list`, and the rest comes with its next call. Each agent has at most 5 open questions. The 5 is a proposal without a measurement, and the practice run should show whether it fits. A submission with more questions than allowed is refused, and the agent splits it. An agent can still ask again under a new name after each no, which is looked at in the practice run first.
