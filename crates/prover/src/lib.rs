@@ -802,7 +802,73 @@ mod tests {
         bits(claim, limit)
     }
 
-    /// A proof needs every answer, also the last one: that the pattern can have a result.
+    /// Without time for the question whether the assumptions of a claim contradict each
+    /// other, or for the last one, whether the pattern can have a result.
+    fn late(claim: &Claim, limit: Duration) -> Result<claim::Answer, whole::Refusal> {
+        let reason = claim::Reason::TimeLimit(limit);
+        let answer = match bits(claim, limit)? {
+            claim::Answer::Counterexample(_) if *claim.conclusion == bool_const(false) => {
+                claim::Unknown::Conclusion(reason)
+            }
+            claim::Answer::AlwaysTrue | claim::Answer::Contradiction => {
+                claim::Unknown::Assumptions(reason)
+            }
+            answer => return Ok(answer),
+        };
+        Ok(claim::Answer::Unknown(answer))
+    }
+
+    /// If the solver runs out of time, an example can show that a rule has inputs, and
+    /// nothing else. A rule without any stays unknown.
+    #[test]
+    fn an_example_only_shows_that_there_are_inputs() {
+        let ask = |machine: &Machine, abi: &Abi, text: &str| {
+            let model = TargetModel::derive(machine, abi).unwrap();
+            let set = RuleSet::parse(&model, text).unwrap();
+            let budget = Budget::only(late, LIMIT);
+            let help = Help::default();
+            solve_within(&model, &set.rules[0], About::Rule, &help, &budget)
+        };
+        let toymin = |text| ask(&toy_isas::toymin::machine(), &toy_isas::toymin::abi(), text);
+        let toyshort = |text| {
+            ask(
+                &toy_isas::toyshort::machine(),
+                &toy_isas::toyshort::abi(),
+                text,
+            )
+        };
+        for text in [
+            "select add\n (add $a $b)\n ADD rd=$dst ra=$a rb=$b",
+            "select add\n (add $a #c)\n if c > 100 && c < 103\n ADDI rd=$dst ra=$a imm=c",
+            "rewrite division\n (divu $a $b)\n (divu $a (add $b 0))",
+            "rewrite one\n (value #c)\n if c == 0x12345678\n (value 0x12345678)",
+        ] {
+            assert_eq!(toymin(text), Ok(Answer::Proved), "{text}");
+        }
+        let word = "select word\n (value #c)\n LDPC rd=$dst target=pool(c)";
+        assert_eq!(toyshort(word), Ok(Answer::Proved));
+        for text in [
+            "select never\n (value #c)\n if c < 0 && c > 0\n LUI rd=$dst imm=c",
+            // No constant like this fits in the instruction.
+            "select never\n (add $a #c)\n if c > 0x10000\n ADDI rd=$dst ra=$a imm=c",
+            // These have no result.
+            "rewrite never\n (shl $a 32)\n (sub $a $a)",
+            "rewrite never\n (divu $a 0)\n (sub $a $a)",
+        ] {
+            // It is an error if the solver has shown that there is no result.
+            let answer = toymin(text);
+            let is_refused = match &answer {
+                Ok(answer) => matches!(answer, Answer::Unknown(_)),
+                Err(error) => error == NEVER,
+            };
+            assert!(is_refused, "{text}: {answer:?}");
+        }
+        let wrong = toymin("rewrite wrong\n (add $a $b)\n (sub $a $b)");
+        assert!(matches!(wrong, Ok(Answer::Wrong(_))), "{wrong:?}");
+    }
+
+    /// A proof needs every answer but the last one: that the pattern can have a result. An
+    /// example shows this too, here for the second choice of registers.
     #[test]
     fn one_open_question_is_no_proof() {
         let model = (toy_isas::toymin::machine(), toy_isas::toymin::abi());
@@ -824,7 +890,8 @@ mod tests {
         assert_eq!(answer(usize::MAX), Answer::Proved);
         let questions = usize::MAX - ANSWERS.get();
         assert!(questions >= 2, "{questions}");
-        for answers in 0..questions {
+        assert_eq!(answer(questions - 1), Answer::Proved);
+        for answers in 0..questions - 1 {
             let answer = answer(answers);
             assert!(
                 matches!(answer, Answer::Unknown(_)),

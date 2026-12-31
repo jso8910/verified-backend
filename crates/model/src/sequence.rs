@@ -43,6 +43,7 @@ use crate::{
         Reached, Read, Resolved, choose, chosen, encodable, encodable_after_linking, fold, offset,
         reads, resolve, written_value,
     },
+    inputs,
     instruction::is_multiple,
     products::{self, Shared},
     refuse_undescribed_effect,
@@ -667,6 +668,19 @@ impl<'a> Semantics<'a> {
                 }
                 answer => answer,
             };
+            // The claim itself is shown. Only whether its assumptions contradict each other is
+            // open, and any state in which they are true answers that.
+            let answer = match answer {
+                Answer::Unknown(Unknown::Assumptions(Reason::TimeLimit(_)))
+                    // Whole numbers can have the uses as assumptions too.
+                    if self
+                        .inputs(&[assumptions, &steps.uses].concat(), &[], defined())
+                        .is_some() =>
+                {
+                    Answer::AlwaysTrue
+                }
+                answer => answer,
+            };
             let requirement = requirement.map(|(index, requirement)| (index, requirement.clone()));
             let verdict = match (answer, requirement) {
                 (Answer::AlwaysTrue, _) => continue,
@@ -725,6 +739,38 @@ impl<'a> Semantics<'a> {
             }
             verdict => Err(verdict),
         })
+    }
+
+    /// Looks for a state in which the evaluator finds all of `wanted` true, without the
+    /// solver, for example if this ran out of time. `None` says nothing.
+    ///
+    /// `wanted` can have values of the sequences. If every requirement of these is shown, the
+    /// example is one for their claims. It must agree with them, or there is none.
+    pub fn example(&self, sequences: &[&Sequence], wanted: &[Expr]) -> Option<Example> {
+        let possible = sequences.iter().map(|sequence| sequence.possible.clone());
+        let wanted: Vec<_> = wanted.iter().cloned().chain(possible).collect();
+        let requirements = sequences.iter().flat_map(|sequence| &sequence.requirements);
+        let shown: Vec<_> = requirements.map(|r| r.holds.clone()).collect();
+        let defined = sequences.iter().flat_map(|sequence| &sequence.definitions);
+        self.inputs(&wanted, &shown, defined)
+    }
+
+    /// The same for expressions with these definitions. Nobody looks for a state in which
+    /// `shown` is true, but it must be.
+    fn inputs<'d>(
+        &self,
+        wanted: &[Expr],
+        shown: &[Expr],
+        known: impl Iterator<Item = &'d Definition> + Clone,
+    ) -> Option<Example> {
+        let all = [wanted, shown].concat();
+        let definitions = self.needed(&all, known.clone())?;
+        let parts = self.split(wanted, known).into_iter().map(|part| {
+            let used = self.used([&part], &definitions);
+            (part, used)
+        });
+        let order = self.model.machine.data_endianness;
+        inputs::find(&all, parts.collect(), &definitions, order)
     }
 
     /// The definitions that these expressions depend on, in their old order. A name that has

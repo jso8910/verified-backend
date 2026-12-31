@@ -590,7 +590,22 @@ impl<'q> Question<'q> {
         // This is about the rule alone. So the example also shows that what the uses say
         // is no contradiction, which would prove everything.
         let nothing = sequence::Help::default();
-        match self.ask(&sequences, &negate(has_result.clone()), nothing, budget)? {
+        let verdict = self.ask(&sequences, &negate(has_result.clone()), nothing, budget)?;
+        let is_late = matches!(
+            &verdict,
+            Verdict::Unknown {
+                reason: Unknown::Conclusion(Reason::TimeLimit(_)),
+                ..
+            }
+        );
+        // The rule itself is proved. So any input answers this question, wherever it is from.
+        if is_late
+            && let wanted = [&self.assumptions[..], slice::from_ref(has_result)].concat()
+            && let Some(example) = self.semantics.example(&sequences, &wanted)
+        {
+            return self.check_steps(&sequences, &example);
+        }
+        match verdict {
             Verdict::Refuted(example) => self.check_steps(&sequences, &example),
             Verdict::Proved | Verdict::Contradiction => Err(never()),
             Verdict::Broken { .. } => Err(Failure::Error(

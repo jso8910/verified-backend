@@ -183,6 +183,14 @@ We made these lists by looking at the templates, and by printing LLVM's passes w
 
 [How they spread](decisions.md#prover) is defined in `tree.rs`. If either operand of a division or remainder is undefined, the pattern treats only its result as undefined. This includes `x / 0` when `x` is undefined. The replacement must have defined behavior for every possible value of an undefined operand ([decision](decisions.md#details-of-proofs)). This can refuse a correct rule.
 
+### Whether the assumptions are possible
+
+Assumptions that contradict each other would prove everything. So the solver gets two questions about each part of a claim: whether the assumptions imply it, and whether any state makes all of them true. At the end, the prover asks once more for a state, in which the pattern also has a result.
+
+- **If the solver runs out of time at the second question, an example can answer it** (Q414). `crates/model/src/inputs.rs` looks for one: it starts with arbitrary values and changes one input at a time, so that fewer assumptions are false. Then the evaluator calculates the assumptions themselves, and all must be true. The same holds for the last question, where the pattern must have a result too (Q496).
+- **The first question always needs the solver.** An example says nothing about it.
+- **If no example is found, the answer stays "unknown".** The search ends after 4000 changes, not after some time, so that a rule always gets the same answer. For all rules of `tests/unproved-rules` for ARM7TDMI, Lanai, RV32IM and toyshort, it finds an example, usually in a few milliseconds (31 December 2026).
+
 ### Symbols and jumps
 
 - An operand with a symbol gets the bits that the linker writes there. These can be bits that the assembler would refuse in a number. Lanai's `or` with a high half of 0 is an example.
