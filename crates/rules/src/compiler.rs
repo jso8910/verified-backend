@@ -48,10 +48,13 @@ use crate::{
 
 const ADD: Operation = Operation::Binary(Binary::Add);
 
-/// So many rewrites inside each other are not followed further, also in the compiler.
-// TODO: Q423, part 1, is open: whether there is also a limit for all rewrites of one
-// question. There was one of 40. Now only the limit of steps stops the search.
+/// So many rewrites inside each other are not followed further, also in the compiler. How
+/// many there are in all has no limit of its own, only the steps do.
 pub const MAX_REWRITES: usize = 20;
+
+/// So many steps are allowed to find out whether one rule is ever used. This is only a
+/// warning, and our rules need at most 734 (31 December 2026).
+const MAX_STEPS_FOR_WARNING: usize = 2_000;
 
 /// A register in the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,6 +180,9 @@ struct State {
     /// The instructions so far, if [`Mode::counts_values`].
     inserted: Vec<Inserted>,
     searched: Searched,
+    /// The best way so far that uses the last resort of another operation, see
+    /// [`Selector::apply`]. The caller of that still compares it with what comes next.
+    circle: Option<Rc<State>>,
 }
 
 /// What `RuleSelector::select` returns in each case.
@@ -910,7 +916,7 @@ impl<'a> Compiler<'a> {
 
     /// Why the compiler never uses a rule for the program that its pattern
     /// describes, if it does not. `is_wide` says which rules can be used with all
-    /// registers that this one takes.
+    /// registers that this one takes. If this needs too many steps, nobody hears about it.
     pub fn why_hidden(
         &self,
         index: usize,
@@ -928,13 +934,17 @@ impl<'a> Compiler<'a> {
             number == index || other.latest >= prepared.latest && is_wide(other.rule)
         });
         let is_used: Vec<_> = is_used.collect();
-        let is_best = |tree: &Rc<Tree>, path: Path| -> Result<bool, String> {
+        let mut left = MAX_STEPS_FOR_WARNING;
+        let mut is_best = |tree: &Rc<Tree>, path: Path| -> Result<bool, String> {
             let free = Free::New {
                 is_allocated: false,
             };
             let mut selector = self.selector(&is_used, tree, &[], &free);
             selector.search.named = 1;
-            let outcome = match selector.run(tree, prepared.rule.into, path) {
+            selector.search.most_steps = left;
+            let outcome = selector.run(tree, prepared.rule.into, path);
+            left = left.saturating_sub(selector.search.steps);
+            let outcome = match outcome {
                 // Nobody knows, so there is nothing to warn about.
                 Err(_) if selector.search.gave_up.is_some() => return Ok(true),
                 outcome => outcome?,
@@ -1334,12 +1344,18 @@ impl Selector<'_> {
     }
 
     /// `RuleSelector::branch`, which needs no jump after it here.
-    fn branch(&mut self, tree: &Rc<Tree>, state: State) -> Result<Outcome, String> {
+    fn branch(&mut self, tree: &Rc<Tree>, mut state: State) -> Result<Outcome, String> {
+        // That of the `select` that needs this branch, if there is one.
+        let outer = state.circle.take();
         let opposite = Rc::new(reversed(tree));
         let mut outcome = self.apply(tree, None, state)?;
         self.retry(&mut outcome, |this, state| {
             this.apply(&opposite, None, state)
         })?;
+        self.compare_circles(&mut outcome);
+        for state in outcome.done.iter_mut().chain(&mut outcome.failed) {
+            state.circle = outer.clone();
+        }
         Ok(outcome)
     }
 
@@ -1413,28 +1429,52 @@ impl Selector<'_> {
             self.mode.is_copying = false;
         }
         match operation {
-            Operation::Compare(_) => self.retry(outcome, |this, mut state| {
-                let Some(register) = this.new_register(&mut state) else {
+            Operation::Compare(_) => self.retry(outcome, |this, state| {
+                let mut start = state.clone();
+                let Some(register) = this.new_register(&mut start) else {
                     return Ok(Outcome {
                         done: vec![],
                         failed: vec![state],
                     });
                 };
-                let first = this.apply(&opposite(root), Some(register), state)?;
+                start.circle = None;
+                let first = this.apply(&opposite(root), Some(register), start)?;
                 let value = Rc::new(Tree::Value(register));
                 let xor = Operation::Binary(Binary::Xor);
                 let negated = Rc::new(Tree::Operation(xor, vec![value, Tree::small(1)]));
-                let mut outcome = Outcome {
-                    failed: first.failed,
-                    ..Outcome::default()
-                };
+                let mut outcome = Outcome::default();
+                for mut none in first.failed {
+                    let way = std::mem::replace(&mut none.circle, state.circle.clone());
+                    let Some(way) = way else {
+                        outcome.failed.push(none);
+                        continue;
+                    };
+                    let way = State {
+                        path: none.path.clone(),
+                        ..(*way).clone()
+                    };
+                    let ways = this.select(&negated, result, way)?;
+                    for way in ways.done {
+                        let mut none = none.clone();
+                        none.path = way.path.clone();
+                        none.circle = Some(this.search.best_circle(none.circle, way));
+                        outcome.failed.push(none);
+                    }
+                    for failed in ways.failed {
+                        let mut none = none.clone();
+                        none.path = failed.path;
+                        none.searched.leave_out_too(&failed.searched);
+                        outcome.failed.push(none);
+                    }
+                }
                 let choice = vec![root.clone(), Tree::small(1), Tree::small(0)];
                 let choice = Rc::new(Tree::Operation(Operation::Select, choice));
                 this.retry(&mut outcome, |this, state| {
                     this.select(&choice, result, state)
                 })?;
-                for state in first.done {
-                    outcome.extend(this.select(&negated, result, state)?);
+                for mut way in first.done {
+                    way.circle = state.circle.clone();
+                    outcome.extend(this.select(&negated, result, way)?);
                 }
                 Ok(outcome)
             }),
@@ -1778,7 +1818,10 @@ impl Selector<'_> {
                 numbers.push(number.substitute(&found.constants));
             }
         });
-        for number in numbers.iter().filter(|number| number.has_constants()) {
+        numbers.retain(Number::has_constants);
+        // One that names a constant twice can double it each time.
+        self.count_steps(numbers.iter().map(Number::operations).sum())?;
+        for number in &numbers {
             let is_valid = number
                 .calculated(&unknowns(state.path.example().len()))?
                 .is_valid;

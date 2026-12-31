@@ -417,6 +417,40 @@ fn a_circle_does_not_change_a_last_resort() {
     }
 }
 
+/// Each of two operations that only lead to each other takes the cheapest last resort of both.
+/// So one more rewrite does not take away the only way, or make it dearer (Q412).
+#[test]
+fn a_circle_takes_its_cheapest_last_resort() {
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
+    let comparison = less(&x, &y);
+    let select = choice(&comparison, &one, &zero);
+    let from_select = [FROM_SELECT, GREATER, EXCLUSIVE, CONSTANT, COPY].concat();
+    for (branch, costs, cost) in [
+        // Only the comparison has a last resort: the opposite one, a constant and `xor`.
+        ("", [("OR", 1), ("BLTU", 1)], 3),
+        // The `select` has a branch too, but with its two values and the copy, it costs 4.
+        (BRANCH, [("OR", 1), ("BLTU", 1)], 3),
+        // Now its branch is the cheapest.
+        (BRANCH, [("OR", 9), ("BLTU", 1)], 4),
+    ] {
+        for rules in [
+            [&from_select, TO_SELECT, branch].concat(),
+            [TO_SELECT, branch, &from_select].concat(),
+        ] {
+            with(&costs, &rules, |model, rules| {
+                for tree in [&comparison, &select] {
+                    let (names, cycles) = chosen_with(model, rules, tree, &[]).unwrap();
+                    assert_eq!(cycles, cost, "{tree:?}: {names:?}");
+                    let double = node(Operation::Binary(Binary::Xor), &[tree, &x]);
+                    let cycles = chosen_with(model, rules, &double, &[]).unwrap().1;
+                    assert_eq!(cycles, cost + 1, "{tree:?}");
+                }
+            });
+        }
+    }
+}
+
 /// The opposite `select` only leads back to this one, so a branch is left as its last resort.
 #[test]
 fn a_last_resort_that_leads_back_is_skipped() {
@@ -437,28 +471,80 @@ fn a_last_resort_that_leads_back_is_skipped() {
     assert_eq!(found[0], found[1]);
 }
 
+/// Rules that lead in circles, and some others for the same operations.
+const CIRCLES: [&str; 15] = [
+    LESS,
+    TO_SELECT,
+    FROM_SELECT,
+    GREATER,
+    "select choose\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
+         XOR rd=$u ra=$x rb=$y\nXOR rd=$dst ra=$t rb=$u\n\n",
+    TURN,
+    TURN_BACK,
+    "rewrite negate\n(ltu $a $b)\n(xor (geu $a $b) 1)\n\n",
+    "rewrite negate_back\n(geu $a $b)\n(xor (ltu $a $b) 1)\n\n",
+    "rewrite small\n(ltu $a #c)\nif c < 4 && c > 0\n(select (ltu $a #c) 1 0)\n\n",
+    TO_PRODUCT,
+    "rewrite mul_back\n(mul (ltu $a $b) $x)\n(select (ltu $a $b) $x 0)\n\n",
+    LESS_NOT_ZERO,
+    GREATER_NOT_ZERO,
+    BRANCH_NOT_ZERO,
+];
+
+/// Operations that [`CIRCLES`] are about, of the register 0 and this operand.
+fn in_circles(b: &Rc<Tree>) -> [Rc<Tree>; 5] {
+    let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
+    let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
+    let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
+    [
+        less(&x, b),
+        node(geu, &[&x, b]),
+        choice(&less(&x, b), &one, &zero),
+        choice(&node(geu, &[&x, b]), &x, &zero),
+        node(MUL, &[&less(&x, b), &y]),
+    ]
+}
+
+/// One more correct rewrite never takes away the only way to write something (Q412).
+#[test]
+fn a_rewrite_takes_no_way_away() {
+    let always = [EXCLUSIVE, CONSTANT, COPY];
+    let y = Rc::new(register(1));
+    let has_way = |rules: &[&str]| {
+        let mut found = vec![];
+        with(&[], &[rules, &always].concat().concat(), |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let trees = in_circles(&y).into_iter();
+            found.extend(trees.map(|tree| costs(&compiler, &tree, &[]).cost.is_some()));
+        });
+        found
+    };
+    let (mut kept, mut lost) = (0, 0);
+    for seed in 0..60 {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut some = CIRCLES.to_vec();
+        some.retain(|_| rng.random_bool(0.4));
+        let with_all = has_way(&some);
+        for (place, rule) in some.iter().enumerate() {
+            if rule.starts_with("rewrite") {
+                let mut others = some.clone();
+                others.remove(place);
+                for (before, after) in has_way(&others).into_iter().zip(&with_all) {
+                    assert!(*after || !before, "{rule}\n{}", others.concat());
+                    kept += usize::from(before);
+                    lost += usize::from(*after && !before);
+                }
+            }
+        }
+    }
+    // The rules for branches are missing, so some operations need the rewrite.
+    assert!(kept > 100 && lost > 10, "{kept} {lost}");
+}
+
 /// What an operation costs does not depend on what is searched around it or before it, also if
 /// the rules lead in circles and some operations have no instructions.
 #[test]
 fn the_place_of_an_operation_changes_nothing() {
-    let pool = [
-        LESS,
-        TO_SELECT,
-        FROM_SELECT,
-        GREATER,
-        "select choose\n(select (ltu $a $b) $x $y)\nXOR rd=$t ra=$a rb=$b\n\
-         XOR rd=$u ra=$x rb=$y\nXOR rd=$dst ra=$t rb=$u\n\n",
-        TURN,
-        TURN_BACK,
-        "rewrite negate\n(ltu $a $b)\n(xor (geu $a $b) 1)\n\n",
-        "rewrite negate_back\n(geu $a $b)\n(xor (ltu $a $b) 1)\n\n",
-        "rewrite small\n(ltu $a #c)\nif c < 4 && c > 0\n(select (ltu $a #c) 1 0)\n\n",
-        TO_PRODUCT,
-        "rewrite mul_back\n(mul (ltu $a $b) $x)\n(select (ltu $a $b) $x 0)\n\n",
-        LESS_NOT_ZERO,
-        GREATER_NOT_ZERO,
-        BRANCH_NOT_ZERO,
-    ];
     let probes = probes();
     let always = [&*probes, EXCLUSIVE, CONSTANT, COPY, BRANCH, SUBTRACTION];
     let mut circles = 0;
@@ -466,28 +552,18 @@ fn the_place_of_an_operation_changes_nothing() {
         let mut rng = StdRng::seed_from_u64(seed);
         let costs = ["AND", "OR", "XOR", "MOV", "BLTU", "LUI", "SUB"]
             .map(|name| (name, rng.random_range(0..9)));
-        let some = pool.iter().filter(|_| rng.random_bool(0.5));
+        let some = CIRCLES.iter().filter(|_| rng.random_bool(0.5));
         let rules = some.chain(&always).copied().collect::<String>();
         let text = &rules;
         with(&costs, text, |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
             let subtraction = u32::from(costs[6].1);
             let cost = |tree: &Rc<Tree>| Some(self::costs(&compiler, tree, &[]).cost?.cycles);
-            let [x, y] = [0, 1].map(|number| Rc::new(register(number)));
-            let [zero, one] = [0, 1].map(|number| Rc::new(literal(number)));
-            let geu = Operation::Compare(Comparison::GreaterEqualUnsigned);
-            let operations = |b: &Rc<Tree>| {
-                [
-                    less(&x, b),
-                    node(geu, &[&x, b]),
-                    choice(&less(&x, b), &one, &zero),
-                    choice(&node(geu, &[&x, b]), &x, &zero),
-                    node(MUL, &[&less(&x, b), &y]),
-                ]
-            };
+            let y = Rc::new(register(1));
+            let zero = Rc::new(literal(0));
             let nested = less(&y, &zero);
             for operand in [&y, &nested] {
-                let operations = operations(operand);
+                let operations = in_circles(operand);
                 // Everything but the product has at least a last resort.
                 for operation in &operations[..4] {
                     assert!(
@@ -506,7 +582,7 @@ fn the_place_of_an_operation_changes_nothing() {
                 }
             }
             // The same for unknown constants, one of which has another way.
-            for tree in operations(&Rc::new(Tree::unknown(0))) {
+            for tree in in_circles(&Rc::new(Tree::unknown(0))) {
                 assert_like_known(&compiler, &tree, &format!("{costs:?}\n{text}"));
             }
         });
@@ -923,6 +999,25 @@ fn a_search_with_too_many_steps_has_no_answer() {
         let error = assert_only_undecided(&compiler, answer, "took more than 1000000 steps");
         assert_only_open(model, rules, "`sub`", "`add`", &error);
     });
+}
+
+/// A rewrite that names its constant twice doubles the expression of it each time. Its
+/// operations are steps too (Q413). So the search for a rule that is never used gives up, and
+/// there is no warning (Q423). The search has few steps apart from these.
+#[test]
+fn growing_constants_are_steps() {
+    let hidden =
+        "select hidden\n(mul $a #c)\nif c == 3\nXOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
+    let times = "select times\n(mul $a #c)\nXOR rd=$dst ra=$a rb=$a\n\n";
+    for (constant, is_found) in [("c * 3", true), ("c * c", false)] {
+        let grow = format!("rewrite grow\n(mul $a #c)\n(mul $a #({constant}))\n\n");
+        with(&[], &[hidden, times, &grow].concat(), |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let index = compiler.rules().position(|rule| rule.name == "hidden");
+            let why = compiler.why_hidden(index.unwrap(), |_| true).unwrap();
+            assert_eq!(why.is_some(), is_found, "{constant}: {why:?}");
+        });
+    }
 }
 
 /// Every product becomes two others, until the constant is large enough. For each

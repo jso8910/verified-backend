@@ -16,7 +16,7 @@ use crate::{
     paths::{Kept, Path},
 };
 
-/// So many steps are allowed for one expression, see [`Selector::count_step`].
+/// So many steps are allowed for one expression, see [`Selector::count_steps`].
 const MAX_STEPS: usize = 1_000_000;
 
 /// What a [`Selector`] needs to compare whole expressions.
@@ -48,7 +48,9 @@ pub(super) struct Search {
     /// In which step a strict search looked at an operation for the first time. If there are
     /// unknown constants, this leaves out all constants: two operations could be the same one.
     seen: HashMap<Rc<Described>, usize>,
-    steps: usize,
+    pub(super) steps: usize,
+    /// How many steps are allowed.
+    pub(super) most_steps: usize,
     /// Why it has no answer, if it gave up.
     pub(super) gave_up: Option<String>,
 }
@@ -102,8 +104,12 @@ pub(super) struct Searched {
     pub(super) uses_branch: bool,
     /// What the best way starts with, if the last step was a rule.
     pub(super) outermost: Option<Chosen>,
-    /// The only rule to try next. A search has chosen it already.
-    only: Option<Chosen>,
+    /// Whether the best way uses the last resort of another operation, see
+    /// [`Selector::apply`].
+    in_circle: bool,
+    /// The only rule to try next. A search has chosen it already, and whether it is one of
+    /// those ways.
+    only: Option<(Chosen, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +123,11 @@ impl Searched {
     /// Whether a way was left out because it needs too many rewrites.
     pub(super) fn is_limited(&self) -> bool {
         self.left_out.is_limited
+    }
+
+    /// Another way does not count either.
+    pub(super) fn leave_out_too(&mut self, other: &Self) {
+        self.left_out.add(other.left_out);
     }
 }
 
@@ -234,6 +245,7 @@ impl Search {
             program,
             has_unknown,
             free,
+            most_steps: MAX_STEPS,
             ..Self::default()
         }
     }
@@ -249,6 +261,7 @@ impl Search {
             saves_registers,
             takes_any: self.takes_any,
             named: self.named,
+            most_steps: self.most_steps,
             ..Self::new(
                 std::mem::take(&mut self.program),
                 self.has_unknown,
@@ -281,6 +294,31 @@ impl Search {
         match old {
             Some(old) if self.order_of(&old) <= self.order_of(&new) => old,
             _ => new,
+        }
+    }
+
+    /// The better one of two ways, each for the constants of its own path. The first one if
+    /// both are equal. No rule decides between them, because some start with none.
+    fn better_state(&self, old: Rc<State>, new: State) -> Rc<State> {
+        let order = |state: &State| {
+            let free = self.saves_registers.then_some(Reverse(state.free.len()));
+            (free, state.searched.cost)
+        };
+        match order(&old) <= order(&new) {
+            true => old,
+            false => Rc::new(new),
+        }
+    }
+
+    /// Adds a way for [`State::circle`].
+    pub(super) fn best_circle(&self, old: Option<Rc<State>>, new: State) -> Rc<State> {
+        let new = State {
+            circle: None,
+            ..new
+        };
+        match old {
+            Some(old) => self.better_state(old, new),
+            None => Rc::new(new),
         }
     }
 }
@@ -511,6 +549,7 @@ impl State {
             used: Used::default(),
             inserted: vec![],
             searched: Searched::default(),
+            circle: None,
         }
     }
 
@@ -519,6 +558,7 @@ impl State {
         Self {
             used: Used::default(),
             searched: Searched::default(),
+            circle: None,
             ..self
         }
     }
@@ -559,6 +599,7 @@ impl Remembered {
                 used: known.used.clone(),
                 inserted: state.inserted.clone(),
                 searched: known.searched,
+                circle: None,
             };
             match known.is_done {
                 true => outcome.done.push(state),
@@ -581,15 +622,17 @@ impl Selector<'_> {
     }
 
     /// A step is one operation that the search looks at, or one rule that it tries there.
-    /// Rewrites can make an expression larger in so many ways that this would never end.
-    fn count_step(&mut self) -> Result<(), String> {
-        self.search.steps += 1;
-        if self.search.steps <= MAX_STEPS {
+    /// Rewrites can make an expression larger in so many ways that this would never end. So
+    /// each operation in a new constant is a step too.
+    pub(super) fn count_steps(&mut self, steps: usize) -> Result<(), String> {
+        self.search.steps += steps;
+        let most = self.search.most_steps;
+        if self.search.steps <= most {
             return Ok(());
         }
         Err(self.give_up(format!(
-            "the search for the cheapest instructions took more than {MAX_STEPS} steps, \
-             probably because rewrites make the expression larger in several ways"
+            "the search for the cheapest instructions took more than {most} steps, \
+             probably because rewrites make the expression or its constants larger in several ways"
         )))
     }
 
@@ -604,14 +647,17 @@ impl Selector<'_> {
                 cost,
                 uses_branch: before.searched.uses_branch || state.searched.uses_branch,
                 outermost: state.searched.outermost,
+                in_circle: state.searched.in_circle,
                 ..Searched::default()
             };
+            state.circle = before.circle.clone();
         }
         for state in &mut outcome.failed {
             state.used = before.used.clone();
             let left_out = state.searched.left_out;
             state.searched = before.searched;
             state.searched.left_out.add(left_out);
+            state.circle = before.circle.clone();
         }
         Ok(outcome)
     }
@@ -640,7 +686,7 @@ impl Selector<'_> {
                 },
             );
         }
-        self.count_step()?;
+        self.count_steps(1)?;
         let next = self.describe(&root, result, &state);
         let search = &mut self.search;
         let start = search.steps;
@@ -705,7 +751,8 @@ impl Selector<'_> {
         for way in ways.done {
             let mut state = state.clone().fresh();
             state.path = way.path;
-            state.searched.only = way.searched.outermost;
+            let only = way.searched.outermost;
+            state.searched.only = only.map(|only| (only, way.searched.in_circle));
             outcome.extend(self.compare(next, root, result, state)?);
         }
         Ok(outcome)
@@ -785,9 +832,7 @@ impl Selector<'_> {
         if !self.mode.is_copying && !outcome.failed.is_empty() {
             self.fall_back(root, result, &mut outcome)?;
         }
-        for state in &mut outcome.failed {
-            state.searched.is_final = false;
-        }
+        self.compare_circles(&mut outcome);
         self.search.open.pop();
         outcome.failed.extend(back);
         // The cases need not stay apart if nothing differs that anybody asks for.
@@ -808,6 +853,32 @@ impl Selector<'_> {
             outcome.done.truncate(1);
         }
         Ok(outcome)
+    }
+
+    /// Everything was tried: takes [`State::circle`] if it is the best way.
+    pub(super) fn compare_circles(&self, outcome: &mut Outcome) {
+        let take = |none: State, way: &State| State {
+            path: none.path,
+            ..way.clone()
+        };
+        for mut state in std::mem::take(&mut outcome.done) {
+            // Otherwise, a rule can be the reason for this, but of another operation.
+            state.searched.in_circle = false;
+            outcome.done.push(match state.circle.take() {
+                Some(circle) => {
+                    let best = self.search.better_state(circle, state.clone());
+                    take(state, &best)
+                }
+                None => state,
+            });
+        }
+        for mut state in std::mem::take(&mut outcome.failed) {
+            state.searched.is_final = false;
+            match state.circle.take() {
+                Some(circle) => outcome.done.push(take(state, &circle)),
+                None => outcome.failed.push(state),
+            }
+        }
     }
 
     /// Notes if rewrites have led back to this open operation.
@@ -838,6 +909,11 @@ impl Selector<'_> {
     /// it leads back to something that is open. Then the operation has no way here at all: the
     /// last resort could be cheaper, and the cost would depend on where the search started. So
     /// [`Selector::by_rules`] decides, for which nothing is around the operation.
+    ///
+    /// If rules cannot write it, they can still lead to another operation that has a last
+    /// resort. The best of these ways is in [`State::circle`] of a state without a way, and the
+    /// caller compares it with the last resorts of this operation. So one more rewrite can
+    /// never take away the only way, or make it dearer.
     ///
     /// The last resort of an operation can be another one, such as the `select` with the
     /// opposite condition. If rules can only write that one by leading back to the first one,
@@ -888,10 +964,37 @@ impl Selector<'_> {
             true => vec![state.clone()],
             false => again(alone.done),
         };
-        let mut outcome = Outcome {
-            done: vec![],
-            failed: again(alone.failed),
-        };
+        let mut outcome = Outcome::default();
+        for state in again(alone.failed) {
+            let only = state.searched.only;
+            if only.is_some_and(|(_, in_circle)| !in_circle) {
+                outcome.failed.push(state);
+                continue;
+            }
+            let ways = self.cheapest_rule(operation, root, result, state.clone(), is_new)?;
+            outcome
+                .failed
+                .extend(ways.failed.into_iter().map(|mut none| {
+                    none.searched.only = only;
+                    none
+                }));
+            for mut way in ways.done {
+                way.searched.in_circle = true;
+                if self.search.takes_any || only.is_some() {
+                    outcome.done.push(way);
+                    continue;
+                }
+                let none = State {
+                    path: way.path.clone(),
+                    ..state.clone()
+                };
+                let circle = self.search.best_circle(state.circle.clone(), way);
+                outcome.failed.push(State {
+                    circle: Some(circle),
+                    ..none
+                });
+            }
+        }
         for state in with_rules {
             let mut ways = self.cheapest_rule(operation, root, result, state, is_new)?;
             for state in &mut ways.failed {
@@ -909,8 +1012,7 @@ impl Selector<'_> {
     /// The operations inside may need a last resort too. While this looks for an answer, one
     /// is only taken if it depends on nothing that is open. Otherwise, two operations that
     /// only lead to each other would each have a way if the other one has none. So neither
-    /// has one, and each takes its own last resort.
-    /// TODO: Q412 is open: whether it may also take the last resort of the other one.
+    /// has one, and each takes the cheapest last resort of both, see [`Selector::apply`].
     ///
     /// Nothing that was found before may be used, because the answer would then depend on
     /// what was asked before.
@@ -981,7 +1083,7 @@ impl Selector<'_> {
         is_new: bool,
     ) -> Result<Outcome, String> {
         let compiler = self.compiler;
-        let only = before.searched.only.take();
+        let only = before.searched.only.take().map(|(only, _)| only);
         if is_new {
             self.search.open(operation);
         }
@@ -1041,7 +1143,7 @@ impl Selector<'_> {
                     let Some(path) = yes else {
                         continue;
                     };
-                    self.count_step()?;
+                    self.count_steps(1)?;
                     let start = with(path).fresh();
                     let outcome = match &prepared.rule.action {
                         Action::Rewrite(_) => self.follow(index, result, &found, start)?,

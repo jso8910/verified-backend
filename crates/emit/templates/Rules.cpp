@@ -748,11 +748,14 @@ struct Looked {
   unsigned Rewrites = 0;
 };
 
-/// Everything that decides between two ways. The least one is the best.
+auto orderOf(const Cost &Sum) {
+  return std::tuple(Sum.Cycles, Sum.Registers, Sum.Bytes, Sum.Flags);
+}
+
+/// Everything that decides between two ways with rules. The least one is the best.
 auto orderOf(const Rule &Outer, const Cost &Sum) {
   const RuleCost &C = Outer.Numbers;
-  return std::tuple(Sum.Cycles, Sum.Registers, Sum.Bytes, Sum.Flags,
-                    -int(C.Covered), -int(C.Fixed), C.Position);
+  return std::tuple(orderOf(Sum), -int(C.Covered), -int(C.Fixed), C.Position);
 }
 
 Cost costOf(const Rule &R) {
@@ -851,7 +854,7 @@ class RuleSelector::Search {
     const Way *Best = nullptr;
     /// Why there may be none, see LeftOut.
     LeftOut Left = {};
-    /// Nothing else may be tried instead of the rules, see apply.
+    /// Whether nothing else is tried or compared, see apply.
     bool IsFinal = false;
   };
 
@@ -925,6 +928,8 @@ private:
   std::optional<Found> recall(Question &Q);
   void open(const Description &Parts);
   Found compare(const Question &Q);
+  Found orElse(Found First, ArrayRef<Register> Before,
+               function_ref<Found(LeftOut)> Next);
   Found fallBack(const Question &Q, LeftOut Left);
   Found byBranch(Node Choice, LeftOut Left);
   Found branch(Node Branch, LeftOut Left, bool &IsOpposite);
@@ -1146,12 +1151,37 @@ RuleSelector::Search::compare(const Question &Q) {
   if (Same != Open.end())
     return leaveOut({size_t(Same - Open.begin())});
   open(Q.Parts);
+  SmallVector<Register, 16> Before = Selector.Free;
   Found Answer = apply(Q, {});
-  if (!Selector.IsCopying && !Answer.Best && !Answer.IsFinal)
-    Answer = fallBack(Q, Answer.Left);
+  if (!Selector.IsCopying)
+    Answer = orElse(Answer, Before,
+                    [&](LeftOut Left) { return fallBack(Q, Left); });
   Answer.IsFinal = false;
   Open.pop_back();
   return Answer;
+}
+
+/// Tries the next last resort, with the registers that were free Before, unless the first
+/// one is final. The first one stays if both are equal.
+RuleSelector::Search::Found
+RuleSelector::Search::orElse(Found First, ArrayRef<Register> Before,
+                             function_ref<Found(LeftOut)> Next) {
+  if (First.IsFinal)
+    return First;
+  SmallVector<Register, 16> After = std::exchange(
+      Selector.Free, SmallVector<Register, 16>(Before.begin(), Before.end()));
+  Found Second = Next(First.Left);
+  if (!First.Best)
+    return Second;
+  auto IsBetter = [&] {
+    if (SavesRegisters && Selector.Free.size() != After.size())
+      return Selector.Free.size() > After.size();
+    return orderOf(Second.Best->Sum) < orderOf(First.Best->Sum);
+  };
+  if (Second.Best && IsBetter())
+    return Second;
+  Selector.Free = After;
+  return First;
 }
 
 /// What to do if no rule fits: these have no pattern, but are always right.
@@ -1159,17 +1189,35 @@ RuleSelector::Search::Found
 RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
   Node N = Q.Root;
   // A way with these parts, whose costs are added.
-  auto By = [&](Way::KindTy Kind, ArrayRef<const Way *> Parts) -> Found {
+  auto By = [&](Way::KindTy Kind, ArrayRef<const Way *> Parts,
+                bool IsFinal) -> Found {
     Way W;
     W.Kind = Kind;
+    LeftOut None;
     for (const Way *Part : Parts)
-      addPart(W, {Part}, Left);
-    return {make(std::move(W))};
+      addPart(W, {Part}, None);
+    return {make(std::move(W)), {}, IsFinal};
   };
   auto Failed = [&](Found Answer) {
     Answer.Left.add(Left);
     return Answer;
   };
+  // Perhaps only a copy can write the result's register.
+  auto ThroughRegister = [&](LeftOut Why) -> Found {
+    Left = Why;
+    if (!Q.Result.isPhysical())
+      return {nullptr, Left};
+    Register Value = Selector.newRegister();
+    if (!Value)
+      return {nullptr, Left};
+    Found First = cheapest(N, Value);
+    if (!First.Best)
+      return Failed(First);
+    Found Second = cheapest(Selector.value(Value), Q.Result);
+    return Second.Best ? By(Way::ByCopy, {First.Best, Second.Best}, false)
+                       : Second;
+  };
+  SmallVector<Register, 16> Before = Selector.Free;
   if (N->Op == RuleOp::Copy) {
     // An instruction that copies may not be able to name a register such as the
     // stack pointer, where one that adds can.
@@ -1177,46 +1225,42 @@ RuleSelector::Search::fallBack(const Question &Q, LeftOut Left) {
     Found Answer = apply(ask(Selector.addition(N), Q.Result), Left);
     Selector.IsCopying = false;
     if (Answer.Best)
-      return By(Way::ByAddition, Answer.Best);
+      Answer = By(Way::ByAddition, Answer.Best, Answer.IsFinal);
     // The value can be in any register already, so another copy changes nothing.
-    if (Answer.IsFinal || N->Children[0]->Reg.isVirtual())
+    if (N->Children[0]->Reg.isVirtual())
       return Answer;
-    Left = Answer.Left;
+    return orElse(Answer, Before, ThroughRegister);
   }
   if (isComparison(N->Op)) {
     Register Opposite = Selector.newRegister();
     if (!Opposite)
       return {nullptr, Left};
+    Before = Selector.Free;
     Found Answer = apply(ask(Selector.opposite(N), Opposite), Left);
     if (Answer.Best) {
       Found Negated = cheapest(Selector.negated(Opposite), Q.Result);
-      if (!Negated.Best)
-        return Negated;
-      return By(Way::ByOpposite, {Answer.Best, Negated.Best});
+      if (Negated.Best) {
+        Answer = By(Way::ByOpposite, {Answer.Best, Negated.Best}, Answer.IsFinal);
+      } else {
+        Negated.Left.add(Answer.Left);
+        Negated.IsFinal = Answer.IsFinal;
+        Answer = Negated;
+      }
     }
-    if (Answer.IsFinal)
-      return Answer;
-    Left = Answer.Left;
-    Answer = cheapest(Selector.choice(N), Q.Result);
-    return Answer.Best ? By(Way::BySelect, Answer.Best) : Failed(Answer);
+    return orElse(Answer, Before, [&](LeftOut Why) {
+      Left = Why;
+      Found Choice = cheapest(Selector.choice(N), Q.Result);
+      return Choice.Best ? By(Way::BySelect, Choice.Best, false) : Failed(Choice);
+    });
   }
   if (N->Op == RuleOp::Select) {
     Found Answer = apply(ask(Selector.oppositeChoice(N), Q.Result), Left);
     if (Answer.Best)
-      return By(Way::ByOppositeSelect, Answer.Best);
-    return Answer.IsFinal ? Answer : byBranch(N, Answer.Left);
+      Answer = By(Way::ByOppositeSelect, Answer.Best, Answer.IsFinal);
+    return orElse(Answer, Before,
+                  [&](LeftOut Why) { return byBranch(N, Why); });
   }
-  // Perhaps only a copy can write the result's register.
-  if (!Q.Result.isPhysical())
-    return {nullptr, Left};
-  Register Value = Selector.newRegister();
-  if (!Value)
-    return {nullptr, Left};
-  Found First = cheapest(N, Value);
-  if (!First.Best)
-    return Failed(First);
-  Found Second = cheapest(Selector.value(Value), Q.Result);
-  return Second.Best ? By(Way::ByCopy, {First.Best, Second.Best}) : Second;
+  return ThroughRegister(Left);
 }
 
 /// The values that the branch needs, the branch and a copy.
@@ -1266,15 +1310,16 @@ RuleSelector::Search::Found RuleSelector::Search::byBranch(Node Choice,
 
 RuleSelector::Search::Found
 RuleSelector::Search::branch(Node Branch, LeftOut Left, bool &IsOpposite) {
-  IsOpposite = false;
-  Found Answer = apply(ask(Branch, Register()), Left);
-  if (Answer.Best || Answer.IsFinal)
-    return Answer;
-  IsOpposite = true;
-  Node Opposite = Selector.operation(
-      RuleOp::Branch,
-      {Selector.opposite(Branch->Children[0]), Branch->Children[1]});
-  return apply(ask(Opposite, Register()), Answer.Left);
+  SmallVector<Register, 16> Before = Selector.Free;
+  Found First = apply(ask(Branch, Register()), Left);
+  Found Answer = orElse(First, Before, [&](LeftOut Why) {
+    Node Opposite = Selector.operation(
+        RuleOp::Branch,
+        {Selector.opposite(Branch->Children[0]), Branch->Children[1]});
+    return apply(ask(Opposite, Register()), Why);
+  });
+  IsOpposite = Answer.Best != First.Best;
+  return Answer;
 }
 
 /// The cheapest way with a rule for this very operation. If there is none, the caller
@@ -1284,29 +1329,32 @@ RuleSelector::Search::branch(Node Branch, LeftOut Left, bool &IsOpposite) {
 /// it leads back to something that is open. Then the operation has no way here at all:
 /// the last resort could be cheaper, and the cost would depend on where the search
 /// started. So canWrite decides, for which nothing is around the operation.
+///
+/// If rules cannot write it, they can still lead to another operation that has a last
+/// resort. The best of these ways is not final, and the caller compares it with the last
+/// resorts of this operation. So one more rewrite can never take away the only way, or make
+/// it dearer.
 RuleSelector::Search::Found
 RuleSelector::Search::apply(const Question &Q, LeftOut Left) {
   RuleOp Op = Q.Root->Op;
   bool HasLastResort = Q.Result.isPhysical() || Op == RuleOp::Branch ||
                        Op == RuleOp::Copy || Op == RuleOp::Select ||
                        isComparison(Op);
-  if (HasLastResort && !IsStrict && !canWrite(Q))
-    return {nullptr, Left};
+  bool CanWrite = !HasLastResort || IsStrict || canWrite(Q);
   Found Answer = cheapestRule(Q);
   Answer.Left.add(Left);
-  if (!HasLastResort)
-    return Answer;
-  if (!IsStrict) {
-    Answer.IsFinal = true;
-  } else {
+  if (Answer.Best) {
+    // After too many steps, any way will do.
+    Answer.IsFinal =
+        CanWrite || isOver() || isPreferred(*Answer.Best->Outer);
+  } else if (HasLastResort && !isOver()) {
     // The innermost open operation is this one, or the one that this is a last resort
     // of. There is none around a branch of the program.
     size_t Itself = Open.empty() ? 0 : Open.size() - 1;
-    Answer.IsFinal = Answer.Left.BackTo < Itself ||
-                     (Answer.Left.IsLimited && Rewrites > 0);
+    Answer.IsFinal = !IsStrict ? CanWrite
+                               : Answer.Left.BackTo < Itself ||
+                                     (Answer.Left.IsLimited && Rewrites > 0);
   }
-  // After too many steps, any way will do.
-  Answer.IsFinal &= !isOver();
   return Answer;
 }
 
@@ -1316,8 +1364,7 @@ RuleSelector::Search::apply(const Question &Q, LeftOut Left) {
 /// The operations inside may need a last resort too. While this looks for an answer, one
 /// is only taken if it depends on nothing that is open. Otherwise, two operations that
 /// only lead to each other would each have a way if the other one has none. So neither
-/// has one, and each takes its own last resort.
-/// TODO: Q412 is open: whether it may also take the last resort of the other one.
+/// has one, and each takes the cheapest last resort of both, see apply.
 ///
 /// Nothing that was found before may be used, because the answer would then depend on
 /// what was asked before.
