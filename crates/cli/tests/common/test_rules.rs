@@ -21,6 +21,9 @@ pub const OPPOSITE: &str = "branch_ne_constant";
 pub const CONDITIONAL: &str = "test_branch_ne_zero";
 /// Needs a register for the address, where the usual rule needs none.
 pub const THROUGH_REGISTER: &str = "test_store_through_register";
+/// A store that loads its offset from a word near the code. A better rule always comes
+/// first, so LLVM uses it only if a test asks for it.
+pub const FROM_WORD: &str = "test_store_from_word";
 
 /// Branches after a sum with 80 or 81, which no hand-written rule needs. The first two
 /// share a pseudo-instruction, but the second one is longer, so it reaches less far. The
@@ -267,7 +270,9 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     set.rules.insert(index, restricted);
     let text = format!(
         "select {THROUGH_REGISTER}\n  (store32 (add sp #c) $v)\n  MOVSP rd=$t\n  \
-         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n"
+         ADDI rd=$t -> $u imm=c\n  SW rs=$v imm=0 rb=$u\n\
+         select {FROM_WORD}\n  (store32 (add $a #c) $v)\n  if c == 64\n  \
+         LDPC rd=$t target=pool(c)\n  ADD rd=$t -> $u rs=$a\n  SW rs=$v imm=0 rb=$u\n"
     );
     set.rules
         .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);
@@ -275,6 +280,7 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));
     assert!(position("store32_sp_offset") < position(THROUGH_REGISTER));
+    assert!(position("store32_offset") < position(FROM_WORD));
     for (c, applies) in [(0, true), (1, false)] {
         let constants = Constants::from([("c".into(), c)]);
         for (name, expected) in [(FORWARD, true), (OPPOSITE, true), (CONDITIONAL, applies)] {

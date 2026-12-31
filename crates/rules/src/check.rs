@@ -1,7 +1,7 @@
 //! Refuses rules that cannot become code, whatever they calculate.
 use std::collections::{BTreeSet, HashSet};
 
-use isa_abi::registers::Preservation;
+use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
 pub use model::pool_address;
 use model::{Destination, OperandModel, TargetModel, Transfer, Write};
@@ -358,6 +358,20 @@ fn check_steps(
     let mut values = bound.registers.clone();
     let mut kept = Kept::of(model, &rule.pattern);
     let name = |register| name(model, register);
+    // The prologue of a function saves what the register has at the start. The compiler
+    // stops if it reads a register that any rule changes, even one that it did not use.
+    let return_address = match model.abi.registers.return_address {
+        ReturnAddress::Register(register) => Some(register),
+        ReturnAddress::Stack { .. } => None,
+    };
+    let in_between = |register| {
+        format!(
+            "{} has the return address, and a rule cannot use it for a value in between. Pass \
+             the value in a new `$name` instead",
+            name(register)
+        )
+    };
+    let mut holds_result = false;
     let mut has_result = false;
     for (index, step) in steps.iter().enumerate() {
         let form = &model.syntax.forms[step.form];
@@ -375,6 +389,11 @@ fn check_steps(
                 Some(Place::Virtual(value)) if !values.contains(value) => {
                     return error(format!("`${value}` has no value yet"));
                 }
+                Some(Place::Fixed(register))
+                    if holds_result && Some(*register) == return_address =>
+                {
+                    return error(in_between(*register));
+                }
                 Some(Place::Fixed(register)) => kept.check(*register).or_else(error)?,
                 _ => {}
             }
@@ -389,6 +408,9 @@ fn check_steps(
         for (register, access) in &facts.implicit {
             if access.read {
                 let register = *register;
+                if holds_result && Some(register) == return_address {
+                    return error(in_between(register));
+                }
                 let explain =
                     |reason| error(format!("it reads {} by itself: {reason}", name(register)));
                 kept.check(register).or_else(explain)?;
@@ -454,11 +476,16 @@ fn check_steps(
                 continue;
             }
             let role = model.abi.registers.get(*register);
-            let is_free = role.is_some_and(|role| {
-                role.preservation == Preservation::Caller || register.width == 1
+            let is_free = role.is_some_and(|role| match role.preservation {
+                Preservation::Caller => true,
+                Preservation::Callee => register.width == 1,
+                Preservation::Reserved => false,
             });
             if Some(*register) == rule.into {
                 has_result = true;
+            } else if Some(*register) == return_address {
+                let reason = in_between(*register);
+                return error(format!("it changes {}. {reason}", name(*register)));
             } else if !is_free {
                 return error(format!("it changes {}", name(*register)));
             }
@@ -466,6 +493,8 @@ fn check_steps(
             // leaves there.
             kept.registers.insert(*register);
         }
+        // Whatever wrote it above can only be the result of the rule.
+        holds_result |= has_result && rule.into == return_address;
     }
     if has_result != operation.has_value() {
         return Err(match has_result {

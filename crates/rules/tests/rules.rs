@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use isa_abi::{Abi, registers::Preservation};
+use isa_abi::{
+    Abi,
+    registers::{Preservation, ReturnAddress},
+};
 use isa_spec::{
     bit::Bit,
     evaluator::State,
@@ -32,7 +35,7 @@ use rules::{
 
 use common::{
     LIMIT, RUNS, Target, Toy, both, check, fails, instruction, marked, passes, toyflags, toymin,
-    toyshort,
+    toyshort, toyshort_with_implicit_r3,
 };
 
 /// Shared, because deriving this model takes seconds.
@@ -1041,6 +1044,75 @@ fn effects_besides_the_result() {
     );
 }
 
+/// The prologue of a function saves the return address, so no rule may change its register.
+#[test]
+fn values_beside_the_return_address() {
+    let error =
+        |text: &str| toyshort().with(|model| RuleSet::parse(model, text).map(|_| ()).unwrap_err());
+    let reason = "`lr` has the return address, and a rule cannot use it for a value in between";
+    let changed = format!("`SETLR`: it changes `lr`. {reason}");
+    let store = "select wrong\n (store32 (add $a #c) $v)\n if c == 64\n";
+    for (instructions, expected) in [
+        // This stopped the compiler at every function that calls another one.
+        (
+            "LDPC rd=$t target=pool(c)\n SETLR rs=$t\n MOVLR rd=$u\n ADD rd=$u -> $w rs=$a\n \
+             SW rs=$v imm=0 rb=$w",
+            &*changed,
+        ),
+        // The same without anybody who reads it.
+        ("SETLR rs=$v\n SW rs=$v imm=c rb=$a", &changed),
+    ] {
+        let error = error(&format!("{store} {instructions}"));
+        assert!(error.contains(expected), "{error}");
+    }
+    let through = "select wrong\n (copy $a) -> lr\n SETLR rs=$a\n MOVLR rd=$x\n SETLR rs=$x";
+    let error = error(through);
+    assert!(error.contains(&format!("`MOVLR`: {reason}")), "{error}");
+    // With operands that name it. The first instruction may read what the pattern names.
+    let named = |more: &str| {
+        let text = format!("select named\n (add r15 $a) -> r15\n ADD rd=r15 ra=r15 rb=$a\n {more}");
+        toymin().with(|model| RuleSet::parse(model, &text).map(|_| ()))
+    };
+    assert_eq!(named(""), Ok(()));
+    let error = named("MOV rd=$t ra=r15").unwrap_err();
+    assert!(
+        error.contains("`MOV`: `r15` has the return address"),
+        "{error}"
+    );
+
+    // As the result, and as an operand of the pattern.
+    let copies = "select to\n (copy $a) -> lr\n SETLR rs=$a\n\n\
+                  select from\n (copy lr)\n MOVLR rd=$dst\n";
+    toyshort().with(|model| {
+        RuleSet::parse(model, copies).unwrap();
+        // A call sets it too. It is no rule.
+        let ReturnAddress::Register(lr) = model.abi.registers.return_address else {
+            panic!("toyshort has a register for it");
+        };
+        let call = &model.instructions[model.idioms.call.last().unwrap().form];
+        let mut writes = call.implicit.iter();
+        assert!(writes.any(|(register, access)| *register == lr && access.write != Write::Never));
+    });
+}
+
+/// Like every other register that the ABI reserves.
+#[test]
+fn reserved_flags() {
+    let text = "select compare\n (copy $a)\n CMP rs=$a rb=$a\n MOV rd=$dst rs=$a";
+    let (machine, mut abi) = toyshort();
+    let parse = |abi: &Abi| {
+        let model = TargetModel::derive(&machine, abi).unwrap();
+        RuleSet::parse(&model, text).map(|_| ())
+    };
+    assert_eq!(parse(&abi), Ok(()));
+    let mut roles = abi.registers.roles.iter_mut();
+    let flag = roles.find(|role| role.name == "flag_c").unwrap();
+    assert_eq!(flag.preservation, Preservation::Caller);
+    flag.preservation = Preservation::Reserved;
+    let error = parse(&abi).unwrap_err();
+    assert!(error.contains("`CMP`: it changes `flag_c`"), "{error}");
+}
+
 /// The text says why, because a person or an LLM that writes a rule reads it.
 #[test]
 fn effects_that_the_isa_does_not_describe() {
@@ -1420,18 +1492,10 @@ fn rules_after_expansion() {
         (missing(&model, text), warnings(&model, text))
     };
 
-    // LLVM follows where every flag is in use, even if the ABI reserves them, as here.
+    // LLVM follows where every flag is in use.
     let with_flags = "select copy_with_flags\n (copy $a)\n MOV rd=$dst rs=$a\n CMP rs=$a rb=$a\n\n";
     let copy = instead_of(&["select copy"], with_flags);
-    let mut free = abi.clone();
-    let flags = free.registers.roles.iter_mut();
-    for role in flags.filter(|role| role.register.width == 1) {
-        assert_eq!(role.preservation, Preservation::Reserved);
-        role.preservation = Preservation::Caller;
-    }
-    for abi in [&abi, &free] {
-        assert_eq!(list(abi, &copy).0, [""; 0]);
-    }
+    assert_eq!(list(&abi, &copy).0, [""; 0]);
 
     // A rule that always comes later is needed all the same if the first one
     // cannot be used everywhere.
@@ -2625,7 +2689,8 @@ fn additional_registers_are_those_at_the_same_time() {
         ),
     ] {
         let text = format!("select rule\n(copy $a)\n{instructions}");
-        toyshort().with(|model| assert_eq!(additional(model, &text), expected, "{text}"));
+        let target = toyshort_with_implicit_r3();
+        target.with(|model| assert_eq!(additional(model, &text), expected, "{text}"));
     }
     // Nothing is overwritten.
     let riscv = (isa_riscv::machine(), isa_riscv::abi::ilp32());
