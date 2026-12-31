@@ -68,7 +68,7 @@ enum End<'a> {
 }
 
 struct Submission<'a> {
-    /// Who wrote it, and who has it now.
+    /// Who wrote it, and who has it now, with its number for that agent.
     author: &'a str,
     owner: &'a str,
     number: u64,
@@ -381,8 +381,18 @@ impl<'a> OptimizationReport<'a> {
                     asked.answered = Some((waited, *is_allowed));
                 }
             }
+            // A new agent goes on with what others left in earlier rounds, under its own numbers.
+            Happened::Began { agent, ideas, .. } => {
+                for (call, number) in ideas.iter().zip(1..) {
+                    let submission = self.submissions.get_mut(call).ok_or(unknown)?;
+                    (submission.owner, submission.number) = (agent, number);
+                    submission.is_over = false;
+                    if matches!(submission.state, State::Refused { .. }) {
+                        submission.state = &CHECKING;
+                    }
+                }
+            }
             Happened::AreasSet { .. }
-            | Happened::Began { .. }
             | Happened::AgentWanted { .. }
             | Happened::ReportBegan { .. }
             | Happened::NoteWritten { .. }
@@ -838,7 +848,11 @@ impl Submission<'_> {
     }
 
     fn title(&self) -> String {
-        format!("submission {} of {}", self.number, self.author)
+        let from = match self.owner == self.author {
+            true => String::new(),
+            false => format!(", first of {}", self.author),
+        };
+        format!("submission {} of {}{from}", self.number, self.owner)
     }
 
     /// The line has its rules.

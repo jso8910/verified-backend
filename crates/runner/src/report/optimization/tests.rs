@@ -162,9 +162,9 @@ fn accepted_changes_are_added_up() {
         &[
             "- -O2: cycles -40.00 %, bytes +0.00 %",
             "| invented | 1000 -> 600 | 70 -> 70 | 500 -> 300 | 70 -> 70 |",
-            "Accepted (2):\n- submission 1 of a, `one`, line 2. -O2: cycles -20.00 %",
-            "- submission 2 of a, `two`, line 4. -O2: cycles -25.00 %",
-            "Waiting (1):\n- submission 3 of a, `three`, line 6: proved and measured. -O2: cycles \
+            "Accepted (2):\n- submission 1 of b, first of a, `one`, line 2. -O2: cycles -20.00 %",
+            "- submission 2 of b, first of a, `two`, line 4. -O2: cycles -25.00 %",
+            "Waiting (1):\n- submission 3 of b, first of a, `three`, line 6: proved and measured. -O2: cycles \
              +10.00 %",
             "`accept` said: it is slower",
             "Waiting submissions: 1.",
@@ -182,6 +182,24 @@ fn accepted_changes_are_added_up() {
             "Not accepted before their round ended (1):\n- submission 3",
             "Waiting: none.",
             "It has ended.",
+        ],
+    );
+
+    // An agent of the next round goes on with it.
+    let began = json!({ "began": { "agent": "c", "area": "sums", "ideas": [third] } });
+    log.add(happened(began));
+    has(
+        &report(&log.0),
+        &["Waiting (1):\n- submission 1 of c, first of a, `three`"],
+    );
+    log.add(measured(third, 2, [600, 300]));
+    log.accept("c", 1);
+    has(
+        &report(&log.0),
+        &[
+            "| invented | 1000 -> 300 |",
+            "Accepted (3):",
+            "Waiting: none.",
         ],
     );
 }
