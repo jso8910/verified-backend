@@ -210,6 +210,32 @@ fn check_operations(compile: &impl Fn(&[&str], &Path) -> Run, tools: &Tools) {
     assert_clear_error(&run, "G_FCONSTANT");
 }
 
+/// A loop over two arrays counts two addresses at most, and has no counter of its own.
+/// Without the answers about the processor and LoopTermFold, it would have one.
+pub fn check_loop(tools: &Tools) {
+    let source = "int dot(const int *a, const int *b, int n) {\n\
+                  int s = 0;\n\
+                  for (int i = 0; i < n; i++) s += a[i] * b[i];\n\
+                  return s;\n\
+                  }\n";
+    let ir = tools.path("loop.ll");
+    let options = ["-O2", "-S", "-emit-llvm", "-o", ir.to_str().unwrap()];
+    tools
+        .clang(&options, &tools.write("loop.c", source))
+        .succeeded();
+    let run = tools.llc(&["-O2", "-stop-after=codegenprepare", "-o", "-"], &ir);
+    run.succeeded();
+    // The sum, and what else changes in each round.
+    let blocks: Vec<_> = run.output.split("\n\n").collect();
+    let is_loop = |block: &&&str| block.contains("load i32") && block.contains(" = phi ");
+    let found: Vec<_> = blocks.iter().filter(is_loop).collect();
+    let [block] = found[..] else {
+        panic!("not one loop: {}", run.output);
+    };
+    let count = block.matches(" = phi ").count();
+    assert!((2..=3).contains(&count), "{block}");
+}
+
 /// Checks that nothing unsupported is ignored without a message.
 pub fn check_unsupported(model: &TargetModel, tools: &Tools) {
     let variable = tools.write(

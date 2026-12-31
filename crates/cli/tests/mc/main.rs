@@ -75,6 +75,7 @@ checks! {
     clang_calls: |t| clang::check(t.model.abi, t.tools);
     lowered_calls: |t| calls::check(t.model, t.tools);
     codegen_scaffolding: |t| codegen::check(t.model, t.machine_number, t.tools);
+    loops_without_counter: |t| codegen::check_loop(t.tools);
     unsupported_features: |t| codegen::check_unsupported(t.model, t.tools);
     refused_features: |t| refused::check(t.model, t.tools);
     many_long_jumps: |t| refused::check_many_long_jumps(t.isa, t.tools);

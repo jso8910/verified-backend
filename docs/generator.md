@@ -49,7 +49,7 @@ Before any rule is applied, LLVM's general passes choose between programs that d
 | `getNumberOfRegisters` | How many registers the allocator may use, and none for vectors |
 
 - **The prover's solver checks what an instruction does,** for all registers that the allocator may use. An instruction counts only if its description is complete and it has no other effect than a result, flags or one access. So one that also changes the address does not count.
-- **Short instructions can only name a part of the registers.** They count if their operands can name at least half of those that the allocator may use.
+- **Short instructions can only name a part of the registers.** They count if their operands can name at least half of those that the allocator may use. If all were needed, an ISA such as toyshort, whose operands name 8 of 9, would have no offsets at all.
 - **Loads that extend the sign count together with those that do not.** On ARM, a load of a signed byte reaches 255 bytes and one of an unsigned byte 4095. The answer is 4095.
 - **The rules play no role.** LLVM can choose an address for which a rule is missing. Then the program needs one more instruction.
 - **A wrong answer makes slower code, and not wrong code.** So no proof depends on them.
@@ -87,6 +87,7 @@ All of the generator and its templates. They are tested, not proved. An error wh
 |---|---|
 | `cargo test -p emit` | The contents of the tables and descriptions, and errors for what cannot be generated |
 | `cargo test -p model --test processor` | The answers about the processor for all ISAs, against ranges written by hand. `scripts/e2e.sh ISA mc` compares them with what the assembler accepts, just inside and just outside of each limit. |
+| `scripts/e2e.sh ISA mc`, `loops_without_counter` | That a small loop in C has no counter of its own |
 | `cargo test -p cli` | That generating twice changes no file, and how rule files are treated |
 | `scripts/compare-trial.sh OUT` | A compiler for trials gives byte for byte the same assembly as the final one, for sets of rules in another order, with fewer and with more rules, also with a new pseudo-instruction. It refuses wrong libraries. |
 | `scripts/e2e.sh ISA mc` | The built target. See [testing](testing.md). |
