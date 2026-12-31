@@ -614,7 +614,7 @@ All but the first are inside of `optimization`. An accepted submission has the l
 `check`, `find_instructions`, `compile` and `report_problem` are those of the selection harness. The descriptions and answers of the others are in `prompts/optimization`, not in the code. Subagents have:
 
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
-- `accept` [applies one submission](#accepting-a-submission) to the rules by its number.
+- `accept` [applies one submission](#accepting-a-submission) to the rules by its number. It also takes a reason for the log, if a single program gets clearly slower (Q405). The tool does not check whether one is needed.
 - `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
 - `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
 - `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). How often the benchmark uses a rule is not known yet, and the answer says so.
@@ -630,7 +630,7 @@ The orchestrator has:
 - `change_areas` changes lists, and `decide` answers a question with one of two choices. No agent gets the reason.
 - `end_round` and `end_run` are only possible when no agent works. `end_run` takes the last note for the final report.
 
-It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
+It also has `find_instructions` and `report_problem`, as the agents (Q405). It has no tool that submits or accepts a rule. The agent of the final report has `overview`, `list_rules`, `read_notes` and `write_report`.
 
 **Decided:** the last note is an argument of `end_run` (Q459), `end_round` and `end_run` are refused while agents work (Q460), `wait_for_news` has no longest time (Q461), the budget is no news, but the answers show the used share (Q462), and no two areas of a run have the same name (Q463).
 

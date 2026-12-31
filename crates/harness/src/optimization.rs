@@ -1030,6 +1030,12 @@ impl<'m> Optimization<'m> {
             (agent.area.is_none(), agent.is_reporter)
         };
         Ok(match (leads, call) {
+            (_, Call::FindInstructions(arguments)) if !is_reporter => {
+                let list = Arc::clone(&self.state()?.own.list);
+                self.find(&arguments, &list.instructions)?
+            }
+            // It is in the log. The number of its line would show how much others do.
+            (_, Call::Report(_)) if !is_reporter => Answer::Done(Done { is_done: true }),
             (true, Call::Overview(arguments)) => self.overview(is_reporter, &arguments)?,
             (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
                 self.list_rules(None, pattern.as_deref())?
@@ -1053,24 +1059,17 @@ impl<'m> Optimization<'m> {
             (false, Call::ListRules(ListRulesArguments { pattern, others })) => {
                 self.list_rules(Some((agent, others)), pattern.as_deref())?
             }
-            (false, Call::FindInstructions(arguments)) => {
-                let list = Arc::clone(&self.state()?.own.list);
-                self.find(&arguments, &list.instructions)?
-            }
             (false, Call::Check(arguments)) => self.check_or_run(arguments, notes)?,
             (false, Call::Compile(arguments)) => self.compile(number, &arguments)?,
             (false, Call::SubmitChange(arguments)) => {
                 self.submit(number, agent, arguments, notes)?
             }
-            // Q435 is open: it waits as long as `compile`.
-            (false, Call::Accept(AcceptArguments { submission })) => {
+            (false, Call::Accept(AcceptArguments { submission, .. })) => {
                 self.accept(number, agent, submission, WAIT, notes)?
             }
             (false, Call::WriteNotes(arguments)) => self.write_note(number, agent, arguments)?,
             (false, Call::ReadNotes(arguments)) => self.read_notes(agent, arguments)?,
             (false, Call::AskOrchestrator(arguments)) => self.ask(number, agent, arguments)?,
-            // It is in the log. The number of its line would show how much others do.
-            (false, Call::Report(_)) => Answer::Done(Done { is_done: true }),
             // A call in JSON never gets here.
             (_, other) => {
                 let tools = Improvement::tools(&self.locked()?.own, agent);

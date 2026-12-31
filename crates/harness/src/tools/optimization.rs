@@ -50,12 +50,14 @@ pub const AGENT: &[Tool] = &[
         "ask_orchestrator",
         text("ask_orchestrator")
     ),
-    tool!(
-        Report(ReportArguments),
-        "report_problem",
-        text("report_problem")
-    ),
+    REPORT,
 ];
+
+const REPORT: Tool = tool!(
+    Report(ReportArguments),
+    "report_problem",
+    text("report_problem")
+);
 
 const OVERVIEW: Tool = tool!(Overview(OverviewArguments), "overview", text("overview"));
 
@@ -76,6 +78,7 @@ const READ_ALL_NOTES: Tool = tool!(
 pub const ORCHESTRATOR: &[Tool] = &[
     OVERVIEW,
     LIST_ALL_RULES,
+    FIND_INSTRUCTIONS,
     READ_ALL_NOTES,
     tool!(
         StartAgent(StartAgentArguments),
@@ -95,6 +98,7 @@ pub const ORCHESTRATOR: &[Tool] = &[
     tool!(Decide(DecideArguments), "decide", text("decide")),
     tool!(EndRound(EndRoundArguments), "end_round", text("end_round")),
     tool!(EndRun(EndRunArguments), "end_run", text("end_run")),
+    REPORT,
 ];
 
 /// The tools of the agent that writes the final report.
@@ -324,6 +328,11 @@ pub struct SubmitChangeArguments {
 pub struct AcceptArguments {
     #[schemars(description = text("accept.submission"))]
     pub submission: u64,
+    /// Only for the log. The tool does not check whether it is needed, because nobody has said
+    /// what "clearly slower" is in numbers.
+    #[serde(default)]
+    #[schemars(description = text("accept.reason"))]
+    pub reason: Option<String>,
 }
 
 /// A [`RuleId`] with the texts of this harness.

@@ -944,7 +944,7 @@ fn a_hidden_program_is_a_name_like_any_other() {
             "submit_change",
             json!({ "rules": ADD_SUB, "replaces": [{ "name": "add", "number": 0 }], "note": "n" }),
         ),
-        ("a", "accept", json!({ "submission": 1 })),
+        ("a", "accept", json!({ "submission": 1, "reason": "x" })),
         (
             "a",
             "ask_orchestrator",
@@ -957,6 +957,38 @@ fn a_hidden_program_is_a_name_like_any_other() {
         ),
         ("o", "list_rules", json!({ "pattern": "(add _ _)" })),
         ("o", "read_notes", json!({ "agent": "a", "name": "idea" })),
+        (
+            "o",
+            "find_instructions",
+            json!({
+                "name": "add",
+                "operation": "+",
+                "operands": ["register"],
+                "changes": ["ra"],
+            }),
+        ),
+        (
+            "o",
+            "report_problem",
+            json!({ "kind": "general", "text": "x" }),
+        ),
+        ("o", "overview", json!({ "agent": "a", "submission": 1 })),
+        (
+            "o",
+            "start_agent",
+            json!({ "name": "n", "description": "d", "list": ["(mul _ _)"], "limit": 1 }),
+        ),
+        (
+            "o",
+            "change_areas",
+            json!({ "areas": [{ "name": "sums", "list": ["(add _ _)"] }] }),
+        ),
+        (
+            "o",
+            "decide",
+            json!({ "question": 1, "answer": "in_scope", "reason": "x" }),
+        ),
+        ("o", "end_run", json!({ "note": "x" })),
     ];
     // Whoever adds an argument has to add it here, too.
     let all = |agent: &str, tools: Vec<Description>| {

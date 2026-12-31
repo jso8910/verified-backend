@@ -40,7 +40,7 @@ You cannot accept a change if
 
 If other rules have changed since your measurement, `accept` first measures again. If the result is worse than the one that you saw, nothing changes. You see the new result, and can accept again.
 
-If a single program gets clearly slower, although the mean gets better, find out why. Perhaps a condition can keep the rule away from the bad cases. If you still accept the change, give the reason.
+If a single program gets clearly slower, although the mean gets better, find out why. Perhaps a condition can keep the rule away from the bad cases. If you still accept the change, give the reason in the field `reason` of `accept`.
 
 # Costs
 

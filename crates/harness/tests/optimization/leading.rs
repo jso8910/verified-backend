@@ -339,6 +339,11 @@ fn another_agent_writes_the_report() {
     two_agents(&run);
     let problem = json!({ "kind": "general", "text": "too slow" });
     call(&run, "a", "report_problem", problem).unwrap();
+    // The orchestrator has both tools too, and the agent of the report has neither.
+    let problem = json!({ "kind": "harness", "text": "no filter" });
+    call(&run, "o", "report_problem", problem.clone()).unwrap();
+    let found = call(&run, "o", "find_instructions", json!({ "name": "add" })).unwrap();
+    assert!(found.to_string().contains("ADD"), "{found}");
     end(&run, 0);
     end(&run, 1);
     call(&run, "o", "end_run", json!({ "note": "n" })).unwrap();
@@ -347,8 +352,13 @@ fn another_agent_writes_the_report() {
     let all = call(&run, "r", "overview", json!({})).unwrap();
     assert_eq!(
         all["reports"],
-        json!([{ "agent": "a", "kind": "general", "text": "too slow" }])
+        json!([
+            { "agent": "a", "kind": "general", "text": "too slow" },
+            { "agent": "o", "kind": "harness", "text": "no filter" },
+        ])
     );
+    call(&run, "r", "report_problem", problem).unwrap_err();
+    call(&run, "r", "find_instructions", json!({})).unwrap_err();
     call(&run, "r", "start_agent", wanted("more", &[])).unwrap_err();
     run.take_over("r", "s").unwrap();
     let worker = run.worker(Job::Report).unwrap().unwrap();

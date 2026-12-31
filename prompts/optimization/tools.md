@@ -60,6 +60,10 @@ Applies one of your measured submissions to the accepted rules, exactly as it wa
 
 The number of your submission, as `work_list` shows it.
 
+### accept.reason
+
+Only for the people who read the log. If a single program gets clearly slower: why you accept the change anyway.
+
 ### rule.name
 
 The name of an accepted rule.
