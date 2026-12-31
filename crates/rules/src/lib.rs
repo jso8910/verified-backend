@@ -6,7 +6,7 @@
 mod check;
 pub mod choices;
 pub mod compiler;
-mod cost;
+pub mod cost;
 pub mod fits;
 pub mod frame_values;
 pub mod idiom;

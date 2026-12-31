@@ -79,6 +79,10 @@ pub struct Settings {
     pub attempts: usize,
     /// How long an interrupted process has to stop by itself.
     pub stop_time: Duration,
+    /// Agents do not get the optional entries that the search can solve. The runner does not
+    /// use the search yet, so it changes nothing until then. An optional entry that is an
+    /// error is given out all the same, because the compiler would fail.
+    pub only_required: bool,
     pub open: Open,
 }
 
@@ -119,6 +123,7 @@ impl Settings {
             stuck_after: Duration::from_secs(5 * 60),
             attempts: 2,
             stop_time: Duration::from_secs(60),
+            only_required: false,
             open,
         })
     }
@@ -154,6 +159,7 @@ impl Settings {
                     "stuck_after": self.stuck_after,
                     "attempts": self.attempts,
                     "stop_time": self.stop_time,
+                    "only_required": self.only_required,
                     "harness": harness,
                     "entries": entries,
                 }),
@@ -267,14 +273,15 @@ pub struct Job<'a> {
     pub rules: &'a Path,
     pub harness: harness::Settings,
     pub settings: Settings,
-    /// Which entries agents work on. Without them, all that are required and open. An
-    /// optional entry needs an instruction that the search found, and there is no search
-    /// yet.
+    /// Which entries agents work on. Without them, all for which the compiler would fail.
+    /// Another optional entry needs an instruction that the search found, and the runner
+    /// does not use the search yet.
     pub entries: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
+    pub only_required: bool,
     /// Otherwise, agents worked on all groups.
     pub is_budget_used: bool,
     pub budget_raises: Vec<(f64, f64)>,
@@ -317,7 +324,11 @@ impl<'a> Job<'a> {
             self.check_client()?;
             self.check_usage(&interrupts)?;
             let run = Run::start(self.model, self.logs, self.name, self.harness.clone())?;
-            self.finish(run, self.settings.budget, None, &interrupts)
+            let budget = self.settings.budget;
+            // Before everything else, because only this says that it is a run with agents.
+            self.record_start(&run, budget, None)?;
+            let entries = self.entries(&run)?;
+            self.finish(run, budget, &entries, &interrupts)
         })
     }
 
@@ -334,9 +345,19 @@ impl<'a> Job<'a> {
             self.check_usage(&interrupts)?;
             let run = self.resume_run()?;
             let progress = Progress::new(&run.runner_events()?);
-            self.check_compatibility(progress.began.as_ref())?;
+            // Agents would change what a run of `vb run search` measures.
+            let began = progress.began.as_ref().ok_or_else(|| {
+                format!(
+                    "no agents have started in the run {}. It can be one of `vb run search`, so \
+                     it cannot continue with agents. Start another run",
+                    self.name
+                )
+            })?;
+            self.check_compatibility(began)?;
             let (budget, previous) = progress.budget_for_resume(self.settings.budget, raise_to)?;
-            self.finish(run, budget, previous, &interrupts)
+            let entries = self.entries(&run)?;
+            self.record_start(&run, budget, previous)?;
+            self.finish(run, budget, &entries, &interrupts)
         })
     }
 
@@ -371,12 +392,13 @@ impl<'a> Job<'a> {
 
     /// Results of different versions, models or effort levels cannot be compared. An old log
     /// without the effort could have any.
-    fn check_compatibility(&self, before: Option<&Began>) -> Result<(), String> {
+    fn check_compatibility(&self, before: &Began) -> Result<(), String> {
         let Settings {
             version,
             model,
             cache,
             effort,
+            only_required,
             ..
         } = &self.settings;
         let now = Began {
@@ -384,38 +406,43 @@ impl<'a> Job<'a> {
             model: model.clone(),
             cache: cache.name().into(),
             effort: Some(effort.name().into()),
+            only_required: *only_required,
         };
-        match before {
-            Some(before) if before != &now => Err(format!(
+        // The report says which value the run had, so it must be the same for all of it.
+        match before == &now {
+            true => Ok(()),
+            false => Err(format!(
                 "the run started with {before:?}, and cannot continue with {now:?}"
             )),
-            _ => Ok(()),
         }
+    }
+
+    /// Writes [`RunnerEvent::Began`].
+    fn record_start(
+        &self,
+        run: &Run,
+        budget: f64,
+        previous_budget: Option<f64>,
+    ) -> Result<(), String> {
+        let began = self
+            .settings
+            .snapshot(budget, previous_budget, &self.harness, &self.entries);
+        run.record_runner(began).map(|_| ())
     }
 
     fn finish(
         &self,
         run: Run<'a>,
         budget: f64,
-        previous_budget: Option<f64>,
+        entries: &[String],
         interrupts: &Interrupts,
     ) -> Result<Outcome, String> {
-        let entries = self.entries(&run)?;
-        let snapshot = |run: &Run, previous_budget| {
-            run.record_runner(self.settings.snapshot(
-                budget,
-                previous_budget,
-                &self.harness,
-                &self.entries,
-            ))
-        };
-        snapshot(&run, previous_budget)?;
         self.finish_with(run, |run, is_retry| {
             if is_retry {
                 self.check_usage(interrupts)?;
-                snapshot(run, None)?;
+                self.record_start(run, budget, None)?;
             }
-            self.work(run, budget, &entries, interrupts)
+            self.work(run, budget, entries, interrupts)
         })
     }
 
@@ -473,6 +500,7 @@ impl<'a> Job<'a> {
         given_up.retain(|(name, _)| !covered.contains(&**name));
         let tokens = progress.tokens(|_| true);
         Ok(Outcome {
+            only_required: self.settings.only_required,
             is_budget_used,
             budget_raises: progress.budget_raises.clone(),
             missing,
@@ -601,6 +629,7 @@ mod tests {
                 stuck_after: LONG,
                 attempts: 2,
                 stop_time: LONG,
+                only_required: false,
                 open: Open { group_size: 1 },
             },
             entries: None,
