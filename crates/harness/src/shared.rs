@@ -133,8 +133,8 @@ pub struct Shared<'m, H: Harness<'m>> {
     pub(crate) catalog: Catalog<'m>,
     /// How many calls of each agent have no answer yet.
     pub(crate) calls: Mutex<BTreeMap<String, usize>>,
-    /// What could not be written about contradictions. Agents never get it.
-    not_told: Mutex<Vec<String>>,
+    /// See [`Self::contradiction`]. Not in the state, which may be broken after a crash.
+    found: Mutex<Found>,
     /// What a test does when a call reaches this place, once.
     #[cfg(test)]
     pub(crate) hook: Mutex<Option<(Step, Hook<'m, H>)>>,
@@ -234,6 +234,14 @@ pub(crate) struct State<'m, H: Harness<'m>> {
     /// Rings after every change of the state.
     pub bell: Arc<Bell>,
     pub own: H::Own,
+}
+
+/// Contradictions that were found since a run or an optimization was opened.
+#[derive(Default)]
+struct Found {
+    reasons: Vec<String>,
+    /// What could not be written about them. Agents never get it.
+    not_told: Vec<String>,
 }
 
 /// Why a run accepts nothing more.
@@ -431,7 +439,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             settings,
             catalog: Catalog::new(model),
             calls: Mutex::default(),
-            not_told: Mutex::default(),
+            found: Mutex::default(),
             #[cfg(test)]
             hook: Mutex::default(),
             #[cfg(test)]
@@ -850,28 +858,31 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
     }
 
     /// See [`State::not_again`]. Then others hear of it. What was not possible is only for
-    /// whoever started this ([`Self::with_not_told`]): agents must stop in any case.
+    /// whoever started this ([`Self::contradiction`]): agents must stop in any case.
     fn not_again(&self, state: &mut State<'m, H>, why: NotAgain) -> String {
         let found = why.contradictions().to_vec();
         let (reason, problem) = state.not_again(self.model, why);
-        self.tell_others(problem, &found);
+        self.tell_others(&reason, problem, &found);
         reason
     }
 
-    fn tell_others(&self, problem: Option<String>, found: &[Contradiction]) {
+    fn tell_others(&self, reason: &str, problem: Option<String>, found: &[Contradiction]) {
         if found.is_empty() {
             return;
         }
         let told = self.harness.tell_others(self.model, found);
-        let mut not_told = self.not_told.lock().unwrap_or_else(PoisonError::into_inner);
-        not_told.extend(problem.into_iter().chain(told));
+        let mut all = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        all.reasons.push(reason.into());
+        all.not_told.extend(problem.into_iter().chain(told));
     }
 
-    /// The reason of a contradiction together with what could not be written about it, if there
-    /// is something. Then nobody may continue before a person has looked at it.
-    pub fn with_not_told(&self, reason: &str) -> Option<String> {
-        let not_told = self.not_told.lock().unwrap_or_else(PoisonError::into_inner);
-        (!not_told.is_empty()).then(|| also(reason.into(), not_told.clone()))
+    /// All contradictions since this was opened, together with what could not be written about
+    /// them. Then nobody may continue before a person has looked at it. The log may not have
+    /// them, so whoever started this must hear it, whatever else has stopped the work.
+    pub fn contradiction(&self) -> Option<String> {
+        let all = self.found.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_found = !all.reasons.is_empty();
+        is_found.then(|| also(all.reasons.join("\n"), all.not_told.clone()))
     }
 
     /// Ends the run without its result, because the prover may have a mistake. Returns
@@ -894,8 +905,9 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
             }
             // The run has to be continued. The rule is not in it, whatever happens then.
             Err(error) => {
-                self.tell_others(None, &why);
-                format!("{}. Also, {error}", reason_of(&why).unwrap_or_default())
+                let reason = also(reason_of(&why).unwrap_or_default(), [error]);
+                self.tell_others(&reason, None, &why);
+                reason
             }
         }
     }
@@ -1250,7 +1262,7 @@ impl<'m, H: Harness<'m>> Shared<'m, H> {
         let folder = files_of(folder, isa, &self.name);
         let (rules, questions) = proved.map_err(|why| {
             let reason = self.not_again(&mut state, why);
-            self.with_not_told(&reason).unwrap_or(reason)
+            self.contradiction().unwrap_or(reason)
         })?;
         if state.rules.version() != rules.version() {
             return Err("the rules changed while the run was ending".into());

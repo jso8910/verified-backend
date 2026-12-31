@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use serde_json::json;
+
 use super::*;
 
 #[allow(dead_code, reason = "the tests of the harness need more of it")]
@@ -15,6 +17,27 @@ mod hand_written;
 mod measured;
 mod practice;
 use measured::compiler;
+
+/// Agents hear whether the rules that they start with come from the search too.
+#[test]
+fn the_start_says_whether_the_run_has_searched() {
+    let logs = base::base("starting");
+    let run = |more: &str| {
+        let log = logs.join("run").join("log.jsonl");
+        let mut lines = fs::read_to_string(&log).unwrap();
+        lines += more;
+        fs::write(&log, lines).unwrap();
+        starting(&logs, "run")
+    };
+    assert_eq!(run(""), Ok(StartingRules::WithoutSearch));
+    let number = lines_in(&logs.join("run")).unwrap().len();
+    let searched = json!({
+        "versions": search::Versions::current(), "limit_seconds": 1, "patterns": 1, "proved": 1,
+        "undecided": 0, "milliseconds": 1,
+    });
+    let line = json!({ "number": number, "milliseconds": 0, "event": { "searched": searched } });
+    assert_eq!(run(&format!("{line}\n")), Ok(StartingRules::WithSearch));
+}
 
 /// Every value is another one, so none can be in the wrong place.
 const ALL: &str = "--claude c --claude-version 1.2 --model claude-haiku-5-5 --effort xhigh \

@@ -48,6 +48,9 @@ pub struct OptimizationReport<'a> {
     agents: Vec<(&'a str, (usize, usize), bool)>,
     /// By the agent: its answers that call `decide`.
     deciding: BTreeMap<&'a str, Deciding>,
+    /// Agents that stopped before their work was done, by their place, in the order of
+    /// [`TROUBLES`].
+    troubles: BTreeMap<(usize, usize), [BTreeSet<&'a str>; 4]>,
     /// Why no agent works in a place any more.
     ended: BTreeMap<(usize, usize), &'a str>,
     /// By the line of the call.
@@ -67,6 +70,14 @@ pub struct OptimizationReport<'a> {
     note: Option<&'a str>,
     report: Option<&'a str>,
 }
+
+/// What can happen to an agent before its work is done.
+const TROUBLES: [&str; 4] = [
+    "crashed or was stuck",
+    "lost its session",
+    "had too long a conversation",
+    "was replaced with a note or without one",
+];
 
 /// How the log ends.
 #[derive(Clone, Copy)]
@@ -183,6 +194,7 @@ impl<'a> OptimizationReport<'a> {
             progress: Progress::default(),
             agents: vec![],
             deciding: BTreeMap::new(),
+            troubles: BTreeMap::new(),
             ended: BTreeMap::new(),
             submissions: BTreeMap::new(),
             first: None,
@@ -494,13 +506,12 @@ impl<'a> OptimizationReport<'a> {
             }
             RunnerEvent::BudgetStopped | RunnerEvent::ReserveUsed => self.end = End::Budget,
             RunnerEvent::Stopped { reason } => self.end = End::Stopped(reason),
-            // `progress` reads those that the report needs. An agent whose conversation was too
-            // long is there with its tokens, and the next one has the same work.
+            RunnerEvent::Failed { agent, .. } => self.trouble(0, agent)?,
+            RunnerEvent::Lost { agent, .. } => self.trouble(1, agent)?,
+            RunnerEvent::TooLong { agent } => self.trouble(2, agent)?,
+            RunnerEvent::Replaced { agent, .. } => self.trouble(3, agent)?,
+            // `progress` reads those that the report needs.
             RunnerEvent::Began { settings: None, .. }
-            | RunnerEvent::TooLong { .. }
-            | RunnerEvent::Replaced { .. }
-            | RunnerEvent::Failed { .. }
-            | RunnerEvent::Lost { .. }
             | RunnerEvent::Round { .. }
             | RunnerEvent::Place { .. }
             | RunnerEvent::RoundClosed { .. }
@@ -514,6 +525,15 @@ impl<'a> OptimizationReport<'a> {
             | RunnerEvent::BudgetDivided { .. }
             | RunnerEvent::Finishing { .. } => {}
         }
+        Ok(())
+    }
+
+    /// `kind` is an index in [`TROUBLES`].
+    fn trouble(&mut self, kind: usize, agent: &'a str) -> Result<(), String> {
+        let mut agents = self.agents.iter();
+        let found = agents.find(|(name, ..)| *name == agent);
+        let (_, place, _) = found.ok_or("an unknown agent")?;
+        self.troubles.entry(*place).or_default()[kind].insert(agent);
         Ok(())
     }
 
@@ -861,18 +881,34 @@ impl<'a> OptimizationReport<'a> {
         writeln!(f, "{}", kinds(self.progress.tokens(|_| true)))?;
         let agents = self.agents.iter().map(|agent| {
             let (name, place, _) = *agent;
+            let last = self.agents.iter().rfind(|(_, other, _)| *other == place);
+            // The reason in the log is about the place, so it belongs to its last agent.
+            let end = match last.is_some_and(|(last, ..)| *last == name) {
+                true => self.ended.get(&place).copied(),
+                false => Some("Another agent went on with its work."),
+            };
             format!(
                 "{name}, {} (round {}): {}. {}",
                 self.work(place),
                 place.0 + 1,
                 self.spent([agent].into_iter()),
-                self.ended
-                    .get(&place)
-                    .copied()
-                    .unwrap_or("Its end is not in the log.")
+                end.unwrap_or("Its end is not in the log.")
             )
         });
-        some(f, "Agents, and why their work ended", agents.collect())
+        some(f, "Agents, and why their work ended", agents.collect())?;
+        let troubles = self.troubles.iter().map(|(place, troubles)| {
+            let counts = troubles.iter().zip(TROUBLES);
+            let counts = counts.map(|(agents, what)| format!("{what}: {}", agents.len()));
+            let counts: Vec<_> = counts.collect();
+            let (work, round) = (self.work(*place), place.0 + 1);
+            format!("{work} (round {round}): {}", counts.join(", "))
+        });
+        some(
+            f,
+            "Places with agents that stopped before their work was done. How many of them did \
+             what, and one can count several times",
+            troubles.collect(),
+        )
     }
 
     fn reports(&self, f: &mut Formatter) -> fmt::Result {

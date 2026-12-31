@@ -105,6 +105,8 @@ fn starts_with_what_a_stopped_one_accepted() {
     drop(try_after(&test, "next", "third").unwrap());
     let third = first_line(&test.folder, "third");
     assert_eq!(source(&third, "double"), double);
+    assert_eq!(old.steps.len(), 1);
+    assert_eq!((&new.steps, &third.steps), (&old.steps, &old.steps));
     let add_sub = (Some("next".to_owned()), submitted(&test.folder, "next"));
     assert_eq!(source(&third, "add_sub"), add_sub);
 

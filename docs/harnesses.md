@@ -548,6 +548,7 @@ The log and all other files are in the folder `NAME`, inside the folder of `RUN`
 - If agents find two contradictions at the same time, everybody hears the first one, and all are written.
 - **Every start and every `--continue` first completes what is missing,** for example after the program was killed between two files. This comes before the client, LLVM, the versions and the programs are checked. The error has the contradiction.
 - Agents only hear that they must stop. What could not be written, and what to do next, is only for whoever started the command, also if the contradiction is about no rule of `RUN` and the start goes on. The runner then does not continue by itself.
+- **The error of the command always has the contradiction,** also if Ctrl-C, the budget or another error stopped the work first. It never says then that `--continue` goes on.
 - **A start looks at the logs of all optimizations of `RUN`,** also without `--from` ([decided](decisions.md#stored-proofs), Q483). `--continue` looks at its own log and at that of `RUN`, and refuses if one of them has a contradiction (Q475).
 - **A start refuses if one of these logs has a line that cannot be read** (Q484), because nobody knows then whether a rule of `RUN` is contradicted. An empty log, or one whose last line is not complete, is no reason: a program that is killed leaves such a log. A folder that nobody may open is a reason too.
 - **Known gap:** if neither the log of the optimization nor that of `RUN` can be written, only the error says not to continue. If the contradiction is about an agent's own rule, this holds already if the first of them cannot be written.
@@ -569,8 +570,6 @@ The hash of LLVM is from when `vb` was built, but LLVM is built from what is in 
 The client, its version and the usage of the account are checked first. Once agents have worked, `--continue` also refuses another version, model, effort level or cache time.
 
 **How to test.** `cargo test -p cli --bin vb optimization`, without LLVM. It has a complete practice with `claude.sh` and a stand-in for LLVM: one round with two agents, Ctrl-C after a change was accepted, `--continue`, the final report, and `--continue` once more. `cargo test -p cli --bin vb -- --ignored a_real_practice --nocapture` does the same on the server, with the real compiler and the visible half of the benchmark, and prints the report.
-
-**What is missing:** the agents. After its start, the command stops with an error that says so.
 
 ##### Measuring a submission
 
@@ -677,6 +676,8 @@ All but the first are inside of `optimization`. An accepted submission has the l
 - The numbers of the start come from the first comparison before the rules changed. Without one, they come from the first line of the log.
 - Each accepted submission was compared with the rules right before it. So the means are multiplied. If the numbers of two accepted submissions do not fit together, the report says so and gives no result.
 - Waiting times leave out the time while the program was stopped (Q481): from the last line before a start to the line `continued`. A program that is killed writes no line, so what it did after its last one is left out too.
+- The reason why a place ended belongs to its last agent. For each place, the report also has the number of agents that crashed or were stuck, lost their session, had too long a conversation or were replaced. An agent can count in several of these numbers. The reasons are only in the log.
+- It leaves out calls that nobody can read or that are over a limit of the run, and messages of the compiler. They are only in the log.
 - An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
 - **A fact that is not in the log is called "not in the log",** never zero.
 - The orchestrator has two numbers of tokens ([decided](decisions.md#areas-of-the-optimization-harness), Q469): all of them, and those of the answers in which it calls `decide`. An answer that also calls other tools counts completely. Requests that Claude Code makes by itself, such as for a shorter conversation, are only in the first number.

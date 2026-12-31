@@ -190,7 +190,8 @@ pub struct Optimizes {
     /// continue with another one.
     pub versions: BTreeMap<String, String>,
     pub has_areas: bool,
-    /// The rules of the run, or those of `from`. All of them have the number of this line, which no call has.
+    /// The rules of the run, or those of `from`. All of them have the number of this line, which
+    /// no call has.
     pub rules: Vec<StartRule>,
     /// The steps that must prove some of them again, as in [`Change`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

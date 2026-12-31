@@ -367,6 +367,48 @@ fn the_report_says_what_the_areas_cost() {
 
 /// Q469. The orchestrator answers three times. The second answer calls `decide`, and reads the
 /// conversation from the cache.
+/// The reason in the log is about the place. It must not look like that of an earlier agent.
+#[test]
+fn agents_that_stopped_early_are_counted_for_each_place() {
+    let agent = |name: &str| {
+        json!({ "agent": {
+            "agent": name, "round": 0, "group": 1, "system": "", "first_message": "",
+            "tools": "",
+        } })
+    };
+    let failed = |name: &str| json!({ "failed": { "agent": name, "reason": "secret words" } });
+    let mut events = vec![start()];
+    events.extend(agents());
+    let ended = events.pop().unwrap();
+    let more = [
+        // The same agent twice, because its session went on.
+        failed("a"),
+        failed("a"),
+        json!({ "lost": { "agent": "a", "reason": "secret words" } }),
+        agent("b"),
+        failed("b"),
+        json!({ "too_long": { "agent": "b" } }),
+        json!({ "replaced": { "agent": "b", "note": "secret words" } }),
+        agent("c"),
+    ];
+    events.extend(more.map(|event| json!({ "runner": event })));
+    events.push(ended);
+    let text = report(&events);
+    has(
+        &text,
+        &[
+            "- a, sums (round 1): not in the log. Another agent went on with its work.",
+            "- b, sums (round 1): not in the log. Another agent went on with its work.",
+            "- c, sums (round 1): not in the log. it is done",
+            "can count several times (1):",
+            "- sums (round 1): crashed or was stuck: 2, lost its session: 1, had too long a \
+             conversation: 1, was replaced with a note or without one: 1\n",
+        ],
+    );
+    assert!(!text.contains("secret"), "{text}");
+    has(&report(&[start()]), &["can count several times: none."]);
+}
+
 #[test]
 fn the_tokens_for_decisions_are_those_of_the_answers_that_decide() {
     let mut log = Written(vec![start()]);

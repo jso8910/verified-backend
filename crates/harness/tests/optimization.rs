@@ -1052,7 +1052,6 @@ fn starts_only_from_a_finished_run_and_continues_only_the_same() {
     assert_eq!(run.rules().unwrap(), file.unwrap());
 }
 
-/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 /// A rule with steps may have no proof without them.
 #[test]
 fn the_first_rules_are_proved_with_their_steps() {
@@ -1073,6 +1072,7 @@ fn the_first_rules_are_proved_with_their_steps() {
     assert!(resume(model, &folder, options()).is_err());
 }
 
+/// Without areas, everybody may change everything, and nobody asks the orchestrator.
 #[test]
 fn works_without_areas() {
     let model = model("toymin");

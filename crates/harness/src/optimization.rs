@@ -4099,7 +4099,7 @@ mod tests {
         assert!(error.contains("Do not try again"), "{error}");
         assert!(!error.contains("Also"), "{error}");
         assert_eq!(run.news("a", Duration::ZERO).unwrap_err(), error);
-        let whole = run.with_not_told(&error).unwrap();
+        let whole = run.contradiction().unwrap();
         let missing = "the file with the proofs of this run does not say this";
         assert!(whole.starts_with(&error), "{whole}");
         assert!(
@@ -4161,10 +4161,33 @@ mod tests {
             }
             let error = run.stop(vec![contradiction(About::Rule, "add", ADD, "both")]);
             assert_eq!(contradicted(&of_run), [ADD], "{error}");
-            let whole = run.with_not_told(&error).unwrap();
+            let whole = run.contradiction().unwrap();
             assert_eq!(whole.contains("the log does not say this"), !is_poisoned);
             assert!(whole.contains("the file with the proofs"), "{whole}");
         }
+    }
+
+    /// Then no log has it, so only the error can say it. It names all of them.
+    #[test]
+    fn a_contradiction_about_an_own_rule_is_in_the_error_if_the_own_log_fails() {
+        let (run, of_run) = start_of("optimization-own-rule-log-fails", ADD, None);
+        assert_eq!(run.contradiction(), None);
+        run.state().unwrap().log = Log::broken(&of_run.join("elsewhere"));
+        let stop = |rule| run.stop(vec![contradiction(About::Rule, rule, OWN, rule)]);
+        let first = stop("own");
+        assert!(contradicted(&of_run).is_empty() && contradicted(&of_run.join("opt")).is_empty());
+        let whole = run.contradiction().unwrap();
+        assert!(whole.starts_with(&first), "{whole}");
+        assert!(whole.contains("the log does not say this"), "{whole}");
+        assert_eq!(
+            run.stop(vec![contradiction(About::StackPointer, "other", ADD, "2")]),
+            first
+        );
+        let whole = run.contradiction().unwrap();
+        assert!(
+            whole.contains("`own`") && whole.contains("`other`"),
+            "{whole}"
+        );
     }
 
     /// The proof of a submission that an earlier program had proved can fail.

@@ -53,6 +53,12 @@ impl<R: Record> Swarm<'_, R> {
     /// Opens the reserve. Returns the place with its limit, or nothing if the report has ended
     /// already.
     fn begin_report(&self, state: &mut State, text: &str) -> Result<Option<(Place, f64)>, Stop> {
+        // First, so that a report that has ended does not hide it.
+        if let Some(stop) = &state.stop
+            && *stop != Stop::BudgetUsed
+        {
+            return Err(stop.clone());
+        }
         let refused = |why: &str| Err(Stop::Everyone(why.into()));
         // Never more, also if more of the budget is left (Q408).
         let limit = self.budget.reserve;
@@ -62,11 +68,6 @@ impl<R: Record> Swarm<'_, R> {
         let place = state.progress.report;
         if place.is_some_and(|place| state.progress.group(place).is_ended) {
             return Ok(None);
-        }
-        if let Some(stop) = &state.stop
-            && *stop != Stop::BudgetUsed
-        {
-            return Err(stop.clone());
         }
         let place = match place {
             Some(place) => place,
