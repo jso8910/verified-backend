@@ -419,7 +419,7 @@ fn a_secret_file_with_permissions_is_not_opened() {
         assert!(!files.visible.exists());
     }
     // Neither is another file that a link leads to.
-    fs::set_permissions(&files.secret, Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&files.secret, Permissions::from_mode(0o000)).unwrap();
     let moved = folder.join("moved");
     fs::rename(&files.secret, &moved).unwrap();
     std::os::unix::fs::symlink(&moved, &files.secret).unwrap();

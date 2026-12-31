@@ -102,7 +102,7 @@ pub fn open_once(path: &Path) -> Result<File> {
     // Nothing between these three lines may return or panic.
     let unlocked = fs::set_permissions(path, Permissions::from_mode(0o400));
     let file = File::open(path);
-    let locked = fs::set_permissions(path, Permissions::from_mode(0));
+    let locked = fs::set_permissions(path, Permissions::from_mode(0o000));
     locked.with_context(|| {
         format!(
             "the permissions could not be taken away. Run `chmod 000 {}`",
