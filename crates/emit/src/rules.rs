@@ -232,7 +232,11 @@ impl Copying {
     fn new(model: &TargetModel, rule: &Rule) -> Result<Option<Self>, String> {
         let from = match &rule.pattern {
             Node::Operation(Operation::Copy, operands) => &operands[0],
-            Node::Operation(Operation::Binary(Binary::Add), operands) => {
+            // Any other first operand is no register that could be copied. It can also have
+            // constants of its own, and nothing here says what they are.
+            Node::Operation(Operation::Binary(Binary::Add), operands)
+                if matches!(operands[0], Node::Register(_) | Node::Fixed(_)) =>
+            {
                 let constants = match &operands[1] {
                     Node::Constant(name) => Constants::from([(name.clone(), 0)]),
                     Node::Number(number) if number.evaluate(&Constants::new())? == 0 => {
