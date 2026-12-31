@@ -124,7 +124,7 @@ pub fn write(scope: &Scope<'_>, directory: &Path, mut files: Files) -> Result<()
 
 /// Reads an ISA's rules, which must cover every required entry of its work list without the
 /// `combine` rules. Also gives what the generated code must say about them.
-fn read_rules(
+pub fn read_rules(
     scope: &Scope<'_>,
     model: &TargetModel,
     source: &RuleSource,

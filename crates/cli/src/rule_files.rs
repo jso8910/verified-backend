@@ -41,14 +41,18 @@ impl<'r> RuleSource<'r> {
         }
     }
 
+    /// The rule file of an ISA.
+    pub fn file(&self, model: &TargetModel) -> PathBuf {
+        self.directory
+            .join(&model.machine.name)
+            .with_extension("rules")
+    }
+
     /// Reads the rules of an ISA with their proofs. Each needs a valid one, unless
     /// something else is allowed. Leaves out nothing yet. Also gives what the generated
     /// code must say about the rules.
     pub fn read(&self, scope: &Scope<'_>, model: &TargetModel) -> Result<(RuleSet, String)> {
-        let path = self
-            .directory
-            .join(&model.machine.name)
-            .with_extension("rules");
+        let path = self.file(model);
         let file = path.display();
         let mut rules =
             RuleSet::parse(model, &scope.read(&path)?).map_err(|e| anyhow!("{file}: {e}"))?;

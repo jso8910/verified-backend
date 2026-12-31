@@ -170,6 +170,8 @@ pub struct Tools {
     directory: PathBuf,
     /// If it compiles the C programs, instead of the Clang in `bin`.
     other_clang: Option<OtherClang>,
+    /// The ELF machine number that object files get, instead of the one from Clang.
+    pub(crate) machine_number: Option<u16>,
     /// What limits a program further, before its path.
     limits: Vec<String>,
 }
@@ -193,6 +195,7 @@ impl Tools {
             triple,
             directory,
             other_clang: None,
+            machine_number: None,
             limits: vec![],
         })
     }
@@ -209,6 +212,15 @@ impl Tools {
             directory,
             ..self.clone()
         })
+    }
+
+    /// The same tools, but the object files of C programs get this ELF machine number. The linker
+    /// of our LLVM knows an ISA only by the number of our target.
+    pub fn with_machine_number(self, number: u16) -> Self {
+        Self {
+            machine_number: Some(number),
+            ..self
+        }
     }
 
     /// The same tools, which get only so many seconds of processor time. Unlike the

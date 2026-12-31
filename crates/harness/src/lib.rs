@@ -54,9 +54,9 @@ pub mod tools;
 mod unnoticed;
 mod worthwhile;
 
-pub use compiler::{Compiler, step_limit};
+pub use compiler::{Compiler, Side, Trials, step_limit};
 pub use groups::{Group, groups, is_general_access, is_in_frame};
-pub use measuring::Measuring;
+pub use measuring::{Measuring, built_with};
 pub use optimization::{
     Idea, Job, Leading, News, OldRuleChange, OpenQuestion, Optimization, Options, Subject, Wanted,
     Worker, folder_in, lines_in,
