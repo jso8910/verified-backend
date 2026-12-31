@@ -323,7 +323,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** The question says which of the two it is, and a yes to a replacement does not allow a removal. That costs one more question in rare cases.
 - **(b)** Leave it: one yes for both, but the question says so. A removal still needs a measurement that is not worse.
 
-## Details of accepting a change: Q435 to Q439
+## Details of accepting a change: Q435 to Q439 and Q479
 
 **Waits:** merging `accept`, part 4 of C6, which is being built with (a) in all five. Its author and a reviewer found cases that the [decided details](decisions.md#details-of-the-optimization-harness) do not cover. The coordinator checked the facts there and in the code.
 
@@ -351,6 +351,11 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 - **(a, recommended)** No. If a function compiled with the accepted rules, it must also compile with the change. The answer names the function and the error of the compiler, and the agent can correct its rules.
 - **(b)** Yes, but its author sees it, and so does the report. Then the final compiler can be worse for other programs than the one at the start.
+
+**Q479: After an agent takes over an area, does a result count that only the old agent saw?** [Q391](decisions.md#details-of-the-optimization-harness) says that a second measurement is compared with the result that the agent saw. If the old agent was already told that the new result is worse, the new agent gets no news about it, and its first `accept` succeeds. The rules are proved and measured in every case. The reviewer of `accept` showed this with a test on 31 December.
+
+- **(a)** Yes. The result counts for the area, as it is built, and the docs say so.
+- **(b, recommended)** No. After a take-over, the first `accept` is refused once and shows the numbers. Then the new agent can accept.
 
 ## Proofs at once at the start of a run: Q440
 
@@ -625,4 +630,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q479.
+The next one is Q480.
