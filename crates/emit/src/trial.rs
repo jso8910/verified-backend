@@ -356,11 +356,12 @@ impl Compile {
                 // Its object goes to this folder, also after a crash, which leaves no copy of
                 // the rules elsewhere.
                 .env("TMPDIR", &folder)
-                .args(["-fno-crash-diagnostics", "-shared", "-fuse-ld=lld", "-I"])
+                .args(["-shared", "-fuse-ld=lld", "-I"])
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)
                 .arg(&source)
+                .arg("-fno-crash-diagnostics")
                 .current_dir(&self.directory);
             let output = output_of(&mut command, SECONDS)?;
             if !output.status.success() {
