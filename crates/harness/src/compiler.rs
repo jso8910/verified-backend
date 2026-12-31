@@ -44,8 +44,8 @@ use crate::{
 
 /// A program that runs longer is stopped.
 const MOST_INSTRUCTIONS: u64 = 20_000_000;
-/// How long a call with `wait` waits for a build.
-const WAIT: Duration = Duration::from_secs(120);
+/// How long a call with `wait` waits at most.
+pub const WAIT: Duration = Duration::from_secs(120);
 /// Between two looks at a build.
 const PAUSE: Duration = Duration::from_millis(200);
 /// How long the assembly in an answer can be.

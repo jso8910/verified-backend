@@ -480,23 +480,30 @@ pub struct Logged {
 pub fn rules_after(model: &TargetModel, lines: &[Line]) -> Result<Vec<Logged>, String> {
     let mut texts = vec![];
     for line in lines {
-        let Event::Changed(change) = &line.event else {
-            continue;
+        let start: Vec<_>;
+        let (call, removed, new) = match &line.event {
+            Event::Changed(change) => (change.call, &change.removed[..], &change.added),
+            // Those of another run, in its order.
+            Event::Optimizes(first) => {
+                start = first.rules.iter().map(|rule| rule.text.clone()).collect();
+                (line.number, &[][..], &start)
+            }
+            _ => continue,
         };
         let explain = |error| format!("line {} of the log: {error}", line.number + 1);
         let mut added = vec![];
-        for text in &change.added {
+        for text in new {
             let parts = RuleSet::split(model, text);
             let parts = parts.map_err(|why| explain(why.into()))?;
             let parts = parts.into_iter();
             added.extend(parts.map(|(text, rule)| Logged {
                 name: rule.name,
                 text,
-                call: change.call,
+                call,
                 changed: line.number,
             }));
         }
-        texts = exchange(texts, |rule| &rule.name, &change.removed, added).map_err(explain)?;
+        texts = exchange(texts, |rule| &rule.name, removed, added).map_err(explain)?;
     }
     Ok(texts)
 }

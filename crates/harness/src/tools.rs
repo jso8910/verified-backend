@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rules::work_list::{Entry, Section, State};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{costs::Cost, proved::NotProved};
 
@@ -23,22 +23,54 @@ pub enum Call {
     SubmitRule(SubmitRuleArguments),
     RemoveRule(RemoveRuleArguments),
     ReportProblem(ReportProblemArguments),
+    // Only the optimization harness has these. The name of the tool can be another one.
+    Submissions(SubmissionsArguments),
+    ListAreas(ListAreasArguments),
+    ListRules(ListRulesArguments),
+    ListAllRules(ListAllRulesArguments),
+    SubmitChange(SubmitChangeArguments),
+    WriteNotes(WriteNotesArguments),
+    ReadNotes(ReadNotesArguments),
+    ReadAllNotes(ReadAllNotesArguments),
+    AskOrchestrator(AskOrchestratorArguments),
+    Report(ReportArguments),
+}
+
+/// A tool of a harness: what an LLM sees of it, and how to read a call of it. Two harnesses can
+/// have different tools with the same name.
+#[derive(Clone, Copy)]
+pub struct Tool {
+    pub name: &'static str,
+    description: fn() -> &'static str,
+    arguments: fn() -> Value,
+    read: fn(&Value) -> serde_json::Result<Call>,
+}
+
+/// Reads a call from the name of one of these tools and its arguments.
+pub fn read(tools: &[Tool], tool: &str, arguments: &Value) -> Result<Call, String> {
+    let found = tools.iter().find(|one| one.name == tool);
+    let found = found.ok_or_else(|| unknown(tools, tool))?;
+    let call = (found.read)(arguments).map_err(|error| error.to_string())?;
+    match &call {
+        Call::Check(arguments) if arguments.rules.is_some() == arguments.run.is_some() => {
+            Err(CheckArguments::NOT_ONE.into())
+        }
+        _ => Ok(call),
+    }
+}
+
+/// The error for a call of something else than these tools.
+pub(crate) fn unknown(tools: &[Tool], tool: &str) -> String {
+    let names: Vec<_> = tools
+        .iter()
+        .map(|tool| format!("`{}`", tool.name))
+        .collect();
+    let names = names.join(", ");
+    format!("unknown variant `{tool}`, expected one of {names}")
 }
 
 impl Call {
-    /// Reads a call from the name of the tool and its arguments.
-    pub fn read(tool: &str, arguments: &Value) -> Result<Self, String> {
-        let call = json!({ "tool": tool, "arguments": arguments });
-        let call = serde_json::from_value(call).map_err(|error| error.to_string())?;
-        match &call {
-            Self::Check(arguments) if arguments.rules.is_some() == arguments.run.is_some() => {
-                Err(CheckArguments::NOT_ONE.into())
-            }
-            _ => Ok(call),
-        }
-    }
-
-    /// The name of the tool, as in [`descriptions`].
+    /// The name of the tool, as in [`Tool::name`].
     pub fn tool(&self) -> &'static str {
         match self {
             Self::WorkList(_) => "work_list",
@@ -47,7 +79,14 @@ impl Call {
             Self::Compile(_) => "compile",
             Self::SubmitRule(_) => "submit_rule",
             Self::RemoveRule(_) => "remove_rule",
-            Self::ReportProblem(_) => "report_problem",
+            Self::ReportProblem(_) | Self::Report(_) => "report_problem",
+            Self::Submissions(_) => "work_list",
+            Self::ListAreas(_) => "list_areas",
+            Self::ListRules(_) | Self::ListAllRules(_) => "list_rules",
+            Self::SubmitChange(_) => "submit_change",
+            Self::WriteNotes(_) => "write_notes",
+            Self::ReadNotes(_) | Self::ReadAllNotes(_) => "read_notes",
+            Self::AskOrchestrator(_) => "ask_orchestrator",
         }
     }
 
@@ -59,7 +98,7 @@ impl Call {
 
 /// The same for the name of a tool, also if nobody can read its arguments.
 pub fn is_change(tool: &str) -> bool {
-    matches!(tool, "submit_rule" | "remove_rule")
+    matches!(tool, "submit_rule" | "remove_rule" | "submit_change")
 }
 
 /// What an LLM gets to know about a tool. The comments of its arguments are for the LLM,
@@ -72,84 +111,122 @@ pub struct Description {
     pub arguments: Value,
 }
 
-/// The tools that an agent has, in the order in which it needs them.
-pub fn descriptions() -> Vec<Description> {
-    fn tool<Arguments: JsonSchema>(name: &'static str, description: &'static str) -> Description {
-        let mut settings = SchemaSettings::draft2020_12();
-        settings.inline_subschemas = true;
-        settings.meta_schema = None;
-        let schema = settings
-            .into_generator()
-            .into_root_schema_for::<Arguments>();
-        let mut arguments = Value::from(schema);
-        if let Some(arguments) = arguments.as_object_mut() {
-            // The name and the comment of the type are for people who read the code.
-            arguments.remove("title");
-            arguments.remove("description");
-        }
-        Description {
-            name,
-            description,
-            arguments,
-        }
+/// Without the name and the comment of the type, which are for people who read the code.
+fn schema<Arguments: JsonSchema>() -> Value {
+    let mut settings = SchemaSettings::draft2020_12();
+    settings.inline_subschemas = true;
+    settings.meta_schema = None;
+    let schema = settings
+        .into_generator()
+        .into_root_schema_for::<Arguments>();
+    let mut arguments = Value::from(schema);
+    if let Some(arguments) = arguments.as_object_mut() {
+        arguments.remove("title");
+        arguments.remove("description");
     }
-    vec![
-        tool::<WorkListArguments>(
-            "work_list",
-            "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
-             that entry instead, with its current rules and all earlier submissions for it, also \
-             those of other agents, with their answers. If `all_yours_are_covered` is true, \
-             rules cover all of your entries.",
-        ),
-        tool::<FindInstructionsArguments>(
-            "find_instructions",
-            "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
-             fit everything that you give. Shows the first ones with their meaning and their cost \
-             in cycles, and only the names of the others: give a name to see its meaning.",
-        ),
-        tool::<CheckArguments>(
-            "check",
-            "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
-             wrong, without adding them. For a wrong rule, you get values for which it fails. It \
-             does not look at the other rules of the run. It also shows the cost of each rule, \
-             such as `5 (8 bytes)`: 5 cycles, and the size, with 4 bytes for each `pool(...)`. A proof can take minutes. With `run`, \
-             runs instructions on values that you choose, and shows what each one reads and \
-             changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
-             such as changing the stack pointer. Different names are always in different \
-             registers. So it does not show what happens if the compiler puts two names in one \
-             register. A proof covers this. Example: {\"run\": {\"instructions\": \"ADD rd=$dst \
-             ra=$a rb=$b\", \"values\": {\"$a\": 5, \"$b\": \"0xff\"}}}",
-        ),
-        tool::<CompileArguments>(
-            "compile",
-            include_str!("../../../prompts/selection/compile/tool.txt"),
-        ),
-        tool::<SubmitRuleArguments>(
-            "submit_rule",
-            "Checks and proves rules, and then adds all of them, or none. If `is_done` is false, \
-             nothing changed, and `refused` and the `problem` of each rule say why. Otherwise, \
-             `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
-             rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
-             rules needs them, and every change after which a covered entry would no longer be \
-             covered. Shows the cost of each rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
-             take minutes.",
-        ),
-        tool::<RemoveRuleArguments>(
-            "remove_rule",
-            "Removes a rule for one of your entries. Refused if an entry would no longer be \
-             covered. To exchange a rule, use `replaces` of `submit_rule` instead.",
-        ),
-        tool::<ReportProblemArguments>(
-            "report_problem",
-            "Tells the people who develop this tool about anything that gets in your way, also \
-             small things, and about ideas. Or gives up an entry, with the kind `giving_up`, or \
-             `too_many_values` if every rule for it needs more new values at once than a rule for \
-             stack frames can have. A report changes nothing by \
-             itself, and nobody answers it. So go on with your work, except for an entry that you \
-             gave up.",
-        ),
-    ]
+    arguments
 }
+
+/// A [`Tool`] whose calls are this kind of [`Call`].
+macro_rules! tool {
+    ($call:ident($arguments:ty), $name:expr, $description:expr $(,)?) => {
+        Tool {
+            name: $name,
+            description: || $description,
+            arguments: schema::<$arguments>,
+            read: |arguments| <$arguments>::deserialize(arguments).map(Call::$call),
+        }
+    };
+}
+
+mod optimization;
+pub use optimization::*;
+
+/// What an LLM gets to know about these tools.
+pub fn describe(tools: &[Tool]) -> Vec<Description> {
+    let describe = |tool: &Tool| Description {
+        name: tool.name,
+        description: (tool.description)(),
+        arguments: (tool.arguments)(),
+    };
+    tools.iter().map(describe).collect()
+}
+
+/// The tools of an agent of the selection harness.
+pub fn descriptions() -> Vec<Description> {
+    describe(SELECTION)
+}
+
+const FIND_INSTRUCTIONS: Tool = tool!(
+    FindInstructions(FindInstructionsArguments),
+    "find_instructions",
+    "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
+     fit everything that you give. Shows the first ones with their meaning and their cost \
+     in cycles, and only the names of the others: give a name to see its meaning.",
+);
+
+const CHECK: Tool = tool!(
+    Check(CheckArguments),
+    "check",
+    "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
+     wrong, without adding them. For a wrong rule, you get values for which it fails. It \
+     does not look at the other rules of the run. It also shows the cost of each rule, \
+     such as `5 (8 bytes)`: 5 cycles, and the size, with 4 bytes for each `pool(...)`. A proof can take minutes. With `run`, \
+     runs instructions on values that you choose, and shows what each one reads and \
+     changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
+     such as changing the stack pointer. Different names are always in different \
+     registers. So it does not show what happens if the compiler puts two names in one \
+     register. A proof covers this. Example: {\"run\": {\"instructions\": \"ADD rd=$dst \
+     ra=$a rb=$b\", \"values\": {\"$a\": 5, \"$b\": \"0xff\"}}}",
+);
+
+const COMPILE: Tool = tool!(
+    Compile(CompileArguments),
+    "compile",
+    include_str!("../../../prompts/selection/compile/tool.txt"),
+);
+
+/// The tools of the selection harness, in the order in which an agent needs them.
+pub(crate) const SELECTION: &[Tool] = &[
+    tool!(
+        WorkList(WorkListArguments),
+        "work_list",
+        "Shows your entries, and everything that no rule covers yet. With `entry`, shows \
+         that entry instead, with its current rules and all earlier submissions for it, also \
+         those of other agents, with their answers. If `all_yours_are_covered` is true, \
+         rules cover all of your entries.",
+    ),
+    FIND_INSTRUCTIONS,
+    CHECK,
+    COMPILE,
+    tool!(
+        SubmitRule(SubmitRuleArguments),
+        "submit_rule",
+        "Checks and proves rules, and then adds all of them, or none. If `is_done` is false, \
+         nothing changed, and `refused` and the `problem` of each rule say why. Otherwise, \
+         `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
+         rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
+         rules needs them, and every change after which a covered entry would no longer be \
+         covered. Shows the cost of each rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
+         take minutes.",
+    ),
+    tool!(
+        RemoveRule(RemoveRuleArguments),
+        "remove_rule",
+        "Removes a rule for one of your entries. Refused if an entry would no longer be \
+         covered. To exchange a rule, use `replaces` of `submit_rule` instead.",
+    ),
+    tool!(
+        ReportProblem(ReportProblemArguments),
+        "report_problem",
+        "Tells the people who develop this tool about anything that gets in your way, also \
+         small things, and about ideas. Or gives up an entry, with the kind `giving_up`, or \
+         `too_many_values` if every rule for it needs more new values at once than a rule for \
+         stack frames can have. A report changes nothing by \
+         itself, and nobody answers it. So go on with your work, except for an entry that you \
+         gave up.",
+    ),
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -387,6 +464,17 @@ pub enum Answer {
     /// Of `submit_rule` and `remove_rule`.
     Change(Changed),
     Report(Reported),
+    // Only the optimization harness has these.
+    Submissions(ListedSubmissions),
+    Submission(Box<SubmissionDetails>),
+    WholeSubmission(Box<WholeSubmission>),
+    Areas(ListedAreas),
+    Rules(ListedRules),
+    Notes(ListedNotes),
+    Note(Note),
+    AllNotes(AllNotes),
+    Done(Done),
+    WithNews(Box<WithNews>),
 }
 
 /// What is missing.
@@ -604,6 +692,8 @@ pub struct Reported {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// Claude Code cuts longer descriptions.
@@ -634,17 +724,12 @@ mod tests {
 
     #[test]
     fn describes_every_tool() {
-        let error = Call::read("nothing", &json!({})).unwrap_err();
-        let (_, known) = error
-            .split_once("expected one of ")
-            .expect("lists all tools");
-        let described = descriptions();
-        let names: Vec<_> = described
-            .iter()
-            .map(|tool| format!("`{}`", tool.name))
-            .collect();
-        assert!(known.starts_with(&names.join(", ")), "{known}");
-        for tool in &described {
+        let error = read(SELECTION, "nothing", &json!({})).unwrap_err();
+        for tool in SELECTION {
+            assert!(error.contains(&format!("`{}`", tool.name)), "{error}");
+        }
+        let all = [SELECTION, AGENT, ORCHESTRATOR].map(describe);
+        for tool in all.iter().flatten() {
             assert!(tool.description.len() < MOST_CHARACTERS, "{}", tool.name);
             assert_eq!(tool.arguments["type"], "object", "{}", tool.name);
             assert_eq!(

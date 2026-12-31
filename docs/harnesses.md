@@ -1,6 +1,6 @@
 # LLM harnesses
 
-**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, only the [areas](#areas) and [measuring a change](#measuring-a-change) are built, and no run uses them yet. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
+**State: the state of a run of the selection harness and seven of its tools are built,** in `crates/harness`, and so are the MCP server and the prompts, in `crates/server` and `prompts/selection`, and [the runner](#the-runner), which starts the agents, in `crates/runner`. `search_sequence` is not. An LLM has used it once, in [the practice run](#the-practice-run). Of the optimization harness, [the state of an optimization](#the-state-of-an-optimization) with the [areas](#areas) and most tools is built, and so is [measuring a change](#measuring-a-change). They are not connected: nothing measures or accepts a submission yet, and no command, server or runner uses them. They are steps 4 and 6 of the [next steps](next-steps.md). The designer approved this design on 29 December 2026, with [additions](decisions.md#harnesses-for-the-llm). Settings, models and the plan of the [experiment](#experiment-areas-or-a-message-board) come with the plan for step 6.
 
 ## What they do
 
@@ -351,6 +351,7 @@ Built in `crates/runner/src/breakdown.rs`, for [the evaluation](next-steps.md#wh
 - **Waiting for a rate limit** also counts if the run stopped during the wait, but without the time until it continued.
 - **Rules of [the search without an LLM](search.md) are counted separately,** never as accepted rules of agents. A section of its own has their number, the versions, limits and times of the search, and the rules that were left out. A run without the search says so there. The log has the state of each entry with them. In an older log without these states, the state of an entry is "not known" until a change of an agent changes it.
 - **A rule for `ltu` also counts for `gtu`,** the same comparison with swapped operands, because the compiler uses it for both.
+- **[An optimization](#the-state-of-an-optimization) can be read, but its submissions are not counted yet.** The breakdown says so.
 - **A damaged log gives an error** with the number of the line. Only an incomplete last line is left out, as when a run continues, and the breakdown says so.
 - **`--hand-written FILE`** also shows the lengths of the rules in this file. This is no comparison of their quality: the log has no costs and no results of programs.
 - **Nothing about hidden programs or [the unseen ISA](decisions.md#the-isa-that-nobody-used) gets in.** The command refuses the log of an unseen ISA. It has no results of programs. It withholds each text from the log that names an unseen ISA, a suite or any program of the benchmark, or that has a path in the home folder, and gives the line in the log instead. This holds for answers to refused rules, reports, settings, reasons and errors. Names of rules and notes between agents are never printed alone. `crates/cli/src/names.rs` compares all names, without capitals and without everything between the words. So `CRC-32` and `crc 32` are found too, and so is a name after an escaped line break. The name of a program inside a longer word is not found, such as `crc32step`. At the end, the whole breakdown is checked again, and nothing is printed if something got in. No agent may know which programs are hidden, so all count. Some of them have normal words as names, such as `cover`, so harmless texts are withheld too.
@@ -472,7 +473,7 @@ A third option, that agents hear about conflicts and send each other messages, i
 
 #### Areas
 
-Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the log and the orchestrator are missing. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
+Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-optimization) uses it. Only remembering the author of an accepted rule waits for `accept`. [Decisions](decisions.md#areas-of-the-optimization-harness) has the reasons. Areas only keep agents out of each other's way. They never say whether a rule is correct, and an allowed rule still needs its proof.
 
 - **Lists.** The entries are [patterns with `_`](rules.md#patterns-for-a-group-of-rules). `Areas::new` and `Areas::change` refuse two areas with the same entry, or with an overlap whose common parts are not all entries. So a left side never belongs to two areas.
 - **A submission** goes through three functions. `check` decides by the lists, the orchestrator's earlier answers and the author of a rule. `complete` finds the added rules that a rule in scope needs, with a function of the caller that knows the costs. `record` checks once more that nothing has changed, for example during a long proof. Then it remembers the authors of accepted rules that fit no list, and counts.
@@ -492,19 +493,59 @@ Built in `crates/harness/src/areas.rs`, but no run uses it yet: the tools, the l
 
 **What a list cannot say:** a certain number or the size of a constant, a symbol, a fixed register, two equal operands, the condition of a rule, and anything more than two operations deep.
 
+#### The state of an optimization
+
+**State: built, without measuring and accepting.** `Optimization` in `crates/harness/src/optimization.rs` answers the calls of all agents. It is a second type beside [`Run`](#the-state-of-a-run), and both share the log, the checks, the proofs and the compiler in `shared.rs`. It knows nothing about LLMs or HTTP.
+
+**Start.** An optimization is a part of its run: its log is `RUN/NAME/log.jsonl`. It starts only from a finished run in which rules cover every required entry, and proves all of these rules again. The caller names the versions of everything that can change a measurement. If one of them is another one later, the optimization does not continue, says which one, and changes nothing. Answers of the prover about other rules in the log of the run are not compared: if a rule was wrong there and is proved here, nobody notices the contradiction. That all programs pass before the start is not checked yet, and the log says so in `not_checked`.
+
+**Agents.** The caller begins an agent with an area, or an orchestrator without one. Another agent can take over, also from the orchestrator. It gets the notes and the submissions of the old one, which keep their numbers, and the old one only hears that it should stop. When the round ends, unfinished submissions are refused, and the next agents see none of the notes.
+
+**A submission** goes through these steps. The first one happens during the call, and an agent gets no number if it fails:
+
+1. Read the rules and the note. The submission keeps a copy of the note, and of the rules that it replaces or removes.
+2. Look at the [areas](#areas). Then check the new rules with random inputs, ask about [the stack pointer](#the-question-about-the-stack-pointer), and check the whole set of rules. Only required entries must stay covered, so an agent can leave an optional one open.
+3. If the areas do not decide it, ask the orchestrator. It is only asked about a submission that passed step 2, and each part gets its own answer.
+4. Prove the rules. This happens in the threads of the caller, and never while the state is locked, so agents go on in the meantime.
+
+`submit_change` returns after step 2. If the areas or the rules change during a step, step 2 is repeated, but no proof. The submissions are proved in the order in which they arrived, and [a setting](decisions.md#details-of-the-optimization-harness) limits how many of one agent are unfinished. Those that wait for the orchestrator do not count.
+
+**The log** has the events of the selection harness that also fit here, and these:
+
+| Event | When |
+|---|---|
+| `optimizes` | The first line. The run, its rules with their proofs, the versions, and what was not checked. |
+| `areas_set`, `began`, `took_over`, `round_ended` | The caller or the orchestrator does this. |
+| `note_written` | An agent wrote a note. The line of the call has the text. |
+| `submitted` | A submission got its number. With the copy of the note and the old rules. |
+| `moved` | A submission has another state: `asking`, `checked`, `proving`, `proved` or `refused`. With [the proofs](#times-and-methods-are-only-in-the-log). |
+| `asked`, `decided` | An agent asks the orchestrator, or the orchestrator answers. The reason of the orchestrator is only for people, and no agent sees it. |
+| `heard` | An agent has got its news up to this line. |
+
+All but the first are inside of `optimization`.
+
+**After a restart,** everything follows from the log, except proofs. A submission that was being checked or proved is checked again, and one that was proved is proved again. Until then, the agent sees that it is being proved, and the news that it is proved waits, together with all later news. If this version of the tool cannot read the rules or areas in the log, the optimization does not continue, says which line it is, and changes nothing. The old order stays. The orchestrator gets all open questions again, and an agent gets the news that it may not have seen.
+
+**News** come with the answer of the next tool: a new state, an answer of the orchestrator, or other entries of the area. They never say why the entries changed.
+
+**What is missing:** comparing [costs](#costs), so each answer to a submission and the log say that they are not compared. A `combine` rule or a line that switches off a rule of LLVM is refused with a clear error.
+
 #### Tools of the optimization harness
 
 [Decisions](decisions.md#details-of-the-optimization-harness) has the details: what the orchestrator may do, when a change is accepted, and the numbers of the practice run.
 
-Those of the selection harness, with these differences:
+`check`, `find_instructions`, `compile` and `report_problem` are those of the selection harness. The names of `work_list`, `list_areas` and `overview` are only proposed (Q404). The descriptions and answers of the others are in `prompts/optimization`, not in the code. Subagents have:
 
-- `work_list` shows accepted rules, and the subagent's own area and results.
 - `submit_change` replaces `submit_rule` and `remove_rule`, so that removing a rule is measured too.
-- `list_rules` shows the rules in the agent's area, with their costs and how often the benchmark uses them. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). The agent cannot change these.
-- `accept` applies one submission to the rules, by its number.
+- `work_list` shows the agent's own submissions with their results, and can wait up to two minutes for one.
+- `list_areas` shows the entries of the agent and of all areas, without names and descriptions.
+- `list_rules` shows the rules in the agent's area with their costs. It can also show the accepted rules of others with their cost, and [nothing else about them](decisions.md#areas-of-the-optimization-harness). How often the benchmark uses a rule is not known yet, and the answer says so.
 - `write_notes` and `read_notes` keep [notes](#notes) about experiments and ideas.
-- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused.
-- `post` and `read_board` exist only with the message board.
+- `ask_orchestrator` asks for a smaller area, or whether [an idea is in scope](decisions.md#areas-of-the-optimization-harness) that the server refused. If the orchestrator itself refused a rule, there is no second question about it. **Open:** its text has no limit of its own yet, only that of a call.
+
+The orchestrator has `list_rules` and `read_notes` for everything, and no others yet. It answers and changes areas with functions of `Optimization`, and there are no tools for this yet.
+
+Not built: `accept`, which applies one submission to the rules by its number, `overview` for the orchestrator, and `post` and `read_board`, which exist only with the message board.
 
 Claude Code can do this with `--tools "Agent"` and a definition of the subagent in `--agents` that lists only the tools of our server. Tested with a dummy server: the subagent had only its tool.
 
@@ -751,6 +792,7 @@ What `compile` shows is only tested, and proves nothing. [The library with the r
   `crates/harness/tests/compile` tests `compile` without LLVM: a script stands in for its build, Clang and the linker, and the program that it links is one for RV32IM. The tests cover new rules with and without a build, several calls at once, builds that fail, that somebody stops or deletes, a build of an earlier start, wrong results, crashes, endless programs, a register class that no rule needs, every kind of error, and that no answer has a path. The two minutes of `wait` are not tested, and the limit of a build only with one second and without LLVM, in `crates/harness/src/compiler.rs`. `real_llvm` in the same file does it with the real LLVM, Clang and simulator for `toymin`. It needs two builds of LLVM, so it only runs with `--ignored`. It compiles every program at both levels, and changes a rule without a build.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched, and the report must name them. Others save rules for larger patterns that are right, wrong or late: they must be treated like all others. One test makes a real search for toyshort. Its rules must cover all 54 required entries.
   `crates/harness/tests/areas.rs` tests the [areas](#areas) alone: wrong lists, random lists, in which no left side may have two areas, who decides about each kind of change, and changes of the areas while a submission is proved.
+  `crates/harness/tests/optimization.rs` tests [the state of an optimization](#the-state-of-an-optimization) on `toymin`. It submits changes without a note, outside of the area, that random inputs or only the proof find to be wrong, and that leave a required entry open. It looks for the notes, rules and results of one agent in all answers to another one. Two agents work at once with three threads. It cuts the log after each step of a submission: afterwards each one must have the same result, and a new proof if it is right. Tests in `optimization.rs` itself change the areas, end the round, crash and contradict a proof in the middle of a step.
   `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input, access, hidden programs (with invented names) and a submission of 50 slow proofs. They say what each attack tries. Many calls at once, stopping and continuing are in the other tests of the harness and the runner. Nothing compares the time of answers about hidden programs yet, and the attacks on hidden facts and areas wait for those parts.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.

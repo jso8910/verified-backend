@@ -19,8 +19,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
+    areas::{Area, Decision, Part},
     proved::{Change, NotProved},
-    tools::Call,
+    tools::{Call, Note},
 };
 
 /// The name of the file in the folder of a run.
@@ -49,6 +50,10 @@ pub enum Event {
         #[serde(default)]
         prover: Option<Versions>,
     },
+    /// The first line of an optimization, instead of [`Self::Started`].
+    Optimizes(Box<Optimizes>),
+    /// Only in an optimization.
+    Optimization(OptimizationEvent),
     /// The program started again, and proved all rules again.
     Continued {
         proof_seconds: f64,
@@ -158,10 +163,155 @@ impl Event {
             Self::Continued { questions, .. }
             | Self::ProvedAgain(questions)
             | Self::SearchChecked(SearchChecked { questions, .. })
-            | Self::Answered { questions, .. } => Some(questions),
+            | Self::Answered { questions, .. }
+            | Self::Optimization(OptimizationEvent::Moved { questions, .. }) => Some(questions),
+            Self::Optimizes(start) => Some(&start.questions),
             _ => None,
         }
     }
+}
+
+/// What an optimization starts from. One line has all of it, so that it has started completely
+/// or not at all.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Optimizes {
+    pub isa: String,
+    /// The finished run of the selection harness.
+    pub run: String,
+    pub proof_seconds: f64,
+    pub question_seconds: f64,
+    pub prover: Versions,
+    /// Everything that can change a measurement, by its name. The optimization does not
+    /// continue with another one.
+    pub versions: BTreeMap<String, String>,
+    pub has_areas: bool,
+    /// The rules of the run. All of them have the number of this line, which no call has.
+    pub rules: Vec<StartRule>,
+    /// What nobody has checked before the start, although it is needed.
+    pub not_checked: Vec<String>,
+    #[serde(flatten)]
+    pub questions: Questions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRule {
+    pub text: String,
+    /// The line in the log of the run where it was submitted or found.
+    pub line: u64,
+}
+
+/// What happens in an optimization. A submission is known by the line of its call, because
+/// its number is only one of its agent.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationEvent {
+    AreasSet {
+        areas: Vec<Area>,
+    },
+    /// The agent with this name works now.
+    Began {
+        agent: String,
+        /// `None` for the orchestrator.
+        area: Option<String>,
+    },
+    /// The new agent begins, with the area, the notes and the submissions of the old one,
+    /// which keep their numbers.
+    TookOver {
+        old: String,
+        new: String,
+    },
+    RoundEnded,
+    NoteWritten {
+        /// Its line has the text.
+        call: u64,
+        agent: String,
+        name: String,
+    },
+    /// The submission has a number, and its checks begin. The call has its rules.
+    Submitted {
+        call: u64,
+        agent: String,
+        number: u64,
+        /// The rules that it replaces or removes, as they were.
+        replaced: Vec<Version>,
+        /// As it was.
+        note: Note,
+    },
+    /// A submission has another state.
+    Moved {
+        submission: u64,
+        to: Progress,
+        #[serde(flatten)]
+        questions: Questions,
+    },
+    /// An agent asks the orchestrator something by itself.
+    Asked {
+        call: u64,
+        agent: String,
+        about: Asked,
+        text: String,
+    },
+    /// The orchestrator answers a question.
+    Decided {
+        question: u64,
+        is_allowed: bool,
+        /// Only for people.
+        reason: String,
+    },
+    /// The agent got all news up to this line.
+    Heard {
+        agent: String,
+        line: u64,
+    },
+}
+
+/// A rule at one moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub name: String,
+    pub number: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// The submission was refused because of its area.
+    RefusedIdea {
+        submission: u64,
+    },
+    AreaTooLarge,
+}
+
+/// The state of a submission in the log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// Its checks begin, or begin again. No line has to say so: this follows from the others.
+    Checking,
+    /// It waits for the orchestrator, for these parts of its edits.
+    Asking {
+        parts: Vec<(usize, Part)>,
+    },
+    /// Everything except the proofs is right.
+    Checked {
+        /// Whether both sides of each rule were compared.
+        are_costs_compared: bool,
+    },
+    Proving,
+    /// This says nothing after the program has started again: then it is proved again.
+    Proved {
+        /// What the agent sees, for each rule.
+        rules: Value,
+    },
+    Refused {
+        refused: BTreeSet<Reason>,
+        /// What the agent sees.
+        why: Vec<String>,
+        rules: Value,
+        /// If the areas refused it.
+        areas: Option<Vec<Decision>>,
+    },
 }
 
 /// Also reads the line of an old log, which has one contradiction and no list.
@@ -609,6 +759,14 @@ pub enum Reason {
     ToolFailed,
     /// The program was stopped in the middle of the call.
     Stopped,
+    /// A submission names no note of its agent.
+    NoNote,
+    /// The rule is not in the area of the agent.
+    OutsideArea,
+    /// Too many submissions of the agent are not ready yet.
+    TooMany,
+    /// It uses something that is planned.
+    NotBuilt,
 }
 
 impl From<&NotProved> for Reason {
@@ -632,6 +790,8 @@ pub enum Limit {
     RunInstructions,
     ReportCharacters,
     CallsAtOnce,
+    NoteCharacters,
+    Submissions,
 }
 
 /// What the prover was asked about rules. No tool may show this.

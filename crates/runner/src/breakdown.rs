@@ -13,8 +13,8 @@ use std::{
 use harness::{
     Group, Logged,
     log::{
-        CompilerNote, Event, Line, MovesSp, Questions, Reason, RunnerEvent, SearchChecked,
-        Searched, word,
+        CompilerNote, Event, Line, MovesSp, OptimizationEvent, Questions, Reason, RunnerEvent,
+        SearchChecked, Searched, word,
     },
     rules_after,
     tools::{self, Call, ProblemKind, ReportProblemArguments},
@@ -43,6 +43,7 @@ pub struct Options<'a> {
 pub fn isa(lines: &[Line]) -> Result<&str, String> {
     match lines.first().map(|line| &line.event) {
         Some(Event::Started { isa, .. }) => Ok(isa),
+        Some(Event::Optimizes(start)) => Ok(&start.isa),
         _ => Err("the log does not begin with the start of a run".into()),
     }
 }
@@ -258,17 +259,31 @@ impl<'a> Reading<'a> {
     /// of the harness also follows submissions and entries that were given up. Both must
     /// understand them in the same way.
     fn add(&mut self, model: &TargetModel, line: &'a Line) -> Result<(), String> {
-        let is_start = matches!(line.event, Event::Started { .. } | Event::Continued { .. });
+        let is_start = matches!(
+            line.event,
+            Event::Started { .. } | Event::Optimizes(_) | Event::Continued { .. }
+        );
         match self.parts.last_mut() {
             Some((_, last)) if !is_start => *last = line.milliseconds,
             None if !is_start => return Err("the run has not started".into()),
             _ => self.parts.push((line.milliseconds, line.milliseconds)),
         }
         match &line.event {
-            Event::Started { .. } if line.number > 0 => {
+            Event::Started { .. } | Event::Optimizes(_) if line.number > 0 => {
                 return Err("the run starts a second time".into());
             }
             Event::Started { .. } | Event::Assigned { .. } => {}
+            Event::Optimizes(start) => self.ask(None, &start.questions),
+            Event::Optimization(OptimizationEvent::Moved {
+                submission,
+                questions,
+                ..
+            }) => {
+                let rules = Rc::clone(&self.called(*submission)?.rules);
+                self.ask(Some((*submission, &rules)), questions);
+            }
+            // The report of an optimization is not built yet.
+            Event::Optimization(_) => {}
             Event::Continued { questions, .. } => {
                 self.end = End::Unknown;
                 // Without a line about the stop, the program was killed.
@@ -283,6 +298,7 @@ impl<'a> Reading<'a> {
             Event::Called { agent, call } => {
                 let text = match call {
                     Call::SubmitRule(arguments) => &*arguments.rules,
+                    Call::SubmitChange(arguments) => &arguments.rules,
                     Call::Check(arguments) => arguments.rules.as_deref().unwrap_or_default(),
                     _ => "",
                 };
@@ -346,6 +362,8 @@ impl<'a> Reading<'a> {
                 called.refused = refused;
                 let (agent, is_changed, call_of) = (called.agent, called.is_changed, called.call);
                 match (answer, call_of) {
+                    // Its answer has no entries.
+                    (Ok(_), Call::SubmitChange(_)) => {}
                     (Ok(answer), call) if call.is_change() => self.states_from(answer)?,
                     (Err(_), _) if is_changed => self.forget_states(),
                     (Ok(_), Call::ReportProblem(arguments)) => self.reports.push(Report {

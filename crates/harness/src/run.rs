@@ -12,7 +12,6 @@ use rules::{
     Rule, RuleSet,
     work_list::{Section, State as EntryState, WorkList},
 };
-use serde::Serialize;
 use serde_json::Value;
 
 mod search;
@@ -24,13 +23,12 @@ pub use crate::shared::{LargerRules, Settings};
 
 use crate::{
     log::{Event, Notes, Reason},
-    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, View, preview, prove, set_of},
+    proved::{Marked, NotChanged, NotProved, ProvedRule, Rules, preview, prove, set_of},
     review::{differences, endless, missing, objections, review},
-    shared::{Harness, Shared, State, Step},
+    shared::{Harness, Shared, State, Step, current, fitting},
     tools::{
-        Answer, Attempt, Call, Changed, CheckArguments, CurrentRule, EntryDetails, ForOthers,
-        Overview, ProblemKind, ReportProblemArguments, Reported, RuleId, RuleWarning,
-        WorkListArguments,
+        self, Answer, Attempt, Call, Changed, EntryDetails, ForOthers, Overview, ProblemKind,
+        ReportProblemArguments, Reported, RuleId, RuleWarning, Tool, WorkListArguments,
     },
 };
 
@@ -69,7 +67,7 @@ struct Submission {
     answer: Option<Result<Value, String>>,
 }
 
-impl Harness for Selection {
+impl<'m> Harness<'m> for Selection {
     type Own = Entries;
 
     fn own(model: &TargetModel, rules: &Rules) -> Result<Entries, String> {
@@ -103,8 +101,12 @@ impl Harness for Selection {
         own.origin(number, run)
     }
 
+    fn tools(_: &Entries, _: &str) -> &'static [Tool] {
+        tools::SELECTION
+    }
+
     fn answer(
-        run: &Run,
+        run: &Run<'m>,
         number: u64,
         agent: &str,
         call: Call,
@@ -116,17 +118,7 @@ impl Harness for Selection {
                 let list = run.work_list()?;
                 run.find(&arguments, &list.instructions)
             }
-            Call::Check(arguments) => match arguments {
-                CheckArguments {
-                    rules: Some(rules),
-                    run: None,
-                } => run.check(&rules, notes),
-                CheckArguments {
-                    rules: None,
-                    run: Some(arguments),
-                } => run.run_given(&arguments, notes),
-                _ => Err(CheckArguments::NOT_ONE.into()),
-            },
+            Call::Check(arguments) => run.check_or_run(arguments, notes),
             Call::Compile(arguments) => run.compile(number, &arguments),
             Call::SubmitRule(arguments) => {
                 let rules = run.read(&arguments.rules, notes).and_then(|rules| {
@@ -146,6 +138,7 @@ impl Harness for Selection {
                 run.change(number, agent, &[arguments.rule], vec![], notes)
             }
             Call::ReportProblem(arguments) => run.report(number, agent, &arguments),
+            other => Err(tools::unknown(tools::SELECTION, other.tool())),
         }
     }
 }
@@ -408,7 +401,7 @@ impl<'m> Run<'m> {
                 let new = set_of(&new).rules;
                 let number_of = |name: &str| rules.number_of(name);
                 let mut reasons = endless(self.model, &set_of(&all), &new, number_of)?;
-                reasons.extend(objections(&before, (&after, reason)));
+                reasons.extend(objections(&before, (&after, reason), |_| true));
                 Ok((Some(after), reasons))
             };
             let no_list = |notes: &mut Notes, (reason, error)| {
@@ -641,16 +634,6 @@ impl<'m> Run<'m> {
     }
 }
 
-fn current(view: View) -> CurrentRule {
-    CurrentRule {
-        id: RuleId {
-            name: view.rule.name.clone(),
-            number: view.number,
-        },
-        text: view.text.into(),
-    }
-}
-
 /// The warnings of a list, with the numbers of the rules.
 fn warnings_of(list: &WorkList, number_of: impl Fn(&str) -> Option<u64>) -> Vec<RuleWarning> {
     let warnings = list.warnings.iter().map(|warning| RuleWarning {
@@ -756,23 +739,6 @@ impl Entries {
             _ => {}
         }
     }
-}
-
-/// The first of these that have at most this many characters together, as JSON. One that
-/// is too long alone is left out, so that it does not hide the others.
-fn fitting<T: Serialize>(all: impl Iterator<Item = T>, most: usize) -> Vec<T> {
-    let mut left = most;
-    let all = all.map(|one| {
-        let text = serde_json::to_string(&one).expect("the log could write it");
-        (one, text.chars().count())
-    });
-    let possible = all.filter(|(_, length)| *length <= most);
-    let fits = possible.take_while(|(_, length)| {
-        let rest = left.checked_sub(*length);
-        left = rest.unwrap_or(0);
-        rest.is_some()
-    });
-    fits.map(|(one, _)| one).collect()
 }
 
 impl Submission {

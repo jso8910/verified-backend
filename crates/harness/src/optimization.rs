@@ -1,0 +1,2279 @@
+//! An optimization: agents look for better rules than those of a finished run of the selection
+//! harness. It takes their submissions, checks and proves them, and keeps their notes and the
+//! questions to the orchestrator. It does not measure or accept a submission yet.
+//!
+//! Everything that must outlast the program is in the log, and [`Work`] follows from its lines.
+//! A proof is only in the memory: after a restart, what was proved is proved again.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{Arc, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+use model::TargetModel;
+use proofs::Origin;
+use rules::{Rule, RuleSet, outline::Outline, work_list::WorkList};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{
+    answers::Answers,
+    areas::{self, Area, Areas, Decision, Edit, Heard, Owner, Part, Refused},
+    compiler::WAIT,
+    log::{
+        Asked, Event, Limit, Line, Log, Notes, OptimizationEvent as Happened, Optimizes, Progress,
+        Questions, Reason, StartRule, Version,
+    },
+    proved::{
+        Marked, NotProved, ProvedRule, Rules, preview, prove, prove_longer, rules_after, set_of,
+    },
+    review::{endless, missing, objections, review},
+    shared::{
+        Harness, Settings, Shared, State, Step, current, files_of, fitting, folder_of, log_of,
+        no_longer_than, not_again, proofs_in, reason_of,
+    },
+    texts::{answer as text, fill},
+    tools::{
+        self, AllNotes, Answer, AskAbout, AskOrchestratorArguments, Call, Done,
+        ListAllRulesArguments, ListAreasArguments, ListRulesArguments, ListedAreas, ListedNotes,
+        ListedRule, ListedRules, ListedSubmissions, Note, NoteOf, PatternIsIn,
+        ReadAllNotesArguments, ReadNotesArguments, RuleCost, RuleId, SubmissionDetails,
+        SubmissionLine, SubmissionState, SubmissionsArguments, SubmitChangeArguments, Tool,
+        WholeSubmission, WithNews, WriteNotesArguments,
+    },
+};
+
+/// An optimization of the rules of one run.
+pub type Optimization<'m> = Shared<'m, Improvement>;
+
+/// What the caller chooses besides [`Settings`]. None of it has a default.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Everything that can change a measurement, by its name: the compiler, LLVM, the
+    /// simulator, the cost tables and the programs. An optimization never continues with
+    /// another version of one of them.
+    pub versions: BTreeMap<String, String>,
+    /// Whether each agent may only change the rules of its area.
+    pub has_areas: bool,
+    /// How many submissions of one agent can be checked, proved or measured at a time. Those
+    /// that wait for the orchestrator do not count.
+    pub unfinished: usize,
+    pub note_characters: usize,
+}
+
+/// What the optimization harness keeps beside its state.
+#[derive(Default)]
+pub struct Improvement {
+    /// Set as soon as the optimization is open.
+    options: Option<Options>,
+}
+
+/// Everything here follows from the lines of the log, except what says otherwise.
+pub struct Work<'m> {
+    /// Belongs to the accepted rules.
+    list: Arc<WorkList>,
+    areas: Areas,
+    /// Counts everything that can change whether a rule is in scope.
+    generation: u64,
+    agents: BTreeMap<String, Agent>,
+    /// By the agent and the name.
+    notes: BTreeMap<(String, String), String>,
+    /// The calls without an answer that change something. Their lines have the texts.
+    calls: BTreeMap<u64, Call>,
+    /// By the line of the call, so in the order in which they arrived.
+    submissions: BTreeMap<u64, Submission>,
+    /// The open ones, with the line that asked.
+    questions: BTreeMap<u64, (u64, Question)>,
+    /// How many there were.
+    asked: u64,
+    /// The proofs of this program, by submission. This does not follow from the log.
+    proofs: BTreeMap<u64, Proofs<'m>>,
+    /// The submissions that a thread works on. This does not follow from the log.
+    busy: BTreeMap<u64, Stage>,
+}
+
+#[derive(Clone)]
+struct Proofs<'m> {
+    /// Accepting the submission will need these.
+    #[allow(dead_code)]
+    rules: Vec<ProvedRule<'m>>,
+    /// See [`Progress::Proved`].
+    shown: Value,
+}
+
+struct Agent {
+    /// `None` for the orchestrator.
+    area: Option<String>,
+    /// The first one of those that took over from each other. An idea keeps its name.
+    first: String,
+    /// The answer to every call, if it works no more.
+    gone: Option<&'static str>,
+    /// How many submissions it has numbered.
+    submissions: u64,
+    /// With the line of the log.
+    news: Vec<(u64, Item)>,
+    /// It got all news up to this line, but nobody knows yet whether they arrived. This does
+    /// not follow from the log.
+    given: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Check,
+    Proof,
+}
+
+#[derive(Clone)]
+struct Submission {
+    agent: String,
+    number: u64,
+    area: String,
+    /// See [`areas::Submission::idea`].
+    idea: String,
+    text: String,
+    new: Vec<(String, Rule)>,
+    replaced: Vec<Version>,
+    /// The same rules.
+    old: Vec<Rule>,
+    note: Note,
+    state: Progress,
+    /// The generation of [`Work`] and the version of the rules for which this program has
+    /// checked it. This does not follow from the log.
+    checked_for: Option<(u64, u64)>,
+    /// Its round is over.
+    is_over: bool,
+}
+
+#[derive(Clone)]
+enum Question {
+    /// Whether this part of an edit is in scope.
+    Rule {
+        submission: u64,
+        edit: usize,
+        part: Part,
+    },
+    /// The agent asked it by itself.
+    Asked {
+        agent: String,
+        about: Asked,
+        text: String,
+    },
+}
+
+/// Something new for an agent. The text is made when it is read.
+#[derive(Clone)]
+enum Item {
+    /// The submission is proved or refused.
+    Ended(u64),
+    Decided {
+        submission: u64,
+        rule: String,
+        is_allowed: bool,
+    },
+    Appeal {
+        submission: u64,
+        is_allowed: bool,
+    },
+    Area,
+    AreaStays,
+    Question(u64),
+}
+
+/// What an agent hears that it did not ask for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum News {
+    Text(String),
+    /// Only for the orchestrator.
+    Question(Box<OpenQuestion>),
+}
+
+/// A question that the orchestrator answers with yes or no.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenQuestion {
+    pub question: u64,
+    pub agent: String,
+    pub area: String,
+    #[serde(flatten)]
+    pub subject: Subject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "about", rename_all = "snake_case")]
+pub enum Subject {
+    /// Whether a new rule that fits no list belongs to the idea of the note.
+    NewRule {
+        rule: String,
+        note: Note,
+    },
+    /// Whether the idea may replace or remove this accepted rule.
+    OldRule {
+        rule: String,
+        note: Note,
+    },
+    /// The agent thinks that its submission was refused by mistake. For a yes, the areas must
+    /// allow it first.
+    RefusedIdea {
+        rules: String,
+        replaces: Vec<String>,
+        /// The names of the rules that were refused.
+        outside: Vec<String>,
+        note: Note,
+        text: String,
+    },
+    AreaTooLarge {
+        text: String,
+    },
+}
+
+impl<'m> Harness<'m> for Improvement {
+    type Own = Work<'m>;
+
+    fn own(model: &TargetModel, rules: &Rules) -> Result<Work<'m>, String> {
+        let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+        if let Some(reason) = &list.refused {
+            return Err(format!("`vb generate` refuses these rules: {reason}"));
+        }
+        Ok(Work {
+            list: Arc::new(list),
+            areas: Areas::new(model, true, vec![])?,
+            generation: 0,
+            agents: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            submissions: BTreeMap::new(),
+            questions: BTreeMap::new(),
+            asked: 0,
+            proofs: BTreeMap::new(),
+            busy: BTreeMap::new(),
+        })
+    }
+
+    fn add(own: &mut Work<'m>, model: &TargetModel, number: u64, event: &Event) {
+        own.add(model, number, event);
+    }
+
+    fn missing(own: &Work) -> Vec<String> {
+        missing(&own.list)
+    }
+
+    fn origin(_: &Work, _: u64, _: &str) -> Result<Origin, String> {
+        Err("writing the rules of an optimization is not built yet".into())
+    }
+
+    fn tools(own: &Work, agent: &str) -> &'static [Tool] {
+        match own.agents.get(agent) {
+            Some(Agent { area: None, .. }) => tools::ORCHESTRATOR,
+            _ => tools::AGENT,
+        }
+    }
+
+    fn answer(
+        run: &Optimization<'m>,
+        number: u64,
+        agent: &str,
+        call: Call,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        if let Err(error) = run.hear(agent) {
+            if call.is_change() {
+                notes.refused.insert(Reason::Ended);
+            }
+            return Err(error);
+        }
+        let is_change = call.is_change();
+        let answer = run.answer_tool(number, agent, call, notes)?;
+        // The round can end during the call, also if its submission is already in the log.
+        let news = run.take_news(agent).inspect_err(|_| {
+            if is_change {
+                notes.refused.insert(Reason::Ended);
+            }
+        })?;
+        let news = news.into_iter();
+        let news: Vec<_> = news.filter_map(News::text).collect();
+        Ok(match news.is_empty() {
+            true => answer,
+            false => {
+                let answer = serde_json::to_value(answer).map_err(|error| error.to_string())?;
+                Answer::WithNews(Box::new(WithNews { answer, news }))
+            }
+        })
+    }
+
+    fn is_short(&self, call: &Call) -> Result<(), (Limit, String)> {
+        let Call::WriteNotes(arguments) = call else {
+            return Ok(());
+        };
+        let length = arguments.text.chars().count();
+        let most = self.options().note_characters;
+        no_longer_than(most, length, ("note", "characters"), text("shorter note"))
+            .map_err(|error| (Limit::NoteCharacters, error))
+    }
+}
+
+impl Improvement {
+    fn options(&self) -> &Options {
+        let options = self.options.as_ref();
+        options.expect("they are set before anybody gets the optimization")
+    }
+}
+
+impl News {
+    fn text(self) -> Option<String> {
+        match self {
+            Self::Text(text) => Some(text),
+            // The orchestrator gets them with `Optimization::news`.
+            Self::Question(_) => None,
+        }
+    }
+}
+
+/// `RUNS/RUN/NAME`: an optimization is a part of its run.
+fn folder_in(runs: &Path, run: &str, name: &str) -> Result<PathBuf, String> {
+    // The files of `compile` are there.
+    if name == "compiler" {
+        return Err("an optimization cannot be named `compiler`".into());
+    }
+    folder_of(&folder_of(runs, run)?, name)
+}
+
+/// The rules of a finished run of the selection harness, proved again. `finished` is the
+/// folder for the files of all runs, because a contradiction must be written there too.
+fn start_from<'m>(
+    model: &'m TargetModel<'m>,
+    selection: &Path,
+    run: &str,
+    finished: &Path,
+    settings: &Settings,
+    options: &Options,
+) -> Result<(Event, Rules<'m>), String> {
+    let isa = &model.machine.name;
+    // Nobody can continue the run in the meantime.
+    let (mut log, lines) = Log::open(selection)?;
+    match lines.first().map(|line| &line.event) {
+        Some(Event::Started { isa: other, .. }) if other != isa => {
+            return Err(format!("the run {run} is for {other}, not {isa}"));
+        }
+        Some(Event::Started { .. }) => {}
+        _ => return Err(format!("{run} is no run of the selection harness")),
+    }
+    let last = |is_it: fn(&Event) -> bool| lines.iter().rposition(|line| is_it(&line.event));
+    if let Some(Event::Contradicted(all)) =
+        last(|event| matches!(event, Event::Contradicted(_))).map(|at| &lines[at].event)
+    {
+        return Err(reason_of(all).unwrap_or_default());
+    }
+    let ended = last(|event| matches!(event, Event::Finished));
+    if ended.is_none() || ended < last(|event| matches!(event, Event::Changed(_))) {
+        return Err(format!("the run {run} is not finished"));
+    }
+    let rules = rules_after(model, &lines)?.into_iter();
+    let mut first = Optimizes {
+        isa: isa.clone(),
+        run: run.into(),
+        proof_seconds: settings.proof_limit.as_secs_f64(),
+        question_seconds: model.question_limit.as_secs_f64(),
+        prover: ::search::Versions::current(),
+        versions: options.versions.clone(),
+        has_areas: options.has_areas,
+        rules: rules
+            .map(|rule| StartRule {
+                text: rule.text,
+                line: rule.call,
+            })
+            .collect(),
+        not_checked: vec![
+            "whether all programs are right with these rules".into(),
+            "costs, because they cannot be compared yet".into(),
+        ],
+        questions: Questions::default(),
+    };
+    let line = Line {
+        number: 0,
+        milliseconds: 0,
+        event: Event::Optimizes(Box::new(first.clone())),
+    };
+    let answers = Answers::read(model, &lines);
+    let (rules, questions) = Rules::restore(model, &[line], &answers, settings).map_err(|why| {
+        let proofs = proofs_in(&files_of(finished, isa, run), isa);
+        not_again(model, &mut log, Some(&proofs), why)
+    })?;
+    let (list, _) = review(model, &rules.marked()).map_err(|(_, error)| error)?;
+    let missing = missing(&list);
+    if !missing.is_empty() {
+        return Err(format!(
+            "an optimization needs a run with all required rules: {}",
+            missing.join("; ")
+        ));
+    }
+    first.questions = questions;
+    Ok((Event::Optimizes(Box::new(first)), rules))
+}
+
+/// An error if the log has areas or submissions that this version of the tool cannot read.
+fn readable(model: &TargetModel, lines: &[Line]) -> Result<(), String> {
+    let mut calls = BTreeMap::new();
+    for line in lines {
+        let explain = |error: &str| format!("line {} of the log: {error}", line.number + 1);
+        let read = |text: &str| match RuleSet::split(model, text) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(explain(&String::from(error))),
+        };
+        match &line.event {
+            Event::Called {
+                call: Call::SubmitChange(arguments),
+                ..
+            } => {
+                calls.insert(line.number, &arguments.rules);
+            }
+            Event::Optimization(Happened::Submitted { call, replaced, .. }) => {
+                let rules = calls.get(call);
+                read(rules.ok_or_else(|| explain("it submits nothing"))?)?;
+                replaced.iter().try_for_each(|old| read(&old.text))?;
+            }
+            Event::Optimization(Happened::AreasSet { areas }) => {
+                Areas::new(model, true, areas.clone()).map_err(|error| explain(&error))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Why an optimization cannot continue from a log with this first line.
+fn may_continue(
+    first: Option<&Event>,
+    isa: &str,
+    (run, name): (&str, &str),
+    options: &Options,
+) -> Result<(), String> {
+    let start = match first {
+        Some(Event::Optimizes(start)) => start,
+        Some(_) => return Err(format!("{name} is no optimization")),
+        None => return Err(format!("the optimization {name} has not started")),
+    };
+    if start.isa != isa {
+        return Err(format!("{name} is for {}, not {isa}", start.isa));
+    }
+    if start.run != run {
+        return Err(format!("{name} belongs to the run {}", start.run));
+    }
+    if start.has_areas != options.has_areas {
+        return Err(format!(
+            "{name} started {} areas, and this cannot change",
+            if start.has_areas { "with" } else { "without" }
+        ));
+    }
+    let all: BTreeSet<_> = start
+        .versions
+        .keys()
+        .chain(options.versions.keys())
+        .collect();
+    let changed = all.into_iter().filter_map(|what| {
+        let version = |versions: &BTreeMap<String, String>| match versions.get(what) {
+            Some(version) => version.clone(),
+            None => "nothing".into(),
+        };
+        let (old, new) = (version(&start.versions), version(&options.versions));
+        (old != new).then(|| format!("{what} was {old}, and is {new} now"))
+    });
+    let changed: Vec<_> = changed.collect();
+    match changed.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "{name} cannot continue, because its measurements would not fit together: {}",
+            changed.join("; ")
+        )),
+    }
+}
+
+impl<'m> Optimization<'m> {
+    /// Starts one from the finished run `run`. It becomes the folder `name` inside of that of
+    /// the run. `finished` is the folder that [`crate::Run::finish`] got.
+    pub fn start(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        (run, name): (&str, &str),
+        finished: &Path,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        let folder = folder_in(runs, run, name)?;
+        // Opening a log makes the folder.
+        log_of(runs, run)?;
+        let selection = folder_of(runs, run)?;
+        let begin = || start_from(model, &selection, run, finished, &settings, &options);
+        let mut opened = Self::open_with(model, folder, name, settings.clone(), begin)?;
+        opened.harness.options = Some(options);
+        Ok(opened)
+    }
+
+    /// Continues one, whenever it stopped. Its accepted rules are proved again here, and those
+    /// of its submissions with [`Self::work`].
+    pub fn resume(
+        model: &'m TargetModel<'m>,
+        runs: &Path,
+        (run, name): (&str, &str),
+        finished: &Path,
+        settings: Settings,
+        options: Options,
+    ) -> Result<Self, String> {
+        let folder = folder_in(runs, run, name)?;
+        let isa = &model.machine.name;
+        let (mut opened, unanswered) =
+            Self::open_again_if(model, folder, name, finished, settings, |lines| {
+                let first = lines.first().map(|line| &line.event);
+                may_continue(first, isa, (run, name), &options)?;
+                readable(model, lines)
+            })?;
+        opened.harness.options = Some(options);
+        opened.answer_rest(unanswered)?;
+        // It may have read a question without an answer to it.
+        opened.state()?.own.ask_again();
+        Ok(opened)
+    }
+
+    /// The state for something that changes it.
+    fn going_on(&self) -> Result<MutexGuard<'_, State<'m, Improvement>>, String> {
+        let state = self.locked()?;
+        match state.why_ended() {
+            Some(why) => Err(why),
+            None => Ok(state),
+        }
+    }
+
+    /// The state for an agent that still works.
+    fn working(&self, agent: &str) -> Result<MutexGuard<'_, State<'m, Improvement>>, String> {
+        let state = self.going_on()?;
+        let found = state.own.agents.get(agent);
+        match found.ok_or(text("no agent"))?.gone {
+            Some(why) => Err(why.into()),
+            None => Ok(state),
+        }
+    }
+
+    fn log(&self, state: &mut State<'m, Improvement>, happened: Happened) -> Result<u64, String> {
+        state.record(self.model, Event::Optimization(happened))
+    }
+
+    // What the runner and the orchestrator do.
+
+    /// An agent begins to work on this area, or without one as the orchestrator. Nobody had
+    /// its name before. After a restart, it goes on without this.
+    pub fn begin(&self, agent: &str, area: Option<&str>) -> Result<(), String> {
+        let mut state = self.going_on()?;
+        state.own.is_new(agent)?;
+        match area {
+            None if state.own.orchestrator().is_some() => {
+                return Err("there is an orchestrator already".into());
+            }
+            Some(area) if !state.own.has_area(area) => {
+                return Err(format!("there is no area named `{area}`"));
+            }
+            _ => {}
+        }
+        let (agent, area) = (agent.into(), area.map(String::from));
+        self.log(&mut state, Happened::Began { agent, area })?;
+        Ok(())
+    }
+
+    /// `new` begins, and continues the work of `old`, which works no more. It gets the area,
+    /// the notes and the submissions with their numbers. A new orchestrator gets all open
+    /// questions.
+    pub fn take_over(&self, old: &str, new: &str) -> Result<(), String> {
+        let mut state = self.working(old)?;
+        state.own.is_new(new)?;
+        let happened = Happened::TookOver {
+            old: old.into(),
+            new: new.into(),
+        };
+        self.log(&mut state, happened)?;
+        Ok(())
+    }
+
+    /// Ends the work of all agents except the orchestrator. What is not proved by then is
+    /// refused.
+    pub fn end_round(&self) -> Result<(), String> {
+        let mut state = self.going_on()?;
+        self.log(&mut state, Happened::RoundEnded)?;
+        Ok(())
+    }
+
+    /// Replaces all areas. After an error, the old ones stay.
+    pub fn change_areas(&self, areas: Vec<Area>) -> Result<(), String> {
+        let mut state = self.going_on()?;
+        // This has the same checks, and following the log cannot fail.
+        Areas::new(self.model, true, areas.clone())?;
+        self.log(&mut state, Happened::AreasSet { areas })?;
+        Ok(())
+    }
+
+    /// All that the orchestrator has not answered, the oldest first.
+    pub fn questions(&self) -> Result<Vec<OpenQuestion>, String> {
+        let state = self.state()?;
+        let questions = state.own.questions.keys();
+        let questions = questions.filter_map(|number| state.own.question(self.model, *number));
+        Ok(questions.collect())
+    }
+
+    /// The orchestrator answers one of them. The reason is only for the log.
+    pub fn decide(&self, question: u64, is_allowed: bool, reason: &str) -> Result<(), String> {
+        let mut state = self.going_on()?;
+        let own = &state.own;
+        let found = own.questions.get(&question);
+        let found = found.ok_or_else(|| fill("no question", &[("number", &question)]))?;
+        if let Question::Asked {
+            about: Asked::RefusedIdea { submission },
+            ..
+        } = &found.1
+            && is_allowed
+        {
+            // Also a rule that the orchestrator would be asked about next.
+            let is_left = |decision: &Decision| decision.heard() != Some(Heard::InScope);
+            let decisions = own.decisions(self.model, *submission);
+            let left = own.submissions[submission].named(&decisions, is_left);
+            if !left.is_empty() {
+                let rules = quoted(&left);
+                return Err(fill("change areas first", &[("rules", &rules)]));
+            }
+        }
+        let happened = Happened::Decided {
+            question,
+            is_allowed,
+            reason: reason.into(),
+        };
+        self.log(&mut state, happened)?;
+        Ok(())
+    }
+
+    /// The notes of all agents with their texts, also of earlier rounds. Only for the
+    /// orchestrator.
+    pub fn all_notes(&self) -> Result<Vec<NoteOf>, String> {
+        let state = self.state()?;
+        let notes = state.own.notes.iter().map(|((agent, name), text)| NoteOf {
+            agent: agent.clone(),
+            area: state.own.agents[agent].area.clone().unwrap_or_default(),
+            name: name.clone(),
+            text: Some(text.clone()),
+        });
+        Ok(notes.collect())
+    }
+
+    /// What has happened for this agent since the last time. Without anything new, this waits
+    /// until there is something, at most this long. An error at once if the run stops or if
+    /// another agent takes over.
+    ///
+    /// The next call of this or of a tool says that the agent got the news. If the program is
+    /// killed before that, it gets them again.
+    pub fn news(&self, agent: &str, wait: Duration) -> Result<Vec<News>, String> {
+        self.hear(agent)?;
+        self.wait_for(wait, || {
+            let news = self.take_news(agent)?;
+            Ok((!news.is_empty()).then_some(news))
+        })
+        .map(Option::unwrap_or_default)
+    }
+
+    /// Asks again after each change, until there is an answer or this time is over.
+    fn wait_for<T>(
+        &self,
+        most: Duration,
+        mut ask: impl FnMut() -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        let start = Instant::now();
+        loop {
+            let count = self.bell.count();
+            let left = most.saturating_sub(start.elapsed());
+            match ask()? {
+                None if !left.is_zero() => self.bell.wait(count, left),
+                answer => return Ok(answer),
+            }
+        }
+    }
+
+    /// The agent goes on, so it got the last news.
+    fn hear(&self, agent: &str) -> Result<(), String> {
+        let mut state = self.working(agent)?;
+        let Agent { news, given, .. } = &state.own.agents[agent];
+        let line = *given;
+        if news.iter().any(|(at, _)| *at <= line) {
+            let agent = agent.into();
+            self.log(&mut state, Happened::Heard { agent, line })?;
+        }
+        Ok(())
+    }
+
+    fn take_news(&self, agent: &str) -> Result<Vec<News>, String> {
+        let mut state = self.working(agent)?;
+        let own = &state.own;
+        let new = own.unread(agent);
+        let news = new.filter_map(|(_, item)| own.show(self.model, item));
+        let news: Vec<_> = news.collect();
+        let last = own.unread(agent).map(|(line, _)| *line).max();
+        if let Some(agent) = state.own.agents.get_mut(agent) {
+            agent.given = last.unwrap_or(agent.given);
+        }
+        Ok(news)
+    }
+
+    // The tools of the agents.
+
+    fn answer_tool(
+        &self,
+        number: u64,
+        agent: &str,
+        call: Call,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        let is_orchestrator = self.locked()?.own.agents[agent].area.is_none();
+        Ok(match (is_orchestrator, call) {
+            (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
+                self.list_rules(None, pattern.as_deref())?
+            }
+            (true, Call::ReadAllNotes(arguments)) => self.read_all_notes(&arguments)?,
+            (false, Call::Submissions(arguments)) => self.show(agent, &arguments)?,
+            (false, Call::ListAreas(arguments)) => self.list_areas(agent, &arguments)?,
+            (false, Call::ListRules(ListRulesArguments { pattern, others })) => {
+                self.list_rules(Some((agent, others)), pattern.as_deref())?
+            }
+            (false, Call::FindInstructions(arguments)) => {
+                let list = Arc::clone(&self.state()?.own.list);
+                self.find(&arguments, &list.instructions)?
+            }
+            (false, Call::Check(arguments)) => self.check_or_run(arguments, notes)?,
+            (false, Call::Compile(arguments)) => self.compile(number, &arguments)?,
+            (false, Call::SubmitChange(arguments)) => {
+                self.submit(number, agent, arguments, notes)?
+            }
+            (false, Call::WriteNotes(arguments)) => self.write_note(number, agent, arguments)?,
+            (false, Call::ReadNotes(arguments)) => self.read_notes(agent, arguments)?,
+            (false, Call::AskOrchestrator(arguments)) => self.ask(number, agent, arguments)?,
+            // It is in the log. The number of its line would show how much others do.
+            (false, Call::Report(_)) => Answer::Done(Done { is_done: true }),
+            // A call in JSON never gets here.
+            (_, other) => {
+                let tools = Improvement::tools(&self.locked()?.own, agent);
+                return Err(tools::unknown(tools, other.tool()));
+            }
+        })
+    }
+
+    fn show(&self, agent: &str, arguments: &SubmissionsArguments) -> Result<Answer, String> {
+        let most = if arguments.wait { WAIT } else { Duration::ZERO };
+        let Some(number) = arguments.submission else {
+            self.wait_for(most, || {
+                let state = self.working(agent)?;
+                let has_news = state.own.unread(agent).next().is_some();
+                Ok(has_news.then_some(()))
+            })?;
+            let state = self.working(agent)?;
+            let own = state.own.submissions.iter();
+            let own = own.filter(|(_, submission)| submission.agent == agent);
+            let lines = own.map(|(call, submission)| SubmissionLine {
+                submission: submission.number,
+                note: submission.note.name.clone(),
+                state: state.own.shown(*call),
+            });
+            return Ok(Answer::Submissions(ListedSubmissions {
+                submissions: lines.collect(),
+            }));
+        };
+        let call = self.working(agent)?.own.submission(agent, number)?;
+        self.wait_for(most, || {
+            let is_end = self.working(agent)?.own.shown(call).is_end();
+            Ok(is_end.then_some(()))
+        })?;
+        let details = self.details(call)?;
+        let state = self.working(agent)?;
+        let submission = &state.own.submissions[&call];
+        let replaces = submission.replaced.iter().map(|old| tools::CurrentRule {
+            id: RuleId {
+                name: old.name.clone(),
+                number: old.number,
+            },
+            text: old.text.clone(),
+        });
+        Ok(Answer::WholeSubmission(Box::new(WholeSubmission {
+            details,
+            rules: submission.text.clone(),
+            replaces: replaces.collect(),
+            note: submission.note.clone(),
+        })))
+    }
+
+    fn details(&self, call: u64) -> Result<SubmissionDetails, String> {
+        let state = self.state()?;
+        let submission = &state.own.submissions[&call];
+        let costs = submission.new.iter().filter_map(|(_, rule)| {
+            Some(RuleCost {
+                rule: rule.name.clone(),
+                cost: self.catalog.costs.of_rule(rule)?,
+            })
+        });
+        let (refused, results) = match &submission.state {
+            Progress::Refused { why, rules, .. } => (why.clone(), rules.clone()),
+            Progress::Proved { rules } if !state.own.is_proved_before(call) => {
+                (vec![], rules.clone())
+            }
+            _ => (vec![], Value::Array(vec![])),
+        };
+        Ok(SubmissionDetails {
+            submission: submission.number,
+            state: state.own.shown(call),
+            refused,
+            results,
+            costs: costs.collect(),
+            not_checked: text("no costs"),
+        })
+    }
+
+    fn list_areas(&self, agent: &str, arguments: &ListAreasArguments) -> Result<Answer, String> {
+        let pattern = arguments.pattern.as_ref();
+        let pattern = pattern.map(|text| Outline::parse(self.model, text));
+        let pattern = pattern.transpose()?;
+        let state = self.working(agent)?;
+        let own = &state.own;
+        let area = own.area_of(agent);
+        Ok(Answer::Areas(ListedAreas {
+            yours: own.entries_of(area).to_vec(),
+            all: own.areas.entries(self.model),
+            pattern_is_in: pattern.map(|pattern| own.areas.owner(area, pattern.left_side()).into()),
+        }))
+    }
+
+    /// For the orchestrator or for this agent, which can also want those of others.
+    fn list_rules(
+        &self,
+        agent: Option<(&str, bool)>,
+        pattern: Option<&str>,
+    ) -> Result<Answer, String> {
+        let pattern = pattern.map(|text| Outline::parse(self.model, text));
+        let pattern = pattern.transpose()?;
+        let state = self.state()?;
+        let own = &state.own;
+        let wanted = state.rules.views().filter_map(|view| {
+            let left_side = &view.rule.pattern;
+            if pattern
+                .as_ref()
+                .is_some_and(|wanted| !wanted.fits(left_side))
+            {
+                return None;
+            }
+            let is_in = match agent {
+                None => None,
+                Some((agent, others)) => {
+                    let owner = own.areas.owner(own.area_of(agent), left_side);
+                    if owner != Owner::Yours && !others {
+                        return None;
+                    }
+                    Some(owner.into())
+                }
+            };
+            Some(ListedRule {
+                cost: self.catalog.costs.of_rule(view.rule),
+                rule: current(view),
+                is_in,
+            })
+        });
+        let wanted: Vec<_> = wanted.collect();
+        let count = wanted.len();
+        let rules = fitting(wanted.into_iter(), self.settings.shown_characters);
+        Ok(Answer::Rules(ListedRules {
+            left_out: count - rules.len(),
+            rules,
+            note: text("no uses"),
+        }))
+    }
+
+    fn write_note(
+        &self,
+        call: u64,
+        agent: &str,
+        WriteNotesArguments { name, .. }: WriteNotesArguments,
+    ) -> Result<Answer, String> {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if name.is_empty() || name.len() > 60 || !name.chars().all(is_plain) {
+            return Err(text("note name").into());
+        }
+        let mut state = self.working(agent)?;
+        let agent = agent.into();
+        self.log(&mut state, Happened::NoteWritten { call, agent, name })?;
+        Ok(Answer::Done(Done { is_done: true }))
+    }
+
+    fn read_notes(
+        &self,
+        agent: &str,
+        ReadNotesArguments { name }: ReadNotesArguments,
+    ) -> Result<Answer, String> {
+        let state = self.working(agent)?;
+        let Some(name) = name else {
+            let own = state.own.notes.keys().filter(|(author, _)| author == agent);
+            return Ok(Answer::Notes(ListedNotes {
+                notes: own.map(|(_, name)| name.clone()).collect(),
+            }));
+        };
+        match state.own.notes.get(&(agent.into(), name.clone())) {
+            Some(text) => Ok(Answer::Note(Note {
+                text: text.clone(),
+                name,
+            })),
+            None => Err(fill("no such note", &[("name", &name)])),
+        }
+    }
+
+    /// Only the notes that somebody asks for by name have their texts.
+    fn read_all_notes(&self, arguments: &ReadAllNotesArguments) -> Result<Answer, String> {
+        let is_wanted = |wanted: &Option<String>, has: &String| {
+            wanted.as_ref().is_none_or(|wanted| wanted == has)
+        };
+        let mut notes = self.all_notes()?;
+        notes.retain(|note| {
+            is_wanted(&arguments.agent, &note.agent) && is_wanted(&arguments.name, &note.name)
+        });
+        if arguments.name.is_none() {
+            notes.iter_mut().for_each(|note| note.text = None);
+        }
+        Ok(Answer::AllNotes(AllNotes { notes }))
+    }
+
+    fn ask(
+        &self,
+        call: u64,
+        agent: &str,
+        arguments: AskOrchestratorArguments,
+    ) -> Result<Answer, String> {
+        let mut state = self.working(agent)?;
+        let own = &state.own;
+        let about = match arguments.about {
+            AskAbout::AreaTooLarge => {
+                let is_same = |(_, question): &(u64, Question)| match question {
+                    Question::Asked {
+                        about: Asked::AreaTooLarge,
+                        agent: asker,
+                        ..
+                    } => asker == agent,
+                    _ => false,
+                };
+                if own.questions.values().any(is_same) {
+                    return Err(text("asked about area").into());
+                }
+                Asked::AreaTooLarge
+            }
+            AskAbout::RefusedIdea => {
+                let number = arguments.submission.ok_or(text("needs submission"))?;
+                let call = own.submission(agent, number)?;
+                let submission = &own.submissions[&call];
+                let Progress::Refused {
+                    areas: Some(decisions),
+                    ..
+                } = &submission.state
+                else {
+                    return Err(fill("not refused", &[("number", &number)]));
+                };
+                let is_by_list = |decision: &Decision| {
+                    matches!(decision, Decision::Refused(Refused::OtherArea(_)))
+                };
+                if !decisions.iter().any(is_by_list) {
+                    return Err(fill("decided already", &[("number", &number)]));
+                }
+                if own.areas.has_appeal(&submission.idea) {
+                    return Err(text("asked before").into());
+                }
+                Asked::RefusedIdea { submission: call }
+            }
+        };
+        let happened = Happened::Asked {
+            call,
+            agent: agent.into(),
+            about,
+            text: arguments.text,
+        };
+        self.log(&mut state, happened)?;
+        Ok(Answer::Done(Done { is_done: true }))
+    }
+
+    /// Everything that is wrong before a submission has a number is an error.
+    fn submit(
+        &self,
+        call: u64,
+        agent: &str,
+        arguments: SubmitChangeArguments,
+        notes: &mut Notes,
+    ) -> Result<Answer, String> {
+        self.number(call, agent, &arguments, notes)
+            .map_err(|problems| {
+                let (reasons, texts): (Vec<_>, Vec<_>) = problems.into_iter().unzip();
+                notes.refused.extend(reasons);
+                texts.join(". Also, ")
+            })?;
+        // The stage of this thread, until the end of the checks.
+        let working = Working { run: self, call };
+        self.step(&working, Stage::Check).inspect_err(|_| {
+            notes.refused.insert(Reason::ProofError);
+        })?;
+        drop(working);
+        let details = self.details(call)?;
+        self.reach(Step::Described);
+        Ok(Answer::Submission(Box::new(details)))
+    }
+
+    /// Gives a submission its number, or says why not. Then this thread works on it.
+    fn number(
+        &self,
+        call: u64,
+        agent: &str,
+        arguments: &SubmitChangeArguments,
+        notes: &mut Notes,
+    ) -> Result<(), Vec<(Reason, String)>> {
+        let is_switch =
+            |line: &str| line.starts_with("switch off") || line.starts_with("switch_off");
+        if arguments.rules.lines().any(is_switch) {
+            return Err(vec![(Reason::NotBuilt, text("switch off").into())]);
+        }
+        let new = self
+            .read(&arguments.rules, notes)
+            .map_err(|why| vec![why])?;
+        if new.is_empty() && arguments.replaces.is_empty() {
+            return Err(vec![(Reason::Format, text("nothing submitted").into())]);
+        }
+        let mut state = self
+            .working(agent)
+            .map_err(|why| vec![(Reason::Ended, why)])?;
+        let own = &state.own;
+        let mut problems = vec![];
+        let note = own.notes.get(&(agent.into(), arguments.note.clone()));
+        if note.is_none() {
+            let error = fill("no note", &[("name", &arguments.note)]);
+            problems.push((Reason::NoNote, error));
+        }
+        let (count, most) = (own.unfinished(agent), self.harness.options().unfinished);
+        if count >= most {
+            notes.limit = Some(Limit::Submissions);
+            let error = fill("too many", &[("count", &count), ("most", &most)]);
+            problems.push((Reason::TooMany, error));
+        }
+        let mut replaced: Vec<Version> = vec![];
+        let mut left = self.settings.shown_characters;
+        for id in &arguments.replaces {
+            let name = &id.name;
+            if replaced.iter().any(|old| old.name == *name) {
+                problems.push((Reason::Names, fill("replaced twice", &[("name", name)])));
+                continue;
+            }
+            let Some(view) = state.rules.views().find(|view| view.rule.name == *name) else {
+                problems.push((Reason::NoSuchRule, fill("no rule", &[("name", name)])));
+                continue;
+            };
+            if view.number != id.number {
+                // Together, they could get very long.
+                let length = view.text.chars().count();
+                let shown = if length <= left { view.text } else { "..." };
+                left = left.saturating_sub(length);
+                let values: [(&str, &dyn std::fmt::Display); 3] =
+                    [("name", name), ("number", &view.number), ("text", &shown)];
+                problems.push((Reason::Outdated, fill("outdated", &values)));
+            }
+            replaced.push(Version {
+                name: name.clone(),
+                number: view.number,
+                text: view.text.into(),
+            });
+        }
+        for (_, rule) in &new {
+            let name = &rule.name;
+            if state.rules.number_of(name).is_some()
+                && !arguments.replaces.iter().any(|id| id.name == *name)
+            {
+                problems.push((Reason::Names, fill("name taken", &[("name", name)])));
+            }
+        }
+        let Some(note) = note.filter(|_| problems.is_empty()) else {
+            return Err(problems);
+        };
+        let happened = Happened::Submitted {
+            call,
+            agent: agent.into(),
+            number: own.agents[agent].submissions + 1,
+            replaced,
+            note: Note {
+                name: arguments.note.clone(),
+                text: note.clone(),
+            },
+        };
+        self.log(&mut state, happened)
+            .map_err(|error| vec![(Reason::ToolFailed, error)])?;
+        state.own.busy.insert(call, Stage::Check);
+        Ok(())
+    }
+
+    // The work on the submissions.
+
+    /// Checks and proves submissions until `is_stopped`, which it asks at least once in a
+    /// second, or until the run ends. Several threads can do this at the same time. An error
+    /// if the whole run must stop.
+    pub fn keep_working(&self, is_stopped: impl Fn() -> bool) -> Result<(), String> {
+        loop {
+            let count = self.bell.count();
+            if is_stopped() || self.state()?.why_ended().is_some() {
+                return Ok(());
+            }
+            if !self.work()? {
+                self.bell.wait(count, Duration::from_secs(1));
+            }
+        }
+    }
+
+    /// Does the next step for the oldest submission that can go on, and says whether there was
+    /// one. The checks of a submission are one step, and its proofs are another one.
+    pub fn work(&self) -> Result<bool, String> {
+        let next = {
+            let mut state = self.state()?;
+            if state.why_ended().is_some() {
+                return Ok(false);
+            }
+            let version = state.rules.version();
+            state.own.claim(version, self.harness.options().unfinished)
+        };
+        let Some((call, stage)) = next else {
+            return Ok(false);
+        };
+        let working = Working { run: self, call };
+        self.step(&working, stage)?;
+        Ok(true)
+    }
+
+    /// An error only if the run cannot go on.
+    fn step(&self, Working { call, .. }: &Working<'_, 'm>, stage: Stage) -> Result<(), String> {
+        let mut questions = Questions::default();
+        let work = || match stage {
+            Stage::Check => self.check_submission(*call, &mut questions),
+            Stage::Proof => self.prove_submission(*call, &mut questions),
+        };
+        let done = catch_unwind(AssertUnwindSafe(work));
+        let mut state = self.locked()?;
+        if done.is_err() && state.own.going_on(*call).is_some() {
+            let to = refusal([(Reason::ToolFailed, text("crashed").into())]);
+            return self.moved(&mut state, *call, to, &mut questions);
+        }
+        // The round or the whole run ended in the meantime. The log needs all answers of the
+        // prover, because later ones are compared with them. The state stays the same.
+        if !questions.proofs.is_empty() || !questions.stack_pointer.is_empty() {
+            let to = state.own.submissions[call].state.clone();
+            self.moved(&mut state, *call, to, &mut questions)?;
+        }
+        done.unwrap_or(Ok(()))
+    }
+
+    fn moved(
+        &self,
+        state: &mut State<'m, Improvement>,
+        submission: u64,
+        to: Progress,
+        questions: &mut Questions,
+    ) -> Result<(), String> {
+        let happened = Happened::Moved {
+            submission,
+            to,
+            questions: mem::take(questions),
+        };
+        self.log(state, happened).map(|_| ())
+    }
+
+    /// Everything before the proofs.
+    fn check_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
+        // The answers do not depend on the other rules, so they are asked for only once.
+        let mut marked = None;
+        loop {
+            let (submission, rules, list, decisions, checked_for) = {
+                let state = self.locked()?;
+                let own = &state.own;
+                let Some(submission) = own.going_on(call) else {
+                    return Ok(());
+                };
+                let checked_for = (own.generation, state.rules.version());
+                let decisions = own.decisions(self.model, call);
+                (
+                    submission.clone(),
+                    state.rules.clone(),
+                    Arc::clone(&own.list),
+                    decisions,
+                    checked_for,
+                )
+            };
+            let to = self.check_with(
+                &submission,
+                (&rules, &list),
+                &decisions,
+                &mut marked,
+                questions,
+            )?;
+            self.reach(Step::Checked);
+            let mut state = self.locked()?;
+            if state.why_ended().is_some() || state.own.going_on(call).is_none() {
+                return Ok(());
+            }
+            if checked_for != (state.own.generation, state.rules.version()) {
+                continue;
+            }
+            self.moved(&mut state, call, to, questions)?;
+            if let Some(submission) = state.own.submissions.get_mut(&call) {
+                submission.checked_for = Some(checked_for);
+            }
+            return Ok(());
+        }
+    }
+
+    /// What the state of a submission would be with these rules and areas. The order is in
+    /// "Costs before the proof" in docs/decisions.md.
+    fn check_with(
+        &self,
+        submission: &Submission,
+        (rules, list): (&Rules<'m>, &WorkList),
+        decisions: &[Decision],
+        marked: &mut Option<Vec<Marked<'m>>>,
+        questions: &mut Questions,
+    ) -> Result<Progress, String> {
+        let outside = submission.outside(decisions);
+        if !outside.is_empty() {
+            let why = fill("outside", &[("rules", &quoted(&outside))]);
+            return Ok(Progress::Refused {
+                refused: [Reason::OutsideArea].into(),
+                why: vec![why],
+                rules: Value::Array(vec![]),
+                areas: Some(decisions.to_vec()),
+            });
+        }
+        for old in &submission.replaced {
+            let now = rules.views().find(|view| view.rule.name == old.name);
+            let why = match now {
+                None => (Reason::NoSuchRule, fill("no rule", &[("name", &old.name)])),
+                Some(view) if view.number != old.number => {
+                    let values: [(&str, &dyn std::fmt::Display); 3] = [
+                        ("name", &old.name),
+                        ("number", &view.number),
+                        ("text", &view.text),
+                    ];
+                    (Reason::Outdated, fill("outdated", &values))
+                }
+                Some(_) => continue,
+            };
+            return Ok(refusal([why]));
+        }
+        let new = &submission.new;
+        let marked = match marked {
+            Some(marked) => marked,
+            None => {
+                let problems = self.test_all(new, &mut questions.proofs)?;
+                if !problems.is_empty() {
+                    return Ok(self.not_proved(new, "wrong", problems, questions));
+                }
+                match self.mark_all(new, questions)? {
+                    Ok(rules) => marked.insert(rules),
+                    Err(problems) => {
+                        return Ok(self.not_proved(new, "stack pointer", problems, questions));
+                    }
+                }
+            }
+        };
+        let removed = submission.replaced.iter().map(|old| old.name.clone());
+        let removed: Vec<_> = removed.collect();
+        let check = || {
+            let all = preview(rules.marked(), &removed, marked.clone())
+                .map_err(|error| (Reason::Names, error))?;
+            let (after, reason) = review(self.model, &all)?;
+            let new = set_of(marked).rules;
+            let number_of = |name: &str| rules.number_of(name);
+            let mut reasons = endless(self.model, &set_of(&all), &new, number_of)?;
+            // An agent may leave an optional entry open again.
+            let counts = |entry: &rules::work_list::Entry| entry.is_required || entry.is_error();
+            reasons.extend(objections(list, (&after, reason), counts));
+            Ok(reasons)
+        };
+        let reasons = check().unwrap_or_else(|why| vec![why]);
+        if !reasons.is_empty() {
+            return Ok(refusal(reasons));
+        }
+        // Comparing costs (unit 9 of phase A) belongs here. A rule that is not worthwhile then
+        // waits, and nobody asks the orchestrator about it.
+        let asked = decisions.iter().enumerate().flat_map(|(edit, decision)| {
+            let parts = match decision {
+                Decision::Ask(parts) => &parts[..],
+                _ => &[],
+            };
+            parts.iter().map(move |part| (edit, *part))
+        });
+        let parts: Vec<_> = asked.collect();
+        Ok(match parts.is_empty() {
+            false => Progress::Asking { parts },
+            true => Progress::Checked {
+                are_costs_compared: false,
+            },
+        })
+    }
+
+    /// The refusal because of these answers about rules, which are the last ones in
+    /// `questions`.
+    fn not_proved(
+        &self,
+        new: &[(String, Rule)],
+        why: &str,
+        problems: Vec<NotProved>,
+        questions: &Questions,
+    ) -> Progress {
+        let refused = problems.iter().map(Reason::from).collect();
+        let results: Vec<_> = problems.into_iter().map(Err).collect();
+        let first = questions.proofs.len() - results.len();
+        Progress::Refused {
+            refused,
+            why: vec![text(why).into()],
+            rules: self.shown_results(new, &questions.proofs[first..], &results),
+            areas: None,
+        }
+    }
+
+    fn shown_results(
+        &self,
+        new: &[(String, Rule)],
+        proofs: &[crate::log::Proof],
+        results: &[Result<ProvedRule<'m>, NotProved>],
+    ) -> Value {
+        let results = self.results_of(new, proofs, results);
+        serde_json::to_value(results).expect("an answer can always be written")
+    }
+
+    fn prove_submission(&self, call: u64, questions: &mut Questions) -> Result<(), String> {
+        let (submission, proofs) = {
+            let mut state = self.locked()?;
+            if state.own.going_on(call).is_none() {
+                return Ok(());
+            }
+            let proofs = state.own.proofs.get(&call).cloned();
+            if matches!(state.own.submissions[&call].state, Progress::Checked { .. }) {
+                self.moved(&mut state, call, Progress::Proving, questions)?;
+            }
+            (state.own.submissions[&call].clone(), proofs)
+        };
+        let new = &submission.new;
+        // What was proved before gets more time, as when a run continues.
+        let was_proved = matches!(submission.state, Progress::Proved { .. });
+        let (to, proofs) = match proofs {
+            // The areas changed during the proofs, so there was another check.
+            Some(proofs) => {
+                let rules = proofs.shown.clone();
+                (Progress::Proved { rules }, Some(proofs))
+            }
+            None => match self.mark_all(new, questions)? {
+                Err(problems) => (
+                    self.not_proved(new, "stack pointer", problems, questions),
+                    None,
+                ),
+                Ok(marked) => {
+                    let limit = self.settings.proof_limit;
+                    let results = self.prove_all(new, &mut questions.proofs, |index| {
+                        Ok(match was_proved {
+                            true => prove_longer(limit, |limit| prove(&marked[index], limit)),
+                            false => prove(&marked[index], limit),
+                        })
+                    })?;
+                    let rules = self.shown_results(new, &questions.proofs, &results);
+                    let problems = results.iter().filter_map(|result| result.as_ref().err());
+                    let refused: BTreeSet<_> = problems.map(Reason::from).collect();
+                    match refused.is_empty() {
+                        true => {
+                            let proofs = Proofs {
+                                rules: results.into_iter().flatten().collect(),
+                                shown: rules.clone(),
+                            };
+                            (Progress::Proved { rules }, Some(proofs))
+                        }
+                        false => {
+                            let refused = Progress::Refused {
+                                refused,
+                                why: vec![text("not proved").into()],
+                                rules,
+                                areas: None,
+                            };
+                            (refused, None)
+                        }
+                    }
+                }
+            },
+        };
+        self.reach(Step::Proved);
+        let mut state = self.locked()?;
+        if state.why_ended().is_some() || state.own.going_on(call).is_none() {
+            return Ok(());
+        }
+        let is_proved = proofs.is_some();
+        if let Some(proofs) = proofs {
+            state.own.proofs.insert(call, proofs);
+        }
+        let now = (state.own.generation, state.rules.version());
+        if is_proved && !was_proved && submission.checked_for != Some(now) {
+            // The checks come again, and then this, with the same proofs.
+            return self.moved(&mut state, call, Progress::Proving, questions);
+        }
+        self.moved(&mut state, call, to, questions)
+    }
+}
+
+/// A thread works on this submission, and no other one does until this is dropped.
+struct Working<'r, 'm> {
+    run: &'r Optimization<'m>,
+    call: u64,
+}
+
+impl Drop for Working<'_, '_> {
+    fn drop(&mut self) {
+        // After a crash, the whole run must continue again, and forgets this too.
+        let state = self.run.state.lock();
+        let mut state = state.unwrap_or_else(PoisonError::into_inner);
+        state.own.busy.remove(&self.call);
+        state.bell.ring();
+    }
+}
+
+impl<'m> Work<'m> {
+    fn is_new(&self, agent: &str) -> Result<(), String> {
+        match self.agents.contains_key(agent) {
+            true => Err(format!("there was an agent named `{agent}` already")),
+            false => Ok(()),
+        }
+    }
+
+    fn orchestrator(&self) -> Option<&String> {
+        let mut agents = self.agents.iter();
+        let found = agents.find(|(_, agent)| agent.area.is_none() && agent.gone.is_none());
+        found.map(|(name, _)| name)
+    }
+
+    fn has_area(&self, name: &str) -> bool {
+        let areas = self.areas.areas();
+        areas.is_none_or(|areas| areas.iter().any(|area| area.name == name))
+    }
+
+    fn area_of(&self, agent: &str) -> &str {
+        let agent = self.agents.get(agent);
+        agent
+            .and_then(|agent| agent.area.as_deref())
+            .unwrap_or_default()
+    }
+
+    fn entries_of(&self, area: &str) -> &[String] {
+        let mut areas = self.areas.areas().unwrap_or_default().iter();
+        let found = areas.find(|found| found.name == area);
+        found.map_or(&[], |area| &area.entries)
+    }
+
+    /// The line of the call of a submission.
+    fn submission(&self, agent: &str, number: u64) -> Result<u64, String> {
+        let mut all = self.submissions.iter();
+        let found = all.find(|(_, found)| found.agent == agent && found.number == number);
+        let found = found.map(|(call, _)| *call);
+        found.ok_or_else(|| fill("no submission", &[("number", &number)]))
+    }
+
+    /// If there is still something to do for it.
+    fn going_on(&self, call: u64) -> Option<&Submission> {
+        let submission = self.submissions.get(&call)?;
+        let is_refused = matches!(submission.state, Progress::Refused { .. });
+        (!is_refused && !submission.is_over).then_some(submission)
+    }
+
+    /// How many submissions of an agent are not ready, without those that wait for somebody.
+    fn unfinished(&self, agent: &str) -> usize {
+        let own = self.submissions.values().filter(|submission| {
+            let is_unfinished = matches!(
+                submission.state,
+                Progress::Checking | Progress::Checked { .. } | Progress::Proving
+            );
+            submission.agent == agent && is_unfinished && !submission.is_over
+        });
+        own.count()
+    }
+
+    /// Whether only an earlier program has proved it, which does not count.
+    fn is_proved_before(&self, call: u64) -> bool {
+        let state = &self.submissions[&call].state;
+        matches!(state, Progress::Proved { .. }) && !self.proofs.contains_key(&call)
+    }
+
+    fn shown(&self, call: u64) -> SubmissionState {
+        let submission = &self.submissions[&call];
+        match submission.state {
+            Progress::Checking => SubmissionState::BeingChecked,
+            Progress::Asking { .. } => SubmissionState::WaitsForOrchestrator,
+            Progress::Checked { .. } => SubmissionState::WaitsForProof,
+            Progress::Proving => SubmissionState::BeingProved,
+            Progress::Proved { .. } if self.is_proved_before(call) => SubmissionState::BeingProved,
+            Progress::Proved { .. } => SubmissionState::Proved,
+            Progress::Refused { .. } => SubmissionState::Refused,
+        }
+    }
+
+    /// The oldest submission that can go on. At most `most` of each agent are proved at the
+    /// same time.
+    fn claim(&mut self, version: u64, most: usize) -> Option<(u64, Stage)> {
+        let now = Some((self.generation, version));
+        let next = |(call, submission): (&u64, &Submission)| {
+            let stage = match submission.state {
+                _ if submission.is_over || self.busy.contains_key(call) => return None,
+                Progress::Checking => Stage::Check,
+                Progress::Checked { .. } | Progress::Proving => {
+                    match submission.checked_for == now {
+                        true => Stage::Proof,
+                        false => Stage::Check,
+                    }
+                }
+                Progress::Proved { .. } if self.is_proved_before(*call) => Stage::Proof,
+                Progress::Proved { .. } | Progress::Asking { .. } | Progress::Refused { .. } => {
+                    return None;
+                }
+            };
+            let is_same = |(other, stage): &(&u64, &Stage)| {
+                matches!(stage, Stage::Proof) && self.submissions[*other].agent == submission.agent
+            };
+            let is_full = self.busy.iter().filter(is_same).count() >= most;
+            (matches!(stage, Stage::Check) || !is_full).then_some((*call, stage))
+        };
+        let (call, stage) = self.submissions.iter().find_map(next)?;
+        self.busy.insert(call, stage);
+        Some((call, stage))
+    }
+
+    /// What the areas say now. Nobody compares costs yet, so no rule counts as needed by
+    /// another one.
+    fn decisions(&self, model: &TargetModel, call: u64) -> Vec<Decision> {
+        self.submissions[&call].judged(|submission| {
+            let checked = self.areas.check(model, submission);
+            let is_worthwhile = |_: &Rule, _: &[&Rule]| Ok::<_, std::convert::Infallible>(true);
+            let Ok(decisions) = self.areas.complete(submission, checked, is_worthwhile);
+            decisions
+        })
+    }
+
+    /// The news that the agent did not get from this program. If one says that something is
+    /// proved, this ends there until it is proved again: the log only knows up to which line
+    /// the agent got all news.
+    fn unread(&self, agent: &str) -> impl Iterator<Item = &(u64, Item)> {
+        let agent = self.agents.get(agent).into_iter();
+        let news =
+            agent.flat_map(|agent| agent.news.iter().filter(|(line, _)| *line > agent.given));
+        news.take_while(|(_, item)| match item {
+            Item::Ended(call) => !self.is_proved_before(*call),
+            _ => true,
+        })
+    }
+
+    /// `None` if it is not true any more.
+    fn show(&self, model: &TargetModel, item: &Item) -> Option<News> {
+        let number = |submission: &u64| self.submissions[submission].number;
+        Some(News::Text(match item {
+            Item::Ended(submission) => {
+                let what = match self.submissions[submission].state {
+                    Progress::Proved { .. } => "news proved",
+                    Progress::Refused { .. } => "news refused",
+                    _ => return None,
+                };
+                fill(what, &[("number", &number(submission))])
+            }
+            Item::Decided {
+                submission,
+                rule,
+                is_allowed,
+            } => {
+                let what = match is_allowed {
+                    true => "news in scope",
+                    false => "news outside",
+                };
+                let rules = quoted(std::slice::from_ref(rule));
+                fill(what, &[("number", &number(submission)), ("rules", &rules)])
+            }
+            Item::Appeal {
+                submission,
+                is_allowed,
+            } => {
+                let what = match is_allowed {
+                    true => "news appeal",
+                    false => "news no appeal",
+                };
+                fill(what, &[("number", &number(submission))])
+            }
+            Item::Area => text("news area").into(),
+            Item::AreaStays => text("news area stays").into(),
+            Item::Question(question) => {
+                return Some(News::Question(Box::new(self.question(model, *question)?)));
+            }
+        }))
+    }
+
+    /// `None` if it is not open.
+    fn question(&self, model: &TargetModel, number: u64) -> Option<OpenQuestion> {
+        let (agent, subject) = match &self.questions.get(&number)?.1 {
+            Question::Rule {
+                submission,
+                edit,
+                part,
+            } => {
+                let submission = &self.submissions[submission];
+                let rule = submission.rule(*edit, *part)?.text(model);
+                let note = submission.note.clone();
+                let subject = match part {
+                    Part::New => Subject::NewRule { rule, note },
+                    Part::Old => Subject::OldRule { rule, note },
+                };
+                (&submission.agent, subject)
+            }
+            Question::Asked { agent, about, text } => {
+                let text = text.clone();
+                let subject = match about {
+                    Asked::AreaTooLarge => Subject::AreaTooLarge { text },
+                    Asked::RefusedIdea { submission } => {
+                        let submission = &self.submissions[submission];
+                        let old = submission.replaced.iter();
+                        Subject::RefusedIdea {
+                            rules: submission.text.clone(),
+                            replaces: old.map(|old| old.text.clone()).collect(),
+                            outside: submission.outside(match &submission.state {
+                                Progress::Refused { areas, .. } => areas.as_deref()?,
+                                _ => return None,
+                            }),
+                            note: submission.note.clone(),
+                            text,
+                        }
+                    }
+                };
+                (agent, subject)
+            }
+        };
+        Some(OpenQuestion {
+            question: number,
+            agent: agent.clone(),
+            area: self.area_of(agent).into(),
+            subject,
+        })
+    }
+
+    /// The orchestrator gets all open questions again.
+    fn ask_again(&mut self) {
+        let open = self.questions.iter();
+        let open: Vec<_> = open
+            .map(|(number, (line, _))| (*line, Item::Question(*number)))
+            .collect();
+        let name = self.orchestrator().cloned();
+        if let Some(agent) = name.and_then(|name| self.agents.get_mut(&name)) {
+            agent.news = open;
+        }
+    }
+
+    fn tell(&mut self, agent: &str, line: u64, item: Item) {
+        if let Some(agent) = self.agents.get_mut(agent) {
+            agent.news.push((line, item));
+        }
+    }
+
+    fn open_question(&mut self, line: u64, question: Question) {
+        self.asked += 1;
+        self.questions.insert(self.asked, (line, question));
+        if let Some(name) = self.orchestrator().cloned() {
+            self.tell(&name, line, Item::Question(self.asked));
+        }
+    }
+
+    /// After a change of what is in scope: the submissions that need no answer any more go on.
+    fn look_again(&mut self, model: &TargetModel) {
+        self.generation += 1;
+        let calls: Vec<_> = self.submissions.keys().copied().collect();
+        for call in calls {
+            if !matches!(self.submissions[&call].state, Progress::Asking { .. }) {
+                continue;
+            }
+            let decisions = self.decisions(model, call);
+            let is_open = |edit: usize, part: &Part| match &decisions[edit] {
+                Decision::Ask(parts) => parts.contains(part),
+                _ => false,
+            };
+            let is_refused = !self.submissions[&call].outside(&decisions).is_empty();
+            let mut left = 0;
+            self.questions.retain(|_, (_, question)| match question {
+                Question::Rule {
+                    submission,
+                    edit,
+                    part,
+                } if *submission == call => {
+                    let is_left = !is_refused && is_open(*edit, part);
+                    left += usize::from(is_left);
+                    is_left
+                }
+                _ => true,
+            });
+            let asks = decisions.iter().map(|decision| match decision {
+                Decision::Ask(parts) => parts.len(),
+                _ => 0,
+            });
+            // Also if there are new questions: the checks ask them.
+            if left == 0 || left != asks.sum::<usize>() {
+                self.questions.retain(|_, (_, question)| match question {
+                    Question::Rule { submission, .. } => *submission != call,
+                    Question::Asked { .. } => true,
+                });
+                if let Some(submission) = self.submissions.get_mut(&call) {
+                    submission.state = Progress::Checking;
+                }
+            }
+        }
+    }
+
+    fn add(&mut self, model: &TargetModel, line: u64, event: &Event) {
+        match event {
+            Event::Optimizes(start) => {
+                let areas = Areas::new(model, start.has_areas, vec![]);
+                self.areas = areas.expect("there is no area to refuse");
+            }
+            Event::Called { call, .. } => {
+                if matches!(call, Call::SubmitChange(_) | Call::WriteNotes(_)) {
+                    self.calls.insert(line, call.clone());
+                }
+            }
+            Event::Answered { call, answer, .. } => {
+                self.calls.remove(call);
+                let Some(submission) = self.submissions.get(call) else {
+                    return;
+                };
+                // Another thread can be faster than the answer, which then says less.
+                let told = answer.as_ref().ok().and_then(|answer| answer.get("state"));
+                let now = match submission.state {
+                    Progress::Proved { .. } => "proved",
+                    Progress::Refused { .. } => "refused",
+                    _ => return,
+                };
+                if told.and_then(Value::as_str) != Some(now) {
+                    let agent = submission.agent.clone();
+                    self.tell(&agent, line, Item::Ended(*call));
+                }
+            }
+            Event::Optimization(happened) => self.follow(model, line, happened),
+            _ => {}
+        }
+    }
+
+    fn follow(&mut self, model: &TargetModel, line: u64, happened: &Happened) {
+        match happened {
+            Happened::AreasSet { areas } => {
+                let entries = |own: &Self| -> Vec<_> {
+                    let agents = own.agents.iter();
+                    let agents = agents.filter_map(|(name, agent)| {
+                        let entries = own.entries_of(agent.area.as_deref()?);
+                        Some((name.clone(), entries.to_vec()))
+                    });
+                    agents.collect()
+                };
+                let before = entries(self);
+                let changed = self.areas.change(model, areas.clone());
+                changed.expect("they were checked before they were written");
+                for (old, (agent, new)) in before.into_iter().zip(entries(self)) {
+                    if old.1 != new {
+                        self.tell(&agent, line, Item::Area);
+                    }
+                }
+                self.look_again(model);
+            }
+            Happened::Began { agent, area } => {
+                let new = Agent {
+                    area: area.clone(),
+                    first: agent.clone(),
+                    gone: None,
+                    submissions: 0,
+                    news: vec![],
+                    given: 0,
+                };
+                self.agents.insert(agent.clone(), new);
+                if area.is_none() {
+                    self.ask_again();
+                }
+            }
+            Happened::TookOver { old, new } => self.take_over(model, old, new),
+            Happened::RoundEnded => {
+                let agents = self.agents.values_mut();
+                let agents = agents.filter(|agent| agent.area.is_some() && agent.gone.is_none());
+                agents.for_each(|agent| agent.gone = Some(text("round ended")));
+                for submission in self.submissions.values_mut() {
+                    submission.is_over = true;
+                    if !matches!(
+                        submission.state,
+                        Progress::Proved { .. } | Progress::Refused { .. }
+                    ) {
+                        let why = text("round ended");
+                        submission.state = refusal([(Reason::Ended, why.into())]);
+                    }
+                }
+                self.questions.clear();
+                self.areas.end_round();
+                self.generation += 1;
+            }
+            Happened::NoteWritten { call, agent, name } => {
+                if let Some(Call::WriteNotes(arguments)) = self.calls.get(call) {
+                    let key = (agent.clone(), name.clone());
+                    self.notes.insert(key, arguments.text.clone());
+                }
+            }
+            Happened::Submitted {
+                call,
+                agent,
+                number,
+                replaced,
+                note,
+            } => {
+                let Some(Call::SubmitChange(arguments)) = self.calls.get(call) else {
+                    return;
+                };
+                let by = self.agents.get_mut(agent).expect("only an agent submits");
+                by.submissions = *number;
+                let idea = serde_json::to_string(&[&by.first, &note.name]);
+                let read = |text: &str| {
+                    let rules = RuleSet::split(model, text).map_err(String::from);
+                    rules.expect("they were read before, also when an optimization continues")
+                };
+                let old = replaced.iter().flat_map(|old| read(&old.text));
+                let submission = Submission {
+                    agent: agent.clone(),
+                    number: *number,
+                    area: by.area.clone().unwrap_or_default(),
+                    idea: idea.expect("two texts can always be written"),
+                    text: arguments.rules.clone(),
+                    new: read(&arguments.rules),
+                    replaced: replaced.clone(),
+                    old: old.map(|(_, rule)| rule).collect(),
+                    note: note.clone(),
+                    state: Progress::Checking,
+                    checked_for: None,
+                    is_over: false,
+                };
+                self.submissions.insert(*call, submission);
+            }
+            Happened::Moved { submission, to, .. } => self.moved(model, line, *submission, to),
+            Happened::Asked {
+                agent, about, text, ..
+            } => {
+                if let Asked::RefusedIdea { submission } = about {
+                    self.areas.appeal(&self.submissions[submission].idea);
+                }
+                let question = Question::Asked {
+                    agent: agent.clone(),
+                    about: *about,
+                    text: text.clone(),
+                };
+                self.open_question(line, question);
+            }
+            Happened::Decided {
+                question,
+                is_allowed,
+                ..
+            } => self.decided(model, line, *question, *is_allowed),
+            Happened::Heard { agent, line } => {
+                if let Some(agent) = self.agents.get_mut(agent) {
+                    agent.news.retain(|(at, _)| at > line);
+                }
+            }
+        }
+    }
+
+    fn take_over(&mut self, model: &TargetModel, old: &str, new: &str) {
+        let before = self.agents.get_mut(old).expect("it works until now");
+        before.gone = Some(text("replaced"));
+        let after = Agent {
+            area: before.area.clone(),
+            first: before.first.clone(),
+            gone: None,
+            submissions: before.submissions,
+            news: mem::take(&mut before.news),
+            given: 0,
+        };
+        self.agents.insert(new.into(), after);
+        for submission in self.submissions.values_mut() {
+            if submission.agent == old {
+                submission.agent = new.into();
+            }
+        }
+        let notes = mem::take(&mut self.notes).into_iter();
+        let notes = notes.map(|((agent, name), text)| {
+            let agent = if agent == old { new.into() } else { agent };
+            ((agent, name), text)
+        });
+        self.notes = notes.collect();
+        for (_, question) in self.questions.values_mut() {
+            if let Question::Asked { agent, .. } = question
+                && agent == old
+            {
+                *agent = new.into();
+            }
+        }
+        self.areas.take_over(old, new);
+        self.ask_again();
+        self.look_again(model);
+    }
+
+    fn moved(&mut self, model: &TargetModel, line: u64, call: u64, to: &Progress) {
+        let Some(submission) = self.submissions.get_mut(&call) else {
+            return;
+        };
+        let before = mem::replace(&mut submission.state, to.clone());
+        let (submission, agent) = (&*submission, submission.agent.clone());
+        let is_new_end = match to {
+            Progress::Proved { .. } => !matches!(before, Progress::Proved { .. }),
+            Progress::Refused { areas, .. } => {
+                if let Some(decisions) = areas {
+                    let recorded = submission
+                        .judged(|submission| self.areas.record(model, submission, decisions));
+                    recorded.expect("nothing changed since the check");
+                }
+                !matches!(before, Progress::Refused { .. })
+            }
+            Progress::Asking { parts } => {
+                // If an answer about the rules was only written again, they are open already.
+                if !matches!(before, Progress::Asking { .. }) {
+                    for (edit, part) in parts.clone() {
+                        let submission = call;
+                        self.open_question(
+                            line,
+                            Question::Rule {
+                                submission,
+                                edit,
+                                part,
+                            },
+                        );
+                    }
+                }
+                false
+            }
+            Progress::Checking | Progress::Checked { .. } | Progress::Proving => false,
+        };
+        // The answer to the call says it, if the agent still waits for that.
+        if is_new_end && !self.calls.contains_key(&call) {
+            self.tell(&agent, line, Item::Ended(call));
+        }
+    }
+
+    fn decided(&mut self, model: &TargetModel, line: u64, question: u64, is_allowed: bool) {
+        let Some((_, question)) = self.questions.remove(&question) else {
+            return;
+        };
+        let (agent, item) = match question {
+            Question::Rule {
+                submission: call,
+                edit,
+                part,
+            } => {
+                let submission = &self.submissions[&call];
+                let rule = submission.rule(edit, part);
+                let rule = rule.expect("the question is about it");
+                self.areas
+                    .decide(model, &submission.idea, part, &rule, is_allowed);
+                let item = Item::Decided {
+                    submission: call,
+                    rule: rule.name,
+                    is_allowed,
+                };
+                (submission.agent.clone(), Some(item))
+            }
+            Question::Asked {
+                agent,
+                about: Asked::RefusedIdea { submission },
+                ..
+            } => {
+                let item = Item::Appeal {
+                    submission,
+                    is_allowed,
+                };
+                (agent, Some(item))
+            }
+            // For a yes, the changed area is the answer.
+            Question::Asked {
+                agent,
+                about: Asked::AreaTooLarge,
+                ..
+            } => (agent, (!is_allowed).then_some(Item::AreaStays)),
+        };
+        if let Some(item) = item {
+            self.tell(&agent, line, item);
+        }
+        self.look_again(model);
+    }
+}
+
+impl Submission {
+    /// As the areas see it. The new rules come first, then the old ones that are only removed.
+    fn judged<T>(&self, judge: impl FnOnce(&areas::Submission) -> T) -> T {
+        let new = self.new.iter().map(|(_, new)| {
+            let old = self.old.iter().find(|old| old.name == new.name);
+            old.map_or(Edit::Add(new), |old| Edit::Replace { old, new })
+        });
+        let is_removed = |old: &&Rule| self.new.iter().all(|(_, new)| new.name != old.name);
+        let removed = self.old.iter().filter(is_removed).map(Edit::Remove);
+        let edits: Vec<_> = new.chain(removed).collect();
+        judge(&areas::Submission {
+            agent: &self.agent,
+            area: &self.area,
+            idea: &self.idea,
+            edits: &edits,
+        })
+    }
+
+    fn rule(&self, edit: usize, part: Part) -> Option<Rule> {
+        self.judged(|submission| submission.edits.get(edit)?.rule(part).cloned())
+    }
+
+    /// The rules that these decisions refuse. An old rule and its new version have the same
+    /// name here.
+    fn outside(&self, decisions: &[Decision]) -> Vec<String> {
+        self.named(decisions, |decision| {
+            decision.heard() == Some(Heard::Outside)
+        })
+    }
+
+    /// The rules with such a decision.
+    fn named(&self, decisions: &[Decision], is_wanted: fn(&Decision) -> bool) -> Vec<String> {
+        self.judged(|submission| {
+            let edits = submission.edits.iter().zip(decisions);
+            let wanted = edits.filter(|(_, decision)| is_wanted(decision));
+            let wanted = wanted.filter_map(|(edit, _)| {
+                let rule = edit.rule(Part::New).or(edit.rule(Part::Old))?;
+                Some(rule.name.clone())
+            });
+            wanted.collect()
+        })
+    }
+}
+
+impl From<Owner> for PatternIsIn {
+    fn from(owner: Owner) -> Self {
+        match owner {
+            Owner::Yours => Self::YourArea,
+            Owner::Another => Self::AnotherArea,
+            Owner::Nobody => Self::NoArea,
+        }
+    }
+}
+
+fn quoted(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+    names.join(", ")
+}
+
+fn refusal(reasons: impl IntoIterator<Item = (Reason, String)>) -> Progress {
+    let (refused, why) = reasons.into_iter().unzip();
+    Progress::Refused {
+        refused,
+        why,
+        rules: Value::Array(vec![]),
+        areas: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::common::{LIMIT, folder, model};
+
+    /// For an area that has `add`, without a selection run: these tests need no rules.
+    fn start(name: &str) -> (Optimization<'static>, PathBuf) {
+        let model = model("toymin");
+        let folder = folder(name);
+        let options = Options {
+            versions: BTreeMap::new(),
+            has_areas: true,
+            unfinished: 2,
+            note_characters: 100,
+        };
+        let first = Event::Optimizes(Box::new(Optimizes {
+            isa: "toymin".into(),
+            run: "run".into(),
+            proof_seconds: 0.0,
+            question_seconds: 0.0,
+            prover: ::search::Versions::current(),
+            versions: BTreeMap::new(),
+            has_areas: true,
+            rules: vec![],
+            not_checked: vec![],
+            questions: Questions::default(),
+        }));
+        let begin = || Ok((first, Rules::new(model)));
+        let run = Optimization::open_with(model, folder.clone(), name, Settings::new(LIMIT), begin);
+        let mut run = run.unwrap();
+        run.harness.options = Some(options);
+        run.change_areas(vec![area(&["(add _ _)"])]).unwrap();
+        run.begin("o", None).unwrap();
+        run.begin("a", Some("own")).unwrap();
+        let note = json!({ "name": "idea", "text": "text" });
+        run.call_json("a", "write_notes", &note).unwrap();
+        (run, folder)
+    }
+
+    fn area(entries: &[&str]) -> Area {
+        Area {
+            name: "own".into(),
+            description: String::new(),
+            entries: entries.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn submit(run: &Optimization) -> SubmissionState {
+        let rule = "select add\n  (add $a $b)\n  ADD rd=$dst ra=$a rb=$b";
+        let arguments = json!({ "rules": rule, "note": "idea" });
+        run.call_json("a", "submit_change", &arguments).unwrap();
+        state(run)
+    }
+
+    fn state(run: &Optimization) -> SubmissionState {
+        let state = run.state().unwrap();
+        let (call, _) = state.own.submissions.last_key_value().unwrap();
+        state.own.shown(*call)
+    }
+
+    fn at<'m>(run: &Optimization<'m>, step: Step, act: impl FnOnce(&Optimization<'m>) + Send + 'm) {
+        *run.hook.lock().unwrap() = Some((step, Box::new(act)));
+    }
+
+    #[test]
+    fn changed_areas_count_during_the_checks_and_the_proofs() {
+        let (run, _) = start("optimization-changed-areas");
+        // The rule fits no list any more, so the orchestrator is asked.
+        at(&run, Step::Checked, |run| {
+            run.change_areas(vec![area(&[])]).unwrap()
+        });
+        assert_eq!(submit(&run), SubmissionState::WaitsForOrchestrator);
+        run.change_areas(vec![area(&["(add _ _)"])]).unwrap();
+        assert!(run.questions().unwrap().is_empty());
+        assert!(run.work().unwrap());
+        assert_eq!(state(&run), SubmissionState::WaitsForProof);
+
+        at(&run, Step::Proved, |run| {
+            run.change_areas(vec![area(&[])]).unwrap()
+        });
+        assert!(run.work().unwrap());
+        assert!(run.work().unwrap());
+        assert_eq!(state(&run), SubmissionState::WaitsForOrchestrator);
+        let [question] = &run.questions().unwrap()[..] else {
+            panic!("one question");
+        };
+        run.decide(question.question, true, "").unwrap();
+        while run.work().unwrap() {}
+        assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    /// The orchestrator can allow more submissions at once than one agent may have in the
+    /// proof.
+    #[test]
+    fn an_agent_has_only_so_many_proofs_at_once() {
+        let (mut run, _) = start("optimization-proofs-at-once");
+        run.harness.options.as_mut().unwrap().unfinished = 1;
+        for name in ["first", "second"] {
+            let rule = format!("select {name}\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b");
+            let arguments = json!({ "rules": rule, "note": "idea" });
+            run.call_json("a", "submit_change", &arguments).unwrap();
+        }
+        // The answer holds for the whole idea.
+        let question = run.questions().unwrap()[0].question;
+        run.decide(question, true, "").unwrap();
+        assert!(run.work().unwrap());
+        let (send, found) = std::sync::mpsc::channel();
+        // During the proof of the first one, the second one is only checked.
+        at(&run, Step::Proved, move |run| {
+            send.send([run.work(), run.work()]).unwrap();
+        });
+        assert!(run.work().unwrap());
+        assert_eq!(found.recv().unwrap(), [Ok(true), Ok(false)]);
+        assert_eq!(state(&run), SubmissionState::WaitsForProof);
+        assert!(run.work().unwrap());
+        assert_eq!(state(&run), SubmissionState::Proved);
+    }
+
+    #[test]
+    fn a_proof_that_is_faster_than_the_answer_is_news() {
+        let (run, _) = start("optimization-fast-proof");
+        at(&run, Step::Described, |run| assert!(run.work().unwrap()));
+        assert_eq!(submit(&run), SubmissionState::Proved);
+        let news = run.news("a", Duration::ZERO).unwrap();
+        assert_eq!(news, [News::Text("submission 1 is proved".into())]);
+    }
+
+    #[test]
+    fn a_crash_refuses_the_submission() {
+        let (run, folder) = start("optimization-crash");
+        at(&run, Step::Checked, |_| panic!("a crash in the checks"));
+        assert_eq!(submit(&run), SubmissionState::Refused);
+        assert_eq!(submit(&run), SubmissionState::WaitsForProof);
+        at(&run, Step::Proved, |_| panic!("a crash in the proofs"));
+        assert!(run.work().unwrap());
+        assert_eq!(state(&run), SubmissionState::Refused);
+        assert!(!run.work().unwrap());
+        let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        assert_eq!(text.matches("[\"tool_failed\"]").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_round_that_ends_during_a_proof_stops_it() {
+        let (run, folder) = start("optimization-round-ends");
+        assert_eq!(submit(&run), SubmissionState::WaitsForProof);
+        at(&run, Step::Proved, |run| run.end_round().unwrap());
+        assert!(run.work().unwrap());
+        assert_eq!(state(&run), SubmissionState::Refused);
+        assert!(run.state().unwrap().own.proofs.is_empty());
+        // Later answers are compared with this one.
+        assert!(last_line(&folder).contains("\"answer\":\"proved\""));
+    }
+
+    #[test]
+    fn a_round_that_ends_during_the_checks_leaves_their_answers() {
+        let (run, folder) = start("optimization-round-ends-early");
+        at(&run, Step::Checked, |run| run.end_round().unwrap());
+        // The random inputs show that it is wrong.
+        let rule = "select add\n  (add $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+        let arguments = json!({ "rules": rule, "note": "idea" });
+        let error = run.call_json("a", "submit_change", &arguments);
+        assert!(error.unwrap_err().contains("round has ended"));
+        let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        let moved = text.lines().rfind(|line| line.contains("\"moved\""));
+        assert!(moved.unwrap().contains("\"proofs\":[{"), "{text}");
+        // This is no mistake of the tool.
+        assert!(
+            last_line(&folder).contains("\"refused\":[\"ended\"]"),
+            "{text}"
+        );
+        assert!(!text.contains("tool_failed"));
+    }
+
+    fn last_line(folder: &Path) -> String {
+        let text = fs::read_to_string(folder.join("log.jsonl")).unwrap();
+        text.lines().next_back().unwrap().into()
+    }
+
+    #[test]
+    fn a_contradiction_stops_everybody() {
+        let (run, folder) = start("optimization-contradiction");
+        assert_eq!(submit(&run), SubmissionState::WaitsForProof);
+        let about = rules::test::About::Rule;
+        *run.contradicts.lock().unwrap() = Some((about, "add".into()));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| run.news("a", Duration::from_secs(1000)));
+            assert!(run.work().unwrap_err().contains("SERIOUS MISTAKE"));
+            assert!(waiting.join().unwrap().is_err());
+        });
+        assert!(run.keep_working(|| false).is_err());
+        // The proof that led to it is in the log.
+        let last = last_line(&folder);
+        assert!(
+            last.contains("\"moved\"") && last.contains("\"proving\""),
+            "{last}"
+        );
+        assert!(last.contains("\"proofs\":[{"), "{last}");
+    }
+}
