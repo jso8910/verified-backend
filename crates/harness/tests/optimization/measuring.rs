@@ -171,6 +171,29 @@ fn wait_for(what: &str, is_done: impl Fn() -> bool) {
     }
 }
 
+/// Does this while a measurement waits because of `hold-measured`. If the state is locked, the
+/// measurement goes on after 10 seconds, so that the test fails instead of hanging.
+fn during_a_measurement<T: Send>(test: &Test, what: impl FnOnce() -> T + Send) -> T {
+    let (send, done) = mpsc::channel();
+    thread::scope(|scope| {
+        scope.spawn(move || send.send(what()));
+        let done = done.recv_timeout(Duration::from_secs(10));
+        if done.is_err() {
+            test.stand_in.remove("hold-measured");
+        }
+        done.expect("the state is locked during a measurement")
+    })
+}
+
+/// Lets the workers of a test end, also if the test fails.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Works until nothing is left, also after a build of LLVM.
 fn finish(run: &Optimization, agent: &str, submission: u64) -> Value {
     let is_end = || {
@@ -288,6 +311,7 @@ fn no_submission_is_measured_with_another_one() {
     test.stand_in.write("hold-measured", "");
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
+        let _stop = Stop(&stop);
         for _ in 0..2 {
             scope.spawn(|| run.keep_working(|| stop.load(Ordering::Relaxed)).unwrap());
         }
@@ -297,11 +321,12 @@ fn no_submission_is_measured_with_another_one() {
             all.filter(|shown| shown["state"] == wanted).count()
         };
         wait_for("the proofs", || {
-            count("being_measured") == 1 && count("waits_for_measurement") == 3
+            during_a_measurement(&test, || {
+                count("being_measured") == 1 && count("waits_for_measurement") == 3
+            })
         });
         test.stand_in.remove("hold-measured");
         wait_for("the results", || count("measured") == 4);
-        stop.store(true, Ordering::Relaxed);
     });
     let old = expected(OLD.0, OLD.1);
     let compared = test.compared();
@@ -631,18 +656,10 @@ fn compile_works_during_a_measurement() {
         wait_for("the measurement", || {
             test.stand_in.place.join("measuring").exists()
         });
-        // Without a limit, a locked state would make this test hang.
-        let (send, state) = mpsc::channel();
-        let run = &run;
-        scope.spawn(move || send.send(show(run, "a", 1)["state"].clone()));
-        let state = state.recv_timeout(Duration::from_secs(10));
-        if state.is_err() {
-            test.stand_in.remove("hold-measured");
-        }
-        let state = state.expect("the state is locked during a measurement");
+        let state = during_a_measurement(&test, || show(&run, "a", 1)["state"].clone());
         assert_eq!(state, "being_measured");
         for _ in 0..2 {
-            let compiled = call(run, "b", "compile", json!({ "program": PROGRAM })).unwrap();
+            let compiled = call(&run, "b", "compile", json!({ "program": PROGRAM })).unwrap();
             // The compiler of the agents has only the accepted rules.
             let rules = compiled["rules"].as_array().unwrap();
             assert!(rules.len() > 5 && !rules.contains(&json!("add_sub")));
@@ -743,7 +760,7 @@ fn a_result_after_the_end_of_the_round_is_in_the_log() {
         wait_for("the measurement", || {
             test.stand_in.place.join("measuring").exists()
         });
-        run.end_round().unwrap();
+        during_a_measurement(&test, || run.end_round()).unwrap();
         assert!(test.results().is_empty());
         test.stand_in.remove("hold-measured");
     });
