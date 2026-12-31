@@ -120,10 +120,18 @@ impl Scope<'_> {
             .windows(2)
             .any(|pair| pair[0].as_os_str() == "target" && pair[1].as_os_str() == FOLDER);
         // Create nothing before this: a link could lead out of the folder.
-        let existing = folder.ancestors().find(|path| path.exists());
-        let existing = existing.context("there is no such folder")?;
-        let rest = folder.strip_prefix(existing).expect("an ancestor");
-        let resolved = existing.canonicalize()?.join(rest);
+        // Part by part, because `..` can come after a folder that does not exist yet, and
+        // before a link that does.
+        let mut resolved = PathBuf::new();
+        for part in &parts {
+            match part {
+                Component::ParentDir => _ = resolved.pop(),
+                part => resolved.push(part),
+            }
+            if let Ok(existing) = resolved.canonicalize() {
+                resolved = existing;
+            }
+        }
         if self.is_public() {
             if is_in_protected_folder(&folder) || is_in_protected_folder(&resolved) {
                 bail!(Protected);

@@ -732,6 +732,30 @@ fn hand_written_rules_need_no_other_build() {
     }
 }
 
+/// Also if the path goes up again from a folder that does not exist yet.
+#[test]
+fn no_path_leads_into_a_protected_folder() {
+    let place = Path::new(env!("CARGO_TARGET_TMPDIR")).join("protected-paths");
+    let _ = fs::remove_dir_all(&place);
+    let protected = place.join("unseen-isa");
+    fs::create_dir_all(&protected).unwrap();
+    std::os::unix::fs::symlink(&protected, place.join("link")).unwrap();
+    let prepare = |path: &str| PUBLIC.prepare_folder(&place.join(path));
+    for path in [
+        "unseen-isa/x",
+        "link",
+        "link/x",
+        "new/../link/x",
+        "new/more/../../link/x/y",
+    ] {
+        prepare(path).unwrap_err();
+    }
+    for path in ["new/x", "new/../other/x", "link/../other"] {
+        prepare(path).unwrap();
+    }
+    assert_eq!(fs::read_dir(&protected).unwrap().count(), 0);
+}
+
 /// The folder for an unseen ISA: a trial for a public one changes nothing there.
 #[test]
 fn a_trial_stays_out_of_a_protected_folder() {
