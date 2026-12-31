@@ -1,10 +1,5 @@
 //! The file with the proofs that a run writes beside its rules.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    env, fs,
-    path::Path,
-    process::Command,
-};
+use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
 
 use harness::{Run, Settings, tools::Answer};
 use model::TargetModel;
@@ -172,6 +167,35 @@ fn every_rule_says_who_added_it() {
     assert!(tried > 20, "{tried}");
 }
 
+/// The first line of the file depends on the version of the tool.
+#[test]
+fn only_a_killed_end_gets_later_proofs() {
+    let model = model("toymin");
+    let folder = folder("later-proofs");
+    let (log, rules) = (folder.join(RUN).join("log.jsonl"), folder.join("rules"));
+    let file = rules.join("toymin").join(RUN).join("toymin.proofs");
+    let of_file = || ProofFile::read(&fs::read_to_string(&file).unwrap()).unwrap();
+    let first = versions(model);
+    let mut later = first.clone();
+    later.prover = "0".repeat(64);
+    start(model, &folder).finish(&rules, &first).unwrap();
+    let all = fs::read_to_string(&log).unwrap();
+    let run = resume(model, &folder);
+    let continued = fs::read_to_string(&log).unwrap();
+    run.finish(&rules, &later).unwrap();
+    drop(run);
+    assert!(of_file().versions == first);
+    assert_eq!(fs::read_to_string(&log).unwrap(), continued);
+
+    // As if it had been killed before the last line.
+    let end = all.trim_end().rfind('\n').unwrap() + 1;
+    assert!(all[end..].contains("finished"), "{}", &all[end..]);
+    fs::write(&log, &all[..end]).unwrap();
+    resume(model, &folder).finish(&rules, &later).unwrap();
+    assert!(of_file().versions == later);
+    assert_eq!(of_file().entries.len(), 4);
+}
+
 const KILLED: &str = "VB_TEST_KILLED_WRITING";
 
 /// Not a test of its own: the process that the next test kills.
@@ -193,7 +217,9 @@ fn writing_that_is_killed() {
     }
 }
 
-/// The rules never have the proofs of others, and none of the two files is there alone.
+/// The rules never have the proofs of others, and none of the two files is there alone. Which
+/// step a kill hits is chance. `files_of_an_unfinished_run_are_replaced_as_a_whole` in
+/// `scripted.rs` has each step for sure.
 #[test]
 fn a_killed_run_leaves_rules_with_their_proofs() {
     let model = model("toymin");
@@ -203,7 +229,7 @@ fn a_killed_run_leaves_rules_with_their_proofs() {
     let or = "select or\n  (or $a $b)\n  OR rd=$dst ra=$a rb=$b";
     submit(&run, &folder.join(RUN).join("log.jsonl"), None, or);
     drop(run);
-    let mut seen = BTreeSet::new();
+    let mut hits = 0;
     for round in 0..10 {
         let mut command = Command::new(env::current_exe().unwrap());
         command.args(["writing_that_is_killed", "--exact"]);
@@ -214,12 +240,12 @@ fn a_killed_run_leaves_rules_with_their_proofs() {
         while !place.exists() && child.try_wait().unwrap().is_none() {}
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        let is_there = written(model, &rules).is_some();
-        seen.insert((is_there, place.exists()));
+        // This checks the files, if they are there.
+        written(model, &rules);
+        hits += usize::from(place.exists());
         let run = resume(model, &folder);
         run.write_unfinished(&rules, &versions(model)).unwrap();
         assert!(written(model, &rules).is_some());
     }
-    println!("whether the folder was there, and the one beside it: {seen:?}");
-    assert!(seen.len() > 1, "{seen:?}");
+    assert!(hits > 0, "no kill was in the middle of a replacement");
 }

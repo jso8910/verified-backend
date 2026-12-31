@@ -88,13 +88,14 @@ Built, in `crates/harness`. `Run` in `run.rs` answers the calls of all agents, f
 | `answered` | The agent gets this answer. The line also has what the agent does not see: the time of the call, [the proofs](#times-and-methods-are-only-in-the-log), and the [reasons](#reasons-for-refusals) if the call was refused. |
 | `proved_again` | All rules are proved again before `ending`. With [the proofs](#times-and-methods-are-only-in-the-log). |
 | `contradicted` | Two answers about a rule contradict each other, or a rule that was proved before is wrong. With the text of the rule and both answers. The run never continues. |
-| `ending` | All rules are proved again, and are written next. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
+| `writing` | All rules are proved again, and these files are written next: the texts of the rules, their proofs and perhaps `INCOMPLETE.txt`. Only files that such a line names are ever replaced. |
+| `ending` | The same, and the run ends. If the program is killed before `finished`, the run accepts no more changes, and ending it can be repeated. |
 | `finished` | The rules are in `rules/`, and never change again |
 
 - A line is on the disk before anybody sees what follows from it. If the program is killed while it writes a line, the next start removes this incomplete line. A call without an answer then gets an error as its answer.
 - A line is only written if it can be read again. What agents can nest deeply, such as arguments and messages of Claude Code, is JSON as text, because `serde_json` reads at most 127 levels.
 - Only one program at a time can use a run. It locks the log.
-- Continuing a run proves all its rules again, several at once, because [proofs are not stored yet](decisions.md#stored-proofs). A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
+- Continuing a run proves all its rules again, several at once. It does not use the proofs beside the rules in `rules/`. A rule that is wrong now ends the run for good, also if another one has no proof in time. So the tool tries all rules, even if one is not proved in time. It also asks again [about the stack pointer](#the-question-about-the-stack-pointer).
 - A log from before this question existed is read too. Nothing in it counts as proved, so its rules go through the checks of today. An entry that only an unsafe rule covered is open then, and a rule that the tool refuses today stops the run with an error that names the line.
 
 **A submission** goes through these steps. A step that fails refuses all of it, and the later ones do not happen:
@@ -135,7 +136,18 @@ A rule is named by its name and a number, which is the line of the call that add
 - It refuses only what cannot run: wrong operands, one register that needs two values, also if a new value has the name of another input, two operands that must differ, and a jump before the end. It also refuses instructions with effects that the ISA specification leaves out, because the answer would leave them out too.
 - Different names are in different registers in each instruction, and a name keeps its value between them. So it does not show what happens if the compiler puts two names in one register.
 
-**The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them.
+**The end:** `Run::finish` proves all rules again, several at once, and writes `rules/ISA/RUN/ISA.rules`. If required entries are missing, `INCOMPLETE.txt` beside it lists them. [The file with the proofs](#the-file-with-the-proofs) is there too.
+
+##### The file with the proofs
+
+`ISA.proofs` beside the rules is [a file with stored proofs](prover.md#stored-proofs), as `vb prove` writes it. So `vb generate` accepts the folder of a finished run without an option. If required entries are missing, it names them and stops.
+
+- **Nothing is proved only for this file.** The answers come from the proofs that let the rules in. A rule without an answer about the stack pointer gets `sp-unknown`.
+- **The origin of a rule comes from the log.** The number of a rule is the line that brought it in: `searched` makes it `search:RUN`, and a call of an agent makes it `llm:RUN`. So the origin is still right after a stop, and if an agent submits a rule of the search again. `vb prove` keeps the origins. Only a rule that somebody changed becomes `hand-written`.
+- **Rules and proofs are always from the same moment,** because [the files are replaced as a whole](#the-runner). A later proof can have another answer, for example with another version of the tool. So the log names the new files before they replace the old ones, also at the end of a run. The files of a finished run stay as they are.
+- **`vb generate` does not read the log.** It refuses a changed rule, a rule without a proof, `hand-written`, and names of two runs. It cannot notice if `search` and `llm` of the same run are swapped, or if the file is from another run with the same rules. The evaluation of a run [must compare the origins with the log](decisions.md#a-run-uses-only-its-own-rules), which is not built.
+- **If somebody else changes the folder,** for example with a newer `vb prove`, the run does not replace it and says so. The same happens if a run is continued that had finished before this file existed.
+- **Two answers about the stack pointer can contradict each other without anybody noticing.** If the prover says "no", and "yes" after `--continue`, the file has only the new answer. [Q308](questions.md#contradictions-after-a-run-continues-q308) asks what should happen.
 
 ##### Times and methods are only in the log
 
@@ -165,7 +177,7 @@ It is [the second one that the prover answers](prover.md#the-stack-pointer-betwe
 - **"No answer in time"** counts as "no" ([decided](decisions.md#stored-proofs)). The answer says that the time ran out, what this means, and that the agent can help the proof or leave the rule. If an entry is open only because of this, the work list says so there. If several rules for the entry have no answer, it names all of them, although one may be enough.
 - **When a run continues,** a question without an answer in time is asked again with two and four times the limit ([decided](decisions.md#details-of-the-selection-harness)). If there is still no answer, and an entry of the work list depends on it, the run does not continue, and nothing changes. The error names the rules and these entries. If no entry depends on it, the run continues, and the rule still counts as "no".
 - **The log** keeps the answers apart: `yes`, `no` or `timed_out`. So a lack of time never looks like a proved "no".
-- **The end of a run** repeats only the proofs. The rules of a run are not yet written into [a file with stored proofs](prover.md#stored-proofs), which `vb generate` needs.
+- **The end of a run** repeats only the proofs. [The file with the proofs](#the-file-with-the-proofs) gets the answer about the stack pointer from the last start of the run.
 
 #### The server
 
@@ -569,6 +581,7 @@ Only the [prover](prover.md) and what it trusts. The LLMs, the search, the promp
   `crates/server/tests/http.rs` is a client over HTTP. It calls every tool, reads the reasons of refusals, and tries no key, wrong keys, foreign headers, broken, deeply nested and huge messages, 100 calls of 25 agents at once, a call of 65 seconds, and closing the connection.
   `crates/harness/tests/scripted.rs` calls the tools without HTTP. Several agents complete `toymin` at the same time. Others send wrong, malformed and slow rules, change the log, kill the program, and continue the run from every line of its log. Rules that may not move the stack pointer, or for which the time is over, cover nothing that needs it, and `tests/logs` has two logs of an older version. Every answer in the logs of these tests is searched for times and for the names of the methods, and one test asks for every kind of answer, also with proofs and questions that have no time. Afterwards, the prover checks all rules again. `crates/model/tests/meaning.rs` calculates the shown meaning of each instruction from its text alone, and compares it with the evaluator, for every ISA.
   `crates/harness/tests/search.rs` tests the search of a run, nearly always with a saved result with few rules. It cuts the log after every line, and kills the program while it searches and proves. Afterwards the run must have the same rules as without a stop. Other tests save wrong rules, rules that the generator refuses, and files of other versions, and give the proofs no time. One saves patterns that were not searched and a rule for a larger pattern: the report must name the first, and the run must not take the second.
+  `crates/harness/tests/proofs.rs` tests [the file with the proofs](#the-file-with-the-proofs). In a run with rules from the search and from an agent, each origin must match the log, also if the log is cut after any of its lines. Another test kills the program while it replaces the files: the folder has rules with their proofs, or is missing. `takes_the_files_of_a_run` in `crates/cli/tests/generate.rs` gives the folder of a run to `vb generate` and `vb prove`, and then changes a rule, an origin and the proofs.
   `tests/attacks` in both crates has the first [attacks on the harness](decisions.md#attacks-on-the-harness): unproved rules, broken input and access. They say what each attack tries. The other kinds are not written yet.
   `crates/runner/tests/swarm.rs` runs the runner with `claude.sh`, a program that pretends to be Claude Code. It prints prepared messages and calls real tools. The tests cover the budget and its raise, effort, crashes, stuck agents, rate limits, the limit in dollars, unknown ends, notes, the subscription check, false keys in the environment, Ctrl-C, also during a proof, and killing the runner with SIGKILL. `a_whole_run` has all of it in one run over HTTP: right and wrong rules, a proof that takes too long, a crash, a rate limit, a killed runner that continues, a used-up budget and the report.
   **What this cannot show** is everything that only the real `claude` does: whether it accepts our options and connects to the server, the form of its messages, whether SIGINT leads to a last message with the tokens, whether `--resume` finds a session after that or after SIGKILL, and what a rate limit looks like. `claude.sh` does what the documentation says, or what was tested by hand.

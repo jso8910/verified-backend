@@ -371,6 +371,7 @@ Some correct rules stay unknown, because the first question, in which [products]
 - **`cargo test` compares the hashes of all rules,** and repeats four proofs of each ISA. If only the first line of a file is out of date, it says so and passes. `cargo test -p cli --test proofs -- --ignored` then fails. It is for the check before a merge.
 - **The tests of generated compilers ask the prover for what the file does not have.** During development, the files are usually out of date, and the compiler would then put fewer results in the stack pointer. So `scripts/e2e.sh ISA mc` writes its targets with `cargo run -p cli --example test-targets`, which asks for each missing answer about the stack pointer, and fails without one. The tests read the rules in the same way: `RuleSource::for_tests`. Without any proofs, this takes 14 seconds for all eight ISAs together, nearly all of it for ten comparisons of ARM.
 - **`vb prove` stores nothing for an ISA that is [kept back](decisions.md#the-isa-that-nobody-used).** It only prints its answers. Where such a file may be, and how it gets the warning, is not decided.
+- **A run writes the same file** beside its rules, [with the answers that let them in](harnesses.md#the-file-with-the-proofs) and without asking again.
 - **Proved rules of a run** go in `rules/`, apart from [the hand-written ones](decisions.md#stand-in-rules-).
 
 #### What an answer depends on
