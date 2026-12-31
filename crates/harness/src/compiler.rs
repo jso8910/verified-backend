@@ -796,7 +796,15 @@ impl<'m> Trials<'m> {
         let note = format!("-{}-test-used-rules={}", tools.triple(), used.display());
         let compile = |output| {
             let [first, second] = &made.options;
-            let options = [first, second, "-mllvm", &note, level.option()];
+            // As in measurements, so that agents see the same kind of code.
+            let options = [
+                first,
+                second,
+                "-mllvm",
+                &note,
+                level.option(),
+                OMIT_FRAME_POINTER,
+            ];
             let options = [&options, options_of(file)].concat();
             let compiled = compile_file(&tools, "", file, output, &options);
             compiled.map_err(|errors| not_compiled(stem(file), &errors))

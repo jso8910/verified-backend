@@ -35,17 +35,6 @@ after() {
     echo "$value"
 }
 
-# Everything that is measured is compiled so.
-needs_omit_frame_pointer() {
-    case " $* " in
-    *" -fomit-frame-pointer "*) ;;
-    *)
-        echo "-fomit-frame-pointer is missing" >&2
-        exit 1
-        ;;
-    esac
-}
-
 case $(basename "$0") in
 build.sh)
     echo "$$" >>"$place/builds"
@@ -70,10 +59,17 @@ library)
     cp "$(after -I "$@")/Rules.inc" "$(after -o "$@")"
     ;;
 clang)
+    # Programs and library functions, for agents and for measurements, all need this option.
+    case " $* " in
+    *" -fomit-frame-pointer "*) ;;
+    *)
+        echo "-fomit-frame-pointer is missing" >&2
+        exit 1
+        ;;
+    esac
     to=$(after -o "$@")
     case $to in
     */library-*)
-        needs_omit_frame_pointer "$@"
         if [ -e "$place/killed-library" ]; then kill -KILL $$; fi
         if [ -e "$place/library-errors" ]; then
             cat "$place/library-errors" >&2
@@ -83,7 +79,6 @@ clang)
     *)
         case $to in
         */measured/*)
-            needs_omit_frame_pointer "$@"
             while [ -e "$place/hold-measured" ]; do
                 touch "$place/measuring"
                 sleep 0.02
