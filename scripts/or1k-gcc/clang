@@ -16,5 +16,7 @@ while (($#)); do
     esac
     shift
 done
-# GCC's own limits.h includes one of newlib, which is not there. This leaves that out.
-exec "$VB_OR1K_GCC/usr/bin/or1k-elf-gcc" -B/usr/or1k-elf/bin/ -D_LIBC_LIMITS_H_ "${arguments[@]}"
+# GCC's own limits.h includes one of newlib, which is not there. The definition leaves that out.
+include=$(dirname "$(readlink -f "$0")")/include
+exec "$VB_OR1K_GCC/usr/bin/or1k-elf-gcc" -B/usr/or1k-elf/bin/ -D_LIBC_LIMITS_H_ \
+    -isystem "$include" "${arguments[@]}"

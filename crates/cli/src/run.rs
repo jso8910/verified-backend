@@ -239,7 +239,7 @@ impl Options {
 }
 
 /// `None` if the program was not built in a git checkout.
-fn built_from() -> Option<Commit> {
+pub fn built_from() -> Option<Commit> {
     let hash = env!("VB_COMMIT");
     (!hash.is_empty()).then(|| Commit {
         hash: hash.into(),

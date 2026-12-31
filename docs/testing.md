@@ -327,6 +327,39 @@ For each successful simulator run, the tests write one line to `target/tmp/VB<IS
 
 **The size counts only code that a program can use.** For Embench, TACLeBench and the device libraries, the linker leaves out functions that nobody calls ([decided](decisions.md#more-programs-for-the-benchmark) on 30 December 2026). The test `unused_functions` checks that they are gone, and that functions stay if only a table has their address. On rv32im, the code of Embench's programs is on average 63% smaller than before, so older sizes cannot be compared with new ones. All other tests link everything, because the linker would not notice what is missing in a function that nobody calls.
 
+### Compared with a mature compiler
+
+**State: built,** for RV32IM, ARM, Lanai and OpenRISC. This command compiles the visible programs of [the benchmark](#benchmark-programs) with our compiler, once for each folder of rules, and with a mature compiler for the same processor. It prints one table with the commit that `vb` was built from:
+
+```sh
+scripts/heavy.sh cargo run --package cli --bin vb -- compare-compilers rv32im \
+    start=RULES_AT_THE_START after=RULES_AFTER_THE_RUN hand-written=tests/unproved-rules
+```
+
+- **The table has only geometric means over the groups,** of cycles and bytes at `-O2` and `-Os`, divided by those of the mature compiler. It never has a number of one program.
+- **A program counts only if it gives the right result in all versions, at both levels.** All others are named with the reason, and mistakes of our own compiler come first. `--clang OPTION` adds an option to all versions, also for the library functions.
+- **The measuring code is that of [the optimization harness](harnesses.md#measuring-a-change),** with the same programs, library, limits and simulator. Rules without a valid proof are allowed here, as in the tests.
+
+| ISA | Mature compiler | Linker |
+|---|---|---|
+| RV32IM, ARM | The installed Clang | The installed LLD |
+| Lanai | The installed Clang, whose target Google wrote | Our LLD |
+| OpenRISC | GCC, through [scripts/or1k-gcc](../scripts/or1k-gcc). `VB_OR1K_GCC` is the folder where the package `or1k-elf-gcc` of Arch Linux is unpacked. | GNU ld |
+
+[mature.rs](../crates/cli/src/mature.rs) has the options. **What is different for the mature compiler:**
+
+- **ARM:** the simulator accepts a stack that is aligned to 4 bytes between functions (Q538). Ours keeps 8.
+- **Lanai:** [undefined shifts](#lanai-programs-from-another-backend) write a meaningless number instead of stopping the program.
+- **OpenRISC:** GCC gets the options for the optional instructions that our specification has (Q539). Each program starts with two instructions more, which set `r0` to 0. The library is an archive, and GNU ld may arrange sections in another way than LLD.
+- **Frame pointers:** Clang keeps them for our targets, `armv4t-none-elf` and `lanai`, but not for `riscv32`, and GCC keeps none at these levels. Use `--clang -fomit-frame-pointer` for a comparison without this difference.
+
+**What the numbers do not say:**
+
+- The cycles come from [our own cost tables](instruction-costs.md), and not from hardware. The rules are chosen for these tables, and the mature compiler is not.
+- A mature compiler also optimizes in places that this project does not touch, so a ratio is not only about rules.
+
+**No LLM of a harness gets these numbers.** The command is a module of the program `vb`, so no other crate can call it, and no harness starts it or reads its folder `target/compare-compilers`. Keep it so, and put no result in `prompts` or `docs/rules.md`.
+
 ## What is trusted
 
 The simulator and the ISA specification, except where QEMU or another assembler checks them too. Random tests can miss mistakes, so a passed test is never a proof.

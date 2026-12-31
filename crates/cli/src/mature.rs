@@ -155,3 +155,42 @@ pub fn with_meaningless_shifts(machine: &Machine) -> Machine {
     }
     machine
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_was_decided_differs_from_our_machine_and_abi() {
+        let text = |machine: &Machine| format!("{:?}", machine.isa);
+        let of = |machine: &Machine, abi: &Abi| Mature::of(machine, abi, 1234).unwrap();
+        let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+        let mature = of(&machine, &abi);
+        assert_eq!((text(&mature.machine), mature.abi), (text(&machine), abi));
+
+        let (machine, abi) = (isa_arm::machine(), isa_arm::abi::aapcs32());
+        let mature = of(&machine, &abi);
+        let mut expected = abi.clone();
+        expected.stack_alignment = 4;
+        expected.call.max_stack_argument_alignment = 4;
+        assert_eq!(
+            (text(&mature.machine), mature.abi),
+            (text(&machine), expected)
+        );
+        assert_eq!(abi.stack_alignment, 8);
+
+        let (machine, abi) = (isa_lanai::machine(), isa_lanai::abi::abi());
+        let mature = of(&machine, &abi);
+        let mut expected = abi;
+        expected.elf.machine = 1234;
+        assert_eq!(mature.abi, expected);
+        let changed = with_meaningless_shifts(&machine);
+        assert_eq!(text(&mature.machine), text(&changed));
+        assert_ne!(text(&mature.machine), text(&machine));
+
+        let mut unknown = machine;
+        unknown.name = "other".into();
+        let error = Mature::of(&unknown, &expected, 1234).err();
+        assert_eq!(error.unwrap(), "other: no mature compiler is known");
+    }
+}

@@ -22,12 +22,15 @@ use isa_abi::Abi;
 use isa_spec::machine::Machine;
 use model::TargetModel;
 use programs::{
-    Output, compile_file, in_parallel, library_files,
+    Output, compile_file, in_parallel, is_from_outside, library_files,
     measure::{Comparison, LEVELS, List, Measure, Measured, Problem, Ratios, Rules},
-    run_limited, stem,
+    stem,
 };
 
-use super::optimization::{ROOT, VISIBLE, programs_of, same_llvm, visible_programs};
+use super::{
+    optimization::{ROOT, VISIBLE, programs_of, same_llvm, visible_programs},
+    run::built_from,
+};
 
 pub const COMMAND: &str = "compare-compilers";
 
@@ -92,15 +95,15 @@ impl Options {
         same_llvm(Path::new(ROOT)).map_err(Error::msg)?;
         let isa = &model.machine.name;
         // Before everything that takes long.
-        let mature = Mature::of(model.machine, &model.abi, machine_number).map_err(Error::msg)?;
-        let commit = commit()?;
+        let mature = Mature::of(model.machine, model.abi, machine_number).map_err(Error::msg)?;
         let clang = match self.clang.is_empty() {
             true => "none".to_owned(),
             false => self.clang.join(" "),
         };
         let about = format!(
-            "{isa}, our compiler from commit {commit}.\nMature compiler: {}.\nOptions for all \
+            "{isa}, our compiler from commit {}.\nMature compiler: {}.\nOptions for all \
              versions besides the level: {clang}.\n",
+            commit(),
             mature.description().map_err(Error::msg)?
         );
         let sets = self.versions.iter().map(|(name, folder)| {
@@ -128,10 +131,7 @@ impl Options {
         let visible = visible_programs(Path::new(VISIBLE)).map_err(Error::msg)?;
         let too_long = not_measured(LIST, &fs::read_to_string(VISIBLE)?).map_err(Error::msg)?;
         let host = files.join("host");
-        let (mut list, mut left_out) = programs_of(model, &visible, &host).map_err(Error::msg)?;
-        // Our own test programs are not in the benchmark.
-        list.others.clear();
-        left_out.retain(|why| !why.starts_with("C "));
+        let (list, mut left_out) = programs_of(model, &visible, &[], &host).map_err(Error::msg)?;
         left_out.extend(too_long);
 
         // Each worktree has a build of its own.
@@ -152,6 +152,9 @@ impl Options {
             let side = built_with(&trials, (set, version), &mut vec![]).map_err(Error::msg)?;
             if let Some(warning) = side.warning() {
                 eprintln!("{name}: warning: {warning}");
+            }
+            for (function, error) in side.failed() {
+                eprintln!("{name}: the function {function}: {error}");
             }
             let results = folder.join("ours.txt");
             measured.push(self.measure(
@@ -186,19 +189,9 @@ impl Options {
     ) -> Result<Measured> {
         eprintln!("{name}: compiles and runs the programs");
         rules.options.extend(self.clang.iter().cloned());
-        let functions = library_files(&common.source).map_err(Error::msg)?;
-        let options = rules.options.iter().map(|option| &**option);
-        let options: Vec<_> = options.chain(["-O2"]).collect();
-        let compiled = in_parallel(&functions, |file| {
-            compile_file(&rules.tools, "library-", file, Output::Object, &options)
-        });
-        rules.library.clear();
-        for (file, compiled) in functions.iter().zip(compiled) {
-            match compiled {
-                Ok((object, _)) => rules.library.push(object),
-                // A program that needs it cannot be linked, and is left out.
-                Err(error) => eprintln!("{name}: the function {}: {error}", stem(file)),
-            }
+        // Our compiler has made them already, but only without these options.
+        if rules.library.is_empty() || !self.clang.is_empty() {
+            rules.library = library(name, common, &rules)?;
         }
         let is_first = !results.exists();
         let measure = Measure::new(machine, abi).map_err(Error::msg)?;
@@ -220,28 +213,47 @@ impl Options {
     }
 }
 
-/// The commit of the checkout that `vb` was built from.
-fn commit() -> Result<String> {
-    let git = |arguments: &[&str]| {
-        let arguments = [&["-C", ROOT], arguments].concat();
-        let output = run_limited(Path::new("git"), arguments, 60).map_err(Error::msg)?;
-        if !output.status.success() {
-            bail!("git: {}", String::from_utf8_lossy(&output.stderr));
+/// Compiles the functions that programs can call, as the tests of our compiler do.
+fn library(name: &str, common: &Common, rules: &Rules) -> Result<Vec<PathBuf>> {
+    let functions = library_files(&common.source).map_err(Error::msg)?;
+    let options = rules.options.iter().map(|option| &**option);
+    let options: Vec<_> = options.chain(["-O2"]).collect();
+    let compiled = in_parallel(&functions, |file| {
+        compile_file(&rules.tools, "library-", file, Output::Object, &options)
+    });
+    let mut objects = vec![];
+    for (file, compiled) in functions.iter().zip(compiled) {
+        let function = stem(file);
+        match compiled {
+            Ok((object, _)) => objects.push(object),
+            Err(error) if is_from_outside(&error) => bail!("{name}: {function}: {error}"),
+            // A program that needs it cannot be linked, and is left out.
+            Err(error) => eprintln!("{name}: the function {function}: {error}"),
         }
-        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
-    };
-    let commit = git(&["rev-parse", "--short=8", "HEAD"])?;
-    let changes = git(&["status", "--porcelain", "--untracked-files=no"])?;
-    Ok(match changes.is_empty() {
-        true => commit,
-        false => format!("{commit}, with changes that are not committed"),
-    })
+    }
+    Ok(objects)
+}
+
+/// The commit that this program was built from.
+fn commit() -> String {
+    match built_from() {
+        None => "nobody knows which".into(),
+        Some(commit) if commit.is_changed => {
+            format!("{}, with changes that are not committed", commit.hash)
+        }
+        Some(commit) => commit.hash,
+    }
 }
 
 /// Each program that failed, with the reason in one line.
 fn failures(name: &str, measured: &Measured) -> Vec<String> {
     let failures = measured.failures().map(|(_, _, failure)| {
-        let error = failure.text.lines().next().unwrap_or_default();
+        // A compiler can first say which files include the one with the error.
+        let mut lines = failure.text.lines();
+        let first = lines.next().unwrap_or_default();
+        let error = lines.find(|line| !first.contains("error") && line.contains("error: "));
+        let error = error.map(|error| format!("{first} {error}"));
+        let error = error.unwrap_or_else(|| first.into());
         format!("- {name}: {error}")
     });
     failures.collect()
@@ -316,4 +328,90 @@ fn report(
     mistakes.iter().chain(&missing).for_each(|why| line(why));
     left_out.iter().for_each(|why| line(&format!("- {why}")));
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process;
+
+    use programs::{
+        Tools,
+        measure::{Arithmetic, Group, Program},
+        suites::limits,
+    };
+
+    use super::*;
+
+    #[test]
+    fn versions_have_names_and_folders() {
+        let parsed = Options::parse(&["--clang", "-a", "start=x/y", "after=z=1"]).unwrap();
+        let version = |name: &str, folder: &str| (name.to_owned(), folder.into());
+        let versions = vec![version("start", "x/y"), version("after", "z=1")];
+        let clang = vec!["-a".to_owned()];
+        assert_eq!(parsed, Options { clang, versions });
+        for (wrong, error) in [
+            (&[][..], "there are no rules to compare"),
+            (&["--clang"], "--clang needs an option"),
+            (&["x"], "x is not <name>=<directory>"),
+            (&["=x"], "=x is not <name>=<directory>"),
+            (&["x="], "x= is not <name>=<directory>"),
+            (&["--a=x"], "--a=x is not <name>=<directory>"),
+            (&["x=a", "x=b"], "there are two versions x"),
+        ] {
+            assert_eq!(Options::parse(wrong), Err(error.into()));
+        }
+    }
+
+    #[test]
+    fn a_program_that_fails_is_named_and_does_not_count() {
+        let folder = std::env::temp_dir().join(format!("vb-compare-{}", process::id()));
+        // There is no linker, so every program fails.
+        let tools = Tools::new("/nonexistent".into(), "x".into(), folder.clone()).unwrap();
+        let rules = Rules {
+            tools,
+            options: vec![],
+            library: vec![],
+        };
+        let program = Program {
+            name: "broken".into(),
+            files: vec![],
+            clang: vec![],
+            linker: vec![],
+            expected: Ok(vec![]),
+            options: limits(false),
+        };
+        let list = List {
+            groups: vec![Group {
+                name: "group".into(),
+                arithmetic: Arithmetic::Integer,
+                programs: vec![program],
+            }],
+            others: vec![],
+        };
+        let machine = isa_riscv::machine();
+        let measure = Measure::new(&machine, &isa_riscv::abi::ilp32()).unwrap();
+        let measure = measure.measure(&list, &rules).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let text = report(
+            &list,
+            &["ours"],
+            &[measure.clone(), measure],
+            &["left".into()],
+        );
+        let text = text.unwrap();
+        assert!(text.starts_with("**Our own compiler failed:**\n\n- ours: broken at -O2: "));
+        for part in [
+            "| ours | all | none | none | none | none |",
+            "0 programs in 0 groups count",
+            "1 do not run in all versions, and 1 cannot",
+            "- mature compiler: broken at -Os: ",
+            "- left\n",
+        ] {
+            assert!(text.contains(part), "{part} is not in {text}");
+        }
+        assert_eq!(
+            report(&list, &[], &[], &[]),
+            Err("there is no version".into())
+        );
+    }
 }

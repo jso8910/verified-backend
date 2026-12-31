@@ -1,6 +1,11 @@
 //! `vb run optimization`: agents look for better rules than those of a finished run. It calls
 //! a real LLM.
-use std::{collections::BTreeMap, fs, path::Path, process};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process,
+};
 
 use cli::{
     benchmark::{self, Group},
@@ -233,7 +238,8 @@ impl Options {
         let compiler = Compiler::of_run(logs, &build, machine_number)?;
         let folder = format!("{}.programs-{}", self.name, process::id());
         let folder = logs.join(&self.run).join(folder);
-        let list = programs_of(model, visible, &folder);
+        let own = programs::programs()?;
+        let list = programs_of(model, visible, &own, &folder);
         let removed = fs::remove_dir_all(&folder);
         let (list, left_out) = list?;
         removed.map_err(|error| at(&folder, error))?;
@@ -354,15 +360,15 @@ pub fn visible_programs(path: &Path) -> Result<Vec<Group<'static>>, String> {
     benchmark::visible(benchmark::LIST, &names).map_err(explain)
 }
 
-/// The visible programs in their groups, and all of `tests/c`. Also why some of them cannot be
+/// The visible programs in their groups, and `own`, which are files in `tests/c`. Also why some of them cannot be
 /// measured on this ISA. `folder` is only for the programs that must print the same as on this
 /// machine, and has their names.
 pub fn programs_of(
     model: &TargetModel,
     visible: &[Group],
+    own: &[PathBuf],
     folder: &Path,
 ) -> Result<(List, Vec<String>), String> {
-    let own = programs::programs()?;
     let grouped = visible.iter().flat_map(|group| &group.programs);
     let grouped = grouped.map(|program| (program.suite, program.name));
     let own = own.iter().map(|file| (Suite::C.name(), stem(file)));
