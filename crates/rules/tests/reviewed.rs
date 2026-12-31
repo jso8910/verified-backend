@@ -22,4 +22,5 @@ isas! {
     toymin: common::toymin();
     toymixed: (toy_isas::toymixed::machine(), toy_isas::toymixed::abi());
     toyshort: common::toyshort();
+    toyshort_with_implicit_r3: common::toyshort_with_implicit_r3();
 }

@@ -104,9 +104,10 @@ fn emit_abi(model: &TargetModel, files: &mut Files) -> Result<(), String> {
         }
     };
 
-    // The rule check lets every rule change flags, even if the ABI reserves them. So LLVM
-    // must follow where they are in use, which it does not do for reserved registers. One
-    // that always has the same value is never in use, and reading it needs no write before.
+    // Rules can change flags, except those that the ABI reserves. LLVM must follow where
+    // flags are in use, which it does not do for reserved registers, so none is reserved
+    // for LLVM. One that always has the same value is never in use, and reading it needs no
+    // write before.
     let reserved = regs
         .roles
         .iter()
