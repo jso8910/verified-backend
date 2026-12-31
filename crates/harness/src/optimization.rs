@@ -233,6 +233,8 @@ enum Question {
         agent: String,
         about: Asked,
         text: String,
+        /// The list of its area then.
+        entries: Vec<String>,
     },
 }
 
@@ -817,9 +819,17 @@ impl<'m> Optimization<'m> {
     /// Replaces all areas. After an error, the old ones stay.
     pub fn change_areas(&self, areas: Vec<Area>) -> Result<(), String> {
         let mut state = self.going_on()?;
+        self.set_areas(&mut state, areas)
+    }
+
+    fn set_areas(
+        &self,
+        state: &mut State<'m, Improvement<'m>>,
+        areas: Vec<Area>,
+    ) -> Result<(), String> {
         // This has the same checks, and following the log cannot fail.
         Areas::new(self.model, true, areas.clone())?;
-        self.log(&mut state, Happened::AreasSet { areas })?;
+        self.log(state, Happened::AreasSet { areas })?;
         Ok(())
     }
 
@@ -851,6 +861,17 @@ impl<'m> Optimization<'m> {
                 let rules = quoted(&left);
                 return Err(fill("change areas first", &[("rules", &rules)]));
             }
+        }
+        if let Question::Asked {
+            about: Asked::AreaTooLarge,
+            agent,
+            entries,
+            ..
+        } = &found.1
+            && is_allowed
+            && own.entries_of(own.area_of(agent)) == entries
+        {
+            return Err(text("change list first").into());
         }
         let about = match found {
             (line, Question::Asked { .. }) => DecidedAbout::Asked { line: *line },
@@ -970,7 +991,7 @@ impl<'m> Optimization<'m> {
             (agent.area.is_none(), agent.is_reporter)
         };
         Ok(match (leads, call) {
-            (true, Call::Overview(arguments)) => self.overview(&arguments)?,
+            (true, Call::Overview(arguments)) => self.overview(is_reporter, &arguments)?,
             (true, Call::ListAllRules(ListAllRulesArguments { pattern })) => {
                 self.list_rules(None, pattern.as_deref())?
             }
@@ -2405,7 +2426,9 @@ impl<'m> Work<'m> {
                 };
                 (&submission.agent, subject)
             }
-            Question::Asked { agent, about, text } => {
+            Question::Asked {
+                agent, about, text, ..
+            } => {
                 let text = text.clone();
                 let subject = match about {
                     Asked::AreaTooLarge => Subject::AreaTooLarge { text },
@@ -2754,6 +2777,7 @@ impl<'m> Work<'m> {
                     agent: agent.clone(),
                     about: *about,
                     text: text.clone(),
+                    entries: self.entries_of(self.area_of(agent)).to_vec(),
                 };
                 self.open_question(line, question);
             }

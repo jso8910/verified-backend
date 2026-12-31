@@ -40,6 +40,17 @@ pub(super) struct Outside {
     pub(super) is_stopping: bool,
 }
 
+impl Outside {
+    /// How many rounds can come after this many. None if too little of the budget is left.
+    fn rounds_left(&self, begun: usize) -> usize {
+        let all = self.leading.map_or(0, |leading| leading.rounds);
+        match self.has_enough_for_a_round {
+            true => all.saturating_sub(begun),
+            false => 0,
+        }
+    }
+}
+
 /// An area for which the orchestrator wanted an agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted {
@@ -358,8 +369,7 @@ impl<'m> Optimization<'m> {
             area.entries = new.list;
             changed.push(new.name);
         }
-        Areas::new(self.model, true, areas.clone())?;
-        self.log(&mut state, Happened::AreasSet { areas })?;
+        self.set_areas(&mut state, areas)?;
         Ok(Answer::Done(Done { is_done: true }))
     }
 
@@ -370,7 +380,6 @@ impl<'m> Optimization<'m> {
     }
 
     pub(super) fn leave_round(&self, agent: &str) -> Result<Answer, String> {
-        let leading = self.leading()?;
         let mut state = self.working(agent)?;
         let lead = &state.own.lead;
         lead.may_end()?;
@@ -382,11 +391,9 @@ impl<'m> Optimization<'m> {
         self.log(&mut state, Happened::AreasSet { areas: vec![] })?;
         let by = RoundEndedBy::Orchestrator;
         self.log(&mut state, Happened::RoundEnded { by })?;
-        let left = leading.rounds.saturating_sub(state.own.lead.rounds);
-        let is_enough = self.harness.outside().has_enough_for_a_round;
         Ok(Answer::RoundEnded(EndedRound {
             is_done: true,
-            rounds_left: if is_enough { left } else { 0 },
+            rounds_left: self.harness.outside().rounds_left(state.own.lead.rounds),
         }))
     }
 
@@ -418,7 +425,11 @@ impl<'m> Optimization<'m> {
         Ok(Answer::Done(Done { is_done: true }))
     }
 
-    pub(super) fn overview(&self, arguments: &OverviewArguments) -> Result<Answer, String> {
+    pub(super) fn overview(
+        &self,
+        is_reporter: bool,
+        arguments: &OverviewArguments,
+    ) -> Result<Answer, String> {
         let OverviewArguments { agent, submission } = arguments;
         if let Some(number) = submission {
             let agent = agent.as_deref().ok_or(text("needs agent"))?;
@@ -430,15 +441,13 @@ impl<'m> Optimization<'m> {
             let (call, _) = found.ok_or_else(|| fill("no such submission", &values))?;
             return Ok(self.whole_submission(&state, *call));
         }
-        // Not together with the state.
-        let (leading, used_percent_of_budget) = {
-            let outside = self.harness.outside();
-            (outside.leading, outside.used_percent)
-        };
         let state = self.state()?;
         let own = &state.own;
         let lead = &own.lead;
         let is_wanted = |name: &String| agent.as_ref().is_none_or(|agent| agent == name);
+        // The report only begins when nobody works any more, but the budget can have ended before
+        // an area.
+        let nobody_works = || is_reporter.then(|| text("area not ended").to_owned());
         let areas = lead.wanted.iter().map(|wanted| {
             let name = &wanted.area.name;
             let mut agents = own.agents.iter();
@@ -452,7 +461,7 @@ impl<'m> Optimization<'m> {
                 list: own.entries_of(name).to_vec(),
                 limit: wanted.limit,
                 agent: last.map(|(name, _)| name.clone()),
-                has_ended: wanted.has_ended.clone(),
+                has_ended: wanted.has_ended.clone().or_else(nobody_works),
             }
         });
         let submissions = own.submissions.iter();
@@ -486,12 +495,17 @@ impl<'m> Optimization<'m> {
         reports.reverse();
         let questions = own.questions.keys();
         let questions = questions.filter_map(|number| own.question(self.model, *number));
-        let left = |all: Option<usize>, used| all.unwrap_or_default().saturating_sub(used);
-        let rounds_left = left(leading.map(|leading| leading.rounds), lead.rounds + 1);
-        let agents_left = left(
-            leading.map(|leading| leading.agents_in_a_round),
-            lead.started(),
-        );
+        let (rounds_left, agents_left, used_percent_of_budget) = {
+            let outside = self.harness.outside();
+            let agents = outside
+                .leading
+                .map_or(0, |leading| leading.agents_in_a_round);
+            (
+                outside.rounds_left(lead.rounds + 1),
+                agents.saturating_sub(lead.started()),
+                outside.used_percent,
+            )
+        };
         Ok(Answer::RunOverview(Box::new(RunOverview {
             round: lead.rounds + 1,
             rounds_left,
