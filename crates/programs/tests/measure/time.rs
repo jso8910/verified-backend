@@ -232,7 +232,21 @@ fn each_program_has_its_time() {
             group("first", Arithmetic::Integer, &["a", "wrong"]),
             group("second", Arithmetic::FloatingPoint, &["b"]),
         ],
-        others: vec![program("c"), program("missing")],
+        others: vec![
+            program("c"),
+            program("missing"),
+            Program {
+                expected: Ok(b"text".to_vec()),
+                ..program("output")
+            },
+            Program {
+                options: Options {
+                    max_time: Duration::ZERO,
+                    ..Options::steps(1000)
+                },
+                ..program("slow")
+            },
+        ],
     };
     let mut wrong = squares();
     // `sw a5, 4(a5)`, so the exit status is not 0.
@@ -245,6 +259,8 @@ fn each_program_has_its_time() {
             ("wrong", wrong.clone(), marked(wrong, &[(8, "mul")])),
             ("b", short(), marked(short(), &[(0, "nop"), (4, "nop")])),
             ("c", short(), short()),
+            ("output", short(), short()),
+            ("slow", short(), short()),
         ],
     );
     let (machine, abi) = rv32im();
@@ -276,6 +292,14 @@ fn each_program_has_its_time() {
     assert_eq!(next(), good(Some(1), time(&[("nop", 2)], 8)));
     assert_eq!(next(), good(None, time(&[], 10)));
     failed(next(), None, Problem::NotBuilt, "missing at -O2: Clang: ");
+    let problem = Problem::WrongResult;
+    failed(next(), None, problem, "output at -O2: wrong output: ");
+    failed(
+        next(),
+        None,
+        problem,
+        "slow at -O2: the program needs too much time",
+    );
     assert!(times.next().is_none());
 
     assert_eq!(measure.results(), Results::default());
@@ -293,9 +317,10 @@ fn each_program_has_its_time() {
 fn marks_that_change_the_program_are_errors() {
     /// The third program header: `.data` and `.bss`.
     const SEGMENT: usize = 52 + 2 * 32;
-    let changes: [(&str, usize, u32); 5] = [
+    let changes: [(&str, usize, u32); 6] = [
         ("code", CODE_IN_FILE + 24, 0x0010_0013),
         ("data", 0x2000, 1),
+        ("address", SEGMENT + 8, 0x12000),
         ("size", SEGMENT + 20, 0x18),
         ("flags", SEGMENT + 24, 4),
         ("entry", 24, CODE + 4),

@@ -188,6 +188,26 @@ fn both_versions_do_the_same_in_delay_slots() {
     }
 }
 
+/// Each instruction gets its own cycles, also one in a delay slot. They are counted by hand
+/// from the table of the OR1200.
+#[test]
+fn a_delay_slot_has_its_own_cycles() {
+    // It adds 1 up to 3, each time with a multiplication in the delay slot. The store in the
+    // last delay slot ends the program.
+    let before = "MOVHI 6 0, ORI 6 6 12288, MOVHI 3 0, MOVHI 4 0, ADDI 4 4 3";
+    let body = "ADDI 3 3 1, SFLTS 3 4, BF loop, MUL 5 3 3, J loop, SW 4 6 5";
+    let program = load_loop(isa_or1k::machine(), &isa_or1k::abi::abi(), before, body);
+    let options = Options {
+        records_executed: true,
+        ..Options::steps(100)
+    };
+    let exit = program.run_both(options).unwrap();
+    assert_eq!((exit.status, exit.cycles), (3 * 3, 25));
+    let cycles = [1, 1, 1, 1, 1, 3, 3, 3, 3 * 3, 1, 1];
+    let expected = (CODE..).step_by(4).zip(cycles);
+    assert_eq!(exit.executed, Some(expected.collect()));
+}
+
 /// The cycles are counted by hand from the disassembly and Ibex's table.
 #[test]
 fn calls_count_cycles() {

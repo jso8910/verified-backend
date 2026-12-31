@@ -142,7 +142,9 @@ impl Measure<'_> {
     }
 }
 
-/// All of a linked file that can change what the program does.
+/// All of a linked file that can change what the program does, except the addresses of
+/// `vb_output`, `vb_exit` and `vb_stack_top`: the linker script fixes them, or they follow from
+/// the segments.
 #[derive(PartialEq, Eq)]
 struct Loaded {
     entry: u64,
