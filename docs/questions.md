@@ -126,4 +126,13 @@ A planner prepared this part of step 6. It read the code, but built nothing. The
 
 One more question comes after a measurement: how many steps the pass may make in one function.
 
-The next one is Q366.
+## The ten new programs in the short tests: Q366
+
+**Waits:** the merge of the ten new benchmark programs, from about 31 December, 0:30, and after it the draw of the hidden half.
+
+**Q366: Which of the ten new programs run in the short version of `mc`?** [The decision](decisions.md#order-of-the-work-and-long-tests) names only GCC's tests and TACLeBench. The times are those of the simulator on the server, without compiling and QEMU, calculated from the log of a complete run.
+- **(a, recommended, built like this)** All ten at `-O2` on every ISA. Each other level runs on only one ISA, by the same rule as for the other programs. This takes about 2 minutes on the slowest ISAs, and 7.5 minutes for all eight together.
+- **(b)** The four longest (CMSIS-DSP, CMSIS-NN, micro-ecc and Monocypher) also take turns at `-O2`. This takes 3 to 4 minutes for all eight, but finds a mistake in them later on most ISAs.
+- **(c)** All programs at every level: 21 minutes for all eight.
+
+The next one is Q367.
