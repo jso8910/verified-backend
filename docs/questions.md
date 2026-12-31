@@ -370,7 +370,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(a, recommended)** Keep the rules that complete searches proved, and still name the pattern as not searched. Whether the time runs out depends on how busy the computer is, but a proved rule stays right.
 - **(b)** Leave it. The result for such a pattern is then easy to explain: nothing. But a slow computer loses good rules.
 
-## Stored proofs with steps: Q442 to Q444
+## Stored proofs with steps: Q442 to Q444 and Q474
 
 **Waits:** the merge of stored proofs with [steps](harnesses.md#intermediate-steps) (branch `stored-steps`). Q443 and Q444 are built with (a), each in a commit of its own, so an answer (a) changes nothing. For Q442, nothing is built: until the answer, `vb prove` only repeats steps that are in the file already. In all options, an old proof never counts for a changed rule. If a rule was renamed or removed, `vb prove` prints its steps, so that they are not lost without a word.
 
@@ -390,6 +390,12 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 - **(a, recommended)** Yes, below the line that says "unknown". Otherwise `vb prove` cannot try them again, and they are only in the history of git. The rule is refused in any case.
 - **(b)** No. They are forgotten together with the proof.
+
+**Q474: What happens to the other rules if `vb prove` stops because a rule was proved in two different ways?** Two decisions meet here. `vb prove` then [stores nothing](decisions.md#stored-proofs) (Q213). But a rule whose repeated proof runs out of time [loses its old proof](decisions.md#stored-proofs) (Q237). So if both happen in one call, the rule without an answer still says "proved" in the file, and `vb generate` accepts it. The reviewer of the stored steps showed this with a test on 31 December. `vb prove` itself fails, and contradictions are stored before it stops. It is so on main today, and it cannot happen for a rule with steps.
+
+- **(a, recommended)** Before it stops, `vb prove` also stores for each other rule that its old proof is forgotten, if the repeated proof gave no proof. It stores no new proofs.
+- **(b)** It stores the answers of all other rules, also new proofs.
+- **(c)** It stays as it is.
 
 ## A step in between, `then`: Q445 to Q448
 
@@ -436,7 +442,7 @@ With (a), an agent can still ask again under a new name after each no. I would l
 - **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
 - **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
 
-## Starting and continuing an optimization run: Q451 to Q454
+## Starting and continuing an optimization run: Q451 to Q454 and Q475
 
 **Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
 
@@ -459,6 +465,11 @@ With (a), an agent can still ask again under a new name after each no. I would l
 
 - **(a, recommended)** Everything that can change a measurement: the parts that generate the compiler, and compile and run programs, with all they use, LLVM with our patch, the simulator, the ISA with its tables, and the measured programs. After a change that is only in the prompts, the server or the runner, the optimization can continue.
 - **(b)** Our whole code. This is simpler and can't miss anything, but then even a corrected typo in a prompt ends the optimization.
+
+**Q475: Does continuing an optimization look at the log of its run again?** An optimization starts from the rules of a run. If the prover later contradicts itself about one of these rules, the log of the run says so. A new optimization, also one with `--from`, then refuses to start. But `--continue` never opens that log (read in the code by the reviewer and by the coordinator, not tried). The rules of the optimization are proved again in every case.
+
+- **(a, recommended)** Yes. `--continue` refuses for the same reason as a start.
+- **(b)** No. Only what the optimization itself has found counts.
 
 ## Steps of a proof in `submit_rule`: Q455 to Q457, Q465 and Q466
 
@@ -594,4 +605,4 @@ Only three proofs were measured, on 31 December by the agent that builds this, t
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q474.
+The next one is Q476.
