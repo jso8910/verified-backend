@@ -57,9 +57,10 @@ fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         bound.check_number(condition)?;
     }
     match &rule.action {
-        Action::Rewrite(node) => {
+        Action::Rewrite(node) | Action::Combine(node) => {
             if rule.into.is_some() {
-                return Err("a rewrite cannot choose a register".into());
+                let kind = rule.action.kind();
+                return Err(format!("a {kind} cannot choose a register"));
             }
             check_nesting(node, true)?;
             bound.check_rewrite(node, &Kept::of(model, &rule.pattern))?;
@@ -104,7 +105,7 @@ fn check_fixed(model: &TargetModel, rule: &Rule) -> Result<(), String> {
     };
     rule.pattern.visit(&mut add);
     match &rule.action {
-        Action::Rewrite(node) => node.visit(&mut add),
+        Action::Rewrite(node) | Action::Combine(node) => node.visit(&mut add),
         // Instructions name registers themselves, and flags are among them.
         Action::Select(_) => {}
     }

@@ -41,7 +41,7 @@ use cli::{
     breakdown::{self, breakdown},
     find_public,
     generate::generate,
-    rule_files::{self, RuleSource, proofs_of, read_proofs},
+    rule_files::{self, RuleSource, proofs_of, read_proofs, without_combines},
     targets,
     unseen::{self, Scope},
     versions, with_model_within,
@@ -286,6 +286,7 @@ fn print_work_list(
         let mut rules = RuleSet::parse(model, &text).map_err(explain)?;
         let marked = rule_files::mark(scope, model, Path::new(file), &mut rules);
         marked.map_err(|error| anyhow!("{file}: {error}"))?;
+        let rules = without_combines(rules);
         let mut list = work_list(model, &rules).map_err(explain)?;
         if let Some(limit) = limit {
             let found = search::find(model, limit, &Progress::quiet());
@@ -338,7 +339,7 @@ fn check_rules(model: &TargetModel, text: &str) -> Result<(), String> {
             Err(failure) => problems.push(format!("{}: {failure}", rule.name)),
         }
     }
-    let list = work_list(model, &set)?;
+    let list = work_list(model, &without_combines(set.clone()))?;
     problems.extend(list.refused.clone());
     problems.extend(missing(&list));
     for warning in &list.warnings {

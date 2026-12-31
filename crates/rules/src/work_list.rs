@@ -882,7 +882,7 @@ impl<'a> Review<'a> {
         self.rules().any(|(_, rule)| {
             let replacement = match &rule.action {
                 Action::Rewrite(node) => node,
-                Action::Select(_) => return false,
+                Action::Select(_) | Action::Combine(_) => return false,
             };
             let mut found = false;
             replacement.visit(&mut |n| found |= matches!(n, Node::Operation(o, _) if *o == wanted));
@@ -1023,7 +1023,7 @@ impl<'a> Review<'a> {
         let rewrites = self.rules().filter(|(_, rule)| {
             let is_rewrite = match rule.action {
                 Action::Rewrite(_) => true,
-                Action::Select(_) => false,
+                Action::Select(_) | Action::Combine(_) => false,
             };
             is_rewrite
                 && need.is_about(&rule.pattern)
@@ -1203,7 +1203,7 @@ pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList
     for (index, rule) in compiler.rules().enumerate() {
         match rule.action {
             Action::Rewrite(_) => {}
-            Action::Select(_) => continue,
+            Action::Select(_) | Action::Combine(_) => continue,
         }
         for (tree, constants) in programs_of(&compiler, index).map_err(NoList::Refused)? {
             let Some(Endless { cycle, example }) =

@@ -128,9 +128,12 @@ fn changed(model: &TargetModel, rule: &Rule) -> Vec<(String, Rule)> {
                 }
             }
         }
-        Action::Rewrite(replacement) => {
+        Action::Rewrite(replacement) | Action::Combine(replacement) => {
             for (what, other) in other_nodes(replacement) {
-                add(what, &|rule| rule.action = Action::Rewrite(other.clone()));
+                add(what, &|rule| match &mut rule.action {
+                    Action::Rewrite(node) | Action::Combine(node) => *node = other.clone(),
+                    Action::Select(_) => unreachable!("the action has the same kind"),
+                });
             }
         }
     }

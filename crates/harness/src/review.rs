@@ -115,7 +115,8 @@ pub fn endless(
     // Without a new one, no cycle is the fault of this change.
     let is_rewrite = |rule: &Rule| match rule.action {
         Action::Rewrite(_) => true,
-        Action::Select(_) => false,
+        // A run refuses `combine` rules before this.
+        Action::Select(_) | Action::Combine(_) => false,
     };
     if !new.iter().any(is_rewrite) {
         return Ok(vec![]);

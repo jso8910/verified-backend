@@ -24,7 +24,7 @@ use std::{
 use model::TargetModel;
 use prover::{Answer, Open, Times};
 use rules::{
-    Rule, RuleSet,
+    Rule, RuleSet, refuse_combines,
     stack_pointer::StackPointer as Known,
     test::{About, Failure, Inputs},
     work_list::WorkList,
@@ -65,6 +65,7 @@ impl<'m> Marked<'m> {
         ask: impl FnOnce(&Rule) -> Result<Option<(Answer, Times)>, String>,
     ) -> Result<Self, NotProved> {
         let rules = RuleSet::parse(model, text).map_err(NotProved::Error)?.rules;
+        only_selection(&rules).map_err(NotProved::Error)?;
         let count = rules.len();
         let [mut rule] = <[Rule; 1]>::try_from(rules)
             .map_err(|_| NotProved::Error(format!("expected one rule, not {count}")))?;
@@ -411,6 +412,13 @@ impl Change {
     pub fn added(&self) -> &[String] {
         &self.added
     }
+}
+
+/// Refuses `combine` rules: a run of the selection harness has none, neither a submitted one
+/// nor one from its log.
+pub fn only_selection<'r>(rules: impl IntoIterator<Item = &'r Rule>) -> Result<(), String> {
+    let refused = refuse_combines(rules);
+    refused.map_err(|error| format!("{error}. This run takes only `select` and `rewrite`"))
 }
 
 /// The name and text of each rule after the changes in a log, with the line of the call that

@@ -9,7 +9,7 @@ use ::rules::{
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
     pseudo::Pseudo,
-    register_name,
+    refuse_combines, register_name,
     registers::{Overlap, Registers},
 };
 use isa_spec::isa_specification::ArchitecturalRegister;
@@ -79,6 +79,7 @@ pub(crate) fn describe(
     let mut opcodes: HashMap<Description, String> = HashMap::new();
     let mut pseudos = RulePseudos::new();
     let rules = rule_set.map_or(&[][..], |set| &set.rules);
+    refuse_combines(rules)?;
     let copying = Copying::all(model, rules)?;
     for rule in rule_set.iter().flat_map(|set| &set.rules) {
         let in_rule = |error| format!("rule `{}`: {error}", rule.name);
@@ -254,7 +255,7 @@ impl Copying {
         });
         let has_instructions = match rule.action {
             Action::Select(_) => true,
-            Action::Rewrite(_) => false,
+            Action::Rewrite(_) | Action::Combine(_) => false,
         };
         if !has_instructions || rule.is_pseudo(model) || needs_copy {
             return Ok(None);
@@ -578,6 +579,7 @@ fn emit_rule(
     let (is_rewrite, replacement) = match &rule.action {
         Action::Rewrite(node) => (true, emit_tree(model, node, &layout, arrays)?),
         Action::Select(_) => (false, "{}".into()),
+        Action::Combine(_) => unreachable!("`RuleSet::by_priority` refuses them"),
     };
     let (opcode, bytes) = pseudo.map_or(("0", 0), |pseudo| (&pseudo.opcode, pseudo.bytes));
     let into = match rule.into {
