@@ -24,7 +24,7 @@ use model::{Destination, TargetModel, Write};
 use prover::Answer;
 use rand::{SeedableRng, rngs::StdRng};
 use rules::{
-    RuleSet, choices,
+    Action, Operand, Place, Refusals, RuleSet, choices,
     compiler::{Compiler, Free, Register, Stage, Tree},
     number::Number,
     operation::{Binary, Comparison, Operation},
@@ -1424,6 +1424,32 @@ fn the_work_list_names_lost_accesses() {
     }
     let expected = model::lost_access(load);
     assert_eq!(reason(&model), Some(expected));
+}
+
+/// A remembered answer never counts for the same instruction with other registers.
+#[test]
+fn many_rules_are_refused_for_their_own_reasons() {
+    let (machine, abi) = (isa_riscv::machine(), isa_riscv::abi::ilp32());
+    let model = TargetModel::derive(&machine, &abi).unwrap();
+    let refusals = Refusals::new(&model);
+    let mut form = model.syntax.forms.iter().map(|form| form.form.name == "LW");
+    let load = form.position(|is_load| is_load).unwrap();
+    let lost = model::lost_access(&model.syntax.forms[load]);
+    let text = "select it\n (add $a $b)\n LW rd=$x rs1=$a offset=0\n ADD rd=$dst rs1=$a rs2=$b";
+    let good = RuleSet::parse(&model, text).unwrap().rules.remove(0);
+    // Reading the text would refuse this one.
+    let mut wrong = good.clone();
+    let Action::Select(steps) = &mut wrong.action else {
+        unreachable!("it has instructions");
+    };
+    steps[0].operands[0] = Operand::Register {
+        input: None,
+        output: model.abi.registers.zero().map(Place::Fixed),
+    };
+    for _ in 0..2 {
+        assert_eq!(refusals.refusal(&good), Ok(None));
+        assert_eq!(refusals.refusal(&wrong), Ok(Some(lost.clone())));
+    }
 }
 
 /// The list never offers an instruction that no rule can use, and gives the same reason

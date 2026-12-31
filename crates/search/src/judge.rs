@@ -19,6 +19,7 @@ use model::TargetModel;
 use prover::{Answer, NEVER, decide};
 use rules::{
     Node, Operand, Rule,
+    cost::RuleCost,
     number::{Constants, Number, NumberOperator},
     test::Failure,
 };
@@ -195,7 +196,7 @@ impl Judging {
         let rules = known.chain(candidates);
         let rules = rules.map(|(rule, place)| Ok((quality(model, &decoder, rule)?, rule, place)));
         let mut rules = rules.collect::<Result<Vec<_>, String>>()?;
-        rules.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        rules.sort_by_key(|(quality, ..)| *quality);
         let mut rules: Vec<_> = rules
             .into_iter()
             .map(|(_, rule, place)| (rule, place))
@@ -305,20 +306,27 @@ impl Judging {
 
 /// The least one is tried first. This is the order of the compiler, and then the one
 /// with the fewest numbers and other operands.
-pub fn quality(
-    model: &TargetModel,
-    decoder: &DecodeIndex,
-    rule: &Rule,
-) -> Result<impl Ord + use<>, String> {
-    let operands = || rule.steps().iter().flat_map(|step| &step.operands);
-    let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
+pub type Quality = (RuleCost, usize, usize);
+
+pub fn quality(model: &TargetModel, decoder: &DecodeIndex, rule: &Rule) -> Result<Quality, String> {
     let priority = rule.priority(model, decoder);
     let priority = priority.map_err(|error| format!("{error}, for {}", rule.text(model)))?;
-    Ok((
+    Ok(with_operands(priority, rule))
+}
+
+/// Never behind [`quality`], see [`Rule::least_priority`].
+pub fn least_quality(model: &TargetModel, rule: &Rule) -> Quality {
+    with_operands(rule.least_priority(model), rule)
+}
+
+fn with_operands(priority: RuleCost, rule: &Rule) -> Quality {
+    let operands = || rule.steps().iter().flat_map(|step| &step.operands);
+    let is_fixed = |operand: &&Operand| matches!(operand, Operand::Number(Number::Literal(_)));
+    (
         priority,
         operands().filter(is_fixed).count(),
         operands().count(),
-    ))
+    )
 }
 
 /// The constant and the value that it must have, if this is the rule's condition.

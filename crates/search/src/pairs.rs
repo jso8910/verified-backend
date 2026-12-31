@@ -27,10 +27,9 @@ use isa_spec::{
 use model::{Destination, TargetModel, Write, sequence::Semantics};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use rules::{
-    Action, Node, Operand, Place, PoolValue, RESULT, Rule, Step,
+    Action, Node, Operand, Place, PoolValue, RESULT, Refusals, Rule, Step,
     cost::least_cycles,
     number::{Constants, Number},
-    refusal,
     select::operand_value,
 };
 
@@ -40,7 +39,7 @@ use crate::{
         BETWEEN, Choice, Name, Names, Position, choices, has_result, implicit_reads, kind, label,
         needed, pool,
     },
-    judge::{Judging, quality, tried},
+    judge::{Judging, Quality, least_quality, quality, tried},
     numbers::all_of,
     parallel::in_parallel,
     pattern::{CONSTANTS, Kind, Pattern, REGISTERS, Shape, by_shape},
@@ -1131,6 +1130,7 @@ impl Pairs {
                 (&seconds[second.0 as usize], second.1),
             ]
         };
+        let refusals = Refusals::new(model);
         // The first candidates of a pattern are written as rules, and the others only for a
         // moment, because there can be millions.
         let keep = |found: &Match| {
@@ -1138,15 +1138,24 @@ impl Pairs {
             let forms = steps.map(|(filled, _)| least_cycles(model, filled.form));
             let least = forms.iter().sum();
             for (bit, (index, pattern)) in patterns.iter().enumerate() {
-                if found.same >> bit & 1 == 0 || best[bit].lock().expect(WHOLE).leaves_out(least) {
+                if found.same >> bit & 1 == 0 || best[bit].lock().expect(WHOLE).costs_more(least) {
                     continue;
                 }
-                let Some(rule) = rule(model, &pattern.node, steps)? else {
+                let Some(rule) = rule(&refusals, &pattern.node, steps)? else {
                     continue;
                 };
-                // The least cost of the forms was only a first look.
-                let cost = rule.cost_with(model, &decoder)?;
-                if cost > limits[*index] {
+                let place = Steps {
+                    second: found.second,
+                    first: found.first,
+                };
+                // The least cost of the forms was only a first look. For most pairs, this
+                // one is enough too. The exact quality takes much longer.
+                let least = (least_quality(model, &rule), place);
+                if best[bit].lock().expect(WHOLE).leaves_out(&least) {
+                    continue;
+                }
+                let quality = quality(model, &decoder, &rule)?;
+                if quality.0.cycles > limits[*index] {
                     continue;
                 }
                 if let Some(again) = again
@@ -1154,12 +1163,7 @@ impl Pairs {
                 {
                     continue;
                 }
-                let place = Steps {
-                    second: found.second,
-                    first: found.first,
-                };
-                let key = (quality(model, &decoder, &rule)?, place);
-                best[bit].lock().expect(WHOLE).insert(key, cost);
+                best[bit].lock().expect(WHOLE).insert((quality, place));
             }
             Ok::<_, String>(())
         };
@@ -1353,10 +1357,13 @@ impl Pairs {
         }
         let best = best.into_iter().map(|best| best.into_inner().expect(WHOLE));
         for ((index, pattern), best) in patterns.iter().zip(best) {
-            let places: Vec<_> = best.kept.keys().map(|(_, place)| *place).collect();
+            let places: Vec<_> = best.kept.iter().map(|(_, place)| *place).collect();
             let write = |rules: &mut Vec<_>, number: usize| {
                 let Steps { second, first } = places[number];
-                rules.push((number, rule(model, &pattern.node, step([second, first]))));
+                rules.push((
+                    number,
+                    rule(&refusals, &pattern.node, step([second, first])),
+                ));
             };
             let written = in_parallel(places.len(), Vec::new, write);
             let written: BTreeMap<_, _> = written.into_iter().flatten().collect();
@@ -1383,24 +1390,23 @@ const WHOLE: &str = "no thread has crashed";
 /// instructions first, because it takes long to prepare one.
 const AT_ONCE: usize = 1 << 16;
 
-/// The best candidates of a pattern. `Q` says how good one is.
-struct Best<Q> {
+/// The best candidates of a pattern.
+struct Best {
     most: usize,
     /// Only those behind this one count.
-    after: Option<(Q, Steps)>,
-    /// Each with its cost.
-    kept: BTreeMap<(Q, Steps), u32>,
+    after: Option<(Quality, Steps)>,
+    kept: BTreeSet<(Quality, Steps)>,
     /// Whether some were left out, all of them behind those that are kept.
     has_more: bool,
 }
 
-impl<Q: Ord> Best<Q> {
-    fn new(most: usize, after: Option<(Q, Steps)>) -> Self {
+impl Best {
+    fn new(most: usize, after: Option<(Quality, Steps)>) -> Self {
         assert!(most > 0, "nothing would ever be decided");
         Self {
             most,
             after,
-            kept: BTreeMap::new(),
+            kept: BTreeSet::new(),
             has_more: false,
         }
     }
@@ -1408,18 +1414,26 @@ impl<Q: Ord> Best<Q> {
     /// Whether everything that costs at least this much is behind all that are kept, and
     /// no more fit. For one pattern, the cost is the first thing that decides. Equal ones
     /// need the exact order.
-    fn leaves_out(&mut self, least: u32) -> bool {
-        let last = self.kept.last_key_value();
-        let is_worse = self.kept.len() >= self.most && last.is_some_and(|(_, cost)| least > *cost);
-        self.has_more |= is_worse;
-        is_worse
+    fn costs_more(&mut self, least: u32) -> bool {
+        self.is_behind(|((quality, ..), _)| least > quality.cycles)
     }
 
-    fn insert(&mut self, key: (Q, Steps), cost: u32) {
+    /// The same for a candidate that is not better than `least`.
+    fn leaves_out(&mut self, least: &(Quality, Steps)) -> bool {
+        self.is_behind(|last| least > last)
+    }
+
+    fn is_behind(&mut self, is_worse: impl Fn(&(Quality, Steps)) -> bool) -> bool {
+        let is_behind = self.kept.len() >= self.most && self.kept.last().is_some_and(is_worse);
+        self.has_more |= is_behind;
+        is_behind
+    }
+
+    fn insert(&mut self, key: (Quality, Steps)) {
         if self.after.as_ref().is_some_and(|after| key <= *after) {
             return;
         }
-        self.kept.insert(key, cost);
+        self.kept.insert(key);
         if self.kept.len() > self.most {
             self.kept.pop_last();
             self.has_more = true;
@@ -1721,7 +1735,7 @@ fn trees(
 
 /// `None` if it is no rule, for example because the ISA refuses an operand.
 fn rule(
-    model: &TargetModel,
+    refusals: &Refusals,
     pattern: &Node,
     steps: [(&Filled, u64); 2],
 ) -> Result<Option<Rule>, String> {
@@ -1739,7 +1753,12 @@ fn rule(
             .and_then(|(_, t)| t.condition.clone());
         conditions.extend(condition.filter(|condition| !conditions.contains(condition)));
     }
-    let names = steps.map(|(filled, _)| model.syntax.forms[filled.form].form.name.to_lowercase());
+    let names = steps.map(|(filled, _)| {
+        refusals.model().syntax.forms[filled.form]
+            .form
+            .name
+            .to_lowercase()
+    });
     let rule = Rule {
         name: format!("{}_{}", operation.name(), names.join("_")),
         pattern: pattern.clone(),
@@ -1748,7 +1767,7 @@ fn rule(
         action: Action::Select(steps.map(|(filled, choice)| filled.step(choice)).into()),
         moves_sp: None,
     };
-    Ok(refusal(model, &rule)?.is_none().then_some(rule))
+    Ok(refusals.refusal(&rule)?.is_none().then_some(rule))
 }
 
 #[cfg(test)]
@@ -1777,6 +1796,8 @@ mod tests {
         let (machine, abi) = targets.find(|(machine, _)| machine.name == isa).unwrap();
         let model = TargetModel::derive(&machine, &abi).unwrap();
         let semantics = Semantics::new(&model);
+        let refusals = Refusals::new(&model);
+        let decoder = model.machine.isa.decode_index();
         let mut random = StdRng::seed_from_u64(7);
         let all = patterns();
         let found = pairs(
@@ -1821,10 +1842,17 @@ mod tests {
                 {
                     continue;
                 }
-                let Some(rule) = rule(&model, &all[pattern].node, steps).unwrap() else {
+                let Some(rule) = rule(&refusals, &all[pattern].node, steps).unwrap() else {
                     continue;
                 };
                 tested += 1;
+                // Otherwise a better one could be left out early.
+                let quality = quality(&model, &decoder, &rule).unwrap();
+                assert!(
+                    least_quality(&model, &rule) <= quality,
+                    "{}",
+                    rule.text(&model)
+                );
                 if found.candidates[pattern].contains(&rule) {
                     kept += 1;
                     continue;

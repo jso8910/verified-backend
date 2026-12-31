@@ -793,6 +793,7 @@ mod tests {
     use toy_isas::toymin;
 
     use super::*;
+    use crate::LIMIT;
 
     /// Keeping only the best candidates of each pattern never changes the result: if they
     /// are not enough, the shape is searched again.

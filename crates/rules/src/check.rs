@@ -1,5 +1,8 @@
 //! Refuses rules that cannot become code, whatever they calculate.
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::Mutex,
+};
 
 use isa_abi::registers::{Preservation, ReturnAddress};
 use isa_spec::{isa_specification::ArchitecturalRegister, syntax::OperandKind};
@@ -23,15 +26,68 @@ pub fn check(model: &TargetModel, rule: &Rule) -> Result<(), String> {
 /// Why nobody can use a rule, if there is a reason. An error is no reason: it means
 /// that a question about the target has no answer.
 pub fn refusal(model: &TargetModel, rule: &Rule) -> Result<Option<String>, String> {
-    if let Err(reason) = check_parts(model, rule) {
-        return Ok(Some(reason));
-    }
-    for step in rule.steps() {
-        if let Some(reason) = lost_access(model, step)? {
-            return Ok(Some(reason));
+    Refusals::new(model).refusal(rule)
+}
+
+/// A form, and the encoding of each register that a rule names itself.
+type Chosen = (usize, Vec<Option<u64>>);
+
+/// [`refusal`] for many rules for the same target. It remembers the answers of
+/// [`model::find_lost_access`], which take longer than everything else.
+pub struct Refusals<'m> {
+    model: &'m TargetModel<'m>,
+    lost: Mutex<HashMap<Chosen, Result<Option<String>, String>>>,
+}
+
+impl<'m> Refusals<'m> {
+    pub fn new(model: &'m TargetModel<'m>) -> Self {
+        Self {
+            model,
+            lost: Mutex::default(),
         }
     }
-    Ok(None)
+
+    pub fn model(&self) -> &'m TargetModel<'m> {
+        self.model
+    }
+
+    pub fn refusal(&self, rule: &Rule) -> Result<Option<String>, String> {
+        if let Err(reason) = check_parts(self.model, rule) {
+            return Ok(Some(reason));
+        }
+        for step in rule.steps() {
+            if let Some(reason) = self.lost_access(step)? {
+                return Ok(Some(reason));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The registers that the rule names itself can be hard-wired. The compiler
+    /// chooses the others, and never such a one.
+    fn lost_access(&self, step: &Step) -> Result<Option<String>, String> {
+        let known = &self.model.instructions[step.form].operands;
+        let syntax = &self.model.syntax.forms[step.form].operands;
+        let operands = step.operands.iter().zip(known).zip(syntax);
+        let chosen = operands.map(|((operand, known), syntax)| {
+            let Some(Place::Fixed(register)) = operand.register() else {
+                return Ok(None);
+            };
+            let mut named = known.registers.iter().filter(|(_, r)| r == register);
+            named
+                .next()
+                .map(|(value, _)| syntax.encode(*value))
+                .transpose()
+        });
+        let chosen = (step.form, chosen.collect::<Result<Vec<_>, String>>()?);
+        let lost = || self.lost.lock().expect("no other thread has crashed");
+        if let Some(answer) = lost().get(&chosen) {
+            return answer.clone();
+        }
+        let answer = model::find_lost_access(self.model, chosen.0, &chosen.1);
+        lost().insert(chosen, answer.clone());
+        answer
+    }
 }
 
 /// Everything that needs no question about the target.
@@ -78,26 +134,6 @@ fn check_parts(model: &TargetModel, rule: &Rule) -> Result<(), String> {
         Action::Select(steps) if steps.is_empty() => Err("it has no instructions".into()),
         Action::Select(steps) => check_steps(model, rule, operation, &bound, steps),
     }
-}
-
-/// The registers that the rule names itself can be hard-wired. The compiler
-/// chooses the others, and never such a one.
-fn lost_access(model: &TargetModel, step: &Step) -> Result<Option<String>, String> {
-    let known = &model.instructions[step.form].operands;
-    let syntax = &model.syntax.forms[step.form].operands;
-    let operands = step.operands.iter().zip(known).zip(syntax);
-    let chosen = operands.map(|((operand, known), syntax)| {
-        let Some(Place::Fixed(register)) = operand.register() else {
-            return Ok(None);
-        };
-        let mut named = known.registers.iter().filter(|(_, r)| r == register);
-        named
-            .next()
-            .map(|(value, _)| syntax.encode(*value))
-            .transpose()
-    });
-    let chosen = chosen.collect::<Result<Vec<_>, String>>()?;
-    model::find_lost_access(model, step.form, &chosen)
 }
 
 /// A flag has fewer bits than a value.
@@ -548,7 +584,7 @@ pub(crate) fn check_given(model: &TargetModel, steps: &[Step]) -> Result<(), Str
         for (index, operand) in step.operands.iter().enumerate() {
             check_address(model, step.form, index, operand).or_else(error)?;
         }
-        if lost_access(model, step)?.is_some() {
+        if Refusals::new(model).lost_access(step)?.is_some() {
             let reason = "with a register that never changes in this place, a processor may still \
                           access memory, but the ISA specification leaves the access out. So \
                           nobody can show all that it does";
