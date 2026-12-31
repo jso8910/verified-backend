@@ -6,7 +6,7 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-**What waits:** a small part of the texts and answers for the first real optimization, since 31 December 2026, 13:05. The rest of that work goes on.
+**What waits:** a small part of the texts and answers for the first real optimization, since 31 December 2026, 13:02. The rest of that work goes on.
 
 ## Q523: How do questions count for the limit of 5?
 
@@ -30,7 +30,7 @@ In the practice run, one agent sent 11 rules for branches together, and later 6 
 
 Before each step of a `combine` rule, the compiler compares what the code costs with and without it. A review found mistakes in this comparison, which are being corrected. One difference between its plan and the real code is left. If a new operation or constant is equal to one that exists in the same block, LLVM uses the old one again (source: `CSEInfo.cpp` and `CSEMIRBuilder.cpp` of our LLVM). The comparison counts it as new and at its full price. The code is right in every case, only its speed can differ. [The document of the pass](instruction-selection.md) will name this difference, but there is no decision about it yet.
 
-**What waits:** the end of `combine-costs`, which the first real optimization needs, since 31 December 2026, 13:10. The other corrections go on.
+**What waits:** the end of `combine-costs`, which the first real optimization needs, since 31 December 2026, 13:04. The other corrections go on.
 
 - **a (recommended):** the comparison also finds what LLVM will use again. Then it compares the real costs. The author estimates about 60 lines.
 - **b:** the difference stays, and is documented. Then some useful steps are missed. A step could also make the code slower, but nobody has seen an example.
@@ -49,7 +49,7 @@ You accepted that the comparison looks at most 4 operations above the replaced o
 
 A new `select` rule waits only if it costs more for all of its constants (Q514 a). The code on the branch compares it with all other rules. But some rules cannot be used everywhere: for example not while the flags are still needed, or only before the registers are chosen. So a dearer rule can be needed, because the cheaper one is not allowed there. The review shows this with two invented copies on `toyshort`: one takes 2 cycles and changes the flags, the other takes 3 and does not. The second one would wait, although the work list does not call it unneeded. In our eight hand-written files, the rules that are dearer for all constants look like deliberate test rules (the reviewer read the comments of some, not of all). So this should be rare.
 
-**What waits:** the corrections of `combine-harness`, which the first real optimization needs, since 31 December 2026, 13:20. The other corrections go on.
+**What waits:** the corrections of `combine-harness`, which the first real optimization needs, since 31 December 2026, 13:05. The other corrections go on.
 
 - **a (recommended):** only with rules that can be used wherever the new one can. The warning "this rule is never used" already works this way.
 - **b:** with all other rules, as now. Then such a rule waits, and the text says that the others cannot be used everywhere.
