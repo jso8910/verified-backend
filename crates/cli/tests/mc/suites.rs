@@ -580,26 +580,75 @@ pub fn check_tacle_bench(isa: &str, model: &TargetModel, tools: &Tools) {
 struct Application {
     /// Our file in `tests/applications` is `NAME_main.c`.
     name: &'static str,
-    /// The folder of `scripts/fetch-programs.sh`, and in it the one with the headers.
+    /// The folder of `scripts/fetch-programs.sh`, and in it those with headers.
     repository: &'static str,
-    headers: &'static str,
+    headers: &'static [&'static str],
     /// From the folder of the repository.
     files: &'static [&'static str],
     options: &'static [&'static str],
 }
 
-const APPLICATIONS: [Application; 6] = [
+const APPLICATIONS: [Application; 10] = [
+    Application {
+        name: "cmsis-dsp",
+        repository: "cmsis-dsp",
+        headers: &["Include", "PrivateInclude"],
+        files: &[
+            "Source/ControllerFunctions/arm_pid_init_q31.c",
+            "Source/ControllerFunctions/arm_pid_reset_q31.c",
+            "Source/FilteringFunctions/arm_biquad_cascade_df1_init_q31.c",
+            "Source/FilteringFunctions/arm_biquad_cascade_df1_q31.c",
+            "Source/FilteringFunctions/arm_fir_init_q15.c",
+            "Source/FilteringFunctions/arm_fir_q15.c",
+        ],
+        // Its way to compile for processors that are not from ARM.
+        options: &["-D__GNUC_PYTHON__"],
+    },
+    Application {
+        name: "cmsis-nn",
+        repository: "cmsis-nn",
+        headers: &["Include"],
+        files: &[
+            "Source/ConvolutionFunctions/arm_convolve_get_buffer_sizes_s8.c",
+            "Source/ConvolutionFunctions/arm_convolve_s8.c",
+            "Source/ConvolutionFunctions/arm_nn_mat_mult_kernel_row_offset_s8_s16.c",
+            "Source/ConvolutionFunctions/arm_nn_mat_mult_kernel_s8_s16.c",
+            "Source/FullyConnectedFunctions/arm_fully_connected_s8.c",
+            "Source/NNSupportFunctions/arm_nn_vec_mat_mult_t_s8.c",
+            "Source/NNSupportFunctions/arm_q7_to_q15_with_offset.c",
+            "Source/PoolingFunctions/arm_max_pool_s8.c",
+            "Source/SoftmaxFunctions/arm_nn_softmax_common_s8.c",
+            "Source/SoftmaxFunctions/arm_softmax_s8.c",
+        ],
+        // The usual way to round is wrong on big-endian machines: it writes into one
+        // half of a union.
+        options: &["-DCMSIS_NN_USE_SINGLE_ROUNDING"],
+    },
+    Application {
+        name: "heatshrink",
+        repository: "heatshrink",
+        headers: &[""],
+        files: &["heatshrink_decoder.c", "heatshrink_encoder.c"],
+        options: &["-DHEATSHRINK_DYNAMIC_ALLOC=0"],
+    },
     Application {
         name: "jsmn",
         repository: "jsmn",
-        headers: "",
+        headers: &[""],
         files: &[],
         options: &[],
     },
     Application {
+        name: "libcanard",
+        repository: "libcanard",
+        headers: &["libcanard", "lib/cavl2"],
+        files: &["libcanard/canard.c"],
+        options: &["-Dstatic_assert=_Static_assert", "-DCANARD_IFACE_COUNT=1"],
+    },
+    Application {
         name: "littlefs",
         repository: "littlefs",
-        headers: "",
+        headers: &[""],
         files: &["lfs.c", "lfs_util.c"],
         options: &[
             "-DLFS_NO_MALLOC",
@@ -611,7 +660,7 @@ const APPLICATIONS: [Application; 6] = [
     Application {
         name: "lwip",
         repository: "lwip",
-        headers: "src/include",
+        headers: &["src/include"],
         files: &[
             "src/core/def.c",
             "src/core/inet_chksum.c",
@@ -636,7 +685,7 @@ const APPLICATIONS: [Application; 6] = [
     Application {
         name: "micro-ecc",
         repository: "micro-ecc",
-        headers: "",
+        headers: &[""],
         files: &["uECC.c"],
         // No inline assembly, words of 32 bits, and only the curve P-256.
         options: &[
@@ -652,14 +701,14 @@ const APPLICATIONS: [Application; 6] = [
     Application {
         name: "monocypher",
         repository: "monocypher",
-        headers: "src",
+        headers: &["src"],
         files: &["src/monocypher.c"],
         options: &[],
     },
     Application {
         name: "printf",
         repository: "printf",
-        headers: "",
+        headers: &[""],
         files: &["printf.c"],
         options: &["-DPRINTF_DISABLE_SUPPORT_FLOAT"],
     },
@@ -682,9 +731,10 @@ pub fn check_applications(isa: &str, model: &TargetModel, tools: &Tools) {
         let root = repository("applications").join(application.repository);
         let mut files = vec![own.join(format!("{name}_main.c"))];
         files.extend(application.files.iter().map(|file| root.join(file)));
-        // Configuration files, if the library needs any.
-        let headers = [root.join(application.headers), own.join(name)];
-        let headers = headers.iter().map(|path| format!("-I{}", path.display()));
+        let headers = application.headers.iter().map(|path| root.join(path));
+        // Our configuration files, if the library needs any.
+        let headers = headers.chain([own.join(name)]);
+        let headers = headers.map(|path| format!("-I{}", path.display()));
         let options = application.options.iter().map(|option| option.to_string());
         Program {
             name: name.to_owned(),

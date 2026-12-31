@@ -126,7 +126,7 @@ A test is only useful if the expected result does not come from the code that it
 - **[Embench](../tests/embench)**, a set of programs for embedded processors by other authors, at `-O2` and `-Os`.
 - **[GCC's torture tests](../tests/gcc-torture)**, 1626 small programs, many of them made from a reported bug, at four levels. Four set an optimization level themselves, which then replaces ours.
 - **[TACLeBench](../tests/tacle-bench)**, 55 larger programs by many authors, at four levels.
-- **[Applications](../tests/applications)**, six libraries that real devices use, such as a file system and a network stack, at four levels. Each has a small program of our own.
+- **[Applications](../tests/applications)**, ten libraries that real devices use, such as a file system and a network stack, at four levels. Each has a small program of our own.
 
 `scripts/fetch-programs.sh` downloads the last four, but not our own small programs. The tests fail if a program of the last three is missing. Only their C files are used, never their scripts. They call [a small C library](../tests/libc) of our own, which `library.c` and `library_wide.c` compare with the host's.
 

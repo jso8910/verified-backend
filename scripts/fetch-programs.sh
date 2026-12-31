@@ -45,7 +45,15 @@ application() {
     fetch "$VB_PROGRAMS/applications/$name" "$@"
 }
 
+application cmsis-dsp ARM-software/CMSIS-DSP 6c27d38bd524ad829e20b2f95d6e792bea6b9b52 \
+    /Include/ /PrivateInclude/ /Source/ControllerFunctions/ /Source/FilteringFunctions/ /LICENSE
+application cmsis-nn ARM-software/CMSIS-NN 8101bfde2fe575a45ace782150fa98930239de0b \
+    /Include/ /Source/ /LICENSE
+application heatshrink atomicobject/heatshrink 7d419e1fa4830d0b919b9b6a91fe2fb786cf3280 \
+    '/heatshrink_*' /LICENSE
 application jsmn zserge/jsmn 25647e692c7906b96ffd2b05ca54c097948e879c /jsmn.h /LICENSE
+application libcanard OpenCyphal/libcanard ca285a4426ac51ad96fad2b64e9db52ba36bfee5 \
+    /libcanard/ /lib/cavl2/ /LICENSE
 application littlefs littlefs-project/littlefs 6cb4e86540eca0d9ba62500a298385c9d863c8be \
     '/lfs*' /LICENSE.md
 application lwip lwip-tcpip/lwip af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75 \
