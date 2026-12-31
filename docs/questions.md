@@ -471,7 +471,7 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 - **(b)** Yes, if all programs pass in the new measurement. The wrong result stays in the log and in the report.
 - **(c)** No, and the same rules cannot be submitted again in this run either. This is the strictest option, but it needs a rule for what "the same rules" are if an agent changes something small.
 
-## Starting and continuing an optimization run: Q451 to Q454 and Q475
+## Starting and continuing an optimization run: Q451 to Q454, Q475 and Q481
 
 **Waits:** merging the first piece of `vb run optimization` (C9), probably from the morning of 1 January. It is being built with (a) of each, each in one place. The agent that builds it asked on 31 December, and the coordinator checked the decisions that it names.
 
@@ -499,6 +499,16 @@ The change for Q318 is built on the branch `search-numbers`, and not merged. It 
 
 - **(a, recommended)** Yes. `--continue` refuses for the same reason as a start.
 - **(b)** No. Only what the optimization itself has found counts.
+
+**Q481: How does the report of an optimization count these four things?** The tool makes this report from the log, without an LLM. **Waits:** nothing now, but it is needed before the first run whose report we use. All four are built as recommended on the branch `run-optimization`, and can be changed later without repeating a run, because the log has every event.
+
+- **(a, recommended)** As built:
+  1. An idea counts as given up if the areas refused it, the orchestrator did not overrule this, and no submission with the same note followed.
+  2. Waiting times include the time while the program was stopped.
+  3. A submission that a later agent continues counts for that agent. The report also names the agent who had the idea.
+  4. Edits that were allowed only because another rule needed them are counted only for accepted submissions.
+- **(b)** The same, but waiting times leave out the time while the program was stopped, so that they show only what agents waited for the tool or the orchestrator.
+- **(c)** Something else for one of them.
 
 ## Steps of a proof in `submit_rule`: Q455 to Q457, Q465, Q466 and Q478
 
@@ -643,4 +653,4 @@ With (a) or (b), one sentence of the instructions for the orchestrator (`prompts
 - **(a, recommended)** A fifth kind for areas, only in the optimization harness. This changes a text for agents, which you see before the merge.
 - **(b)** No kind of its own. The report shows all complaints, and somebody has to look for those about areas.
 
-The next one is Q481.
+The next one is Q482.
