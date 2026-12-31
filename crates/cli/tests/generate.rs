@@ -1,7 +1,7 @@
 //! Tests how `vb generate` treats rule files.
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -387,6 +387,46 @@ fn replaced_files_are_not_overwritten() {
             });
         }
     });
+}
+
+/// Q382. A run replaces the files after `vb prove` has read the rules, and before it has the lock.
+/// The lock is then on the new file, so the answers must be about the rules in that one too.
+#[test]
+fn proves_the_rules_that_are_locked() {
+    let rule = |name: &str| {
+        let instruction = name.to_uppercase();
+        format!("select {name}\n  ({name} $a $b)\n  {instruction} rd=$dst ra=$a rb=$b\n")
+    };
+    let folder = write_rules("replaced-before-the-lock", &rule("sub"));
+    let file = folder.join("toymin.rules");
+    run(&["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]).unwrap();
+    let proofs = fs::read_to_string(proofs_of(&file)).unwrap();
+    let marked = proofs.replace(" proved bits ", " wrong contradicted ");
+    assert_ne!(marked, proofs);
+    fs::write(proofs_of(&file), &marked).unwrap();
+
+    // At first, a pipe has the name of the rule file, so `vb prove` waits while it reads.
+    let new = folder.join("new");
+    fs::rename(&file, &new).unwrap();
+    let made = Command::new("mkfifo").arg(&file).status().unwrap();
+    assert!(made.success());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vb"));
+    command.args(["prove", "toymin", file.to_str().unwrap(), "--seconds", "60"]);
+    let running = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    // This waits until `vb prove` has opened the pipe.
+    let mut pipe = fs::File::options().write(true).open(&file).unwrap();
+    fs::rename(&new, &file).unwrap();
+    pipe.write_all(rule("add").as_bytes()).unwrap();
+    drop(pipe);
+    let output = running.unwrap().wait_with_output().unwrap();
+    let printed = String::from_utf8(output.stdout).unwrap();
+    // It has proved the new rule, and the contradiction in the new file is still there.
+    assert!(printed.starts_with("sub ("), "{printed}");
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(proofs_of(&file)).unwrap(), marked);
 }
 
 /// Only a run that has stored everything prints the summary: scripts/prove-all.sh needs it.
