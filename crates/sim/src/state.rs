@@ -16,8 +16,11 @@ use crate::{Device, Program, load::Region};
 
 pub struct State<'a> {
     program: &'a Program<'a>,
-    /// Indexed by identifier.
-    registers: Vec<Option<BitWord>>,
+    /// The lowest 64 bits of each register, by identifier. Behind them are the other
+    /// numbers of the [fast version](crate::fast::Fast).
+    pub values: Vec<u64>,
+    /// The other bits of each register, by identifier.
+    high: Vec<u64>,
     regions: Vec<Region>,
     pub output: Vec<u8>,
     /// The addresses of the instructions that ran, if they are wanted.
@@ -50,9 +53,11 @@ pub fn first_values(isa: &ISA, stack: &mut [u8]) -> Vec<Option<BitWord>> {
 
 impl<'a> State<'a> {
     pub fn new(program: &'a Program) -> Self {
+        let first = || program.registers.iter().map(|r| r.map_or(0, |r| r.value));
         Self {
             program,
-            registers: program.registers.clone(),
+            values: first().map(|value| value as u64).collect(),
+            high: first().map(|value| (value >> 64) as u64).collect(),
             regions: program.regions.clone(),
             output: vec![],
             executed: None,
@@ -64,13 +69,13 @@ impl<'a> State<'a> {
     }
 
     pub fn get(&self, register: ArchitecturalRegister) -> u32 {
-        let value = self.registers[usize::from(register.identifier)];
-        value.expect("the ISA has the register").value as u32
+        self.values[usize::from(register.identifier)] as u32
     }
 
     pub fn set(&mut self, register: ArchitecturalRegister, value: u32) {
+        let selector = BitWord::new(register.identifier.into(), register.identifier_width.into());
         let value = BitWord::new(value.into(), register.width.into());
-        self.registers[usize::from(register.identifier)] = Some(value);
+        self.write_register(selector, value);
     }
 
     pub fn exit_status(&self) -> Option<u32> {
@@ -94,6 +99,40 @@ impl<'a> State<'a> {
         (stack.start as u32, &mut stack.data)
     }
 
+    /// The bytes of a load. `None` if they are not in one region.
+    pub fn load(&self, address: u64, bytes: u8) -> Option<&[u8]> {
+        let (region, offset) = self.region(address.into())?;
+        let loaded = region.data.get(offset..offset + usize::from(bytes))?;
+        self.record(address as u32, bytes.into());
+        Some(loaded)
+    }
+
+    /// Whether all bytes of a store are in one region that is not read-only.
+    pub fn can_store(&self, address: u64, bytes: u8) -> bool {
+        let can_store = self
+            .region(address.into())
+            .is_some_and(|(r, offset)| r.writable && offset + usize::from(bytes) <= r.data.len());
+        if can_store {
+            self.record(address as u32, bytes.into());
+        }
+        can_store
+    }
+
+    /// Stores `bytes` where [`Self::can_store`] holds.
+    pub fn store(&mut self, address: u64, bytes: &[u8]) {
+        let mut regions = self.regions.iter_mut();
+        let region = regions.find(|r| r.range().contains(&address));
+        let region = region.expect("the store was checked");
+        let offset = (address - region.start) as usize;
+        region.data[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn record(&self, address: u32, bytes: u16) {
+        if let Some(accesses) = &self.accesses {
+            accesses.borrow_mut().insert((self.step, address, bytes));
+        }
+    }
+
     fn region(&self, address: u128) -> Option<(&Region, usize)> {
         let address = u64::try_from(address).ok()?;
         let region = self.regions.iter().find(|r| r.range().contains(&address))?;
@@ -109,8 +148,11 @@ pub fn number(bits: &[Bit]) -> u64 {
 
 impl ReadState for State<'_> {
     fn read_register(&self, selector: BitWord) -> Result<BitWord, Fault> {
-        let register = self.registers.get(selector.value as usize);
-        register.copied().flatten().ok_or(Fault::Unmapped)
+        let index = selector.value as usize;
+        let first = self.program.registers.get(index).copied().flatten();
+        let width = first.ok_or(Fault::Unmapped)?.width;
+        let value = u128::from(self.high[index]) << 64 | u128::from(self.values[index]);
+        Ok(BitWord { value, width })
     }
 
     fn register_width(&self, selector: BitWord) -> Result<u16, Fault> {
@@ -144,29 +186,23 @@ impl ReadState for State<'_> {
         if !fits {
             return Err(Fault::Unmapped);
         }
-        if let Some(accesses) = &self.accesses {
-            let access = (self.step, address as u32, bytes);
-            accesses.borrow_mut().insert(access);
-        }
+        self.record(address as u32, bytes);
         Ok(())
     }
 }
 
 impl WriteState for State<'_> {
     fn write_register(&mut self, selector: BitWord, value: BitWord) {
-        self.registers[selector.value as usize] = Some(value);
+        let index = selector.value as usize;
+        self.values[index] = value.value as u64;
+        self.high[index] = (value.value >> 64) as u64;
     }
 
     fn write_byte(&mut self, address: u128, value: u8) {
         match self.program.device_at(address as u32) {
             Some((_, Device::Output)) => self.output.push(value),
             Some((_, Device::Exit)) => self.exit.push(value),
-            None => {
-                let mut regions = self.regions.iter_mut();
-                let region = regions.find(|r| r.range().contains(&(address as u64)));
-                let region = region.expect("the store was checked");
-                region.data[(address as u64 - region.start) as usize] = value;
-            }
+            None => self.store(address as u64, &[value]),
         }
     }
 }

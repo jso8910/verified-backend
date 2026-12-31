@@ -8,9 +8,12 @@
 //!
 //! The simulator uses the same specification as the generator, so it finds
 //! mistakes of the generator but not of the specification.
+mod engine;
+mod fast;
 mod interrupts;
 mod load;
 mod state;
+mod translate;
 
 use std::{
     cell::RefCell,
@@ -25,11 +28,12 @@ use isa_abi::{
 };
 use isa_spec::{
     evaluator::{EvalError, Fault, Runner, State as _, StepError},
-    machine::{Machine, word_to_bits},
+    machine::{InstructionDecoder, Machine, word_to_bits},
     semantic_matching::BitWord,
     syntax::{OperandNames, ResolvedSyntax},
 };
 
+use engine::Engine;
 use interrupts::Interrupts;
 use load::Region;
 use state::{State, number};
@@ -43,6 +47,7 @@ pub struct Simulator<'a> {
     /// It has not run anything. Each run gets a copy, because making a new one
     /// would check the machine again.
     runner: Runner<'a>,
+    decoder: InstructionDecoder<'a>,
     syntax: Option<&'a ResolvedSyntax<'a>>,
 }
 
@@ -52,6 +57,7 @@ pub struct Program<'a> {
     abi: Abi,
     /// See [`Simulator`].
     runner: Runner<'a>,
+    decoder: InstructionDecoder<'a>,
     syntax: Option<&'a ResolvedSyntax<'a>>,
     entry: u32,
     /// The first value of each register, by identifier.
@@ -68,8 +74,8 @@ pub struct Program<'a> {
 /// Calls functions of a program. It keeps the instructions that it has decoded,
 /// so it is faster than [`Program::call`] for many calls.
 pub struct Caller<'a> {
+    engine: Engine<'a>,
     program: &'a Program<'a>,
-    runner: Runner<'a>,
     are_interrupts: bool,
 }
 
@@ -204,8 +210,8 @@ impl Caller<'_> {
         max_steps: u64,
     ) -> Result<Call, Failure> {
         let program = self.program;
-        let runner = &mut self.runner;
-        program.call_with(runner, self.are_interrupts, address, arguments, max_steps)
+        let engine = &mut self.engine;
+        program.call_with(engine, self.are_interrupts, address, arguments, max_steps)
     }
 }
 
@@ -218,6 +224,7 @@ impl<'a> Simulator<'a> {
             machine,
             abi: abi.clone(),
             runner,
+            decoder: machine.decoder()?,
             syntax: None,
         })
     }
@@ -271,7 +278,7 @@ impl<'a> Program<'a> {
         let sp = self.stack_top - registers.return_address.pushed_bytes();
         state.set(registers.stack_pointer, sp);
         self.set_constants(&mut state);
-        let (status, steps) = self.steps(&mut self.runner.clone(), &mut state, None, options)?;
+        let (status, steps) = self.steps(&mut Engine::new(self), &mut state, None, options)?;
         Ok(Exit {
             status: status.expect("only an exit stops the program"),
             output: state.output,
@@ -291,8 +298,8 @@ impl<'a> Program<'a> {
 
     pub fn caller(&self) -> Caller<'_> {
         Caller {
+            engine: Engine::new(self),
             program: self,
-            runner: self.runner.clone(),
             are_interrupts: false,
         }
     }
@@ -309,7 +316,7 @@ impl<'a> Program<'a> {
 
     fn call_with(
         &self,
-        runner: &mut Runner,
+        engine: &mut Engine,
         are_interrupts: bool,
         address: u32,
         arguments: &[u32],
@@ -356,7 +363,7 @@ impl<'a> Program<'a> {
             has_interrupts: are_interrupts,
             ..Options::steps(max_steps)
         };
-        let (status, steps) = self.steps(runner, &mut state, Some(return_address), options)?;
+        let (status, steps) = self.steps(engine, &mut state, Some(return_address), options)?;
         let fail = |reason| Err(self.failure(reason, &state, steps));
         if let Some(status) = status {
             return fail(Reason::Exited(status));
@@ -390,13 +397,14 @@ impl<'a> Program<'a> {
     /// instruction at `stop`.
     fn steps(
         &self,
-        runner: &mut Runner,
+        engine: &mut Engine,
         state: &mut State,
         stop: Option<u32>,
         options: Options,
     ) -> Result<(Option<u32>, u64), Failure> {
         let Options { max_steps, .. } = options;
         let start = Instant::now();
+        engine.prepare(state);
         state.executed = options.records_executed.then(HashSet::new);
         let mut interrupts = options.has_interrupts.then(|| Interrupts::new(self, state));
         let mut last_sp = state.get(self.abi.registers.stack_pointer);
@@ -416,16 +424,15 @@ impl<'a> Program<'a> {
             }
             state.step = steps;
             let pc = state.get(self.machine.isa.pc);
-            let reason = match runner.step(state) {
-                // The hardware may do something else than the specification.
-                Ok(step) => {
+            let reason = match engine.step(state) {
+                Ok(cycles) => {
                     if let Some(executed) = &mut state.executed {
                         executed.insert(pc);
                     }
-                    state.cycles += u64::from(step.cycles);
-                    step.undefined.map(Reason::Undefined)
+                    state.cycles += u64::from(cycles);
+                    None
                 }
-                Err(error) => Some(self.reason(error)),
+                Err(reason) => Some(reason),
             };
             let sp = state.get(self.abi.registers.stack_pointer);
             let reason = reason.or_else(|| self.unaligned_stack(last_sp, sp));
