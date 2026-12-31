@@ -160,7 +160,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q544](questions.md) (whether the tool `compile` also leaves out the frame pointer) is open, and a small change for the first real run waits for it. [Q545](questions.md) (whether our part of `quicksort` prints all vectors) is open too, and nothing waits for it. Q402 to Q532 and Q534 to Q543 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q546.
+[Q545](questions.md) (whether our part of `quicksort` prints all vectors) and [Q546](questions.md) (ideas that waited, at the end of a round) are open. Nothing waits for them, but the answers are needed before the first real run. Q402 to Q532 and Q534 to Q544 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q547.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1277,6 +1277,7 @@ In the order in which the designer made them, since this work began:
 - 31 December 2026, recorded at 14:41, passed on by vb-advisor ("sure. and let me know how long until llvm comparison will be done" to "Should I tell vb-build that you choose option a for Q541?"): Q541 a, [constants and casts below the limit of 4 operations](decisions.md#details-of-the-pass-for-combine-rules)
 - 31 December 2026, recorded at 14:43, passed on by vb-advisor ("yes" to "Is it OK for the LLVM comparison to keep running, even though we're slightly above the usage plan?"): the comparison with other compilers goes on, although the permission of today for more usage does not name it. For all other work, the path holds as before.
 - 31 December 2026, recorded at 15:48, passed on by vb-advisor ("agree with 542 and 543" to "Should I tell vb-build that the new texts are OK as written, and that you choose option a for Q542 and Q543?"): Q542 a, [measured programs have no frame pointer](decisions.md#compared-with-other-compilers), and Q543 a, our file of the program `quicksort` is corrected. The new texts of `combine-harness` are not approved with this.
+- 31 December 2026, recorded at 15:55, passed on by vb-advisor ("all ok." to "Should I tell vb-build that the new texts are OK as written, that switching off old `combine` rules only gets built after the first run, that the run waits for the `combine` rules, and that you choose option a for Q544?"): the new texts of `combine-harness`; [switching off is built after the first run](decisions.md#runs-of-the-optimization-harness); [the first real run waits for `combine` rules](decisions.md#order-of-the-work-and-long-tests); Q544 a, [`compile` without a frame pointer](decisions.md#compared-with-other-compilers)
 
 ## 5. Merged pull requests
 
