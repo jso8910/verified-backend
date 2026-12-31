@@ -380,3 +380,80 @@ fn huge_calls_hold_nobody_up() {
         .unwrap();
     });
 }
+
+/// A right rule that the solver does not prove in a short time.
+const SLOW: &str = "rewrite slow
+  (add (mul (and $a $b) (or $a $b)) (mul (and $a (xor $b -1)) (and $b (xor $a -1))))
+  (mul $a $b)";
+
+/// One submission with as many slow proofs as are allowed. It ends in the time that the limits
+/// explain. In the meantime, the others get their answers and can add rules, and a run that is
+/// killed goes on from its log.
+#[test]
+fn many_slow_proofs_hold_nobody_up() {
+    const PROOF: Duration = Duration::from_millis(500);
+    let folder = folder("slow-proofs");
+    let mut settings = Settings::new(PROOF);
+    settings.stack_pointer_limit = PROOF;
+    let count = settings.submission_rules;
+    let run = Run::start(model("toymin"), &folder, "run", settings.clone()).unwrap();
+    let entries: Vec<_> = run.work_list().unwrap().entries.clone();
+    let names = entries.into_iter().map(|entry| entry.name);
+    let (own, others): (Vec<_>, Vec<_>) = names.partition(|name| name != "`sub`");
+    run.assign("a", &own).unwrap();
+    run.assign("b", &others).unwrap();
+    let (_, body) = SLOW.split_once('\n').unwrap();
+    let kind = SLOW.split(' ').next().unwrap();
+    let rules = (0..count).map(|index| format!("{kind} slow{index}\n{body}"));
+    let rules = rules.collect::<Vec<_>>().join("\n\n");
+    let sub = "select sub\n  (sub $a $b)\n  SUB rd=$dst ra=$a rb=$b";
+    serve(&run, |server| {
+        let a = client(server, "a");
+        let b = client(server, "b");
+        let start = Instant::now();
+        thread::scope(|scope| {
+            let submission = scope.spawn(|| {
+                let answer = a.call("submit_rule", json!({ "rules": rules }));
+                (answer.unwrap(), start.elapsed())
+            });
+            while server.activity("a").running.is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(5));
+            }
+            let asked = Instant::now();
+            b.call("work_list", json!({})).unwrap();
+            assert_eq!(
+                b.call("submit_rule", json!({ "rules": sub })).unwrap()["is_done"],
+                true
+            );
+            let waited = asked.elapsed();
+            assert!(!submission.is_finished(), "nobody waited for the proofs");
+
+            // As after SIGKILL: only the log is left.
+            let copy = runs::folder("slow-proofs-killed");
+            fs::create_dir_all(copy.join("run")).unwrap();
+            fs::copy(folder.join("run/log.jsonl"), copy.join("run/log.jsonl")).unwrap();
+            let rules = copy.join("rules");
+            let killed = Run::resume(run.model(), &copy, "run", &rules, settings).unwrap();
+            assert!(killed.rules().unwrap().contains("select sub"));
+            assert!(!killed.rules().unwrap().contains("slow"));
+            assert!(!submission.is_finished(), "the proofs have ended before");
+
+            let (answer, time) = submission.join().unwrap();
+            println!("others waited {waited:?}, the submission took {time:?}");
+            assert_eq!(answer["is_done"], false);
+            let results = answer["rules"].as_array().unwrap();
+            assert_eq!(results.len(), count);
+            for result in results {
+                assert!(result["problem"].get("unknown").is_some(), "{result}");
+            }
+            // Two questions for each rule. What the solver does not limit gets as much again,
+            // and a minute for a busy computer.
+            let limits = 2 * PROOF * u32::try_from(count).unwrap();
+            assert!(time < 2 * limits + Duration::from_secs(60), "{time:?}");
+            assert!(waited < limits, "{waited:?}");
+        });
+        assert!(!run.rules().unwrap().contains("slow"));
+    })
+    .unwrap();
+}

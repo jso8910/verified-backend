@@ -1,0 +1,111 @@
+//! Compiles, links and runs a list of programs with one set of rules.
+use std::{fs, path::PathBuf};
+
+use sim::Options;
+
+use super::{Cost, Measure, Run, hash_of};
+use crate::{ElfFile, Output, Tools, at, compile_file, in_parallel, link};
+
+/// The optimization levels: the first is for speed and the second for size.
+pub const LEVELS: [&str; 2] = ["-O2", "-Os"];
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub name: String,
+    /// The C files.
+    pub files: Vec<PathBuf>,
+    /// Options for Clang, besides the level.
+    pub clang: Vec<String>,
+    /// Options for the linker.
+    pub linker: Vec<String>,
+    /// As for [`crate::check`].
+    pub expected: Option<Result<Vec<u8>, String>>,
+    /// Limits, and how it runs.
+    pub options: Options,
+}
+
+/// A compiler with one set of rules.
+pub struct Rules {
+    /// With a folder of its own, because each set and each list writes the same file names.
+    pub tools: Tools,
+    /// Clang's options that load the rules.
+    pub options: Vec<String>,
+    /// The object files of the functions that programs can call. The caller compiles them
+    /// with these rules, always at `-O2`.
+    pub library: Vec<PathBuf>,
+}
+
+/// A linked program, and its run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    /// The hash of the whole linked file.
+    pub hash: String,
+    /// The bytes of all instructions, with those of the library functions.
+    pub size: usize,
+    pub run: Run,
+}
+
+/// One program at one level, or why there is no linked file. Each error names the program
+/// and the level.
+pub type Outcome = Result<Linked, String>;
+
+impl Linked {
+    /// The size and the cost, or why the run failed.
+    pub fn numbers(&self) -> Result<(usize, Cost), &str> {
+        match &self.run.cost {
+            Ok(cost) => Ok((self.size, *cost)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Measure<'_> {
+    /// Measures each program at both [`LEVELS`]. One that fails does not stop the others.
+    pub fn programs(&self, programs: &[&Program], rules: &Rules) -> Vec<[Outcome; 2]> {
+        let both = |index| LEVELS.map(|level| (index, level));
+        let items: Vec<_> = (0..programs.len()).flat_map(both).collect();
+        let outcomes = in_parallel(&items, |&(index, level)| {
+            self.program(programs[index], index, level, rules)
+        });
+        let mut outcomes = outcomes.into_iter();
+        let mut next = || outcomes.next().expect("there is one for each item");
+        programs.iter().map(|_| [next(), next()]).collect()
+    }
+
+    fn program(&self, program: &Program, index: usize, level: &str, rules: &Rules) -> Outcome {
+        let named = |error| format!("{} at {level}: {error}", program.name);
+        let (hash, size, file) = built(program, index, level, rules).map_err(named)?;
+        let mut run = self.run(&file, program.options, program.expected.as_ref());
+        // No ratio is possible with 0.
+        if run.cost.as_ref().is_ok_and(|cost| cost.cycles == 0) || size == 0 {
+            run.cost = run.cost.and(Err("the size or the cycles are 0".to_owned()));
+        }
+        run.cost = run.cost.map_err(named);
+        Ok(Linked { hash, size, run })
+    }
+}
+
+/// The hash, the size and the content of the linked program.
+fn built(
+    program: &Program,
+    index: usize,
+    level: &str,
+    rules: &Rules,
+) -> Result<(String, usize, Vec<u8>), String> {
+    // Programs and their files can have the same names.
+    let prefix = format!("{index}{level}-");
+    let options = rules.options.iter().chain(&program.clang);
+    let options: Vec<_> = [level].into_iter().chain(options.map(|o| &**o)).collect();
+    let mut objects = vec![];
+    for (number, file) in program.files.iter().enumerate() {
+        let prefix = format!("{prefix}{number}-");
+        let compiled = compile_file(&rules.tools, &prefix, file, Output::Object, &options);
+        objects.push(compiled.map_err(|errors| format!("Clang: {errors}"))?.0);
+    }
+    let options: Vec<_> = program.linker.iter().map(|option| &**option).collect();
+    let name = format!("{prefix}linked");
+    let path = link(&rules.tools, &name, &objects, &rules.library, &options);
+    let path = path.map_err(|errors| format!("linker: {errors}"))?;
+    let file = fs::read(&path).map_err(|error| at(&path, error))?;
+    Ok((hash_of(&[&file]), ElfFile::read(&path)?.text.len(), file))
+}

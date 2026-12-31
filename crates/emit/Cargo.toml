@@ -8,6 +8,7 @@ publish.workspace = true
 isa-abi.workspace = true
 isa-spec.workspace = true
 model.workspace = true
+programs.workspace = true
 rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true

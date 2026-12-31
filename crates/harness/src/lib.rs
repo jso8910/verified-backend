@@ -4,12 +4,18 @@
 //! - [`Run`] is the state. It starts, continues and answers the calls of the tools.
 //! - [`tools`] has the arguments and answers of each tool.
 //! - `proved` makes sure that only proved rules are ever added.
+//! - `answers` compares each new answer of the prover with the earlier ones.
+//! - [`areas`] says which agent may change a rule. No run uses it yet.
 //! - [`log`] is the file from which a run continues.
 //!
 //! `docs/harnesses.md` describes the design.
+mod answers;
+pub mod areas;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod compiler;
+mod costs;
 mod groups;
 mod instructions;
 pub mod log;
@@ -25,7 +31,8 @@ mod saved;
 mod times;
 pub mod tools;
 
+pub use compiler::Compiler;
 pub use groups::{Group, groups, is_general_access, is_in_frame};
-pub use proved::{Change, NotProved, rules_after};
+pub use proved::{Change, Logged, NotProved, rules_after};
 pub use review::{missing, work_list};
-pub use run::{Run, SearchSummary, Settings, default_folder, log_of};
+pub use run::{LargerRules, Run, SearchSummary, Settings, default_folder, log_of};

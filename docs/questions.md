@@ -6,72 +6,31 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## The breakdown of a run with a contradiction: Q368
+## The visible half of the benchmark: Q402 and Q403
 
-**Waits:** nothing. [#107](https://github.com/jso8910/verified-backend/pull/107) leaves the breakdown as it is until then.
+**Q402: How does the tool learn which programs are visible?** **Waits:** every measurement with the real benchmark, so the practice run of the optimization harness (C9), where time goes (C5) and C0. The parts that are being built now use invented programs and `tests/c`. The draw wrote both halves into [the secret file](testing.md#benchmark-programs), and nothing else has them. Nobody may open it, so at the moment no tool knows the visible half either. The coordinator found this in the script and the plans on 31 December.
 
-**Q368: Does `vb breakdown` still print something for a run that ended because the prover contradicted itself?** [Q356](decisions.md#stored-proofs) says that the evaluation of a run refuses such a log. The scripts that compare results of runs do not exist yet, and will refuse it. But `vb breakdown` exists. Today it prints everything, and says that the run stopped for good because of a mistake in the tool (read in the code).
-- **(a, recommended)** It still prints everything, with "The result of this run does not count" at the top, and ends with an error code. The numbers help to find the mistake, and show what the run cost.
-- **(b)** It prints only an error with the line of the contradiction in the log.
+One thing holds for every option: the list of all programs is public, so whoever knows the visible ones also knows the names of the hidden ones. Agents of a run see results of visible programs, and the coordinator reads the log. So the names can't stay secret from those who develop the tool. What can stay secret are the hidden programs' numbers.
+- **(a, recommended)** A small command, reviewed first, writes only the visible names to `tests/visible-half.txt`, which goes into git. You run it once yourself, because it opens the secret file, and it takes the permissions away again. Afterwards, every tool reads only this public list, and nobody needs the secret file until the hidden half is measured. The agents of a run still have no access to files, and never see a list of all programs.
+- **(b)** The program of the harness reads the secret file at the start of each run, and you open it each time. No list is in git, but the log of the first run shows the same names, and the secret file is opened often.
+- **(c)** As a, but the list stays outside of git, beside the secret file and readable for the tool. This keeps the names from the public until the last run, but not from us.
 
-## The tool `compile`: Q369, Q370 and Q373
+**Q403: What may those who develop the tool measure until the last run?** **Waits:** comparing the next compiler versions, such as choosing by cost (C1), probably from the evening of 31 December. The decision says that [results before the last run are only totals](decisions.md#test-programs), because a program is not hidden any more if somebody sees its numbers and then changes the tool. But it only speaks about the command that measures the hidden half. `scripts/compare-quality.sh` compares two versions of our compiler, and names the best and the worst program out of all, also hidden ones.
+- **(a, recommended)** Single programs only from `tests/c` and the visible half, as soon as Q402 has given the list. For all programs together, only means. The tests still run all programs, and a wrong result is always shown with its name, because correctness comes first.
+- **(b)** Like a, but without means over all programs. This is stricter: even a mean could influence a change of the tool a little. But then nobody notices if a change helps only visible programs.
+- **(c)** Developers may see everything, and only the LLMs of a run may not. This is easiest, but the hidden half then only shows whether agents fitted their rules to the visible programs, and not whether we did.
 
-**Waits:** nothing yet. The merge of [#101](https://github.com/jso8910/verified-backend/pull/101) goes on with today's behaviour. Needed before the first full run with an LLM. The reviewer found both cases. What is decided is in [the details of the selection harness](decisions.md#details-of-the-selection-harness) (Q266, Q314).
+Until the answer, the coordinator and all agents do as in a, and look at no numbers of single benchmark programs at all.
 
-**Q369: A compiled program reaches the limit of 20 million instructions. What happens?** Then its output is not compared, so nobody knows whether the program is only slow, or never ends because of a mistake in the tool (read in the code). Today, the agent hears that the program was stopped, but the log does not mark it. Not checked: whether a program of `tests/c` can need that many with correct rules.
-- **(a, recommended)** The answer stays, and the log and the breakdown mark it, so that somebody looks at it after the run.
-- **(b)** The run stops, as for a wrong result.
-- **(c)** Nothing changes.
+## Names of three tools: Q404
 
-**Q370: A build of LLVM failed, and somebody continues the run later with the same rules. Does the tool try this build again?** Q314 says that after a failure, it is only tried again with other rules. Today, the tool forgets the failure when the program ends, and tries again.
-- **(a, recommended)** Yes, once each time that somebody continues the run. The reason may be gone, such as a full disk. This is an exception to Q314. If the build fails again, it costs at most two hours of the computer's time, and the agents go on in the meantime.
-- **(b)** No. The tool remembers the failure on the disk. Then only another rule set starts a new build.
+**Q404: What are these tools of the optimization harness called?** **Waits:** the final prompts (C10), and the parts of C6 and C8 that build these tools, from the morning of 31 December. Until the answer, drafts use the recommended names, which are easy to replace. Q401 decided the orchestrator's tools, but three jobs that are decided have no tool with a name yet. The names reach the prompts, so this is no small detail that the coordinator may settle.
 
-**Q373: Does `compile` say that its number of instructions may differ from the final compiler?** If a rule was removed, the compiler of the run can keep a register class that the final one does not have. This can change which registers LLVM chooses. `vb trial-rules` [warns about it](decisions.md#harnesses-for-the-llm) (Q315), but Q315 does not name `compile`, and today neither the agent nor the log hears it (read in the code). Not checked: how often this happens, and how much the numbers change.
-- **(a, recommended)** Only the log says it, once for each such set of rules. The agent cannot do anything about it, and whoever reads the log sees which numbers are uncertain.
-- **(b)** The answer to the agent says it too.
-- **(c)** Nothing says it, as today. The final measurements use the final compiler anyway.
+1. **Showing the result of a submission,** and waiting for it up to two minutes ([Q395](decisions.md#details-of-the-optimization-harness)).
+2. **Showing the lists of all areas,** and whether a pattern is in the agent's own area, in another one or in none.
+3. **What the orchestrator and the writer of the final report read** besides notes and rules: submissions with their results, reports of agents, and the share of the budget that is used.
 
-## The limit of combining steps: Q371
+- **(a, recommended)** For 1, `work_list` with the number of a submission: it already shows the agent's area and results. For 2, a new tool `list_areas`, with an optional pattern. For 3, one new tool `overview`. This adds only two tools, and each description stays short.
+- **(b)** For 1, a new tool `show_submission`. For 2, a part of `work_list`. For 3, one tool for each kind. Each tool then does only one thing, but every agent pays for more descriptions in each call.
 
-**Waits:** the last part of the piece that applies `combine` rules, from about 31 December, 5:00. It is decided that [the finished compiler has a limit, stops combining there, and the program stays correct](decisions.md#combining-).
-
-An agent measured both compiler passes that combine operations, with all 43 programs of `tests/c` at `-O1`, `-O2` and `-Os` on toyshort and OpenRISC. It counted only LLVM's rules, because ours do not apply yet. Not measured: the benchmark programs, GCC's tests and other ISAs.
-
-| | Most steps in one function | Most steps for each operation of the function |
-|---|---|---|
-| The pass where our rules will work | 1,742 | 0.70 |
-| The earlier pass | 1,104 | 0.36 |
-
-**Q371, part 1: How many steps may the pass make in one function?**
-- **(a, recommended)** 7 steps for each operation that the function has at the start, ten times the most that was needed. Users see no message, and our tests fail at the limit. When our own rules apply, it is measured again, and you hear if the number is too low.
-- **(b)** About 17,500 steps for every function. This is simpler, but in a function of 10 operations, two rules that undo each other stop only after 17,500 steps instead of 70.
-- **(c)** Like (a), but users see a warning.
-
-**Part 2: Which of the two passes gets the limit?** The earlier pass has only LLVM's own rules.
-- **(a, recommended)** Only the pass where our rules work. If the earlier one stops too soon, a program may not compile: with 0 steps there, `tests/c/volatile_structs.c` gave a clear error (tried on toyshort). Any number can be too low if a function has enough such structures: one with six of them was refused with up to 5 steps (the review tried it on OpenRISC and toyshort). But then nothing stops an endless loop of LLVM's own rules in the earlier pass, as today.
-- **(b)** Both. Then something must also remove unused operations after the earlier pass, so that this error cannot happen.
-
-## The cost of whole expressions: Q374 and Q375
-
-**Waits:** the corrections of [#112](https://github.com/jso8910/verified-backend/pull/112), from about 31 December, 1:00, and then the same search in the compiler. The strict review found both cases, with examples that it ran. What is decided is in [choosing by the cost of whole expressions](decisions.md#choosing-by-the-cost-of-whole-expressions).
-
-**Q374: May a comparison use its last resort because the search is in the middle of a circle?** The last resort for a comparison without a rule is a branch around a copy. It is decided that it never wins against a rule. Example with invented costs: a rule writes `x < y` for 10 cycles, and two rewrites lead from `x < y` to `(select (x < y) 1 0)` and back. While the search looks for a way to write `x < y`, the select leads back to where it started, so for a moment it looks as if no rule can write it. Then its last resort counts, for 4 cycles. The other way round, the search finds 10. So the cost depends on where the search starts, and a branch wins against a rule.
-- **(a, recommended)** The last resort only counts if rules cannot write this operation when nothing around it is being searched. Then the example always costs 10, as the decision says.
-- **(b)** It stays as built, and the result depends on the order.
-- **(c)** The last resort competes by its cost, so the example always costs 4. This changes the decision.
-
-**Q375: What does a value cost that is already in a register?** For example, after a rewrite from `x + 0` to `x`. The code counts one copy, and the author's test, which tries every way, counts 0. The task says "a register costs 0", but no decision covers this case. Not checked: how often LLVM removes such copies.
-- **(a, recommended)** 0 if any register will do. A copy only counts if the result must be in a certain register.
-- **(b)** Always one copy. Then a `combine` rule from `x + 0` to `x` could look useless.
-
-## The faster simulator and delay slots: Q372
-
-**Waits:** the end of part B of [the faster simulator](decisions.md#order-of-the-work-and-long-tests), from about 31 December, 2:00.
-
-**Q372: How does the slow version take over between a branch and its delay slot?** On some ISAs, the instruction after a branch still runs before the jump. If the fast version runs the branch, and the next instruction is an unusual case, the slow version must run it (Q182). But then the slow version in isa-spec does not know that a jump is waiting, because its field for that is private (read in the code). Q182 allows about 10 lines in isa-spec that make "effects, undefined cases and costs" readable, and this is something else.
-- **(a, recommended)** isa-spec gets about 10 more lines to read and set the waiting jump. Its behaviour does not change, and all errors and rules for delay slots still come from the slow version.
-- **(b)** Our simulator repeats these rules in about 25 lines. isa-spec stays as it is, but this is nearly a copy, and two errors no longer come from the slow version.
-- **(c)** The slow version runs the branch again from a copy of the registers. isa-spec stays as it is and nothing is copied, but this takes about 40 lines that are harder to understand.
-
-The next one is Q376.
+The next one is Q405.

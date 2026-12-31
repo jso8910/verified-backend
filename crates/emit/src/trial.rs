@@ -4,21 +4,42 @@
 //! description of its pseudo-instruction and the register classes that this names, which
 //! LLVM must be built with. So a trial needs a new build only if one of these is new.
 use std::{
-    fs, io,
+    fs, io, mem,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use ::rules::RuleSet;
 use model::TargetModel;
+use programs::{limited, output_of, unseen};
 use serde::Deserialize;
 use source_hash::Hash;
 
-use crate::{Files, description::Described, emit_with, rules::shared_opcode, template::template};
+use crate::{
+    Files,
+    description::{self, Described},
+    emit_with,
+    rules::shared_opcode,
+    template::template,
+};
 
-/// What [`Described`] a target was written with, inside its directory.
-const DESCRIBED: &str = "Trial/Described.json";
+/// What [`Described`] a target was written with, inside its directory. JSON, perhaps after a
+/// line with the warning about an unseen ISA, which JSON itself has no place for.
+const DESCRIBED: &str = "Trial/Described.txt";
+
+/// The time limit for compiling a library, which takes a few seconds.
+const SECONDS: u32 = 120;
+
+/// What LLVM was built with, for the target in `directory`. An error can quote it.
+pub fn described_file(directory: &Path) -> PathBuf {
+    directory.join(DESCRIBED)
+}
+
+/// How LLVM's build compiles each file. An error can quote it.
+pub fn commands_file(build: &Path) -> PathBuf {
+    build.join("compile_commands.json")
+}
 
 /// LLVM's source and how it is built.
 const LLVM: [&str; 3] = [
@@ -42,9 +63,24 @@ pub struct Target {
     /// The registers of each class that LLVM was not built with. Another class can change
     /// which registers LLVM chooses.
     new_classes: Vec<Vec<String>>,
+    /// The registers of each class that only LLVM's build has, and not the final compiler
+    /// with these rules.
+    unneeded_classes: Vec<Vec<String>>,
 }
 
 impl Target {
+    /// What a trial with these rules cannot show about the final compiler.
+    pub fn warning(&self) -> Option<String> {
+        if self.unneeded_classes.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "the cycles may differ from the final compiler: the compiler for trials has a \
+             register class that these rules do not need, of exactly these registers: {}",
+            list(&self.unneeded_classes)
+        ))
+    }
+
     /// `directory` is the target's own. If it has a compiler for trials already, all of
     /// its pseudo-instructions stay, with their numbers, and new ones come after them.
     pub fn new(
@@ -54,14 +90,18 @@ impl Target {
         note: &str,
         directory: &Path,
     ) -> Result<Self, String> {
-        let path = directory.join(DESCRIBED);
+        let path = described_file(directory);
         let mut described = match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text)
+            Ok(text) => serde_json::from_str(without_warning(&text))
                 .map_err(|error| format!("{} is damaged: {error}", path.display()))?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Described::default(),
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
-        Self::with(model, machine_number, rules, note, &mut described)
+        let mut target = Self::with(model, machine_number, rules, note, &mut described)?;
+        for (path, text) in &mut target.files {
+            *text = unseen::with_warning(&directory.join(path), mem::take(text))?;
+        }
+        Ok(target)
     }
 
     fn with(
@@ -98,6 +138,12 @@ impl Target {
         let classes = described.classes.iter();
         let new_classes = classes.filter(|class| !before.classes.contains(class));
         let new_classes = new_classes.cloned().collect();
+        // The final compiler has the classes that a description from nothing gives.
+        let mut last = Described::default();
+        description::emit(model, Some(rules), &mut last, &mut Files::new())?;
+        let unneeded = described.classes.iter();
+        let unneeded = unneeded.filter(|class| !last.classes.contains(class));
+        let unneeded_classes = unneeded.cloned().collect();
 
         let id = ("ID", &*model.names.id);
         let text = serde_json::to_string_pretty(described).map_err(|error| error.to_string())?;
@@ -115,8 +161,23 @@ impl Target {
             fingerprint,
             new,
             new_classes,
+            unneeded_classes,
         })
     }
+}
+
+fn without_warning(text: &str) -> &str {
+    let first = text.split_once('\n');
+    first.map_or(text, |(line, rest)| match line.starts_with('#') {
+        true => rest,
+        false => text,
+    })
+}
+
+/// The registers of classes, for a message.
+fn list(classes: &[Vec<String>]) -> String {
+    let classes = classes.iter().map(|class| class.join(" "));
+    classes.collect::<Vec<_>>().join("; ")
 }
 
 /// Of everything that a library and its compiler must have in common: the target without
@@ -174,15 +235,14 @@ pub fn build(
 ) -> Result<Outcome, String> {
     remove_old(to)?;
     let again = |why: String| Ok(Outcome::BuildAgain(why));
-    if !directory.join(DESCRIBED).exists() {
+    if !described_file(directory).exists() {
         return again(format!("{} is no target for trials", directory.display()));
     }
     let mut unknown = vec![];
     if !target.new_classes.is_empty() {
-        let classes = target.new_classes.iter().map(|class| class.join(" "));
-        let classes = classes.collect::<Vec<_>>().join("; ");
         unknown.push(format!(
-            "it was not built with a register class of exactly these registers: {classes}"
+            "it was not built with a register class of exactly these registers: {}",
+            list(&target.new_classes)
         ));
     }
     if !target.new.is_empty() {
@@ -240,7 +300,7 @@ struct Compile {
 impl Compile {
     /// None if the build does not have this target.
     fn of_build(directory: &Path, build: &Path) -> Result<Option<Self>, String> {
-        let path = build.join("compile_commands.json");
+        let path = commands_file(build);
         let explain = |error: String| format!("{}: {error}", path.display());
         let text = fs::read(&path).map_err(|error| explain(error.to_string()))?;
         let entries: Vec<Entry> =
@@ -290,24 +350,32 @@ impl Compile {
             let note = format!("R\"note({note})note\"\n");
             for (name, text) in [("Rules.inc", table), ("Note.inc", &note)] {
                 let path = folder.join(name);
-                fs::write(&path, text).map_err(|error| explain(&path, error))?;
+                unseen::write(&path, text)?;
             }
             let new = folder.join("rules.so");
             let [program, options @ ..] = &self.command[..] else {
                 return Err("the build has an empty command".into());
             };
-            let output = Command::new(program)
+            let mut command = limited(Path::new(program), SECONDS);
+            command
                 .args(options)
+                // Its object goes to this folder, also after a crash, which leaves no copy of
+                // the rules elsewhere.
+                .env("TMPDIR", &folder)
                 .args(["-shared", "-fuse-ld=lld", "-I"])
                 .arg(&folder)
                 .arg("-o")
                 .arg(&new)
                 .arg(&source)
-                .current_dir(&self.directory)
-                .output()
-                .map_err(|error| format!("cannot start {program}: {error}"))?;
+                .arg("-fno-crash-diagnostics")
+                .current_dir(&self.directory);
+            let output = output_of(&mut command, SECONDS)?;
             if !output.status.success() {
                 let text = String::from_utf8_lossy(&output.stderr);
+                // `prlimit` ends with these if there is no such program.
+                if let Some(126 | 127) = output.status.code() {
+                    return Err(format!("cannot start {program}: {text}"));
+                }
                 return Err(format!("cannot compile the rules:\n{text}"));
             }
             fs::rename(&new, &to).map_err(|error| explain(&to, error))
@@ -566,6 +634,16 @@ mod tests {
             assert!(fewer.new.is_empty(), "{:?}", fewer.new);
             assert_eq!(fewer.files, first.files);
             assert_eq!(fewer.fingerprint, first.fingerprint);
+
+            // Only the rule that is gone needed the class.
+            assert_eq!(first.warning(), None);
+            assert_eq!(
+                fewer.unneeded_classes,
+                first.new_classes[few.classes.len()..]
+            );
+            let warning = fewer.warning().unwrap();
+            assert!(warning.contains("the cycles may differ from the final compiler"));
+            assert!(warning.ends_with(&fewer.unneeded_classes[0].join(" ")));
         });
     }
 

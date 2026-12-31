@@ -1,5 +1,8 @@
 //! Runs the same CLI entry point with a synthetic unseen target. The test owns
 //! its main so the quiet worker can re-enter it with its original arguments.
+#[path = "../../harness/tests/common/compiler.rs"]
+#[allow(dead_code, reason = "the tests of `harness` need more of it")]
+mod compiler;
 #[path = "unseen-isa/fixture.rs"]
 mod fixture;
 // Without the test harness, the tests inside the CLI are left out.
@@ -23,7 +26,10 @@ use std::{
 };
 
 use cli::unseen::{self, Scope};
+use compiler::{PROGRAM, StandIn};
 use fixture::{ADD, NAME, REGISTER, TARGETS};
+use harness::{Compiler, Run};
+use serde_json::json;
 
 const DETAILS: &str = "--show-unseen-details";
 const WORKER: &str = "VB_UNSEEN_WORKER";
@@ -67,6 +73,7 @@ fn main() -> ExitCode {
             core_dumps_and_signals();
             generated_files();
             files_of_tests();
+            compiler_of_a_run();
             searches();
             commands_without_protected_output();
             warnings_of_cargo();
@@ -256,6 +263,73 @@ fn scratch(name: &str) -> PathBuf {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::create_dir_all(&directory).unwrap();
     directory
+}
+
+/// What the tool `compile` writes about a run in a protected folder, without LLVM. No command
+/// starts such a run yet.
+fn compiler_of_a_run() {
+    let scratch = scratch("compile");
+    let names = [TARGETS[0].warning_name];
+    let warning = unseen::warning(names[0]);
+    let top = scratch.join("target/unseen-isa");
+    let runs = top.join("runs");
+    fs::create_dir_all(&runs).unwrap();
+    let (machine, abi) = (TARGETS[0].specification)();
+    let model = model::TargetModel::derive(&machine, &abi).unwrap();
+    let number = abi.elf.machine;
+    let root = scratch.join("llvm");
+    let usual = |folder: &Path| Compiler::with_source(root.clone(), folder, "one", number);
+    assert!(usual(&runs).is_err(), "a build without a warning");
+    assert!(!root.exists(), "a folder without a warning");
+    fs::write(top.join("README.md"), format!("> {warning}\n")).unwrap();
+
+    let public = usual(&scratch.join("runs")).unwrap();
+    assert!(public.build == root.join("build/run-one"), "a public build");
+    let protected = usual(&runs).unwrap();
+    let builds = root.join("build/unseen-isa");
+    assert!(protected.build == builds.join("run-one"), "a build");
+    let command = (protected.command)(Path::new("targets"));
+    let is_named = command.get_args().any(|word| word == "unseen-isa/run-one");
+    assert!(is_named, "the command of a build");
+    let bad = unseen::files_without_warning(&builds, &names).len();
+    assert!(bad == 0, "{bad} files beside a build have no warning");
+
+    let stand_in = scratch.join("stand-in");
+    let stand_in = StandIn::with_build(&model, &stand_in, Some(protected.build));
+    let settings = harness::Settings::new(Duration::from_secs(60));
+    let run = Run::start(&model, &runs, "one", settings).unwrap();
+    let run = run.with_compiler(stand_in.compiler.clone());
+    // Twice, so that the second one reads the files of the first.
+    for _ in 0..2 {
+        let arguments = json!({ "program": PROGRAM, "function": "main", "wait": true });
+        let answer = run.call_json("a", "compile", &arguments);
+        assert!(answer.is_ok(), "no assembly");
+    }
+    assert!(stand_in.builds().len() == 1, "the number of builds");
+    let files = runs.join("one/compiler");
+    let bad = unseen::files_without_warning(&files.join("targets"), &names).len();
+    assert!(bad == 0, "{bad} generated files have no warning");
+    // The stand-in for the library is the text of the table.
+    for name in ["lock.txt", "complete.txt", "build.log", "rules.so"] {
+        let text = fs::read_to_string(files.join(name)).unwrap();
+        let line = text.lines().next().unwrap_or_default();
+        assert!(line.ends_with(&warning), "{name} has no warning");
+    }
+    assert!(
+        ["0 0", "1 1"].contains(&&*core_limits()),
+        "core dumps are possible"
+    );
+    // The stand-in is outside, and nothing about the ISA may be there.
+    for file in programs::entries(&stand_in.place).unwrap() {
+        let text = fs::read(&file).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        assert!(
+            !text.contains(NAME) && !text.contains(&warning),
+            "a file outside"
+        );
+    }
+    drop(run);
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 /// The usual error for a mistyped public name says nothing about unseen ISAs.

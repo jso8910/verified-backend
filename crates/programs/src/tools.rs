@@ -41,21 +41,17 @@ pub fn run_limited<A: AsRef<OsStr>>(
     arguments: impl IntoIterator<Item = A>,
     seconds: u32,
 ) -> Result<Output, String> {
-    run_until_killed(program, arguments, seconds, 5)
+    output_of(limited(program, seconds).args(arguments), seconds)
+}
+
+/// The command for a program with the limits of [`run_limited`], for a caller that adds
+/// more than arguments. [`output_of`] runs it.
+pub fn limited(program: &Path, seconds: u32) -> Command {
+    killed_after(program, seconds, 5)
 }
 
 /// Kills a program that goes on for `more` seconds after its time is over.
-fn run_until_killed<A: AsRef<OsStr>>(
-    program: &Path,
-    arguments: impl IntoIterator<Item = A>,
-    seconds: u32,
-    more: u32,
-) -> Result<Output, String> {
-    // A limit for this process also holds for all that it starts.
-    static NO_CORE_DUMPS: LazyLock<bool> = LazyLock::new(prevent_core_dumps);
-    if !*NO_CORE_DUMPS {
-        return Err("cannot switch off core dumps".into());
-    }
+fn killed_after(program: &Path, seconds: u32, more: u32) -> Command {
     let mut command = Command::new("timeout");
     // Finding the names for LLVM's stack traces takes longer than all the rest.
     command.env("LLVM_DISABLE_SYMBOLIZATION", "1");
@@ -65,7 +61,16 @@ fn run_until_killed<A: AsRef<OsStr>>(
         "prlimit",
     ]);
     command.arg(format!("--data={MEMORY}")).arg(program);
-    command.args(arguments);
+    command
+}
+
+/// Runs a command from [`limited`] with this time limit.
+pub fn output_of(command: &mut Command, seconds: u32) -> Result<Output, String> {
+    // A limit for this process also holds for all that it starts.
+    static NO_CORE_DUMPS: LazyLock<bool> = LazyLock::new(prevent_core_dumps);
+    if !*NO_CORE_DUMPS {
+        return Err("cannot switch off core dumps".into());
+    }
     let start = Instant::now();
     let output = command.output().map_err(|error| error.to_string())?;
     // `timeout` ends with 124 if the time is over. If it has to kill the program, it kills
@@ -100,14 +105,18 @@ fn programs_have_limits() {
 #[test]
 fn a_program_that_ignores_the_end_of_its_time_is_killed() {
     let script = "trap '' TERM; while :; do sleep 1; done";
-    let error = run_until_killed(Path::new("sh"), ["-c", script], 1, 1).unwrap_err();
+    let error = output_of(killed_after(Path::new("sh"), 1, 1).args(["-c", script]), 1).unwrap_err();
     assert!(error.starts_with("more than 1 seconds") && error.contains("trap"));
     // The same if something else kills it after its time is over.
     let script = "trap '' TERM; sleep 2; kill -9 $$";
-    let error = run_until_killed(Path::new("sh"), ["-c", script], 1, 5).unwrap_err();
+    let error = output_of(killed_after(Path::new("sh"), 1, 5).args(["-c", script]), 1).unwrap_err();
     assert!(error.starts_with("more than 1 seconds"));
     // This one says itself that something was killed, long before its time is over.
-    let early = run_until_killed(Path::new("sh"), ["-c", "exit 137"], 10, 1).unwrap();
+    let early = output_of(
+        killed_after(Path::new("sh"), 10, 1).args(["-c", "exit 137"]),
+        10,
+    )
+    .unwrap();
     assert_eq!(early.status.code(), Some(137));
 }
 

@@ -10,15 +10,16 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::proved::NotProved;
+use crate::{costs::Cost, proved::NotProved};
 
-/// A call of a tool. `search_sequence` and `compile` are not built yet.
+/// A call of a tool. `search_sequence` is not built yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "tool", content = "arguments", rename_all = "snake_case")]
 pub enum Call {
     WorkList(WorkListArguments),
     FindInstructions(FindInstructionsArguments),
     Check(CheckArguments),
+    Compile(CompileArguments),
     SubmitRule(SubmitRuleArguments),
     RemoveRule(RemoveRuleArguments),
     ReportProblem(ReportProblemArguments),
@@ -43,6 +44,7 @@ impl Call {
             Self::WorkList(_) => "work_list",
             Self::FindInstructions(_) => "find_instructions",
             Self::Check(_) => "check",
+            Self::Compile(_) => "compile",
             Self::SubmitRule(_) => "submit_rule",
             Self::RemoveRule(_) => "remove_rule",
             Self::ReportProblem(_) => "report_problem",
@@ -102,20 +104,25 @@ pub fn descriptions() -> Vec<Description> {
         tool::<FindInstructionsArguments>(
             "find_instructions",
             "Finds instructions of the ISA, and shows exactly what they do. An instruction must \
-             fit everything that you give. Shows the first ones with their meaning, and only the \
-             names of the others: give a name to see its meaning.",
+             fit everything that you give. Shows the first ones with their meaning and their cost \
+             in cycles, and only the names of the others: give a name to see its meaning.",
         ),
         tool::<CheckArguments>(
             "check",
             "Give either `rules` or `run`. With `rules`, proves rules, or shows why they are \
              wrong, without adding them. For a wrong rule, you get values for which it fails. It \
-             does not look at the other rules of the run. A proof can take minutes. With `run`, \
+             does not look at the other rules of the run. It also shows the cost of each rule, \
+             such as `5 (8 bytes)`: 5 cycles, and the size, with 4 bytes for each `pool(...)`. A proof can take minutes. With `run`, \
              runs instructions on values that you choose, and shows what each one reads and \
              changes. This is fast, but it proves nothing. It also runs what a rule may not do, \
              such as changing the stack pointer. Different names are always in different \
              registers. So it does not show what happens if the compiler puts two names in one \
              register. A proof covers this. Example: {\"run\": {\"instructions\": \"ADD rd=$dst \
              ra=$a rb=$b\", \"values\": {\"$a\": 5, \"$b\": \"0xff\"}}}",
+        ),
+        tool::<CompileArguments>(
+            "compile",
+            include_str!("../../../prompts/selection/compile/tool.txt"),
         ),
         tool::<SubmitRuleArguments>(
             "submit_rule",
@@ -124,7 +131,7 @@ pub fn descriptions() -> Vec<Description> {
              `entries` has every entry whose state changed. If `all_yours_are_covered` is true, \
              rules cover all of your entries. Refuses rules that are for none of your entries, unless one of your \
              rules needs them, and every change after which a covered entry would no longer be \
-             covered. There is no need to call `check` with the same rules before. A proof can \
+             covered. Shows the cost of each rule, as `check` does. There is no need to call `check` with the same rules before. A proof can \
              take minutes.",
         ),
         tool::<RemoveRuleArguments>(
@@ -257,6 +264,42 @@ impl GivenNumber {
     }
 }
 
+// The texts for agents are in `prompts/`, and not in comments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompileArguments {
+    #[schemars(description = include_str!("../../../prompts/selection/compile/program.txt"))]
+    pub program: String,
+    #[serde(default)]
+    #[schemars(description = include_str!("../../../prompts/selection/compile/level.txt"))]
+    pub level: Level,
+    #[serde(default)]
+    #[schemars(description = include_str!("../../../prompts/selection/compile/function.txt"))]
+    pub function: Option<String>,
+    #[serde(default)]
+    #[schemars(description = include_str!("../../../prompts/selection/compile/wait.txt"))]
+    pub wait: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Level {
+    #[default]
+    #[serde(rename = "-O2")]
+    Speed,
+    #[serde(rename = "-Os")]
+    Size,
+}
+
+impl Level {
+    /// For Clang.
+    pub fn option(self) -> &'static str {
+        match self {
+            Self::Speed => "-O2",
+            Self::Size => "-Os",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SubmitRuleArguments {
@@ -336,6 +379,11 @@ pub enum Answer {
     Check(Checked),
     /// Of `check` with `run`.
     Ran(Ran),
+    Compiled(Compiled),
+    /// Of `compile` with `function`.
+    Function(FunctionAssembly),
+    /// Of `compile`, if there is no compiler for the rules yet.
+    Building(Building),
     /// Of `submit_rule` and `remove_rule`.
     Change(Changed),
     Report(Reported),
@@ -380,6 +428,8 @@ pub struct InstructionDetails {
     pub is_usable: bool,
     /// Why no rule can use it, or what a rule must take care of.
     pub note: Option<String>,
+    /// In cycles, as part of a rule.
+    pub cost: Cost,
     pub operands: Vec<String>,
     /// All of them happen at the same time.
     pub effects: Vec<String>,
@@ -432,10 +482,71 @@ pub struct Ran {
     pub steps: Vec<String>,
 }
 
+/// A sample program with the rules of the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Compiled {
+    pub program: String,
+    pub level: Level,
+    /// The bytes of all instructions, with those of the library functions.
+    pub size: usize,
+    /// How many instructions ran. None if the program was stopped.
+    pub instructions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// The names of the rules that the compiler used, without those that only the library
+    /// functions need.
+    pub rules: Vec<String>,
+    /// The functions of the program itself.
+    pub functions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FunctionAssembly {
+    pub function: String,
+    pub assembly: String,
+    /// How many lines at the end are not shown, because the answer would be too long.
+    pub lines_left_out: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Building {
+    pub is_ready: bool,
+    pub note: &'static str,
+}
+
+impl Building {
+    /// A build has started, or goes on.
+    pub fn new() -> Self {
+        Self::with(include_str!(
+            "../../../prompts/selection/compile/building.txt"
+        ))
+    }
+
+    /// The last build failed, and another one has started.
+    pub fn again() -> Self {
+        Self::with(include_str!(
+            "../../../prompts/selection/compile/building-again.txt"
+        ))
+    }
+
+    /// No build of LLVM, but another call needs the compiler for longer.
+    pub fn busy() -> Self {
+        Self::with(include_str!("../../../prompts/selection/compile/busy.txt"))
+    }
+
+    fn with(note: &'static str) -> Self {
+        let is_ready = false;
+        Self { is_ready, note }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleResult {
     pub name: String,
     pub is_proved: bool,
+    /// The cycles and the size of a `select` rule, such as `5 (8 bytes)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<String>,
     /// Why it is not proved.
     pub problem: Option<NotProved>,
     /// What the agent may know about the proof, besides.

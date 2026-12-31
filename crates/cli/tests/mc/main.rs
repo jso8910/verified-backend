@@ -88,11 +88,13 @@ checks! {
     rule_calculations: |t| rules::check_calculations(t.isa, t.model, t.tools);
     single_function: |t| _ = run::check_return(t.model, t.tools);
     c_programs: |t| drop(run::check_programs(t.isa, t.model, t.tools));
+    unused_functions: |t| run::check_unused(t.tools);
     embench: |t| drop(run::check_embench(t.isa, t.model, t.tools));
     mix_options: |t| mixes::check_options(t.model, t.tools);
     mixes_with_mistakes: |t| mixes::check_mistakes(t.isa, t.model, t.tools);
     random_mixes: |t| mixes::check(t.isa, t.model, t.tools);
     installed_clang: |t| run::check_installed_clang(t.isa, t.model, t.tools);
+    device_libraries: |t| suites::check_device_libraries(t.isa, t.model, t.tools);
     tacle_bench: |t| suites::check_tacle_bench(t.isa, t.model, t.tools);
     gcc_torture: |t| suites::check_torture(t.isa, t.model, t.tools);
     stack_frames: |t| frames::check(t.isa, t.model, t.tools);
@@ -105,6 +107,7 @@ checks! {
     turned_branches: |t| branches::check_turned(t.isa, t.model, t.tools);
     opposite_branch_condition: |t| branches::check_opposite_condition(t.isa, t.model, t.tools);
     work_list: |t| work_list::check(t.isa, t.model, t.tools);
+    nested_conditions: |t| work_list::check_nested_conditions(t.isa, t.model, t.tools);
     selection: |t| select::check(t.isa, t.model, t.tools);
     checks_before_operations: |t| select::check_checks(t.isa, t.tools);
     undefined_values: |t| select::check_undefined(t.tools);

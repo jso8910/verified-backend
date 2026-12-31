@@ -183,6 +183,32 @@ const NUMBERS: [(&str, &str); 6] = [
 /// The names of the rules for [`NUMBERS`] begin with this.
 pub const NUMBER: &str = "number_";
 
+/// Rules with conditions on constants inside an operand: pattern, condition and sum. LLVM
+/// adds such constants itself, so no program uses these. Each has a last instruction of
+/// its own, [`nested_mark`], so that a test sees which one the compiler took.
+pub const NESTED: [(&str, &str, &str); 6] = [
+    ("(add (add $a #c) #d)", "c == 45", "c + d"),
+    ("(add (add $a #c) #d)", "d == 46", "c + d"),
+    (
+        "(add (add $a #c) #d)",
+        "c == 47 && d >= 50 && d <= 60",
+        "c + d",
+    ),
+    // Without this, the names could decide which constant is which.
+    ("(add (add $a #d) #c)", "d == 48", "c + d"),
+    ("(add #d (add $a #c))", "c == 49", "c + d"),
+    (
+        "(add (add (add $a #c) #d) #e)",
+        "c == 21 && d >= 22 && e == 23",
+        "c + d + e",
+    ),
+];
+
+/// What the last instruction of a rule of [`NESTED`] adds.
+pub const fn nested_mark(index: usize) -> i64 {
+    index as i64 + 1
+}
+
 /// The constants of every calculation.
 const NAMES: [&str; 2] = ["c", "d"];
 
@@ -421,6 +447,15 @@ pub fn all_rules(model: &TargetModel) -> (RuleSet, Vec<Query>) {
     );
     set.rules
         .extend(RuleSet::parse(model, &(text + BRANCHES)).unwrap().rules);
+    for (index, (pattern, condition, sum)) in NESTED.into_iter().enumerate() {
+        let mark = nested_mark(index);
+        let text = format!(
+            "select test_nested_{index}\n  {pattern}\n  if {condition}\n  \
+             ADDI rd=$a -> $t imm={sum} - {mark}\n  ADDI rd=$t -> $dst imm={mark}\n"
+        );
+        set.rules
+            .extend(RuleSet::parse(model, &text).unwrap().rules);
+    }
     let ordered = set.by_priority(model).unwrap();
     let position = |name| ordered.iter().position(|rule| rule.name == name).unwrap();
     assert!(position(CONDITIONAL) < position(OPPOSITE));

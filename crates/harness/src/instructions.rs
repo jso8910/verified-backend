@@ -8,7 +8,10 @@ use model::{
 };
 use rules::work_list::Instruction;
 
-use crate::tools::{FindInstructionsArguments, FoundInstructions, InstructionDetails, OperandType};
+use crate::{
+    costs::Costs,
+    tools::{FindInstructionsArguments, FoundInstructions, InstructionDetails, OperandType},
+};
 
 const NOTHING: &str = "No instruction fits everything that you gave. Try again with fewer filters";
 
@@ -17,6 +20,7 @@ pub struct Catalog<'m> {
     model: &'m TargetModel<'m>,
     /// By form. Only a search needs them, and they never change.
     meanings: OnceLock<Vec<Meaning>>,
+    pub costs: Costs<'m>,
 }
 
 impl<'m> Catalog<'m> {
@@ -24,6 +28,7 @@ impl<'m> Catalog<'m> {
         Self {
             model,
             meanings: OnceLock::new(),
+            costs: Costs::new(model),
         }
     }
 
@@ -88,8 +93,8 @@ impl<'m> Catalog<'m> {
                 && changes.iter().all(is_changed)
         };
         let details = |form: usize| {
-            let name = self.model.syntax.forms[form].form.name.clone();
-            let note = notes.iter().find(|note| note.name == name);
+            let name = self.name(form);
+            let note = notes.iter().find(|note| note.name == *name);
             let Meaning {
                 operands,
                 effects,
@@ -99,25 +104,38 @@ impl<'m> Catalog<'m> {
             InstructionDetails {
                 is_usable: note.is_none_or(|note| note.is_usable),
                 note: note.map(|note| note.reason.clone()),
-                name,
+                name: name.clone(),
+                cost: self.costs.of_form(form),
                 operands,
                 effects,
                 missing,
             }
         };
         let forms = 0..self.model.syntax.forms.len();
-        let mut found: Vec<_> = forms.filter(fits).map(details).collect();
+        let mut found: Vec<_> = forms.filter(fits).collect();
         // The one with exactly this name is first. The sort keeps the order otherwise.
-        found.sort_by_key(|found| (found.name.to_uppercase() != part, !found.is_usable));
+        found.sort_by_cached_key(|form| {
+            let name = self.name(*form);
+            let mut notes = notes.iter();
+            let is_unusable = notes.any(|note| note.name == *name && !note.is_usable);
+            (name.to_uppercase() != part, is_unusable)
+        });
         let others = found.split_off(most.min(found.len()));
         Ok(FoundInstructions {
             notation: match found.is_empty() {
                 true => NOTHING,
                 false => NOTATION,
             },
-            instructions: found,
-            others: others.into_iter().map(|other| other.name).collect(),
+            instructions: found.into_iter().map(details).collect(),
+            others: others
+                .into_iter()
+                .map(|other| self.name(other).clone())
+                .collect(),
         })
+    }
+
+    fn name(&self, form: usize) -> &String {
+        &self.model.syntax.forms[form].form.name
     }
 }
 
