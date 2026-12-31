@@ -432,6 +432,33 @@ fn the_limit_for_rewrites_counts_those_around_an_operation() {
     });
 }
 
+/// Every rewrite makes the expression larger, and could go on forever.
+#[test]
+fn growing_expressions_end() {
+    let constant = "select constant\n(value #c)\nLUI rd=$dst imm=0\n\n";
+    for growing in [
+        "(sub (add $a $b) 0)",
+        "(sub (shl $a 1) (shl $b 2))",
+        "(add (sub (sub $a $b) 1) (sub 2 (sub $a $b)))",
+    ] {
+        let grow = format!("rewrite grow\n(sub $a $b)\n{growing}\n\n");
+        let others = [ADDITION, SHIFT, constant].concat();
+        let tree = Tree::operation(SUB, [register(0), register(1)]);
+        for text in [
+            format!("{grow}{SUBTRACTION}{others}"),
+            format!("{SUBTRACTION}{others}{grow}"),
+        ] {
+            with(&[("SUB", 9)], &text, |model, rules| {
+                let chosen = chosen(model, rules, tree.clone());
+                assert_eq!(chosen, found(&["sub"], 9), "{growing}");
+            });
+        }
+        with(&[], &format!("{grow}{others}"), |model, rules| {
+            assert_eq!(chosen(model, rules, tree.clone()), None, "{growing}");
+        });
+    }
+}
+
 /// Rules for [`the_least_cost_is_that_of_all_ways`], with many ways for each operation, also
 /// in circles and with conditions on constants.
 const MANY: &str = "

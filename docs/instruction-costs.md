@@ -19,7 +19,26 @@ The tables are in `isa-spec`, in `src/costs.rs` of each ISA's crate, and [its do
 
 - **Running a program:** the simulator adds up the exact cost of each instruction, with its real operands and its real condition, and returns it as [`cycles`](simulator.md).
 - **Comparing two sides of a rule:** `PreparedInstruction::expected_cycles` answers for one instruction. It uses the higher cost if there is a condition, and ARM's typical m, or the real one if the factor is known.
-- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost yet.
+- **The instructions of a rule:** `Rule::cost` in `crates/rules/src/cost.rs` adds up their costs, without delay slots. The real m of a factor counts only if the rule itself calculates it from numbers. For a constant of the program, such as `#c`, the typical one counts. A `rewrite` has no cost of its own.
+- **A whole expression:** `Compiler::costs` in `crates/rules` finds the [cheapest way to write it](#the-cheapest-way-to-write-an-expression) with a set of rules.
+
+### The cheapest way to write an expression
+
+**State: only Rust can do this, and only tests use it.** The compiler and the work list still take [the first rule that applies](instruction-selection.md#applying-rules).
+
+`crates/rules/src/compiler/cheapest.rs` tries every rule for an operation. The values that a rule needs are written in the cheapest way too, and the cheapest of all these ways wins, [in the decided order](decisions.md#choosing-by-the-cost-of-whole-expressions). `RuleCost::with` in `cost.rs` is the only place that has this order. Which rules match and what they need comes from the same functions as [the work list](work-list.md#how-it-is-decided).
+
+- **Unknown constants:** the answer is a list of cases with a cost for each. Each case has some of the constants, and together they have all. So the costs of two expressions can be compared for every constant: ask about the second one for each case of the first.
+- **Values with other uses** cost nothing for whoever only uses them. The caller says which parts of the expression these are.
+- **No cost at all** is the answer if the rules cannot write the expression. That is also so if every way leads back to itself, or needs more than 20 rewrites inside each other.
+
+It would be far too slow to calculate everything again each time:
+
+- A rule is skipped if it alone already costs more than the best way so far. Rules that cost less are tried first.
+- The result for an operation is remembered. It does not count for others if a way was left out only because it led back to an operation around this one. If the limit of 20 rewrites mattered, it counts only for the same number of rewrites around the operation.
+- A question to Z3 about one constant leaves out what is known about unrelated ones, so the same question comes back in more cases.
+
+There is no limit for the number of steps yet. Rules whose expressions double with each rewrite can take a minute.
 
 ### RV32IM
 
@@ -108,8 +127,8 @@ The numbers decide which correct code is preferred. A wrong number can make prog
 - In `isa-spec`, `cargo test --test costs` reads the tables a second time by the names of the assembly forms, and compares random words of every form. It also runs small programs whose cycles are counted by hand, and ARM's multiplications with factors at every limit.
 - `cargo test -p isa-spec --test machine` checks that the default is 1, and that a table is refused if it leaves out an instruction form or names one that does not exist.
 - `cargo test -p sim` compares the cycles of two compiled functions with numbers counted by hand.
-
 - `cargo test -p rules --test rules cost` compares the costs of rules with numbers calculated by hand.
+- `cargo test -p rules --test cheapest` tests the cheapest way to write an expression, with rules in circles, rules that grow, chains up to the limit, and each criterion of the order. `the_least_cost_is_that_of_all_ways` writes random expressions in every way with at most 4 rewrites inside each other, one by one, and compares the least cost. This second program shares no code with the search, except for what one rule costs and whether its condition holds.
 
 ### The sizes of ARM's factors
 
