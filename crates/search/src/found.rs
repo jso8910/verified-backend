@@ -283,8 +283,8 @@ pub fn find_and_measure(
     find_in_parts(model, patterns, instructions, limit, MOST, progress)
 }
 
-/// Like [`find_and_measure`], with `most` instead of [`MOST`]. It only changes the time
-/// and the memory, never the result.
+/// Like [`find_and_measure`], with `most` instead of [`MOST`]. It changes the time and
+/// the memory, but not the result, unless [`SHAPE_LIMIT`] is over.
 pub fn find_in_parts(
     model: &TargetModel,
     patterns: &[Pattern],

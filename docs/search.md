@@ -119,7 +119,8 @@ No solver and no random tester can look at each. So pairs are sorted out by resu
 1. **Each first instruction runs once for each input.** First instructions with the same results for all inputs form one group. They stay in a list, because equal results for a few inputs are no proof.
 2. **Each second instruction runs once for each result that a first one can have**, one input after the other. After each input, only groups remain that still agree with some pattern. So most of the groups are never looked at one by one.
 3. **For each group that agrees with a pattern for every input,** every pair in it is kept.
-4. **Pairs with too few comparisons run again.** Each constant had only one set of registers so far. A pair that applies to only two constants was compared with two inputs. A bit field has no defined result for most registers, so nearly every input says nothing about it. Such a pair runs with up to 30 more sets of registers for each constant, until 128 inputs had a defined result (`compare_again`). In half of these sets, some registers are below 32, because they can be a distance or a size. Whoever agrees with all becomes a candidate.
+4. **Pairs with too few comparisons run again.** Each constant had only one set of registers so far. A pair that applies to only two constants was compared with two inputs. A bit field has no defined result for most registers, so nearly every input says nothing about it. Such a pair runs with up to 30 more sets of registers for each constant, until 128 inputs had a defined result (`compare_again`). In half of these sets, some registers are below 32, because they can be a distance or a size. A pattern without constants has only its registers, and starts with 16 sets of them. So its pairs always run with more, up to 128 (`enough_samples`). Whoever agrees with all becomes a candidate.
+5. **Each pattern keeps only its best 4,096 candidates** (`MOST`), in the order in which they are decided. So the memory does not grow with the number of pairs. Each shape is decided directly after its search. If the best ones do not decide a pattern, the shape is searched again for those behind the last one. This goes on until nothing is left that could still be needed, so no candidate is left out silently.
 
 Without step 4, Lanai's search did not end in 90 minutes: thousands of wrong pairs for multiplications, divisions and bit fields agreed by chance, and the solver needed up to two seconds for each. With it, 4 minutes are enough. The rules of the four toy ISAs and RV32IM are the same with and without it.
 
@@ -129,7 +130,7 @@ For constants, each of the two instructions can also have a part: the lower or t
 
 The second instruction can use the results of the first one, and the flags that it always writes. A register that nobody wrote before is unknown, so such a pair is no candidate.
 
-The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). The time for decisions does not count. If the time is over, nothing that was found for this shape counts, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
+The search looks at most 30 minutes for the pairs of one shape, which is a kind of pattern with a number of registers and constants (`SHAPE_LIMIT`). All repeated searches of a shape count together, and so does the time to put its candidates in order. The time for decisions does not count. If the time is over, nothing that was found with two instructions counts for the patterns that were still searched, and `vb find-operations` names each of its patterns as not searched for sequences. The work list then says `not_searched` instead of "nothing fits".
 
 This leaves out a pair only if it is wrong for some input, or for one of these reasons, which do not depend on luck. The result counts or names the last two:
 
@@ -145,6 +146,8 @@ This leaves out a pair only if it is wrong for some input, or for one of these r
 - when the search for the pairs of a shape begins
 - when it ends: the time, the number of candidates, the second instructions that took longest, and the two instructions that most candidates come from
 - when the last decision for a shape has ended: the number of candidates, the time for pairs and for decisions, how many questions the solver got, how many are undecided, and whether the time limit stopped the search for pairs
+- after that, a line for each pattern with undecided candidates, with their number. So their names are not lost if the search is aborted later.
+- when a shape is searched again, because its best candidates were not enough
 
 Patterns of different shapes are decided at the same time. So the time for decisions is added up over all processors.
 
@@ -234,7 +237,8 @@ Nothing. A mistake here can miss a rule, or take longer, but cannot make a wrong
   - compares `code.rs` with the evaluator, for random operands of every form
   - checks that the trials keep an instruction that the evaluator cannot run, that a question about the target without an answer is an error, and that the hash covers every crate that the search is built from
   - checks on two ISAs that leaving out pairs early by the cost of their forms leaves out exactly those that cost more
-  - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays
+  - checks on Lanai that two wrong sequences that agree by chance are left out, and that a right one for few constants stays. On toymin, it checks the same for three wrong ones without constants, which agree for the first 16 inputs.
+  - keeps only 1, 2 or 10 candidates for each of nine patterns on two toy ISAs, and expects the same result as when all are kept. For some of them, the best ones are all wrong or undecided. It also checks that the log names each undecided pattern.
   - checks that a pattern is named as not compared, also if the same sequence is right for another pattern
   - gives the search for sequences no time, and expects that it names every pattern that it did not search
 - `cargo test -p cli --test search`
