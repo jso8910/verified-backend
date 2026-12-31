@@ -2,12 +2,18 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use harness::Run;
-use runner::{Interrupts, Left, Limits, NotAdded, Place, Round, Stop, Swarm, Work, with_agents};
-use server::{Prompt, serve};
+use runner::{
+    BeforeLimit, Budget, Interrupts, Kind, Left, Limits, NotAdded, Place, Round, Stop, Swarm, Work,
+    with_agents,
+};
+use server::{Prompt, Role, Server, serve};
 
 use super::*;
 
 mod at_once;
+mod before_limit;
+mod reserve;
+mod roles;
 pub use at_once::{KILLED, TWICE, three_that_wait};
 
 /// The highest limit of a place.
@@ -21,7 +27,22 @@ pub const IN_ANOTHER_PROCESS: &str = "places_interrupted";
 type Places<'s, 'a, 'm> = Round<'s, 'a, Run<'m>, Client<'s, 'a, 'm>>;
 
 /// Every place has work until its agent ends by itself.
-struct Client<'s, 'a, 'm>(&'s Swarm<'a, Run<'m>>);
+struct Client<'s, 'a, 'm> {
+    swarm: &'s Swarm<'a, Run<'m>>,
+    /// Only for places inside of the number of agents.
+    before_limit: Option<BeforeLimit<'static>>,
+    has_roles: bool,
+}
+
+impl<'s, 'a, 'm> Client<'s, 'a, 'm> {
+    fn new(swarm: &'s Swarm<'a, Run<'m>>) -> Self {
+        Self {
+            swarm,
+            before_limit: None,
+            has_roles: false,
+        }
+    }
+}
 
 impl Work for Client<'_, '_, '_> {
     type Left = String;
@@ -29,7 +50,7 @@ impl Work for Client<'_, '_, '_> {
     const LIMIT_USED: &'static str = LIMIT_USED;
 
     fn left(&self, place: Place) -> Result<Left<String>, Stop> {
-        Ok(Left::Something(self.0.text(place).unwrap()))
+        Ok(Left::Something(self.swarm.text(place).unwrap()))
     }
 
     fn assign(
@@ -53,6 +74,19 @@ impl Work for Client<'_, '_, '_> {
     fn ask_for_note(&self) -> &str {
         "please write a note"
     }
+
+    fn before_limit(&self, place: Place) -> Option<BeforeLimit<'_>> {
+        let is_inside = self.swarm.kind(place) == Some(Kind::Inside);
+        self.before_limit.filter(|_| is_inside)
+    }
+
+    fn role(&self, place: Place) -> Option<Role> {
+        self.has_roles.then(|| match self.swarm.kind(place) {
+            Some(Kind::Outside) => Role::Orchestrator,
+            Some(Kind::Report) => Role::Reporter,
+            _ => Role::Agent,
+        })
+    }
 }
 
 /// Starts or continues the first round of a run. `add` is for the places.
@@ -71,12 +105,40 @@ fn work_in_round(
         outside: most,
     };
     work_with(test, |swarm| {
-        Round::new(swarm, &Client(swarm), number, limits)?.work(add)
+        Round::new(swarm, &Client::new(swarm), number, limits)?.work(add)
     })
 }
 
 /// Starts or continues the run.
 fn work_with<T>(test: &Test, act: impl FnOnce(&Swarm<Run>) -> T) -> T {
+    let run = open(test);
+    let result = serve(&run, |server| {
+        serve_agents(test, &run, server, test.settings.budget, act)
+    });
+    result.unwrap().unwrap()
+}
+
+fn serve_agents<T>(
+    test: &Test,
+    run: &Run,
+    server: &Server,
+    budget: impl Into<Budget>,
+    act: impl FnOnce(&Swarm<Run>) -> T,
+) -> Result<T, String> {
+    let interrupts = Interrupts::listen().unwrap();
+    let folder = test.folder.join(RUN);
+    with_agents(
+        run,
+        server,
+        &test.settings,
+        budget,
+        &interrupts,
+        &folder,
+        act,
+    )
+}
+
+fn open(test: &Test) -> Run<'static> {
     let model = model("toymin");
     let settings = test.harness.clone();
     let run = match test.log().is_empty() {
@@ -89,21 +151,7 @@ fn work_with<T>(test: &Test, act: impl FnOnce(&Swarm<Run>) -> T) -> T {
             settings,
         ),
     };
-    let run = run.unwrap();
-    let interrupts = Interrupts::listen().unwrap();
-    let folder = test.folder.join(RUN);
-    let result = serve(&run, |server| {
-        with_agents(
-            &run,
-            server,
-            &test.settings,
-            test.settings.budget,
-            &interrupts,
-            &folder,
-            act,
-        )
-    });
-    result.unwrap().unwrap()
+    run.unwrap()
 }
 
 /// Adds the places that are not there yet, each with its limit. The text is the number.
@@ -500,7 +548,7 @@ fn each_kind_of_place_has_its_own_highest_limit() {
         outside: 800.0,
     };
     let result = work_with(&test, |swarm| {
-        Round::new(swarm, &Client(swarm), 0, limits)?.work(|round| {
+        Round::new(swarm, &Client::new(swarm), 0, limits)?.work(|round| {
             for (limit, is_outside, most) in [(401.0, false, 400.0), (801.0, true, 800.0)] {
                 let refused = round.add(limit, "much", is_outside);
                 assert_eq!(refused, Err(NotAdded::LimitTooLarge { most }));
@@ -514,7 +562,7 @@ fn each_kind_of_place_has_its_own_highest_limit() {
     for (inside, outside) in [(0.0, 1.0), (1.0, f64::NAN)] {
         let wrong = Limits { inside, outside };
         let result = work_with(&test, |swarm| {
-            Round::new(swarm, &Client(swarm), 1, wrong).err()
+            Round::new(swarm, &Client::new(swarm), 1, wrong).err()
         });
         assert!(matches!(result, Some(Stop::Everyone(_))), "{result:?}");
     }

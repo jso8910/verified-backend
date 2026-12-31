@@ -5,7 +5,7 @@ use std::thread;
 use harness::log::RunnerEvent;
 
 use super::{Record, Stop, StopOnPanic, Swarm, TICK, Work};
-use crate::progress::Place;
+use crate::{Budget, progress::Place};
 
 /// Everything about it follows from the log, so a round that was stopped or killed goes on
 /// with the same places.
@@ -73,11 +73,24 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
             }
         }
         let mut state = swarm.state();
+        let left = swarm.allowed(&state) - swarm.spent_by_all(&state);
         let progress = &state.progress;
         let started = progress.rounds.len();
         let has_ended =
             |round| progress.closed.contains(&round) && progress.open_added(round).next().is_none();
         if number == started && number.checked_sub(1).is_none_or(has_ended) {
+            let Budget {
+                reserve,
+                for_a_round,
+                ..
+            } = swarm.budget;
+            if left < for_a_round {
+                return Err(Stop::TooLittleLeft(format!(
+                    "round {} does not start: {left} weighted tokens are left without the reserve \
+                     of {reserve}, and a round needs {for_a_round}",
+                    number + 1
+                )));
+            }
             swarm.record_in(
                 &mut state,
                 RunnerEvent::Round {
@@ -102,6 +115,18 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
     /// The round waits for `add`. So it must return when the run stops, which
     /// [`Self::wait_until`] and [`Self::add`] tell it.
     pub fn work(&self, add: impl FnOnce(&Self) -> Result<(), Stop>) -> Result<(), Stop> {
+        let is_free = {
+            let mut state = self.swarm.state();
+            let is_free = !state.is_round_working && !state.is_report_written;
+            state.is_round_working |= is_free;
+            is_free
+        };
+        if !is_free {
+            let error = "a round cannot work while another one or the final report does";
+            let stop = Stop::Everyone(error.into());
+            self.swarm.stop(stop.clone());
+            return Err(stop);
+        }
         let worker = |is_outside| {
             let next = || self.next(is_outside);
             self.swarm.work_on_places(self.work, next, |_| {});
@@ -120,7 +145,11 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
                 self.swarm.stop(stop);
             }
         });
-        let stop = self.swarm.state().stop.clone();
+        let stop = {
+            let mut state = self.swarm.state();
+            state.is_round_working = false;
+            state.stop.clone()
+        };
         self.swarm.end(stop.map_or(Ok(()), Err))
     }
 
@@ -153,7 +182,7 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
         if is_outside && is_taken(self.number) {
             return Err(NotAdded::OutsideTaken);
         }
-        let place = (self.number, progress.added_to(self.number).count());
+        let place = (self.number, progress.count_added(self.number));
         let written = self.swarm.record_in(
             &mut state,
             RunnerEvent::Place {
@@ -162,6 +191,7 @@ impl<'s, 'a, R: Record, W: Work> Round<'s, 'a, R, W> {
                 limit,
                 text: text.into(),
                 is_outside,
+                is_report: false,
             },
         );
         drop(state);

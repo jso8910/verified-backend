@@ -4,6 +4,7 @@
 //!
 //! - `entries` has the rounds of the selection harness.
 //! - `round` has rounds that get new places while agents work. No harness uses it yet.
+//! - `final_report` has the agent that may use the reserve of the budget. The same.
 use std::{
     collections::BTreeSet,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
@@ -15,17 +16,18 @@ use harness::{
     Run,
     log::{RunnerEvent, now},
 };
-use server::{Prompt, Server};
+use server::{Prompt, Role, Server};
 
 use crate::{
-    Interrupts, Settings,
+    Budget, Interrupts, Settings,
     messages::{self, Answer, EndKind, Ended, Message, Problem, RateLimit, Started},
     process::{Files, LAST_OUTPUT, Next, Options, Process},
-    progress::{Agent, Group, Pause, Place, Progress},
+    progress::{Agent, Group, Pause, Place, Progress, Told},
     tokens::{Comparison, Counter, Wait},
 };
 
 mod entries;
+mod final_report;
 mod round;
 
 pub use round::{Limits, NotAdded, Round};
@@ -92,6 +94,37 @@ pub trait Work: Sync {
 
     /// The message for an agent that another one will replace.
     fn ask_for_note(&self) -> &str;
+
+    /// What the agents of this place are told before its limit, once for all of them. Without
+    /// it, nobody is told.
+    fn before_limit(&self, _: Place) -> Option<BeforeLimit<'_>> {
+        None
+    }
+
+    /// Which tools the agents of this place have. A server with only one list needs none.
+    fn role(&self, _: Place) -> Option<Role> {
+        None
+    }
+}
+
+/// A message for an agent whose limit is near. It names no number, because agents do not hear
+/// their budget.
+#[derive(Clone, Copy, Debug)]
+pub struct BeforeLimit<'a> {
+    /// When it comes: at this share of the limit, between 0 and 1. A setting of the run.
+    pub share: f64,
+    pub text: &'a str,
+}
+
+/// What a place that somebody added is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It counts in [`Settings::agents`].
+    Inside,
+    /// It works beside them.
+    Outside,
+    /// See [`Swarm::write_report`].
+    Report,
 }
 
 pub enum Left<T> {
@@ -105,6 +138,10 @@ pub enum Left<T> {
 pub enum Stop {
     /// The run can continue with a larger budget.
     BudgetUsed,
+    /// A round did not start, because too little of the budget is left for it. Whether the
+    /// budget can be raised then is open (Q407). Until it is decided, it cannot, because
+    /// [`RunnerEvent::BudgetStopped`] is not in the log.
+    TooLittleLeft(String),
     Interrupted,
     /// It would hit every agent, so no agent can go on. The run can be continued.
     Everyone(String),
@@ -130,6 +167,8 @@ enum End {
         has_room: bool,
     },
     LimitUsed,
+    /// The agent goes on, but has to hear about it.
+    LimitNear,
     /// It has to go on after the pause.
     RateLimit,
     Failed(String),
@@ -141,6 +180,8 @@ enum End {
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
     Work,
+    /// Work after the message that the limit is near.
+    BeforeLimit,
     Note,
 }
 
@@ -148,7 +189,7 @@ pub struct Swarm<'a, R: Record> {
     run: &'a R,
     server: &'a Server,
     settings: &'a Settings,
-    budget: f64,
+    budget: Budget,
     interrupts: &'a Interrupts,
     files: &'a Files,
     state: Mutex<State>,
@@ -170,6 +211,9 @@ struct State {
     first: Option<Place>,
     /// The added places that have a worker.
     taken: BTreeSet<Place>,
+    is_round_working: bool,
+    /// Then the reserve can be used. Never at the same time as `is_round_working`.
+    is_report_written: bool,
 }
 
 /// Stops the other agents if the thread of one panics.
@@ -188,10 +232,11 @@ impl<'a, R: Record> Swarm<'a, R> {
         run: &'a R,
         server: &'a Server,
         settings: &'a Settings,
-        budget: f64,
+        budget: impl Into<Budget>,
         interrupts: &'a Interrupts,
         files: &'a Files,
     ) -> Result<Self, String> {
+        let budget = budget.into();
         Ok(Self {
             run,
             server,
@@ -207,6 +252,8 @@ impl<'a, R: Record> Swarm<'a, R> {
                 guessing_since: None,
                 first: None,
                 taken: BTreeSet::new(),
+                is_round_working: false,
+                is_report_written: false,
             }),
             changed: Condvar::new(),
         })
@@ -217,14 +264,14 @@ impl<'a, R: Record> Swarm<'a, R> {
         let result = result.and_then(|()| self.check());
         if let Err(stop) = &result {
             let reason = match stop {
-                Stop::BudgetUsed => "the budget is used up",
-                Stop::Interrupted => "stopped by Ctrl-C",
-                Stop::Everyone(reason) | Stop::Run(reason) => reason,
+                Stop::BudgetUsed => self.why_budget_used(),
+                Stop::Interrupted => "stopped by Ctrl-C".into(),
+                Stop::Everyone(reason) | Stop::Run(reason) | Stop::TooLittleLeft(reason) => {
+                    reason.clone()
+                }
             };
             // If the log cannot be written, `stop` says so already.
-            let _ = self.record(RunnerEvent::Stopped {
-                reason: reason.into(),
-            });
+            let _ = self.record(RunnerEvent::Stopped { reason });
         }
         result
     }
@@ -250,6 +297,12 @@ impl<'a, R: Record> Swarm<'a, R> {
 
     /// Lets agents work on a place until it is ended. They share its limit.
     fn finish_place<W: Work>(&self, work: &W, place: Place, limit: f64) -> Result<(), Stop> {
+        if let Some(BeforeLimit { share, .. }) = work.before_limit(place)
+            && !(share > 0.0 && share < 1.0)
+        {
+            let error = format!("{share} is no share of a limit at which a message can come");
+            return Err(Stop::Everyone(error));
+        }
         let mut purpose = Purpose::Work;
         let reason = loop {
             self.wait_for_pause(place)?;
@@ -272,7 +325,7 @@ impl<'a, R: Record> Swarm<'a, R> {
                 Some(agent) => agent,
                 None => {
                     purpose = Purpose::Work;
-                    match self.start_agent(work, place, &left, &group)? {
+                    match self.start_agent(work, place, limit, &left, &group)? {
                         Some(agent) => agent,
                         None => return Ok(()),
                     }
@@ -284,13 +337,25 @@ impl<'a, R: Record> Swarm<'a, R> {
                     note: note.filter(|note| !note.trim().is_empty()),
                 })
             };
-            match (self.process(work, &agent, place, limit, purpose)?, purpose) {
-                (End::Finished(_), Purpose::Work) => {
-                    break "the agent has nothing more to do".into();
-                }
+            // For this process only. The next one continues a session that has the message.
+            let is_told_now = self.state().progress.group(place).told == Told::Next;
+            let purpose_now = match purpose {
+                Purpose::Work if is_told_now => Purpose::BeforeLimit,
+                purpose => purpose,
+            };
+            let end = self.process(work, &agent, place, limit, purpose_now)?;
+            match (end, purpose_now) {
                 (End::Finished(note), Purpose::Note) => replaced(Some(note))?,
-                (End::TooLong { has_room: true }, Purpose::Work) => purpose = Purpose::Note,
+                (End::Finished(_), _) => break "the agent has nothing more to do".into(),
+                (End::TooLong { has_room: true }, Purpose::Work | Purpose::BeforeLimit) => {
+                    purpose = Purpose::Note;
+                }
                 (End::TooLong { .. }, _) => replaced(None)?,
+                (End::LimitNear, _) => {
+                    if let Some(message) = work.before_limit(place) {
+                        self.record_limit_near(place, message)?;
+                    }
+                }
                 // The next step of the loop sees why.
                 (End::LimitUsed | End::RateLimit, _) => {}
                 (End::Lost(reason), _) => self.record(RunnerEvent::Lost { agent, reason })?,
@@ -310,13 +375,18 @@ impl<'a, R: Record> Swarm<'a, R> {
         &self,
         work: &W,
         place: Place,
+        limit: f64,
         left: &W::Left,
         before: &Group,
     ) -> Result<Option<String>, Stop> {
         let (round, group) = place;
         let number = before.agents + 1;
         let agent = format!("round{}-group{}-agent{number}", round + 1, group + 1);
-        let prompt = work.assign(&agent, place, left, before.note.as_deref())?;
+        let mut prompt = work.assign(&agent, place, left, before.note.as_deref())?;
+        // The one before it can have used most of the limit. Then this one hears it at once.
+        if let Some(text) = self.tell_before_limit(work, place, limit)? {
+            prompt.first_message += &format!("\n\n{text}");
+        }
         let event = RunnerEvent::Agent {
             agent: agent.clone(),
             round,
@@ -333,6 +403,37 @@ impl<'a, R: Record> Swarm<'a, R> {
         Ok(Some(agent))
     }
 
+    /// The text for a new agent, if the ones before it have used so much of the limit and none
+    /// has got it yet. The log has it afterwards.
+    fn tell_before_limit<'w>(
+        &self,
+        work: &'w impl Work,
+        place: Place,
+        limit: f64,
+    ) -> Result<Option<&'w str>, Stop> {
+        let Some(message) = work.before_limit(place) else {
+            return Ok(None);
+        };
+        let told = self.state().progress.group(place).told;
+        match told {
+            Told::No if self.spent(place) >= message.share * limit => {
+                self.record_limit_near(place, message)?;
+            }
+            Told::Next => {}
+            Told::No | Told::Yes => return Ok(None),
+        }
+        Ok(Some(message.text))
+    }
+
+    fn record_limit_near(&self, place: Place, message: BeforeLimit) -> Result<(), Stop> {
+        self.record(RunnerEvent::LimitNear {
+            round: place.0,
+            group: place.1,
+            share: message.share,
+            text: message.text.into(),
+        })
+    }
+
     /// Runs one process of an agent, until it ends or has to stop.
     fn process(
         &self,
@@ -343,7 +444,11 @@ impl<'a, R: Record> Swarm<'a, R> {
         purpose: Purpose,
     ) -> Result<End, Stop> {
         let agent = self.state().progress.agent(name).clone();
-        self.server.register(name).map_err(Stop::Everyone)?;
+        let registered = match work.role(place) {
+            Some(role) => self.server.register_as(name, role),
+            None => self.server.register(name),
+        };
+        registered.map_err(Stop::Everyone)?;
         let end = self.watch(work, name, &agent, place, limit, purpose);
         self.server.remove(name);
         self.files.forget(name);
@@ -364,6 +469,7 @@ impl<'a, R: Record> Swarm<'a, R> {
         let configuration = self.files.configuration(name);
         let written = self.server.write_configuration(name, &configuration);
         written.map_err(Stop::Everyone)?;
+        let before_limit = work.before_limit(place);
         let process = Process::start(&Options {
             program: &self.settings.program,
             model: &self.settings.model,
@@ -372,13 +478,14 @@ impl<'a, R: Record> Swarm<'a, R> {
             message: match (&agent.session, purpose) {
                 (None, _) => &agent.first_message,
                 (_, Purpose::Work) => work.go_on(),
+                (_, Purpose::BeforeLimit) => before_limit.map_or(work.go_on(), |last| last.text),
                 (_, Purpose::Note) => work.ask_for_note(),
             },
             session: agent.session.as_deref(),
             configuration: &configuration,
             folder: &self.files.empty_folder(),
             cache: self.settings.cache,
-            dollars: self.budget * self.settings.dollars_for_a_million / 1e6,
+            dollars: self.budget.whole * self.settings.dollars_for_a_million / 1e6,
         });
         let process = process.map_err(Stop::Everyone)?;
         let mut watcher = Watcher {
@@ -386,6 +493,10 @@ impl<'a, R: Record> Swarm<'a, R> {
             name,
             place,
             purpose,
+            message_at: before_limit
+                .filter(|_| purpose == Purpose::Work)
+                .filter(|_| self.state().progress.group(place).told == Told::No)
+                .map(|before| before.share * limit),
             is_continued: agent.session.is_some(),
             counter: Counter::new(agent.count),
             waiting: BTreeSet::new(),
@@ -516,10 +627,62 @@ impl<'a, R: Record> Swarm<'a, R> {
         state.stop.clone().map_or(Ok(()), Err)
     }
 
+    /// The weighted tokens of all agents.
+    fn spent_by_all(&self, state: &State) -> f64 {
+        self.settings.weights.of(state.progress.tokens(|_| true))
+    }
+
+    /// What all agents together may use now.
+    fn allowed(&self, state: &State) -> f64 {
+        match state.is_report_written {
+            true => self.budget.whole,
+            false => self.budget.whole - self.budget.reserve,
+        }
+    }
+
+    /// Writes into the log how the budget is divided, if a part of it is kept back.
+    pub(crate) fn divide_budget(&self) -> Result<(), String> {
+        let mut state = self.state();
+        state.progress.check_division(&self.budget)?;
+        if !self.budget.is_divided() {
+            return Ok(());
+        }
+        let Budget {
+            whole,
+            reserve,
+            for_a_round,
+        } = self.budget;
+        let event = RunnerEvent::BudgetDivided {
+            budget: whole,
+            reserve,
+            for_a_round,
+        };
+        self.run.record_runner(event.clone())?;
+        state.progress.add(&event);
+        Ok(())
+    }
+
+    fn why_budget_used(&self) -> String {
+        let Budget { whole, reserve, .. } = self.budget;
+        if reserve == 0.0 {
+            return "the budget is used up".into();
+        }
+        let state = self.state();
+        let spent = self.spent_by_all(&state);
+        match state.is_report_written {
+            true => format!(
+                "the budget is used up, also the reserve of {reserve}: {spent} of {whole} \
+                 weighted tokens"
+            ),
+            false => format!(
+                "the budget without the reserve is used up: {spent} of {whole} weighted tokens, \
+                 of which {reserve} are kept back for the final report"
+            ),
+        }
+    }
+
     fn check_budget(&self, state: &mut State) -> Result<(), Stop> {
-        if state.stop.is_none()
-            && self.settings.weights.of(state.progress.tokens(|_| true)) >= self.budget
-        {
+        if state.stop.is_none() && self.spent_by_all(state) >= self.allowed(state) {
             // So the log shows why.
             self.log_estimates(state)?;
             self.record_in(state, RunnerEvent::BudgetStopped)?;
@@ -540,6 +703,17 @@ impl<'a, R: Record> Swarm<'a, R> {
     pub fn text(&self, place: Place) -> Option<String> {
         let state = self.state();
         state.progress.added(place).map(|added| added.text.clone())
+    }
+
+    /// Nothing for a group of entries. [`Work`] can choose the role and the texts by it.
+    pub fn kind(&self, place: Place) -> Option<Kind> {
+        let state = self.state();
+        let added = state.progress.added(place)?;
+        Some(match (added.is_report, added.is_outside) {
+            (true, _) => Kind::Report,
+            (false, true) => Kind::Outside,
+            (false, false) => Kind::Inside,
+        })
     }
 
     /// Waits until something changed, or for a moment. Somebody has to look for Ctrl-C.
@@ -708,6 +882,8 @@ struct Watcher<'a, R: Record> {
     name: &'a str,
     place: Place,
     purpose: Purpose,
+    /// The agent gets a message when its place has used so many weighted tokens.
+    message_at: Option<f64>,
     is_continued: bool,
     counter: Counter,
     /// The calls that the LLM has no result for.
@@ -785,7 +961,8 @@ impl<R: Record> Watcher<'_, R> {
                 // Now the LLM gets the conversation again, with the results. Between a
                 // call and its result, stopping would lose the result.
                 if self.waiting.is_empty() {
-                    return Ok(self.is_too_long());
+                    // If it is both, another agent takes over, and gets the message.
+                    return Ok(self.is_too_long().or_else(|| self.is_limit_near()));
                 }
             }
             Message::RateLimit(limit) => {
@@ -887,13 +1064,13 @@ impl<R: Record> Watcher<'_, R> {
     /// Every process may use the budget of the whole run. So if one reaches it, and we
     /// counted less for all agents together, our count is wrong, and cannot stop anybody.
     fn dollar_limit(&self, ended: &Ended) -> Option<Stop> {
-        let Swarm {
-            budget, settings, ..
-        } = self.swarm;
+        let Swarm { settings, .. } = self.swarm;
+        // Each process gets it with the reserve.
+        let budget = self.swarm.budget.whole;
         let spent = settings
             .weights
             .of(self.swarm.state().progress.tokens(|_| true));
-        if ended.kind != EndKind::DollarLimit || spent >= *budget {
+        if ended.kind != EndKind::DollarLimit || spent >= budget {
             return None;
         }
         let dollars = |tokens: f64| tokens * settings.dollars_for_a_million / 1e6;
@@ -907,7 +1084,7 @@ impl<R: Record> Watcher<'_, R> {
              only {:.4} dollars for all agents together, which are {spent:.0} of {budget:.0} \
              weighted tokens. Find out why before you continue the run",
             self.name,
-            dollars(*budget),
+            dollars(budget),
             dollars(spent),
         )))
     }
@@ -937,10 +1114,16 @@ impl<R: Record> Watcher<'_, R> {
         let length = self.counter.conversation();
         let has_room = length < limit.end_at;
         let is_too_long = match self.purpose {
-            Purpose::Work => length >= limit.note_at,
+            Purpose::Work | Purpose::BeforeLimit => length >= limit.note_at,
             Purpose::Note => !has_room,
         };
         is_too_long.then_some(End::TooLong { has_room })
+    }
+
+    fn is_limit_near(&self) -> Option<End> {
+        let spent = self.swarm.spent(self.place);
+        let is_near = self.message_at.is_some_and(|at| spent >= at);
+        is_near.then_some(End::LimitNear)
     }
 
     fn has_ended_for(&self, time: Duration) -> bool {

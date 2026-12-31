@@ -260,7 +260,7 @@ fn a_panic_of_a_worker_ends_the_round() {
     };
     let panicked = catch_unwind(AssertUnwindSafe(|| {
         work_with(&test, |swarm| {
-            let client = Panics(Client(swarm));
+            let client = Panics(Client::new(swarm));
             Round::new(swarm, &client, 0, limits)?.work(|round| {
                 round.add(MOST, "works", false).unwrap();
                 round.wait_until(|| has_started(&test, FIRST))?;

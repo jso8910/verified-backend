@@ -46,7 +46,7 @@ pub use process::Effort;
 use process::{CacheTime, Files};
 pub use progress::Place;
 use progress::{Began, Progress};
-pub use swarm::{Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
+pub use swarm::{BeforeLimit, Kind, Left, Limits, NotAdded, Record, Round, Stop, Swarm, Work};
 use tokens::Weights;
 
 /// [`Settings::new`] has the values that are decided.
@@ -107,6 +107,35 @@ pub struct Commit {
 pub struct Open {
     /// The highest number of entries in a group.
     pub group_size: usize,
+}
+
+/// How the tokens of a run are divided, in weighted tokens. These are settings of the run, and
+/// none has a default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    /// For all agents together, with the reserve.
+    pub whole: f64,
+    /// Only the agent that writes the final report may use this part.
+    pub reserve: f64,
+    /// A new round starts only if so much is left without the reserve.
+    pub for_a_round: f64,
+}
+
+impl Budget {
+    fn is_divided(&self) -> bool {
+        self.reserve != 0.0 || self.for_a_round != 0.0
+    }
+}
+
+/// A run without a final report, such as one of the selection harness, keeps nothing back.
+impl From<f64> for Budget {
+    fn from(whole: f64) -> Self {
+        Self {
+            whole,
+            reserve: 0.0,
+            for_a_round: 0.0,
+        }
+    }
 }
 
 impl Settings {
@@ -218,7 +247,7 @@ pub fn with_agents<R: Record, T>(
     run: &R,
     server: &Server,
     settings: &Settings,
-    budget: f64,
+    budget: impl Into<Budget>,
     interrupts: &Interrupts,
     folder: &Path,
     act: impl FnOnce(&Swarm<R>) -> T,
@@ -228,6 +257,7 @@ pub fn with_agents<R: Record, T>(
     let folder = folder.map_err(|error| format!("the folder of the run: {error}"))?;
     let files = Files::new(&folder)?;
     let swarm = Swarm::new(run, server, settings, budget, interrupts, &files)?;
+    swarm.divide_budget()?;
     interrupts.agents_work.store(true, Ordering::SeqCst);
     let _done = SetAtEnd(&interrupts.agents_work, false);
     let result = act(&swarm);
@@ -574,7 +604,7 @@ impl<'a> Job<'a> {
                 Err(Stop::Interrupted) => {
                     return Err(INTERRUPTED_RUN.into());
                 }
-                Err(Stop::Everyone(reason)) => return Err(reason),
+                Err(Stop::Everyone(reason) | Stop::TooLittleLeft(reason)) => return Err(reason),
                 // Somebody must look at it first.
                 Err(Stop::Run(reason)) if run.wrong_program().is_some() => return Err(reason),
                 Err(Stop::Run(reason)) => {
