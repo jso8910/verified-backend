@@ -42,9 +42,8 @@ struct Built {
 
 const BUILT: Built = Built {
     steps: true,
-    costs: false,
-    // Only when compilers apply these rules, because no such rule can be accepted before.
-    combine: false,
+    costs: true,
+    combine: true,
     time: false,
     switching_off: false,
 };
@@ -450,17 +449,15 @@ mod tests {
         let now = agent(BUILT, StartingRules::WithSearch).unwrap();
         let later = agent(ALL, StartingRules::WithSearch).unwrap();
         for (part, is_now, is_later) in [
-            ("the tool compares only one thing", true, false),
-            ("- `combine`: a kind of rule", true, false),
+            ("the tool compares only one thing", false, false),
             ("- `proof steps`", false, false),
             ("- `time shares`", true, false),
             ("- `switch off`", true, false),
-            ("- **A `combine` rule** goes on if", false, true),
-            ("`combine NAME`", false, true),
+            ("- **A `combine` rule** goes on if", true, true),
             ("# Steps for the prover", true, true),
             ("in the argument `proofs` of `submit_change`", true, true),
             ("With `facts`, `work_list` shows them", true, true),
-            ("**Rules that belong together:**", false, true),
+            ("**Rules that belong together:**", true, true),
         ] {
             assert_eq!(now.contains(part), is_now, "{part}");
             assert_eq!(later.contains(part), is_later, "{part}");
@@ -474,6 +471,8 @@ mod tests {
         assert!(!text.contains("# Steps for the prover"));
         for text in [&now, &later] {
             assert!(text.contains("waits without a proof"));
+            assert!(text.contains("`combine NAME`"));
+            assert!(!text.contains("- `combine`: a kind of rule"));
             assert!(!text.contains("\n\n\n"), "a part left an empty place");
             assert!(!text.contains("too_many_values"));
         }

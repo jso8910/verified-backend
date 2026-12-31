@@ -457,17 +457,13 @@ fn a_lost_library_function_is_refused() {
 /// needs, also if it had the same problem before, and for one that programs need.
 #[test]
 fn the_limit_of_combining_steps_is_refused() {
-    const ERROR: &str = "fatal error: error in backend: internal check failed in function 'f': the \
-        PostLegalizer combiner reached its limit of 21 steps. The last rules were: G_ADD by the \
-        rule twice, G_SHL by LLVM's rule 12.\nThe last rule changed: (shl %0 1).\nThis is a \
-        bug in the compiler backend, not in your program. No output was written.";
     let link = ("no-link", "undefined symbol: f");
-    let library = ("crashed-library", ERROR);
+    let library = ("internal-error-library", CLANG_AT_THE_LIMIT);
     // The last one needs another build, so the accepted rules reach the limit there too.
     let cases: [(&str, &[(&str, &str)], &str, &str); 4] = [
         (
             "program",
-            &[("crashed-2-Os", ERROR)],
+            &[("internal-error-2-Os", CLANG_AT_THE_LIMIT)],
             ADD_SUB,
             "third at -Os",
         ),
@@ -489,8 +485,8 @@ fn the_limit_of_combining_steps_is_refused() {
         for part in [
             "does not start",
             "undo each other",
-            "(shl %0 1)",
-            "the rule twice",
+            "(or 0 %22)",
+            "LLVM's rule 25",
         ] {
             assert!(error.contains(part), "{name}: {error}");
         }
@@ -526,9 +522,9 @@ fn the_limit_of_combining_steps_is_refused() {
             assert!(why.contains(part), "{name}: {why}");
         }
         if name != "link" {
-            let steps = "G_ADD by the rule twice, G_SHL by LLVM's rule 12";
+            let steps = "G_OR by LLVM's rule 25";
             assert!(why.contains(steps), "{name}: {why}");
-            assert!(why.contains("`(shl %0 1)`"), "{name}: {why}");
+            assert!(why.contains("`(or 0 %22)`"), "{name}: {why}");
         }
         // Q365: the answer does not advise it.
         assert!(!why.contains("witch off"), "{name}: {why}");

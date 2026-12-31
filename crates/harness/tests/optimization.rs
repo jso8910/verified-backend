@@ -48,7 +48,8 @@ mod times;
 #[path = "optimization/waiting.rs"]
 mod waiting;
 use base::{
-    COMMENT, RUN, base, finished_run, only_start, options, settings, try_resume, try_start,
+    CLANG_AT_THE_LIMIT, COMMENT, RUN, base, finished_run, only_start, options, settings,
+    try_resume, try_start,
 };
 use common::{LIMIT, folder, model, versions};
 use times::time_in;

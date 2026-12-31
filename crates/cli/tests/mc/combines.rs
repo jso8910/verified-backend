@@ -16,7 +16,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 use crate::{
     rules::{self, RuleNumbers},
-    run::{self, Test, compile_c, expected_output, run_all},
+    run::{self, Test, compile_c, expected_output, library_files, run_all},
     select::{self, Body},
     test_rules,
     tools::{ElfFile, Run, Tools},
@@ -138,7 +138,26 @@ fn check_limits(model: &TargetModel, tools: &Tools) {
             "{pass}: equal steps cannot show which are named"
         );
     }
+    check_library(model, tools);
     check_rule_number(model, tools);
+}
+
+/// The harness must know the limit for the functions that programs can call too.
+fn check_library(model: &TargetModel, tools: &Tools) {
+    let pass = "PostLegalizer";
+    let error = format!("-{}-test-{pass}-steps-error", model.names.triple);
+    let options = [&limit(model, pass, 1)[..], &["-mllvm".into(), error]].concat();
+    let objects = compile_c(
+        tools,
+        "limit-library-",
+        &library_files(),
+        &with_level(&options),
+    );
+    let errors: Vec<_> = objects.into_iter().filter_map(Result::err).collect();
+    assert!(!errors.is_empty(), "one step is enough for each function");
+    for errors in errors {
+        check_harness(&errors, true);
+    }
 }
 
 /// The steps that the error at the limit names.

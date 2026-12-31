@@ -35,8 +35,8 @@ pub fn review(
     model: &TargetModel,
     rules: &[Marked],
 ) -> Result<(WorkList, Option<Reason>), (Reason, String)> {
-    // A `combine` rule covers nothing. What the generator says about them is missing here until
-    // it can apply them. The compiler of a measurement gets all rules and refuses them.
+    // A `combine` rule covers nothing. The generator refuses one whose replacement has an
+    // operation that no selection rule covers. `worthwhile::compare` and `lost_costs` find that.
     let rules = &selection(rules)[..];
     let set = set_of(rules);
     let mut list = WorkList::decided(model, &set).map_err(|why| no_list(model, why))?;
