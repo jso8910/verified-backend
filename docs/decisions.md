@@ -960,6 +960,7 @@ Every exception goes here: who saw what, when, and whether the tool changed afte
 | 30 December 2026, reported at 21:17 | The agent for unknown values in proofs (#96) | A search for a file of Z3 by its name went over the whole disk, and did not leave out the protected folders, nor the folder for the hidden half of the benchmark, which had not been chosen yet. It says that the search printed one path, in another project, and nothing from these folders. | No |
 | 30 December 2026, reported at 22:05 | The agent for combine rules | Listed the files of git with a filter, and forgot to leave out the protected folders. It saw the paths of three files below a folder with tests, opened none, and told the coordinator at once. | No |
 | 30 December 2026, 22:21 | The coordinator | Searched the code for a git command, and left out the protected folders, but not the file `crates/cli/tests/unseen.rs`. It saw one line of this file, with this git command and no detail of the ISA. Its searches leave out this file too from now on. | No |
+| 30 December 2026, reported at 23:19 | The agent for the tool `compile` (#101) | A search printed lines of the test file `crates/cli/tests/unseen.rs`, which is outside the protected folders. It says that the lines had no details of the ISA. | No |
 
 ## Stand-in rules †
 
