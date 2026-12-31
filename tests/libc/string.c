@@ -1,4 +1,4 @@
-/* What tests/c/runtime.c does not have. */
+/* What memory.c does not have. */
 #include <stdint.h>
 #include <string.h>
 
