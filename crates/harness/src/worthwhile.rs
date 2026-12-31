@@ -8,7 +8,7 @@ use rules::{
     Action, Rule, RuleSet,
     compiler::{Compiler, NoCosts, NotCompared, Side, Sides, with_enough_stack},
     cost::Cost,
-    work_list::NoList,
+    work_list::{NoList, replaced_operation},
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,10 @@ const MOST_EXAMPLES: usize = 4;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComparedSides {
     pub rule: String,
+    /// It is not a rule of the submission, but an accepted `combine` rule whose cost the
+    /// submission would hide (Q512).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_accepted: bool,
     pub costs: Costs,
 }
 
@@ -51,6 +55,10 @@ pub enum Costs {
     /// For these constants, the rules cannot write one of the sides, or both. So there is
     /// nothing to compare.
     NoCost { examples: Vec<Example> },
+    /// This side of a `combine` rule has an operation that no selection rule covers for any
+    /// registers. LLVM replaces it before, so the compiler cannot use the rule.
+    // Q548, part 2, is open. This is its option a.
+    NoRule { side: Undecided, operation: String },
     /// Nobody knows one of the costs of a `combine` rule. This is neither cheaper nor not
     /// cheaper.
     Undecided { side: Undecided, why: String },
@@ -120,14 +128,35 @@ impl ComparedSides {
                 "partly cheaper",
                 &[("cheaper", &sides(cheaper)), ("others", &sides(others))],
             ),
-            Costs::NoCost { examples } => fill("no cost", &[("costs", &sides(examples))]),
+            Costs::NoCost { examples } => {
+                let what = match self.is_accepted {
+                    true => "accepted without a cost",
+                    false => "no cost",
+                };
+                fill(what, &[("costs", &sides(examples))])
+            }
+            Costs::NoRule { side, operation } => {
+                let side = answer(match side {
+                    Undecided::Replacement => "side replacement",
+                    Undecided::Pattern | Undecided::Constants => "side pattern",
+                });
+                let what = match self.is_accepted {
+                    true => "accepted without a rule",
+                    false => "no rule for an operation",
+                };
+                fill(what, &[("side", &side), ("operation", operation)])
+            }
             Costs::Undecided { side, why } => {
                 let side = answer(match side {
                     Undecided::Pattern => "pattern unknown",
                     Undecided::Replacement => "replacement unknown",
                     Undecided::Constants => "constants unknown",
                 });
-                fill("undecided costs", &[("side", &side), ("why", why)])
+                let what = match self.is_accepted {
+                    true => "accepted undecided",
+                    false => "undecided costs",
+                };
+                fill(what, &[("side", &side), ("why", why)])
             }
         })
     }
@@ -201,14 +230,59 @@ pub fn compare(
     let rules: Vec<_> = rules.iter().filter(|rule| !is_rewrite(rule)).collect();
     let rules = rules.iter().map(|rule| (selection, **rule));
     compare_all(model, rules, |rule, known| {
-        let costs = match known {
+        let costs = without_rule(rule, selection).unwrap_or_else(|| match known {
             Ok(sides) => judge(rule, &sides),
             Err((side, why)) if is_combine(rule) => Costs::Undecided { side, why },
             Err(_) => Costs::Unknown,
-        };
-        let rule = rule.name.clone();
-        ComparedSides { rule, costs }
+        });
+        ComparedSides {
+            rule: rule.name.clone(),
+            is_accepted: false,
+            costs,
+        }
     })
+}
+
+fn without_rule(rule: &Rule, selection: &RuleSet) -> Option<Costs> {
+    let Action::Combine(replacement) = &rule.action else {
+        return None;
+    };
+    let sides = [
+        (Undecided::Pattern, &rule.pattern),
+        (Undecided::Replacement, replacement),
+    ];
+    sides.into_iter().find_map(|(side, tree)| {
+        let operation = replaced_operation(tree, selection)?.name().to_owned();
+        Some(Costs::NoRule { side, operation })
+    })
+}
+
+/// The accepted `combine` rules of which nobody would know the costs of both sides any more,
+/// with the selection rules before and after a submission. The compiler needs them to use a
+/// rule. One that is only not cheaper any more is not among them, and neither is one that has
+/// no cost without the submission either: that is not the fault of its agent.
+pub fn lost_costs(
+    model: &TargetModel,
+    [before, after]: [&RuleSet; 2],
+    combines: &[&Rule],
+) -> Result<Vec<ComparedSides>, (Reason, String)> {
+    let is_lost = |compared: &ComparedSides| {
+        matches!(
+            compared.costs,
+            Costs::Undecided { .. } | Costs::NoCost { .. } | Costs::NoRule { .. }
+        )
+    };
+    let now = compare(model, after, combines)?.into_iter().zip(combines);
+    let now: Vec<_> = now.filter(|(compared, _)| is_lost(compared)).collect();
+    let rules: Vec<_> = now.iter().map(|(_, rule)| **rule).collect();
+    let earlier = compare(model, before, &rules)?;
+    let lost = now.into_iter().zip(earlier);
+    let lost = lost.filter(|(_, earlier)| !is_lost(earlier));
+    let accepted = lost.map(|((compared, _), _)| ComparedSides {
+        is_accepted: true,
+        ..compared
+    });
+    Ok(accepted.collect())
 }
 
 /// The same for rules that each have their own selection rules. `judge` says what the costs of a
@@ -309,8 +383,10 @@ mod tests {
     use super::*;
     use crate::common::{model, model_within};
 
-    /// They are never proved, so they may be wrong. Only what they cost counts.
-    const ADDITION: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n";
+    /// They are never proved, so they may be wrong. Only what they cost counts. Nothing here
+    /// writes a constant.
+    const REGISTERS: &str = "select add\n(add $a $b)\nADD rd=$dst ra=$a rb=$b\n\n\
+                             select mul\n(mul $a $b)\nXOR rd=$dst ra=$a rb=$b\n\n";
     /// Each step makes four products out of one, so the cost of the last one has more than 32
     /// bits.
     const QUARTER: &str = "rewrite quarter\n(mul $a #c)\nif c > 3 && (c & 3) == 0\n\
@@ -352,7 +428,7 @@ mod tests {
             "select one\n(mul $a 1)\nXOR rd=$dst ra=$a rb=$a\n",
         ]
         .concat();
-        let others = [ADDITION, &one].concat();
+        let others = [REGISTERS, &one].concat();
         let answer = selected_on(model("toymin"), &far, &others);
         assert_eq!(answer.costs, Costs::Unknown, "the limit of the search");
         assert!(!answer.waits());
@@ -367,7 +443,7 @@ mod tests {
         assert_eq!(answer.costs, Costs::Unknown, "no answer of the solver");
         assert!(!answer.waits());
         let combine = format!("combine odd\n{odd}\n(add $a $a)\n");
-        let answer = compared_on(slow, &[ADDITION, other].concat(), &combine);
+        let answer = compared_on(slow, &[REGISTERS, other].concat(), &combine);
         assert!(
             matches!(answer.costs, Costs::Undecided { .. }),
             "{answer:?}"
@@ -396,7 +472,7 @@ mod tests {
         let small = "select small\n(mul $a #c)\nif c >= 0 && c < 4\n\
                      XOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
         let combine = |condition| format!("combine one\n(mul $a #c)\n{condition}(add $a $a)\n");
-        let rules = [ADDITION, small].concat();
+        let rules = [REGISTERS, small].concat();
         let answer = compared(&rules, &combine("if c >= 0 && c < 4\n"));
         assert_eq!(answer.costs, Costs::Worthwhile);
         let answer = compared(&rules, &combine(""));
@@ -407,7 +483,7 @@ mod tests {
     #[test]
     fn a_rule_that_never_applies_waits_and_says_so() {
         let answer = compared(
-            ADDITION,
+            REGISTERS,
             "combine never\n(add $a #c)\nif c < 0 && c > 0\n$a\n",
         );
         assert!(answer.waits());
@@ -424,7 +500,7 @@ mod tests {
             ("(add $a $a)", far, "the cost of the replacement"),
         ] {
             let combine = format!("combine far\n{pattern}\n{replacement}\n");
-            let answer = compared(&[ADDITION, QUARTER].concat(), &combine);
+            let answer = compared(&[REGISTERS, QUARTER].concat(), &combine);
             assert!(
                 matches!(answer.costs, Costs::Undecided { .. }),
                 "{answer:?}"
@@ -435,17 +511,75 @@ mod tests {
         }
     }
 
+    /// Q512: only what this change hides.
+    #[test]
+    fn a_change_can_hide_the_costs_of_an_accepted_rule() {
+        const TIMES: &str = "select times\n(mul $a #c)\nXOR rd=$t ra=$a rb=$a\n\
+                             XOR rd=$dst ra=$t rb=$a\n\n";
+        const MOVE: &str = "select far\n(mul $a 0x40000000)\nMOV rd=$dst ra=$a\n\n";
+        let model = model("toymin");
+        let rules = |parts: &[&str]| RuleSet::parse(model, &parts.concat()).unwrap();
+        let combine = rules(&["combine twice\n(mul $a 0x40000000)\n(add $a $a)\n"]);
+        let lost = |before: &[&str], after: &[&str]| {
+            let sets = [&rules(before), &rules(after)];
+            lost_costs(model, sets, &[&combine.rules[0]]).unwrap()
+        };
+        let known = [REGISTERS, TIMES];
+        for (after, expected) in [
+            (
+                &[REGISTERS, QUARTER],
+                "does not know the cost of the pattern",
+            ),
+            (&[REGISTERS, "\n"], "cannot write both of its sides"),
+        ] {
+            let [compared] = &lost(&known, after)[..] else {
+                panic!("one rule");
+            };
+            assert!(compared.waits());
+            let why = compared.why_it_waits().unwrap();
+            assert!(why.starts_with("`twice` is an accepted rule"), "{why}");
+            assert!(why.contains(expected), "{why}");
+        }
+        // It is not cheaper any more, so the compiler does not use it, but it knows why.
+        assert_eq!(lost(&known, &[REGISTERS, TIMES, MOVE]), []);
+        // Nobody knew the costs before.
+        assert_eq!(lost(&[REGISTERS], &[REGISTERS, QUARTER]), []);
+        assert_eq!(lost(&[REGISTERS, QUARTER], &[REGISTERS]), []);
+        assert_eq!(lost(&[REGISTERS], &known), []);
+    }
+
+    /// LLVM replaces such an operation before the rules see it.
+    #[test]
+    fn an_operation_without_a_rule_is_named() {
+        let (add, _) = REGISTERS.split_once("select mul").unwrap();
+        let model = model("toymin");
+        let [before, after] = [REGISTERS, add].map(|text| RuleSet::parse(model, text).unwrap());
+        for (sides, name) in [
+            ("(add (mul $a $b) $b)\n$a", "pattern"),
+            ("(add (add $a $a) $b)\n(mul $a $b)", "replacement"),
+        ] {
+            let combine = format!("combine one\n{sides}\n");
+            assert_eq!(compared(REGISTERS, &combine).costs, Costs::Worthwhile);
+            let why = compared(add, &combine).why_it_waits().unwrap();
+            assert!(why.contains(&format!("its {name} has `mul`")), "{why}");
+            let combine = RuleSet::parse(model, &combine).unwrap();
+            let lost = lost_costs(model, [&before, &after], &[&combine.rules[0]]).unwrap();
+            let why = lost[0].why_it_waits().unwrap();
+            assert!(why.contains(&format!("`mul` in its {name}")), "{why}");
+        }
+    }
+
     /// The rules can write only one side.
     #[test]
     fn a_side_without_a_way_is_not_compared() {
         let known = "2 cycles and 8 bytes";
         let none = "no way to write it";
-        let (sum, other) = ("(add (add $a $a) $a)", "(sub $a $a)");
+        let (sum, other) = ("(add (add $a $a) $a)", "(add $a 5)");
         for (pattern, replacement, before, after) in
             [(sum, other, known, none), (other, sum, none, known)]
         {
             let combine = format!("combine one\n{pattern}\n{replacement}\n");
-            let answer = compared(ADDITION, &combine);
+            let answer = compared(REGISTERS, &combine);
             assert!(matches!(answer.costs, Costs::NoCost { .. }), "{answer:?}");
             let why = answer.why_it_waits().unwrap();
             let costs = format!("Pattern: {before}, replacement: {after}");

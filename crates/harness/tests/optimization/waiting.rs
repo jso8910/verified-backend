@@ -328,3 +328,34 @@ fn accept_measures_a_rule_that_has_waited() {
     assert_eq!(test.compared().len(), 3);
     assert_eq!(id(&run, "b", "four")["number"], 3);
 }
+
+/// Q512: the compiler needs both costs of an accepted `combine` rule to use it.
+#[test]
+fn a_change_that_hides_the_costs_of_an_accepted_rule_waits() {
+    let average = "select average\n  (avgflooru $a $b)\n  AND rd=$t ra=$a rb=$b\n  \
+                   XOR rd=$u ra=$a rb=$b\n  SRLI rd=$v ra=$u shamt=1\n  ADD rd=$dst ra=$t rb=$v";
+    let same = "combine same_average\n  (avgflooru $a $a)\n  $a";
+    let test = Test::new("hidden-costs");
+    let run = test.start();
+    submit(&run, "a", &format!("{average}\n\n{same}"), json!([])).unwrap();
+    let shown = finish(&run, "a", 1);
+    assert_eq!(shown["state"], "measured", "{shown}");
+    assert_eq!(accept(&run, "a", 1).unwrap()["is_accepted"], true);
+
+    let old = id(&run, "b", "average");
+    let answer = submit(&run, "b", "", json!([old])).unwrap();
+    assert_eq!(answer["state"], "not_worthwhile_yet", "{answer}");
+    let why = answer["not_worthwhile"][0].as_str().unwrap();
+    let expected = "`same_average` is an accepted rule, and with this submission, no rule covers \
+                    `avgflooru` in its pattern";
+    assert!(why.starts_with(expected), "{why}");
+    let error = accept_and_work(&run, "b", 1).unwrap_err();
+    assert!(error.contains("Submission 1 waits"), "{error}");
+    // Another rule for the same is enough, and so is removing both.
+    let again = average.replace("average", "again");
+    let both = [old.clone(), id(&run, "b", "same_average")];
+    for (rules, replaces) in [(&*again, json!([old])), ("", json!(both))] {
+        let answer = submit(&run, "b", rules, replaces).unwrap();
+        assert_eq!(answer["state"], "waits_for_proof", "{answer}");
+    }
+}

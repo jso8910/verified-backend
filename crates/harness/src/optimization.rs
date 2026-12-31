@@ -60,7 +60,7 @@ use crate::{
         SubmitChangeArguments, Tool, WholeSubmission, WithNews, WriteNotesArguments,
     },
     unnoticed::{Unnoticed, cost_objections},
-    worthwhile::{ComparedSides, Costs, compare, is_rewrite},
+    worthwhile::{ComparedSides, Costs, compare, is_combine, is_rewrite, lost_costs},
 };
 
 pub use leading::{Job, Leading, Wanted, Worker};
@@ -2836,7 +2836,11 @@ impl<'m> Optimization<'m> {
         let is_known = |compared: &ComparedSides| !matches!(compared.costs, Costs::Unknown);
         let are_costs_compared =
             new.iter().all(|(_, rule)| !is_rewrite(rule)) && costs.iter().all(is_known);
-        let costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        let mut costs: Vec<_> = costs.into_iter().filter(ComparedSides::waits).collect();
+        match self.hidden_costs(&rules.marked(), &all, &removed, &own) {
+            Ok(hidden) => costs.extend(hidden),
+            Err(why) => return Ok(refusal([why])),
+        }
         if !costs.is_empty() {
             return Ok(Progress::Waiting { costs, held: None });
         }
@@ -2855,6 +2859,27 @@ impl<'m> Optimization<'m> {
                 areas: decisions.to_vec(),
             },
         })
+    }
+
+    /// The accepted `combine` rules whose costs a submission would hide (Q512).
+    fn hidden_costs(
+        &self,
+        before: &[Marked],
+        after: &[Marked],
+        removed: &[String],
+        new: &[&Rule],
+    ) -> Result<Vec<ComparedSides>, (Reason, String)> {
+        let is_removed = |rule: &Rule| removed.contains(&rule.name);
+        let accepted = || before.iter().map(Marked::rule);
+        let mut changed = accepted().filter(|rule| is_removed(rule));
+        // Only selection rules change what other rules cost.
+        if changed.all(is_combine) && new.iter().all(|rule| is_combine(rule)) {
+            return Ok(vec![]);
+        }
+        let left = accepted().filter(|rule| is_combine(rule) && !is_removed(rule));
+        let left: Vec<_> = left.collect();
+        let sets = [before, after].map(|rules| set_of(&selection(rules)));
+        lost_costs(self.model, [&sets[0], &sets[1]], &left)
     }
 
     /// What each question to the prover about the rules of this submission has to use.

@@ -153,6 +153,30 @@ the cost of the replacement
 
 for which constants it applies
 
+### no rule for an operation
+
+{{rule}} waits without a proof, because its {{side}} has `{{operation}}`, which no rule covers for any registers. So the compiler could not use it
+
+### accepted without a rule
+
+{{rule}} is an accepted rule, and with this submission, no rule covers `{{operation}}` in its {{side}} for any registers any more. So the submission waits without a proof
+
+### side pattern
+
+pattern
+
+### side replacement
+
+replacement
+
+### accepted undecided
+
+{{rule}} is an accepted rule, and with this submission, the tool does not know {{side}} any more. The compiler needs both costs to use it, so the submission waits without a proof: {{why}}
+
+### accepted without a cost
+
+{{rule}} is an accepted rule, and with this submission, the rules cannot write both of its sides any more. The compiler needs both costs to use it, so the submission waits without a proof. {{costs}}
+
 ### dearer select
 
 {{rule}} waits without a proof, because the other rules already do the same for less, for all of its constants. {{costs}}
