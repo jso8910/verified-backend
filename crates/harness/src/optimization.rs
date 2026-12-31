@@ -3006,6 +3006,7 @@ mod tests {
             measuring: None,
         };
         let first = Event::Optimizes(Box::new(Optimizes {
+            from: None,
             isa: "toymin".into(),
             run: "run".into(),
             proof_seconds: 0.0,

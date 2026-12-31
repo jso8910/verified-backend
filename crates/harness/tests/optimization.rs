@@ -19,7 +19,6 @@ use harness::{
     tools::Call,
 };
 use model::TargetModel;
-use rules::RuleSet;
 use serde_json::{Value, json};
 
 #[path = "optimization/accepting.rs"]
@@ -36,7 +35,7 @@ mod hand_written;
 mod measuring;
 #[path = "common/times.rs"]
 mod times;
-use common::{LIMIT, folder, model};
+use common::{LIMIT, folder, model, versions};
 use finished::finish;
 use times::time_in;
 
