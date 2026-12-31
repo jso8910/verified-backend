@@ -158,7 +158,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-No question is open. Q402 to Q518 are answered ([section 4](#4-decisions)). The next question is Q519.
+No question is open. Q402 to Q521 are answered ([section 4](#4-decisions)). The next question is Q522.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
@@ -1256,6 +1256,7 @@ In the order in which the designer made them, since this work began:
   - "Q458: 1a and 2a, with one search instead of two. Start the one run of stage 4 on ARM without a choice for larger patterns, and with 3,000 seconds for each pattern, so that it stops after its search. Write down the result of the search. If nothing is wrong with it, continue the same run and take all larger patterns. The rest is as in the other three runs: Haiku 5.5 at medium effort, at most 5 million weighted tokens, once, with the entries that the search leaves open. Analyse all of its output."
 - 31 December 2026, about 12:05, passed on by vb-advisor ("sure 519 and 520 are good" to "Should I tell vb-build that you choose option a for Q520 and for both parts of Q519, and suggest the extra sentence for the orchestrator that no tool shows yet where time is lost?"): Q519 a for both parts, [the prompts of the practice run](decisions.md#runs-of-the-optimization-harness), and Q520 a, [registers between two rules](decisions.md#choosing-by-the-cost-of-whole-expressions)
 - 31 December 2026, about 12:10, passed on by vb-advisor ("yes"): today, the usage may be up to 10 points above [the path](decisions.md#order-of-the-work-and-long-tests), only for the reviews and corrections of the costs (`costs-3`, #112) and of the `combine` rules, the steps of a proof in `submit_change`, and the practice run with what it needs. Smaller tasks wait until the usage is back at the path. Less is used on 1 and 2 January instead. The 95% by 3 January, 18:00, the 15 points for runs with an LLM, and the number of agents stay.
+- 31 December 2026, about 12:25, passed on by vb-advisor ("sounds good." to "Should I tell vb-build that you choose option a for Q521, and that the tool should search the same way as the compiler?"): Q521 a, and yes to its second part ([decision](decisions.md#choosing-by-the-cost-of-whole-expressions)).
 
 ## 5. Merged pull requests
 
