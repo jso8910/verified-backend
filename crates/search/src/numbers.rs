@@ -221,7 +221,8 @@ pub fn named_numbers<'o>(
 }
 
 /// Fixed numbers that an operand can hold: all of them if it has few bits, and
-/// otherwise those that have one group of ones.
+/// otherwise those that have one group of ones, and all from -31 to 31, which can be
+/// distances or sizes. A negative distance can mean the other direction.
 pub fn literals(operand: &ResolvedOperand) -> Vec<i64> {
     let bits = operand.bits.len();
     if bits <= 5 || matches!(operand.operand.kind, OperandKind::Names(_)) {
@@ -231,6 +232,7 @@ pub fn literals(operand: &ResolvedOperand) -> Vec<i64> {
     let powers = (0..32).map(|bit| 1i64 << bit);
     let mut all: Vec<_> = powers
         .flat_map(|power| [power, power - 1, !power, -power])
+        .chain(-31..=31)
         .chain([32, 0xffff_ffff])
         .filter(|value| operand.encode(*value).is_ok())
         .collect();
@@ -307,6 +309,26 @@ mod tests {
                 let holds = |c: &Number| evaluate(c) == i64::from(!is_left_out(c));
                 assert!(template.condition.iter().all(holds));
             }
+        }
+    }
+
+    /// A field with many bits gets every small number, none of them twice, and only those
+    /// that it can hold.
+    #[test]
+    fn small_fixed_numbers() {
+        for (machine, name, index) in [
+            (toy_isas::toymin::machine(), "ADDI", 2),
+            (toy_isas::toymin::machine(), "ANDI", 2),
+        ] {
+            let syntax = machine.syntax.resolve(&machine.isa).unwrap();
+            let form = syntax.forms.iter().find(|form| form.form.name == name);
+            let operand = &form.unwrap().operands[index];
+            assert!(operand.bits.len() > 5);
+            let all = literals(operand);
+            assert!(all.is_sorted_by(|a, b| a < b), "{name}: {all:?}");
+            let small = all.iter().filter(|value| value.abs() < 32);
+            let holds = (-31..32).filter(|value| operand.encode(*value).is_ok());
+            assert!(small.copied().eq(holds), "{name}: {all:?}");
         }
     }
 
