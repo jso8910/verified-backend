@@ -421,6 +421,9 @@ fn texts_of_agents_do_not_look_like_the_report() {
         ],
     );
     assert!(!text.contains("Nobody has written"), "{text}");
+    has(&text, &["ended it, and the final report is written"]);
+    log.add(json!({ "runner": "reserve_used" }));
+    has(&report(&log.0), &["The budget is used up"]);
 }
 
 #[test]

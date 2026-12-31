@@ -193,7 +193,25 @@ impl<'a> OptimizationReport<'a> {
                 self.progress.add(event);
                 self.runner(event);
             }
-            _ => {}
+            // Each one is named, here and below, so that nobody forgets a new one.
+            Event::CompilerFailed {
+                wrong_program: None,
+                ..
+            }
+            // The first line is in `start`, and contradictions are in `is_contradicted`.
+            | Event::Optimizes(_)
+            | Event::Contradicted(_)
+            | Event::Malformed { .. }
+            | Event::Refused { .. }
+            | Event::CompilerNoted { .. }
+            | Event::ProvedAgain(_)
+            | Event::Writing { .. }
+            | Event::Ending
+            // Only in the selection harness.
+            | Event::Started { .. }
+            | Event::Assigned { .. }
+            | Event::Searched(_)
+            | Event::SearchChecked(_) => {}
         }
         Ok(())
     }
@@ -405,9 +423,29 @@ impl<'a> OptimizationReport<'a> {
             } => {
                 self.ended.insert((*round, *group), reason);
             }
-            RunnerEvent::BudgetStopped => self.end = End::Budget,
+            RunnerEvent::BudgetStopped | RunnerEvent::ReserveUsed => self.end = End::Budget,
             RunnerEvent::Stopped { reason } => self.end = End::Stopped(reason),
-            _ => {}
+            // `progress` reads those that the report needs. An agent whose conversation was too
+            // long is there with its tokens, and the next one has the same work.
+            RunnerEvent::Began { settings: None, .. }
+            | RunnerEvent::TooLong { .. }
+            | RunnerEvent::Replaced { .. }
+            | RunnerEvent::Failed { .. }
+            | RunnerEvent::Lost { .. }
+            | RunnerEvent::Round { .. }
+            | RunnerEvent::Place { .. }
+            | RunnerEvent::RoundClosed { .. }
+            | RunnerEvent::Session { .. }
+            | RunnerEvent::Message { .. }
+            | RunnerEvent::Compared { .. }
+            | RunnerEvent::Wait { .. }
+            | RunnerEvent::Paused { .. }
+            | RunnerEvent::Unpaused
+            | RunnerEvent::Silence { .. }
+            | RunnerEvent::LimitNear { .. }
+            | RunnerEvent::Reminded { .. }
+            | RunnerEvent::BudgetDivided { .. }
+            | RunnerEvent::Finishing { .. } => {}
         }
     }
 
@@ -511,6 +549,12 @@ impl<'a> OptimizationReport<'a> {
             End::Finished => writeln!(f, "It has ended.")?,
             End::Budget => writeln!(f, "The budget is used up, so it stopped.")?,
             End::Stopped(reason) => writeln!(f, "It was stopped, and can go on: {reason}")?,
+            End::Unknown if self.note.is_some() && self.report.is_some() => {
+                writeln!(
+                    f,
+                    "The orchestrator has ended it, and the final report is written."
+                )?;
+            }
             End::Unknown => writeln!(f, "The log does not say that it has ended or stopped.")?,
         }
         writeln!(
