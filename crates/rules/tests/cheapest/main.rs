@@ -1048,21 +1048,43 @@ fn deep_expressions_have_no_answer() {
     }
 }
 
-/// A rewrite that names its constant twice doubles the expression of it each time. Its
-/// operations are steps too (Q413). So the search for a rule that is never used gives up, and
+/// The operations of a constant that rewrites make are steps too (Q413). So the search for a rule that is never used gives up, and
 /// there is no warning (Q423). The search has few steps apart from these.
 #[test]
 fn growing_constants_are_steps() {
     let hidden =
         "select hidden\n(mul $a #c)\nif c == 3\nXOR rd=$t ra=$a rb=$a\nXOR rd=$dst ra=$t rb=$a\n\n";
     let times = "select times\n(mul $a #c)\nXOR rd=$dst ra=$a rb=$a\n\n";
-    for (constant, is_found) in [("c * 3", true), ("c * c", false)] {
+    let longer = "(".repeat(20) + "c" + &*" * 3)".repeat(20);
+    for (constant, is_found) in [("c * 3", true), (&*longer, false)] {
         let grow = format!("rewrite grow\n(mul $a #c)\n(mul $a #({constant}))\n\n");
         with(&[], &[hidden, times, &grow].concat(), |model, rules| {
             let compiler = Compiler::new(model, rules).unwrap();
             let index = compiler.rules().position(|rule| rule.name == "hidden");
             let why = compiler.why_hidden(index.unwrap(), |_| true).unwrap();
             assert_eq!(why.is_some(), is_found, "{constant}: {why:?}");
+        });
+    }
+}
+
+/// A rewrite that names its constant twice doubles the expression of it each time. So the
+/// size of one constant has a limit too (Q503).
+#[test]
+fn a_constant_that_is_too_large_has_no_answer() {
+    for (constant, has_answer) in [("c * 3", true), ("c + c", false)] {
+        let rules = format!(
+            "rewrite grow\n(mul $a #c)\n(mul $a #({constant}))\n\n\
+             select times\n(mul $a #c)\nXOR rd=$dst ra=$a rb=$a\n\n"
+        );
+        with(&[], &rules, |model, rules| {
+            let compiler = Compiler::new(model, rules).unwrap();
+            let tree = Rc::new(Tree::operation(MUL, [register(0), Tree::unknown(0)]));
+            let answer = compiler.costs(&[true; 2], &tree, &[], None, everything(1));
+            if has_answer {
+                assert!(answer.unwrap().iter().all(|case| case.cost.is_some()));
+            } else {
+                assert_only_undecided(&compiler, answer, "a constant with more than 1000");
+            }
         });
     }
 }

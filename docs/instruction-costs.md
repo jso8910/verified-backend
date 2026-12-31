@@ -37,6 +37,7 @@ The search tries every rule for an operation. The values that a rule needs are w
 - **Whether there is a way at all** is a simpler question. If only this matters, as in `Compiler::has_way`, the first way is taken. With several unknown constants, this is much faster, because their costs would give a case for each combination.
 - **No answer** is something else, and only in the tool. `Compiler::costs` then returns an error:
   - After 1,000,000 steps, or if a cost does not fit into 32 bits, it is `NoCosts::Undecided`. [A step](decisions.md#choosing-by-the-cost-of-whole-expressions) is one operation that the search looks at, or one rule that fits there and is tried. Each operation in a constant that a rewrite makes is a step too, because the tool keeps `(c + 1) * 2` as an expression if `c` is unknown. The compiler only has a number there. Only the entry that needs this answer is undecided, and the work list says why. The compiler [goes on after the limit](instruction-selection.md#applying-rules) instead.
+  - It is the same after 200 operations inside each other, which the compiler counts too ([why](instruction-selection.md#applying-rules)), and if one constant has more than 1,000 operations. A rewrite that names its constant twice can double it each time, so a few of them could need more than 4 GB. The hand-written rules make no constant with an operation (31 December 2026). The designer has not seen this last number yet (Q503).
   - If a question to Z3 has no answer, it is `NoCosts::Failed`. `Compiler::failure` has the error too, and then there is no work list at all.
 
 It would be far too slow to calculate everything again each time:
@@ -52,7 +53,7 @@ It would be far too slow to calculate everything again each time:
 
 Rewrites that make an operation larger in several ways reach the limit of steps. The patterns of the hand-written rules do not, and a test checks this for those without symbols, labels and certain registers. With pairs of such rewrites for one subtraction, this took at most 10 s, and at most 0.9 GB for all pairs together (31 December 2026, in a test on a laptop).
 
-**A known limit: very deep expressions abort the program.** The search calls itself for each operation inside another one. In a test thread with a stack of 2 MB, 220 operations inside each other worked and 240 did not (31 December 2026). Rewrites count too: 20 of them inside each other, each of which adds 12 levels, are enough. So whoever uses the search for the work list or for the compiler has to solve this first.
+**Very deep expressions** need much stack, because the search calls itself for each operation inside another one: up to 13 KB for each in a test build (31 December 2026). So whoever asks `Compiler` runs it in `with_enough_stack`, a thread with 16 MB. The work list does. The limit of 200 always fits there.
 
 ### RV32IM
 

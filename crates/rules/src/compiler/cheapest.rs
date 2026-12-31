@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     cost::{Cost, RuleCost},
+    number::Number,
     paths::{Kept, Path},
 };
 
@@ -23,6 +24,11 @@ const MAX_STEPS: usize = 1_000_000;
 /// them, and [`with_enough_stack`](super::with_enough_stack) has enough for so many.
 /// The compiler has the same number.
 pub const MAX_DEPTH: usize = 200;
+
+/// One constant that rewrites calculate may have so many operations. Without this limit, a few
+/// rewrites inside each other can need more than 4 GB, long before the limit of steps.
+// TODO: Q503: the designer has not seen this number yet.
+const MAX_OPERATIONS: usize = 1_000;
 
 /// What a [`Selector`] needs to compare whole expressions.
 #[derive(Default)]
@@ -629,9 +635,8 @@ impl Selector<'_> {
     }
 
     /// A step is one operation that the search looks at, or one rule that it tries there.
-    /// Rewrites can make an expression larger in so many ways that this would never end. So
-    /// each operation in a new constant is a step too.
-    pub(super) fn count_steps(&mut self, steps: usize) -> Result<(), String> {
+    /// Rewrites can make an expression larger in so many ways that this would never end.
+    fn count_steps(&mut self, steps: usize) -> Result<(), String> {
         self.search.steps += steps;
         let most = self.search.most_steps;
         if self.search.steps <= most {
@@ -641,6 +646,18 @@ impl Selector<'_> {
             "the search for the cheapest instructions took more than {most} steps, \
              probably because rewrites make the expression or its constants larger in several ways"
         )))
+    }
+
+    /// Counts the operations in the new constants of a rewrite as steps, because one that names
+    /// a constant twice can double it each time. One that is too large ends the search.
+    pub(super) fn count_operations(&mut self, numbers: &[Number]) -> Result<(), String> {
+        let sizes = || numbers.iter().map(Number::operations);
+        if sizes().any(|size| size > MAX_OPERATIONS) {
+            return Err(self.give_up(format!(
+                "rewrites make a constant with more than {MAX_OPERATIONS} operations"
+            )));
+        }
+        self.count_steps(sizes().sum())
     }
 
     /// Ways that started with nothing, after everything until `before`.

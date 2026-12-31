@@ -1841,8 +1841,7 @@ impl Selector<'_> {
         state: State,
     ) -> Result<Outcome, String> {
         let numbers = numbers_of(replacement, &found.constants);
-        // One that names a constant twice can double it each time.
-        self.count_steps(numbers.iter().map(Number::operations).sum())?;
+        self.count_operations(&numbers)?;
         (self.compiler).can_calculate(index, &numbers, &state.path)?;
         let open = self.search.open_count();
         self.rewrites.push(Followed { index, open });
