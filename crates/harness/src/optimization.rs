@@ -2183,14 +2183,14 @@ mod tests {
         // The answer holds for the whole idea.
         let question = run.questions().unwrap()[0].question;
         run.decide(question, true, "").unwrap();
-        assert!(run.work().unwrap() && run.work().unwrap());
-        assert_eq!(state(&run), SubmissionState::WaitsForProof);
+        assert!(run.work().unwrap());
         let (send, found) = std::sync::mpsc::channel();
+        // During the proof of the first one, the second one is only checked.
         at(&run, Step::Proved, move |run| {
-            send.send(run.work()).unwrap()
+            send.send([run.work(), run.work()]).unwrap();
         });
         assert!(run.work().unwrap());
-        assert_eq!(found.recv().unwrap(), Ok(false));
+        assert_eq!(found.recv().unwrap(), [Ok(true), Ok(false)]);
         assert_eq!(state(&run), SubmissionState::WaitsForProof);
         assert!(run.work().unwrap());
         assert_eq!(state(&run), SubmissionState::Proved);
