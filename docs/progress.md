@@ -159,7 +159,7 @@ The numbers without a B are the pieces in [the list for phase A](#before-phase-b
 
 New ones go in [questions](questions.md), with options, a recommendation and what they block. This section lists them with links.
 
-[Q534 to Q537](questions.md) (what the optimization harness accepts) are open, and no merge waits for them. Q402 to Q532 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q533.
+[Q534 to Q540](questions.md) (what the optimization harness accepts, and the comparison with other compilers) are open, and no merge waits for them. Q402 to Q532 are answered, and Q533 was withdrawn, because [a decision of 29 December](decisions.md#combining-) had answered it ([section 4](#4-decisions)). The next question is Q533.
 
 Comes again later: how many runs [the experiment](decisions.md#runs-of-the-optimization-harness) of the optimization harness has, and the model of its orchestrator.
 
