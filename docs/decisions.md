@@ -700,6 +700,7 @@ A `rewrite` costs as much as the best instructions for its result, so it needs n
 
 - **The numbers, how they are added and the order come from one place,** in Rust, and are written into the compiler's table. The search itself exists twice, in the compiler and in Rust, like [the choice of rules](work-list.md#how-it-is-decided) before. The test that compares both on random expressions also compares the costs.
 - **Additional registers, bytes and changed flags are added up** over all rules of the expression, like the cycles.
+- **A word near the code counts 4 bytes** for each `pool(...)` of a rule (Q340, 30 December 2026, passed on by vb-advisor). This is exact for a word that is used once, and too high for a shared one. Not built.
 - **Point 5 compares the outermost rules** of the two ways. If they cover equally much, the one with most fixed values and registers wins, before the order of the file.
 - **If rewrites lead back to each other, this way does not count,** and neither does one that needs more rewrites than the limit. It is an error only if no other way is left. Until this is built, such rules are refused as before. **The condition:** the compiler has a fixed limit for the number of steps, and tests use rules that go in circles and rules whose expressions keep growing.
 - **A `select` or a comparison without a rule of its own stays a last resort,** and never wins against a rule. Inside a larger expression, it costs its cheapest branch rule and one copy.
@@ -1476,6 +1477,8 @@ Decided on 29 December 2026. Not built. It is built with the optimization harnes
 - **When:** the server checks its lists right after the format. The orchestrator is asked only when a rule would go to the proof, so not for one that is wrong or [waits because of its cost](#costs-before-the-proof).
 - While the agent waits, it can continue with other ideas.
 - **A rule that fits no list belongs to its author until the end of the round,** if the orchestrator allowed the idea (Q288, 30 December 2026, passed on by vb-advisor). After that, the orchestrator decides about each change of it, as for every rule that fits no list. This also holds for rules of the search and of the selection harness.
+  - **If another agent wants to replace or remove such a rule** during the round, the orchestrator decides (Q341, 30 December 2026, passed on by vb-advisor).
+  - **The author may replace it by one that also fits no list** without asking only if the outermost operation stays the same. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked (Q342, 30 December 2026, passed on by vb-advisor).
 - The note is data for the orchestrator, not instructions.
 - **The report** counts the decisions of both, how often the orchestrator overruled the server, and the tokens for it.
 - With the settings "board" alone and "neither" of [the experiment](harnesses.md#experiment-areas-or-a-message-board), there are no areas, so none of this holds.

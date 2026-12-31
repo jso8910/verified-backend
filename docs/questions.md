@@ -6,32 +6,6 @@ Each question says what waits for the answer, and from when. [The chat "vb-advis
 
 Every recommendation is Claude's and not a decision. Work that does not depend on a question continues without the answer.
 
-## Words near the code in the size of a rule: Q340
-
-**Waits:** nothing. It should be answered before [choosing by cost](decisions.md#choosing-by-the-cost-of-whole-expressions) is merged, so that the order of the rules changes only once.
-
-The number of bytes decides between ways with equally many cycles and additional registers. `Rule::bytes` adds up only the instructions (read in the code of `joint-i`). The word that a rule with `pool(...)` loads, such as `LDR rd=$dst offset=pool(c)` on ARM, isn't counted. The compiler uses one word for equal values within reach. So a use really costs between 0 and 4 bytes, and sometimes a jump around the words.
-
-**Q340: Does such a word count?**
-- **(a, recommended)** Yes, 4 bytes for each `pool(...)` of a rule. This is exact for a word that is used once, and too high for a shared one. Otherwise, such a load looks smaller than it is.
-- **(b)** No, as today.
-
-Nobody has checked yet whether (a) changes the order of any hand-written rule.
-
-## Rules that fit no area: Q341 and Q342
-
-**Waits:** the merge of [the areas](decisions.md#areas-of-the-optimization-harness) (part C7), probably tomorrow. The rest of the module is being built meanwhile.
-
-You decided that a rule that fits no list belongs to its author until the end of the round, if the orchestrator allowed the idea (Q288). Two cases are open.
-
-**Q341: What happens if another agent wants to replace or remove such a rule during the round?** The table of the decision says that the orchestrator decides about everything that is in no list. The text says that changing rules of another area is refused. Neither names this case.
-- **(a, recommended)** The orchestrator decides. "Belongs to its author" then only means that the author need not ask again. Nothing changes without a decision, and the orchestrator can say no.
-- **(b)** The server refuses it, as for a rule in another area.
-
-**Q342: The author replaces such a rule by one that also fits no list. Is that allowed without the orchestrator?**
-- **(a, recommended)** Only if the outermost operation stays the same, as for all versions of one idea. `ltu` and `gtu` count as the same, as in Q329. Otherwise the orchestrator is asked.
-- **(b)** Always. Then an author could turn an allowed rule into any other one that fits no list, and nobody would look at it.
-
 ## The size of micro-ecc in the benchmark: Q343
 
 **Waits:** the new programs of pair 4, and so [the draw of the hidden half](decisions.md#more-programs-for-the-benchmark), from now on. The first runs with an LLM don't wait.
