@@ -516,6 +516,28 @@ fn result(model: &TargetModel, proved: &[&str], undecided: &[&str]) -> Found {
     Found::complete(model, Duration::from_secs(3), compared.collect())
 }
 
+/// The search makes no `combine` rules, so one in its result comes from a mistake or a changed
+/// file. It would look like a sequence of no instructions.
+#[test]
+fn a_result_has_no_combine_rules() {
+    with_model("toymin", |model, _| {
+        let swapped = "combine swapped\n  (add $a $b)\n  (add $b $a)\n";
+        for found in [
+            result(model, &[swapped], &[]),
+            result(model, &[], &[swapped]),
+        ] {
+            let mut list = WorkList::new(model, &hand_written(model)).unwrap();
+            let error = found.add_to(model, &mut list).unwrap_err();
+            assert_eq!(
+                error,
+                "the compiler cannot apply `combine` rules yet: swapped"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_work_list_tells_four_cases_apart() {
     with_model("toymin", |model, _| {
