@@ -1330,6 +1330,11 @@ fn a_run_that_stops_before_its_first_agent_continues() {
         .unwrap_err();
     assert!(error.contains("this run has agents"), "{error}");
     test.resume().unwrap();
+
+    // Also after the first round, when nobody has to name entries.
+    test.entries = vec!["nothing".into()];
+    let error = test.resume().unwrap_err();
+    assert!(error.contains("no entry named nothing"), "{error}");
 }
 
 /// An answer that makes the conversation so long, whose tool then answers.
