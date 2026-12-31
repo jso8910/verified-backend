@@ -58,6 +58,22 @@ A pattern has at most 32 parts, because the compiler has a bit for each one. Eve
 
 A rewrite can calculate constants, as in `#(c + 1)`.
 
+### Patterns for a group of rules
+
+`Outline` in `outline.rs` describes many left sides at once, such as `(add _ (shl _ #_))`. The [areas](harnesses.md#areas) of the optimization harness use it. It has only operations, `_` and `#_`, and the outermost part is an operation.
+
+| Text | Fits |
+|---|---|
+| `_` | Anything |
+| `#_` | A constant, with a name or as a number. Not a symbol |
+| `(add _ _)` | This operation. Operands can be swapped where the order does not matter, and `(ltu _ _)` also fits `(gtu $b $a)` |
+
+- `Outline::fits` compares it with the left side of a rule. The condition of the rule, equal names and the size of a constant make no difference.
+- One is at least as specific as another if everything that fits it fits the other one too.
+- `Outline::common` gives the most general patterns that fit both. There can be several: `(add (shl _ #_) _)` and `(add (shl #_ _) _)` have `(add (shl #_ #_) _)` and `(add (shl _ #_) (shl #_ _))`.
+
+**A rule cannot use this notation.** `_` in a rule is refused, and `#_` there is only a constant with the name `_`.
+
 ### Operations
 
 The operations are those of LLVM's [Generic Machine IR](https://llvm.org/docs/GlobalISel/GMIR.html) (gMIR). GlobalISel translates LLVM IR into gMIR, and works on it until instructions are selected. LLVM documents most of these operations in [Generic Opcodes](https://llvm.org/docs/GlobalISel/GenericOpcode.html). The short names, such as `ctlznz`, are ours. At their end, `u` stands for unsigned and `s` for signed.
@@ -231,6 +247,7 @@ The meanings of the operations, the ISA specification, and the code that turns r
 
 - `cargo test -p rules`: correct rules pass, and wrong ones are refused with the reason. Rules that apply to few inputs, or that load words near the code, have tests of their own. This includes a wrong rule for each special operation, and the results of these operations for special operands. It also checks that the [table of operations](#operations) agrees with the code, and which operations commute.
 - `cargo test -p rules --test given`: instructions that run on [given values](harnesses.md), with flags, memory, jumps and cases that the manual does not define.
+- `cargo test -p rules --test outline`: which left sides fit a [pattern for a group of rules](#patterns-for-a-group-of-rules), and what two patterns have in common. It compares many small patterns with many left sides.
 - `cargo test -p cli --test text`: every hand-written rule that is written as text and read again is the same.
 - `cargo test -p cli --test fits`: which numbers an operand can hold is decided in two ways. `select.rs` does it for known constants, and `fits.rs` for unknown ones, as an expression for the solver. The test compares both for every operand of every ISA.
 - `vb check-rules ISA FILE`: tests the rules of a file on random inputs, and lists what [no rule covers](work-list.md). It also names the rules whose result the compiler never puts in the [stack pointer](prover.md#the-stack-pointer-between-two-instructions).

@@ -12,6 +12,7 @@ pub mod frame_values;
 pub mod idiom;
 pub mod number;
 pub mod operation;
+pub mod outline;
 mod parse;
 mod paths;
 pub mod pseudo;
