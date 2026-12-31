@@ -546,7 +546,7 @@ Built in `crates/harness/src/areas.rs`, and [an optimization](#the-state-of-an-o
 5. The mean of the cycles at `-O2` is above 1. Or it is exactly 1, and the mean of the bytes at `-Os` is above 1.
 6. It was measured again, and is worse than the result that the agent had seen. If the agent calls `accept` again, the new result counts.
 7. It has new rules, and neither fewer cycles nor fewer bytes at the same cycles. A rule that replaces another one is new too.
-8. It only removes rules, and no compiled program of a group changes. The costs would have to decide, and nobody compares them yet. **Open:** whether other programs count too (Q436), and what happens if programs change and both means stay the same (Q438). Today such a change is accepted.
+8. It only removes rules, and no program of a group needs other cycles or bytes, at any level. The costs would have to decide, and nobody compares them yet. **Open:** whether other programs count too (Q436), and what happens if programs change and both means stay the same (Q438). Today such a change is accepted.
 
 **The numbers are compared exactly.** The means that agents see are calculated with logarithms, so one that should be 1 can be slightly above it. `accept` uses the whole numbers of the log instead: a geometric mean is above 1 exactly if a product of powers is, and this is decided with integers.
 
