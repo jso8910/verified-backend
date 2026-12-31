@@ -144,6 +144,7 @@ dependencies = [
  "search",
  "serde_json",
  "server",
+ "sha2",
  "sim",
  "toy-isas",
 ]
@@ -770,7 +771,6 @@ dependencies = [
  "model",
  "rand",
  "rules",
- "serde",
  "toy-isas",
  "z3",
 ]

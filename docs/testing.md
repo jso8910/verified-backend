@@ -132,10 +132,10 @@ In the machine code of all these programs, no instruction may read or make an un
 
 **Programs that do not count.** There are [two kinds](decisions.md#test-programs):
 
-- **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one for [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
+- **Left out,** in a list for [GCC's tests](../tests/gcc-torture/left-out.txt) and one each for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt): the program itself cannot work, for example because only GCC does what it expects. "It fails" is not a reason.
 - **[Known failures](../tests/gcc-torture/known-failures.txt)** need something that [our compilers do not support yet](unsupported.md#c-features).
 
-The tests compile and run these programs too, and print both lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. A program that fails while it runs must have a listed error both with and without [interrupts](simulator.md#interrupts), because one that fails only with them shows a mistake of ours. So the lists stay true. A text can be as general as `exit status 134`, which means that the program called `abort`. Then a new mistake of ours stays hidden if it also ends in `abort`. At each level, a program can be in only one group. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
+The tests compile and run these programs too, and print the lists with the reasons. Each group in a list names texts of the expected error. A test fails if a listed program works in the simulator, or fails with another error. A program that fails while it runs must have a listed error both with and without [interrupts](simulator.md#interrupts), because one that fails only with them shows a mistake of ours. So the lists stay true. A text can be as general as `exit status 134`, which means that the program called `abort`. Then a new mistake of ours stays hidden if it also ends in `abort`. At each level, a program can be in only one group. If a compilation is known to need far too much time or memory, the list says so, and the compiler gets only 5 seconds of processor time.
 
 ### Short and complete versions
 
@@ -210,32 +210,37 @@ QEMU does not know Lanai. Clang has a backend for it by Google, which does not u
 
 ### Benchmark programs
 
-**State: not built.** [Decided](decisions.md#test-programs) on 29 December 2026. The optimization harness improves the code of these programs: Embench and TACLeBench, 74 programs in 42 groups. A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+**State: the list exists, and nothing uses it for optimization yet.** The optimization harness improves the code of the programs in [tests/benchmark.txt](../tests/benchmark.txt), from Embench and TACLeBench ([decided](decisions.md#test-programs) on 29 December 2026). The tests `embench` and `tacle_bench` check that the list has exactly the programs of each suite.
 
-| Group | Embench | TACLeBench |
-|---|---|---|
-| State machine from the same generator | `statemate` | `statemate` |
-| Petri net | `nsichneu` | `petrinet` |
-| AES | `nettle-aes` | `rijndael_enc`, `rijndael_dec` |
-| Cryptographic hashes | `md5sum`, `nettle-sha256` | `md5`, `sha` |
-| ADPCM sound |  | `adpcm_enc`, `adpcm_dec`, `g723_enc` |
-| GSM sound |  | `gsm_enc`, `gsm_dec` |
-| Huffman coding | `huffbench` | `huff_enc`, `huff_dec` |
-| Matrix multiplication | `matmult-int` | `matrix1` |
-| Linear equations and matrix inversion | `ud` | `ludcmp`, `minver` |
-| Sorting | `wikisort`, `sglib-combined` | `bsort`, `insertsort`, `bitonic`, `quicksort` |
-| The same mathematics library |  | `cosf`, `cubic`, `isqrt` |
-| Degrees and radians |  | `deg2rad`, `rad2deg` |
-| Signal filters, and the transform that `edn` also has | `edn` | `fir2dim`, `iir`, `filterbank`, `lms`, `complex_updates`, `jfdctint`, `fmref` |
-| Small recursive functions |  | `fac`, `recursion` |
-| Parts of the same JPEG library |  | `cjpeg_transupp`, `cjpeg_wrbmp` |
+- **74 programs in 42 groups.** A whole group is either visible to the LLMs or hidden. The groups come from what the programs do, and from a comparison of how much code they share.
+- **Not in the list:** `susan` and `epic`, because of their licenses, and three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, because they are made of several tasks.
+- **Four programs work only on little-endian ISAs:** `md5sum`, `isqrt`, `rijndael_enc` and `rijndael_dec`. The lists for [Embench](../tests/embench/left-out.txt) and [TACLeBench](../tests/tacle-bench/left-out.txt) give the reasons, and the tests fail if such a program works on a big-endian ISA.
+- **Integer or floating point:** a group is mostly floating point if more than half of its executed instructions are in the functions of the floating-point library. Integer functions such as `__mulsi3` count when this library calls them. The share of a group is the average of its programs, over all ISAs and both levels. This holds for 8 groups. `fft` is close: 0.49 to 0.63, depending on the ISA. All others are below 0.2 or above 0.55 on every ISA.
 
-The other 27 programs are groups of their own:
+**Measured** on 30 December 2026, with the compiler and simulator of main, at `-O2` and `-Os`, on all eight ISAs:
 
-- **Embench:** `aha-mont64`, `crc32`, `depthconv`, `picojpeg`, `qrduino`, `slre`, `tarfind`, `xgboost`
-- **TACLeBench:** `lift`, `powerwindow`, `binarysearch`, `bitcount`, `countnegative`, `fft`, `pm`, `prime`, `st`, `ammunition`, `anagram`, `audiobeam`, `dijkstra`, `h264_dec`, `mpeg2`, `ndes`, `cover`, `duff`, `test3`
+- All programs compile, and give the right results. The four above were wrong on the three big-endian ISAs, or were not tried there.
+- At these two levels, they execute between 30 instructions (`cover`) and 1,106 million (`ammunition` on toyshort).
+- The three programs with the longest times, `ammunition`, `pm` and `mpeg2`, take 58 to 70% of the time in the simulator.
 
-Three parallel programs of TACLeBench, `DEBIE`, `PapaBench` and `rosace`, are left out, because they are made of several tasks. So are `susan` and `epic`, because of [their licenses](attribution.md#licenses-of-taclebench). `md5sum` runs only on little-endian ISAs.
+**Not all of them count** ([decided](decisions.md#test-programs) on 30 December 2026):
+
+- **13 programs are left out,** because they need fewer than 10,000 instructions on at least one ISA: `cover`, `fac`, `prime`, `binarysearch`, `petrinet`, `insertsort`, `recursion`, `jfdctint`, `iir`, `duff`, `matrix1`, `bitonic` and `countnegative`. So 36 of the 42 groups are left. The tests still run these programs.
+- **Five programs wait for a faster simulator,** because they need more than 200 million instructions on at least one ISA: `ammunition`, `pm`, `mpeg2`, `test3` and `filterbank`. They get their place in the visible or the hidden half like all others, but are not measured until then.
+
+**The groups stay as they are.** The test `the_groups_stay_as_they_are` fails if a program moves to another group, or if one is added, removed or renamed. New numbers of instructions do no harm. Whoever adds programs on purpose, after a decision of the designer, changes its hash in the same commit.
+
+**The hidden half is not chosen yet.** The script [hidden-half](../crates/cli/examples/hidden-half/choose.rs) does it once, for all ISAs and runs, and prints nothing:
+
+- **Pairs:** integer groups, floating-point groups, and groups that have only programs that wait are sorted by length. Neighbours form pairs. If the longest group of a kind is left over, it forms a pair with that of another kind. The pairs are no secret.
+- **The length of a group** is the geometric mean of its programs that count, from the numbers in the list. The number of a program is the geometric mean over all ISAs and both levels.
+- **The choice:** one random bit for each pair says which group is hidden.
+- **The secret file** has the seed, both halves and 128 more random bits. It is `~/.local/share/verified-backend-hidden-half/hidden-half.txt`, outside of every repository. **No agent reads it.** It begins with a warning, and has no permissions from the first moment, so nobody can read it without `chmod`. This prevents accidents, but not reading it on purpose.
+- **Git gets only its SHA-256,** in `tests/hidden-half.sha256`. The script refuses to run if one of the two files exists. After the last run, `chmod 400` on the secret file, and then `sha256sum --check` in its folder with the path of the public file, show whether it is still the same.
+- **The draw** waits for [the check whether the benchmark is representative](decisions.md#test-programs), and for the designer's own message. It runs in a clean checkout of main, and `tests/hidden-half.sha256` is committed and pushed at once, because until then nothing public binds the choice.
+- **If the script stops with an error or in the middle,** nobody opens, changes or deletes one of the two files, and nobody starts it again. The designer decides what happens. The secret file can be complete although the hash is missing.
+
+`cargo test -p cli --test hidden_half` tests this with invented groups only. **Never run the script to try it.**
 
 ### Speed and size
 

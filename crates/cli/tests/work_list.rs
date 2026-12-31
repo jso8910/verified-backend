@@ -1,10 +1,16 @@
 //! The work list must name exactly what is missing, for every kind of entry.
-use std::{fs, process::Command, sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    process::Command,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use cli::{targets, with_model};
 use model::{IdiomOperand, TargetModel};
 use rules::{
-    RuleSet,
+    Rule, RuleSet,
     stack_pointer::StackPointer,
     work_list::{Section, State, WorkList},
 };
@@ -16,10 +22,52 @@ fn text(isa: &str) -> String {
     fs::read_to_string(hand_written::rule_file(isa)).unwrap()
 }
 
+/// Answers for one ISA that several tests need. All of them use its own model.
+#[derive(Default)]
+struct Shared {
+    /// Rules whose [`Rule::moves_sp`] is known. The prover needs only the rule and the model
+    /// for it, so the other rules of a set make no difference.
+    marked: Vec<Rule>,
+    /// The list of all hand-written rules.
+    complete: Option<WorkList>,
+}
+
+/// What is known about an ISA. One thread at a time works on each.
+fn shared(isa: &str) -> Arc<Mutex<Shared>> {
+    static ALL: Mutex<BTreeMap<String, Arc<Mutex<Shared>>>> = Mutex::new(BTreeMap::new());
+    ALL.lock().unwrap().entry(isa.into()).or_default().clone()
+}
+
+/// Asks the prover about each rule only once, because it needs many seconds for some.
 fn marked(model: &TargetModel, text: &str) -> RuleSet {
     let mut rules = RuleSet::parse(model, text).unwrap();
+    let shared = shared(&model.machine.name);
+    let known = &mut shared.lock().unwrap().marked;
+    for rule in &mut rules.rules {
+        let is_same = |old: &&Rule| {
+            let moves_sp = rule.moves_sp;
+            Rule {
+                moves_sp,
+                ..(*old).clone()
+            } == *rule
+        };
+        rule.moves_sp = known.iter().find(is_same).and_then(|old| old.moves_sp);
+    }
     prover::mark_all(model, &mut rules, Duration::from_secs(60)).unwrap();
+    let new = rules.rules.iter().filter(|rule| !known.contains(rule));
+    let new: Vec<_> = new.cloned().collect();
+    known.extend(new);
     rules
+}
+
+/// The list of all hand-written rules of an ISA.
+fn complete(model: &TargetModel) -> WorkList {
+    let isa = &model.machine.name;
+    let rules = marked(model, &text(isa));
+    let shared = shared(isa);
+    let known = &mut shared.lock().unwrap().complete;
+    let list = known.get_or_insert_with(|| WorkList::new(model, &rules).unwrap());
+    list.clone()
 }
 
 fn list(model: &TargetModel, text: &str) -> WorkList {
@@ -44,12 +92,23 @@ type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
 fn check(isa: &str, cases: &[Case]) {
     with_model(isa, |model, _| {
         let all = text(isa);
-        let complete = list(model, &all);
+        let complete = complete(model);
         assert!(errors(&complete).is_empty(), "{complete}");
-        for (names, added, expected) in cases {
-            let left = format!("{}\n\n{added}\n", without(&all, names));
-            assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
-        }
+        // Three at the same time, because some lists need many seconds.
+        let next = Mutex::new(cases.iter());
+        let work = || {
+            // Not in the condition of the loop, which would keep the lock.
+            let take = || next.lock().unwrap().next();
+            while let Some((names, added, expected)) = take() {
+                let left = format!("{}\n\n{added}\n", without(&all, names));
+                assert_eq!(errors(&list(model, &left)), *expected, "{isa} {names:?}");
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(work);
+            }
+        });
         Ok(())
     })
     .unwrap();
@@ -427,6 +486,68 @@ fn values_after_the_last_read_of_a_stored_register() {
             (stores, &at_the_end, &[]),
         ],
     );
+}
+
+/// A result that must differ from an operand needs its register while the operand does. ARM's
+/// `MUL` cannot write the register of its first factor, and `ADD_R` can. So only the rules with
+/// `MUL` need a fourth value.
+#[test]
+fn values_beside_a_result_that_must_differ() {
+    let others = [
+        "select constant_small",
+        "select constant_inverted",
+        "select constant",
+        "select add",
+        "select add_inverted",
+        "select add_late",
+        "select add_too_high_first",
+        "select add_sp_overwritten",
+        "select add_sp_multiplied",
+    ];
+    let separate = |step: &str| {
+        format!(
+            "select add\n (add $a $b)\n ADD_R rd=$dst rn=$a rm=$b\n\n\
+             select constant\n (value #c)\n LDR_I_PCREL rd=$t offset=pool(c)\n \
+             MOV_I rd=$u imm=1\n MOV_I rd=$v imm=0\n {step}\n \
+             ADD_R rd=$y rn=$x rm=$u\n ADD_R rd=$dst rn=$y rm=$v"
+        )
+    };
+    // The flags make `add` one pseudo-instruction. It reads one new value and writes three.
+    let together = |step: &str| {
+        format!(
+            "select constant\n (value #c)\n LDR_I_PCREL rd=$dst offset=pool(c)\n\n\
+             select add\n (add $a $b)\n MOV_I rd=$t imm=1\n CMP_R rn=$t rm=$t\n \
+             ADD_R_COND rd=$t -> $u rn=$t rm=$a cond=eq\n MOV_I rd=$v imm=0\n {step}"
+        )
+    };
+    with_model("arm7tdmi", |model, _| {
+        let left = without(&text("arm7tdmi"), &others);
+        for (added, is_too_many) in [
+            (separate("ADD_R rd=$x rn=$t rm=$u"), false),
+            (separate("MUL rd=$x rm=$t rs=$u"), true),
+            (together("ADD_R rd=$dst rn=$b rm=$v"), false),
+            (together("MUL rd=$dst rm=$b rs=$v"), true),
+        ] {
+            let mut rules = RuleSet::parse(model, &format!("{left}\n\n{added}\n")).unwrap();
+            for rule in &mut rules.rules {
+                // Only the number of values matters here, and the prover would take longer.
+                rule.moves_sp = Some(StackPointer::May);
+            }
+            let list = WorkList::new(model, &rules).unwrap();
+            let mut entries = list.entries.iter();
+            let entry = entries.find(|entry| entry.name == "`load8u` at any distance from `sp`");
+            let problem = entry.unwrap().problem.as_deref();
+            let needs_four = |problem: &str| problem.contains("4 new values at the same time");
+            assert_eq!(
+                problem.is_some_and(needs_four),
+                is_too_many,
+                "{added}: {problem:?}"
+            );
+            assert_eq!(errors(&list).is_empty(), !is_too_many, "{added}");
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// After register allocation, the compiler cannot make a branch for a `select`.
