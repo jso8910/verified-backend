@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rules::work_list::{Entry, Section, State};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{costs::Cost, proved::NotProved};
 
@@ -158,6 +158,8 @@ fn schema<Arguments: JsonSchema>() -> Value {
     if let Some(arguments) = arguments.as_object_mut() {
         arguments.remove("title");
         arguments.remove("description");
+        // Left out for a tool without arguments, but then not every client may read it.
+        arguments.entry("properties").or_insert_with(|| json!({}));
     }
     arguments
 }
@@ -767,7 +769,7 @@ mod tests {
         for tool in SELECTION {
             assert!(error.contains(&format!("`{}`", tool.name)), "{error}");
         }
-        let all = [SELECTION, AGENT, ORCHESTRATOR].map(describe);
+        let all = [SELECTION, AGENT, ORCHESTRATOR, REPORTER].map(describe);
         for tool in all.iter().flatten() {
             assert!(tool.description.len() < MOST_CHARACTERS, "{}", tool.name);
             assert_eq!(tool.arguments["type"], "object", "{}", tool.name);

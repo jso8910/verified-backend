@@ -128,7 +128,6 @@ What the report is about: the meaning of an instruction looks wrong (`specificat
 
 What is wrong, and what would help.
 
-
 ### overview
 
 Shows the state of the run: all areas, the open questions, all submissions with their results, the reports of agents, and which share of the budget is used. `totals` are the new numbers divided by the old ones.
