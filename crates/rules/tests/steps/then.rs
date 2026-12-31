@@ -192,16 +192,20 @@ fn other_parts_are_never_left_out() {
         // It stores to another address, or twice.
         "(store32 $p $a)\n SW rs2=$a rs1=$p offset=4",
         "(store32 $p $a)\n SW rs2=$a rs1=$p offset=0\n SW rs2=$a rs1=$p offset=4",
-        // It changes memory, and the pattern does not.
-        "(add $a 1)\n ADDI rd=$dst rs1=$a imm=1\n SW rs2=$a rs1=$a offset=0",
     ] {
         is_wrong(&select(rule, "  then $a"), "");
-        is_wrong(&select(rule, "  then (add $a 1)"), "");
     }
+    // It changes memory, and the pattern only reads it.
+    let load = "(load32 $p)\n LW rd=$dst rs1=$p offset=0";
+    assert_eq!(select(load, "  then $dst"), Answer::Proved);
+    let store = format!("{load}\n SW rs2=$p rs1=$p offset=0");
+    is_wrong(&select(&store, "  then $dst"), "memory");
     for rule in [
         "(store32 $p $a)\n (store32 (add $p 4) $a)",
         // The replacement has no result for a large `$b`, and the pattern does.
         "(add $a (and $b 0))\n (add $a (and (shl $a $b) 0))",
+        // The compiler cannot calculate the number for a large `c`, and it is not needed.
+        "(add $a (and #c 0))\n (sub $a (and #(1 << c) 0))",
     ] {
         is_wrong(&rewrite(rule, "  then $a"), "");
     }
