@@ -55,6 +55,11 @@ cl::opt<bool> TestCosts("@NAME@-test-costs", cl::Hidden,
 constexpr unsigned UsualSteps = 1'000'000;
 cl::opt<unsigned> MaxSteps("@NAME@-test-cost-steps", cl::Hidden, cl::init(UsualSteps),
                            cl::desc("How many steps are allowed for an expression"));
+/// How many operations the search looks at inside each other. It calls itself for each of
+/// them, and nobody knows how large the stack is: LLVM can be part of any program.
+constexpr unsigned UsualDepth = @MAX_DEPTH@;
+cl::opt<unsigned> MaxDepth("@NAME@-test-cost-depth", cl::Hidden, cl::init(UsualDepth),
+                           cl::desc("How many operations inside each other are allowed"));
 cl::opt<bool> FailsAtLimit("@NAME@-test-cost-steps-error", cl::Hidden,
                            cl::desc("Stop if an expression needs more steps"));
 
@@ -900,6 +905,9 @@ class RuleSelector::Search {
   /// How many random choices are inside one another.
   unsigned RandomDepth = 0;
   unsigned Steps = 0;
+  /// How many operations the search is inside of, also outside of a strict search.
+  unsigned Depth = 0;
+  bool IsTooDeep = false;
   /// Whether the way that takes the fewest free registers is the best.
   const bool SavesRegisters;
 
@@ -914,7 +922,8 @@ public:
   const Way *bestBranch(Node Branch, bool &IsOpposite);
 
 private:
-  bool isOver() const { return Steps > MaxSteps; }
+  /// Whether it has reached a limit. Then it takes the best way so far.
+  bool isOver() const { return Steps > MaxSteps || IsTooDeep; }
   bool isRandom() const;
   SmallVector<uint16_t> orderFor(const Question &Q) const;
   const Way *search(function_ref<Found()> Find);
@@ -1080,6 +1089,8 @@ RuleSelector::Search::Found RuleSelector::Search::cheapest(Node N,
       return *Answer;
   unsigned Start = Steps;
   Looked Outside = std::exchange(Look, Looked{{}, Rewrites});
+  SaveAndRestore Deeper(Depth, Depth + 1);
+  IsTooDeep |= Depth > MaxDepth;
   Found Answer = compare(Q);
   Looked Inside = std::exchange(Look, Outside);
   Look.Left.add(Inside.Left);
@@ -1623,6 +1634,8 @@ RuleSelector::Search::search(function_ref<Found()> Find) {
   if (FailsAtLimit && isOver())
     internalError("an expression needs too many steps", Function);
   if (TestCosts) {
+    if (IsTooDeep)
+      errs() << "too deep ";
     errs() << "costs " << Function << " in " << Steps << " steps:";
     if (Best) {
       const Cost &C = Best->Sum;

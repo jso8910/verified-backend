@@ -19,6 +19,12 @@ use crate::{
 /// So many steps are allowed for one expression, see [`Selector::count_steps`].
 const MAX_STEPS: usize = 1_000_000;
 
+/// The search does not look at more operations inside each other. It calls itself for each of
+/// them, and [`with_enough_stack`](super::with_enough_stack) has enough for so many.
+/// The compiler has the same number.
+// TODO: Q418: the designer has not seen this number yet.
+pub const MAX_DEPTH: usize = 200;
+
 /// What a [`Selector`] needs to compare whole expressions.
 #[derive(Default)]
 pub(super) struct Search {
@@ -49,6 +55,8 @@ pub(super) struct Search {
     /// unknown constants, this leaves out all constants: two operations could be the same one.
     seen: HashMap<Rc<Described>, usize>,
     pub(super) steps: usize,
+    /// How many operations the search is inside of, also outside of a strict search.
+    depth: usize,
     /// How many steps are allowed.
     pub(super) most_steps: usize,
     /// Why it has no answer, if it gave up.
@@ -712,10 +720,18 @@ impl Selector<'_> {
             ..Looked::default()
         };
         let outside = std::mem::replace(&mut self.search.looked, looked);
+        self.search.depth += 1;
+        if self.search.depth > MAX_DEPTH {
+            return Err(self.give_up(format!(
+                "the search for the cheapest instructions looked at more than {MAX_DEPTH} \
+                 operations inside each other"
+            )));
+        }
         let outcome = match self.mode.counts_values {
             true => self.write(&next, &root, result, &state)?,
             false => self.compare(&next, &root, result, state.clone().fresh())?,
         };
+        self.search.depth -= 1;
         let looked = std::mem::replace(&mut self.search.looked, outside);
         self.search.looked.add(&looked);
         // Otherwise, there can be a better way when the outer operation is not open. Values

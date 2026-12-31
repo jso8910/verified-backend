@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Action, Node, Rule, RuleSet,
     check::{unequal_inputs, unusable},
-    compiler::{Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided},
+    compiler::{
+        Answer, Compiler, Endless, Free, Register, Stage, Tree, Undecided, with_enough_stack,
+    },
     frame_values::MAX_FRAME_VALUES,
     idiom::address_registers,
     number::{Constants, Number, NumberOperator},
@@ -1187,6 +1189,10 @@ fn unique(names: &[String]) -> Vec<String> {
 /// entry undecided. Neither are those after which another rule has a way, because the
 /// compiler takes that one.
 pub fn cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
+    with_enough_stack(|| find_cycles(model, rules))
+}
+
+fn find_cycles(model: &TargetModel, rules: &RuleSet) -> Result<Vec<Cycle>, NoList> {
     let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
     let mut cycles: Vec<Cycle> = vec![];
     for (index, rule) in compiler.rules().enumerate() {
@@ -1252,14 +1258,16 @@ impl WorkList {
     /// If a question to the solver has no answer, this is an error, or the entry that it
     /// is about has the error as its problem.
     pub fn new(model: &TargetModel, rules: &RuleSet) -> Result<Self, String> {
-        Self::of(&Compiler::new(model, rules)?)
+        with_enough_stack(|| Self::of(&Compiler::new(model, rules)?))
     }
 
     /// The same list, but only if every question to the solver had an answer. Otherwise,
     /// an entry could look open or broken only because the computer was busy.
     pub fn decided(model: &TargetModel, rules: &RuleSet) -> Result<Self, NoList> {
-        let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
-        Self::decided_by(&compiler)
+        with_enough_stack(|| {
+            let compiler = Compiler::new(model, rules).map_err(NoList::Refused)?;
+            Self::decided_by(&compiler)
+        })
     }
 
     fn decided_by(compiler: &Compiler) -> Result<Self, NoList> {
@@ -1521,11 +1529,14 @@ impl RuleSet {
     /// Leaves out every rule without which no required entry is open. What is
     /// left still compiles all programs, if the list is right.
     pub fn only_required(&self, model: &TargetModel) -> Result<Self, String> {
-        let compiler = Compiler::new(model, self)?;
-        let is_used = needed(&compiler)?;
-        let rules = compiler.rules().zip(is_used);
-        let left: Vec<_> = rules.filter(|(_, is_used)| *is_used).collect();
-        let is_left = |rule: &&Rule| left.iter().any(|(other, _)| other.name == rule.name);
+        let left = with_enough_stack(|| {
+            let compiler = Compiler::new(model, self)?;
+            let is_used = needed(&compiler)?;
+            let rules = compiler.rules().zip(is_used);
+            let left = rules.filter(|(_, is_used)| *is_used);
+            Ok::<_, String>(left.map(|(rule, _)| &rule.name).collect::<HashSet<_>>())
+        })?;
+        let is_left = |rule: &&Rule| left.contains(&rule.name);
         Ok(Self {
             rules: self.rules.iter().filter(is_left).cloned().collect(),
         })

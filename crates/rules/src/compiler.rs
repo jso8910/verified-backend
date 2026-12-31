@@ -17,7 +17,9 @@ mod used;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
+    panic,
     rc::Rc,
+    thread,
 };
 
 use isa_spec::{
@@ -30,7 +32,7 @@ use model::{
 };
 
 pub use crate::paths::{Path, everything};
-pub use cheapest::{Case, NoCosts};
+pub use cheapest::{Case, MAX_DEPTH, NoCosts};
 use cheapest::{Chosen, Program, Search, Searched};
 pub use used::Used;
 
@@ -55,6 +57,21 @@ pub const MAX_REWRITES: usize = 20;
 /// So many steps are allowed to find out whether one rule is ever used. This is only a
 /// warning, and our rules need at most 734 (31 December 2026).
 const MAX_STEPS_FOR_WARNING: usize = 2_000;
+
+/// For each of [`MAX_DEPTH`] operations inside each other. With all checks of a
+/// build for tests, one needs up to 13 KB (31 December 2026).
+const STACK: usize = MAX_DEPTH * 80 * 1024;
+
+/// Runs something that asks a [`Compiler`], in a thread whose stack is large enough for every
+/// search. Other threads can have much less, and then a deep expression would end the program.
+pub fn with_enough_stack<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    thread::scope(|scope| {
+        let thread = thread::Builder::new().stack_size(STACK);
+        let thread = thread.spawn_scoped(scope, run);
+        let result = thread.expect("the system has a thread").join();
+        result.unwrap_or_else(|panic| panic::resume_unwind(panic))
+    })
+}
 
 /// A register in the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

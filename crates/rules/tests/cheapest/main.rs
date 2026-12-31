@@ -17,7 +17,7 @@ use model::TargetModel;
 use rand::{RngExt, SeedableRng, rngs::StdRng, seq::IteratorRandom};
 use rules::{
     Node, RuleSet,
-    compiler::{Case, Compiler, NoCosts, Register, Tree, everything},
+    compiler::{Case, Compiler, NoCosts, Register, Tree, everything, with_enough_stack},
     cost::Cost,
     number::{Constants, Number},
     operation::{Binary, Comparison, Operation},
@@ -999,6 +999,53 @@ fn a_search_with_too_many_steps_has_no_answer() {
         let error = assert_only_undecided(&compiler, answer, "took more than 1000000 steps");
         assert_only_open(model, rules, "`sub`", "`add`", &error);
     });
+}
+
+/// The search calls itself for each operation inside another one. Before its stack is full, it
+/// gives up and has no answer (Q418), in all ways that it can go deeper.
+#[test]
+fn deep_expressions_have_no_answer() {
+    type Wrap = fn(&Rc<Tree>) -> Rc<Tree>;
+    fn x() -> Rc<Tree> {
+        Rc::new(register(0))
+    }
+    let branches = [CONSTANT, COPY, BRANCH].concat();
+    let opposite = [CONSTANT, COPY, GREATER, EXCLUSIVE].concat();
+    let circle = [BRANCH, TO_SELECT, FROM_SELECT, TURN, TURN_BACK, &*opposite].concat();
+    let cases: [(&str, Wrap); 6] = [
+        (ADDITION, |tree| node(ADD, &[tree, &x()])),
+        (&[ADDITION, SHIFT].concat(), |tree| {
+            let shift = [register(1), Tree::unknown(0)];
+            node(ADD, &[tree, &Rc::new(Tree::operation(SHL, shift))])
+        }),
+        (&branches, |tree| choice(&less(&x(), &x()), tree, &x())),
+        (&branches, |tree| less(&x(), tree)),
+        (&opposite, |tree| less(&x(), tree)),
+        (&circle, |tree| less(&x(), tree)),
+    ];
+    for (rules, wrap) in cases {
+        let has_answer = |count: usize| {
+            with_enough_stack(|| {
+                let mut found = false;
+                with(&[], rules, |model, rules| {
+                    let compiler = Compiler::new(model, rules).unwrap();
+                    let is_used = vec![true; rules.rules.len()];
+                    let tree = (0..count).fold(x(), |tree, _| wrap(&tree));
+                    let answer = compiler.costs(&is_used, &tree, &[], None, everything(1));
+                    match answer {
+                        Ok(cases) => found = cases.iter().any(|case| case.cost.is_some()),
+                        Err(NoCosts::Undecided(why)) => {
+                            assert!(why.contains("inside each other"), "{why}");
+                        }
+                        Err(NoCosts::Failed(why)) => panic!("{why}"),
+                    }
+                });
+                found
+            })
+        };
+        assert!(has_answer(60), "{rules}");
+        assert!(!has_answer(250), "{rules}");
+    }
 }
 
 /// A rewrite that names its constant twice doubles the expression of it each time. Its

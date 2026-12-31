@@ -9,7 +9,7 @@ use std::{
 
 use ::rules::{
     Action, Node, Operand, Place, PoolValue, RESULT, Rule, RuleSet, Slots,
-    compiler::MAX_REWRITES,
+    compiler::{MAX_DEPTH, MAX_REWRITES},
     cost::{Cost, RuleCost},
     number::{Constants, Number, NumberOperator},
     operation::{Binary, OPERATIONS, Operation},
@@ -154,6 +154,7 @@ pub fn emit(
             ("INCLUDES", includes),
             ("TABLE", table),
             ("MAX_REWRITES", &MAX_REWRITES.to_string()),
+            ("MAX_DEPTH", &MAX_DEPTH.to_string()),
         ],
     );
     emit_inc(model, rule_set, combines, pseudos, note)
