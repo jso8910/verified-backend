@@ -18,4 +18,15 @@ A frame pointer is a second register that points to the stack frame of a functio
 
 **Checked on 31 December:** `clang -###` gives `-mframe-pointer=all` for `vbrv32im`, for ARM and for Lanai, and `none` for `riscv32`. The list is in Clang's `CommonArgs.cpp` (`useFramePointerForTargetByDefault`). No crate or script passes the option when it compiles programs. **Not checked:** how much it costs over all visible programs (this is being measured), and what GCC does for OpenRISC.
 
-The next question is Q543.
+## Q543: may our own part of the benchmark program `quicksort` be corrected?
+
+**What waits:** only the row of `quicksort` in the comparison with GCC on OpenRISC. If you choose a, it is best done before the first real optimization run, because numbers from before and after can differ slightly.
+
+`tests/tacle-bench/quicksort_result.c` is ours. It prints what the program has sorted, so that mistakes are noticed. It reads all 681 strings through the first one, which has only 20 characters. C does not define what happens then. GCC uses this at `-O2`, and its program fails. Our own compiler gives the right result today, but it would also be allowed to do something else.
+
+- **a) (recommended) Correct the file.** It reads the whole array through a pointer to all of it, and prints the three numbers of each vector one by one. The output stays the same. The cycles and the size of this program can change slightly.
+- **b) Leave it.** Then `quicksort` is missing in the table for OpenRISC.
+
+**Checked:** the file, by reading. **Checked by the author of the comparison:** GCC's loop in `main` has no end at `-O2`, and no other file of our benchmark programs has the same pattern.
+
+The next question is Q544.
